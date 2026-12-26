@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.andesite.System1
+Exec=/usr/bin/dinitctl start andesited
+User=root

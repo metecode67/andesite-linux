@@ -1,0 +1,788 @@
+#!/usr/bin/env python3
+"""Tests of andesited on a private bus, with a scratch root and callers of several users.
+
+usage: test_andesited.py [unittest arguments]     (as root)
+ANDESITED  the daemon, QUARRY  the package manager
+"""
+import crypt_compat
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+TOP = HERE.parents[1]
+sys.path[:0] = [str(TOP / "tests/quarry")]
+ANDESITED = os.environ.get("ANDESITED", str(TOP / "build/test/shell/daemon/andesited"))
+QUARRY = os.environ.get("QUARRY", str(TOP / "build/host/bin/quarry"))
+
+
+
+def with_bindings():
+    """A Python that has the GObject and D-Bus bindings, which need not be the one running this."""
+    for p in ["/usr/bin/python3"] + sorted(map(str, Path("/usr/bin").glob("python3.*[0-9]"))) + [sys.executable]:
+        if Path(p).exists() and not subprocess.run([p, "-Ic", "import gi, dbus"], capture_output=True).returncode:
+            return p
+    sys.exit("no Python with the gi and dbus modules")
+
+
+PY = with_bindings()
+ANNA, BEN, DAEMON = 1000, 1001, 33  # an administrator, a user, a system account
+
+BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>system</type><listen>unix:path={dir}/bus</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow user="*"/><allow own="*"/><allow send_type="method_call"/><allow send_type="signal"/>
+<allow send_requested_reply="true"/><allow receive_type="method_call"/><allow receive_type="method_return"/><allow receive_type="error"/>
+<allow receive_type="signal"/></policy></busconfig>"""
+
+
+class CallError(Exception):
+    def __init__(self, name, text):
+        super().__init__(f"{name}: {text}")
+        self.name, self.text = name, text
+
+
+class Client:
+    def __init__(self, uid, address):
+        self.p = subprocess.Popen(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-I", str(HERE / "client.py"), address],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.name = json.loads(self.p.stdout.readline())
+
+    def _do(self, *a):
+        self.p.stdin.write(json.dumps(a) + "\n")
+        self.p.stdin.flush()
+        r = json.loads(self.p.stdout.readline())
+        if r[0] == "error":
+            raise CallError(*r[1:])
+        return r[1]
+
+    def call(self, method, sig="", *args, path=None):
+        iface, _, m = method.rpartition(".")
+        r = self._do("call", path, iface, m, f"({sig})" if sig else "", args)
+        return r[0] if len(r) == 1 else r
+
+    def get(self, prop, path=None):
+        iface, _, p = prop.rpartition(".")
+        return self._do("get", path, iface, p)
+
+    def signals(self, seconds=0.3):
+        return self._do("signals", seconds)
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait()
+        self.p.stdout.close()
+
+
+def png(w=64, h=64):
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0)) + \
+        chunk(b"IDAT", zlib.compress(b"\0" * (w + 1) * h)) + chunk(b"IEND", b"")
+
+
+@unittest.skipUnless(os.geteuid() == 0, "needs root")
+class Base(unittest.TestCase):
+    live = first_start = False
+
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp(prefix="andesited-test."))
+        self.t.chmod(0o755)
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.root, self.bin = self.t / "root", self.t / "bin"
+        self.bin.mkdir()
+        self.make_root()
+        self.prepare()
+        (self.t / "bus.conf").write_text(BUS.format(dir=self.t))
+        self.address = f"unix:path={self.t}/bus"
+        self.spawn("dbus-daemon", f"--config-file={self.t}/bus.conf", "--nofork")
+        self.wait(lambda: (self.t / "bus").exists())
+        self.log = open(self.t / "log", "w+")
+        self.addCleanup(self.log.close)
+        self.before_daemon()
+        self.d = self.spawn(ANDESITED, "--session", "--root", self.root, "--bin", self.bin, stderr=self.log, env=dict(
+            os.environ, DBUS_SESSION_BUS_ADDRESS=self.address, G_MESSAGES_DEBUG="", ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1"))
+        self.addCleanup(self.check_daemon)
+        self.anna, self.ben = self.client(ANNA), self.client(BEN)
+        self.wait(self.ready)
+
+    def ready(self):
+        try:
+            return self.anna.get("Host.OsName")
+        except CallError:
+            return False
+
+    def check_daemon(self):
+        self.assertIsNone(self.d.poll(), "the daemon died:\n" + (self.t / "log").read_text()[-3000:])
+        text = (self.t / "log").read_text()
+        for bad in ("CRITICAL", "runtime error", "Sanitizer", "not implemented"):
+            self.assertNotIn(bad, text)
+
+    def prepare(self):
+        pass
+
+    def before_daemon(self):
+        pass
+
+    def spawn(self, *argv, **kw):
+        p = subprocess.Popen([str(a) for a in argv], **kw)
+
+        def stop():
+            p.terminate()
+            p.wait()
+            if p.stdout:
+                p.stdout.close()
+        self.addCleanup(stop)
+        return p
+
+    def client(self, uid):
+        c = Client(uid, self.address)
+        self.addCleanup(c.close)
+        return c
+
+    def wait(self, what, seconds=10):
+        end = time.time() + seconds
+        while time.time() < end:
+            r = what()
+            if r:
+                return r
+            time.sleep(0.03)
+        self.fail("timed out")
+
+    def put(self, path, text, mode=0o644):
+        p = self.root / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        p.chmod(mode)
+        return p
+
+    def read(self, path):
+        return (self.root / path).read_text()
+
+    def make_root(self):
+        h = crypt_compat.sha512
+        self.put("etc/passwd", "root:x:0:0:root:/root:/bin/bash\nwww:x:33:33:web:/:/usr/bin/nologin\ngreeter:x:96:96::/:/usr/bin/nologin\n"
+                 "anna:x:1000:1000:Anna Berg,,,:/home/anna:/bin/bash\nben:x:1001:1001:Ben:/home/ben:/bin/bash\nnopw:x:1002:1002::/home/nopw:/bin/bash\n")
+        self.put("etc/shadow", f"root:!:20000::::::\nwww:!:20000::::::\ngreeter:!:20000::::::\nanna:{h('secret')}:20000:0:99999:7:::\n"
+                 f"ben:{h('hunter2')}:20000:0:99999:7:::\nnopw::20000:0:99999:7:::\n", 0o600)
+        self.put("etc/group", "root:x:0:\nwheel:x:10:anna\nwww:x:33:\ngreeter:x:96:\n" +
+                 "".join(f"{g}:x:{i}:\n" for i, g in enumerate("audio video input render seat users".split(), 40)) +
+                 "anna:x:1000:\nben:x:1001:\nnopw:x:1002:\n")
+        self.put("etc/gshadow", "root:!::\nwheel:!::anna\nwww:!::\ngreeter:!::\n" +
+                 "".join(f"{g}:!::\n" for g in "audio video input render seat users anna ben nopw".split()), 0o600)
+        self.put("etc/os-release", 'NAME="Andesite Linux"\nVERSION_ID=1.0\n')
+        self.put("etc/hostname", "rock\n")
+        self.put("etc/vconsole.conf", "# keep me\nKEYMAP=\nFONT=ter\n")
+        self.put("etc/login.defs", "UID_MIN 1000\nUID_MAX 60000\nGID_MIN 1000\nGID_MAX 60000\nUSERGROUPS_ENAB yes\nCREATE_HOME yes\n")
+        self.put("etc/default/useradd", "SHELL=/bin/bash\nHOME=/home\n")
+        self.put("usr/share/zoneinfo/Europe/Berlin", "TZif2...")
+        self.put("usr/share/zoneinfo/Europe/README", "text")
+        (self.root / "home").mkdir()
+        (self.root / "etc/dinit.d/boot.d").mkdir(parents=True)
+        if self.live:
+            self.put("etc/andesite/live", "")
+        if self.first_start:
+            self.put("etc/andesite/first-start", "")
+        for prog in ("useradd", "usermod", "userdel", "gpasswd"):  # the real ones
+            (self.bin / prog).symlink_to(shutil.which(prog, path="/usr/bin:/usr/sbin"))
+        for prog in ("poweroff", "reboot", "service", "dinitctl", "hwclock", "dhcpcd", "dinit-monitor"):
+            self.fake(prog)
+
+    def fake(self, name, body=""):
+        p = self.bin / name
+        p.write_text(f'#!/bin/sh\necho "{name} $*" >>{self.t}/ran\n{body}\n')
+        p.chmod(0o755)
+
+    def ran(self):
+        p = self.t / "ran"
+        return [x for x in p.read_text().splitlines() if not x.startswith("dinit-monitor")] if p.exists() else []
+
+    def denied(self, name, client, *call):
+        with self.assertRaises(CallError) as e:
+            client.call(*call)
+        self.assertEqual(e.exception.name, name, e.exception.text)
+        return e.exception.text
+
+    def unlock(self, client, admin="anna", password="secret"):
+        return client.call("Auth.UnlockFor", "sss", client.name, admin, password)
+
+
+ADMIN_CALLS = [("Host.SetHostname", "s", "x"), ("Time.SetTimezone", "s", "Europe/Berlin"), ("Time.SetNtp", "b", False),
+               ("Time.SetTime", "x", 1800000000), ("Locale.SetLanguage", "s", "de_DE.UTF-8"), ("Locale.SetKeyboard", "ss", "de", ""),
+               ("Users.CreateUser", "ssbs", "eve", "", True, "x"), ("Users.DeleteUser", "sb", "ben", False),
+               ("Users.SetAdmin", "sb", "ben", True), ("Users.SetAutologin", "s", "ben"), ("Users.SetPassword", "sss", "anna", "", "x"),
+               ("Users.SetFullName", "ss", "anna", "x"), ("Users.SetIcon", "say", "anna", png().hex()),
+               ("Packages.Install", "as", ["a"]), ("Packages.Remove", "as", ["a"]), ("Packages.Upgrade", "as", []),
+               ("Packages.SetAutoCheck", "b", False), ("Packages.SetAutoInstall", "b", True),
+               ("Services.Start", "s", "sshd"), ("Services.Stop", "s", "sshd"), ("Services.SetEnabled", "sb", "sshd", True),
+               ("Services.Logs", "s", "sshd"), ("Network.SetAddressing", "sa{sv}", "eth0", {})]
+
+
+class Permissions(Base):
+    def test_admin_calls_need_a_password(self):
+        def files():
+            return {p: p.read_bytes() for p in (self.root / "etc").rglob("*") if p.is_file()}
+        before = files()
+        for call in ADMIN_CALLS:
+            with self.subTest(call=call[0]):
+                self.denied("AuthRequired", self.ben, *call)
+        for call in ADMIN_CALLS:  # being in wheel is not enough either
+            if not call[0].startswith(("Users.SetPassword", "Users.SetFullName", "Users.SetIcon")):
+                self.denied("AuthRequired", self.anna, *call)
+        self.assertEqual(files(), before)
+        self.assertEqual([x for x in self.ran() if "list" not in x], [])
+
+    def test_unlock(self):
+        self.assertFalse(self.anna.call("Auth.IsUnlocked"))
+        self.denied("AuthFailed", self.anna, "Auth.UnlockFor", "sss", self.anna.name, "", "wrong")
+        self.assertEqual(self.anna.call("Auth.UnlockFor", "sss", self.anna.name, "", "secret"), 300)
+        self.assertTrue(self.anna.call("Auth.IsUnlocked"))
+        self.anna.call("Host.SetHostname", "s", "granite")
+        # Only that connection
+        other = self.client(ANNA)
+        self.assertFalse(other.call("Auth.IsUnlocked"))
+        self.denied("AuthRequired", other, "Host.SetHostname", "s", "x")
+        self.anna.call("Auth.Lock")
+        self.denied("AuthRequired", self.anna, "Host.SetHostname", "s", "x")
+
+    def test_unlock_another_program(self):
+        shell, app = self.anna, self.client(ANNA)
+        shell.call("Auth.UnlockFor", "sss", app.name, "anna", "secret")
+        self.assertTrue(app.call("Auth.IsUnlocked"))
+        self.assertFalse(shell.call("Auth.IsUnlocked"))
+        # Ben knows no password of an administrator, and Anna may not unlock his program with hers
+        self.denied("NotAllowed", self.anna, "Auth.UnlockFor", "sss", self.ben.name, "anna", "secret")
+        self.denied("NotAllowed", self.ben, "Auth.UnlockFor", "sss", self.ben.name, "", "hunter2")
+        self.assertFalse(self.ben.call("Auth.IsUnlocked"))
+        # but Anna can type her password at Ben's desk
+        self.unlock(self.ben)
+        self.assertTrue(self.ben.call("Auth.IsUnlocked"))
+
+    def test_unlock_arguments(self):
+        for target in ("org.andesite.System1", "", ":", ":999.999", "x" * 300):
+            with self.assertRaises(CallError) as e:
+                self.anna.call("Auth.UnlockFor", "sss", target, "anna", "secret")
+            self.assertIn(e.exception.name, ("InvalidArgument", "NotAllowed"))
+        for user in ("../anna", "anna:x", "A", "-r", "root\n"):
+            self.denied("InvalidArgument", self.anna, "Auth.UnlockFor", "sss", self.anna.name, user, "secret")
+        for user in ("root", "www", "nobody"):  # locked, or missing: never a match, not even the lock character
+            self.denied("AuthFailed", self.anna, "Auth.UnlockFor", "sss", self.anna.name, user, "!")
+        self.denied("AuthFailed", self.anna, "Auth.UnlockFor", "sss", self.anna.name, "anna", "secret" * 200)
+
+    def test_guessing_is_slow(self):
+        start = time.time()
+        for _ in range(3):
+            self.denied("AuthFailed", self.ben, "Auth.UnlockFor", "sss", self.ben.name, "anna", "guess")
+        self.assertGreater(time.time() - start, 2.9)
+        self.assertIn("Too many", self.denied("Busy", self.ben, "Auth.UnlockFor", "sss", self.ben.name, "anna", "secret"))
+        self.unlock(self.anna)  # Ben cannot lock Anna out
+        log = (self.t / "log").read_text()
+        self.assertNotIn("guess", log)
+        self.assertNotIn("secret", log)
+
+    def test_check_password(self):
+        self.assertTrue(self.ben.call("Auth.CheckPassword", "s", "hunter2"))
+        self.assertFalse(self.ben.call("Auth.CheckPassword", "s", "secret"))
+        self.assertFalse(self.ben.call("Auth.IsUnlocked"))
+        self.assertTrue(self.client(1002).call("Auth.CheckPassword", "s", "anything"))
+
+    def test_system_accounts(self):
+        www = self.client(DAEMON)
+        self.denied("NotAllowed", www, "Power.PowerOff")
+        self.denied("NotAllowed", www, "Users.ListUsers")
+        greeter = self.client(96)
+        greeter.call("Network.ListDevices")
+        greeter.call("Power.PowerOff")
+        self.denied("AuthRequired", greeter, "Users.CreateUser", "ssbs", "eve", "", True, "x")
+        self.assertEqual([x for x in self.ran() if "list" not in x], ["poweroff "])
+
+    def test_free_calls(self):
+        self.ben.call("Power.Reboot")
+        self.assertIn("reboot ", self.ran())
+        self.assertFalse(self.ben.get("Power.CanSuspend"))
+        self.denied("Unavailable", self.ben, "Power.Suspend")
+
+
+class Live(Base):
+    live = True
+
+    def test_wheel_needs_no_password(self):
+        self.assertTrue(self.anna.get("Host.Live"))
+        self.assertTrue(self.anna.call("Auth.IsUnlocked"))
+        self.anna.call("Host.SetHostname", "s", "usb")
+        self.denied("AuthRequired", self.ben, "Host.SetHostname", "s", "x")
+
+
+class FirstStart(Base):
+    first_start = True
+
+    def test_setup_assistant(self):
+        g = self.client(96)
+        g.call("Host.SetHostname", "s", "newpc")
+        g.call("Time.SetTimezone", "s", "Europe/Berlin")
+        g.call("Users.CreateUser", "ssbs", "eve", "Eve", True, "pw")
+        self.denied("AuthRequired", g, "Users.DeleteUser", "sb", "anna", True)
+        self.denied("AuthRequired", g, "Packages.Remove", "as", ["a"])
+        self.denied("AuthRequired", self.ben, "Host.SetHostname", "s", "x")
+        (self.root / "etc/andesite/first-start").unlink()
+        self.denied("AuthRequired", g, "Host.SetHostname", "s", "again")
+
+
+class HostTimeLocale(Base):
+    def test_hostname(self):
+        self.assertEqual((self.anna.get("Host.Hostname"), self.anna.get("Host.OsVersion")), ("rock", "1.0"))
+        self.unlock(self.anna)
+        self.ben.signals(0)
+        self.anna.call("Host.SetHostname", "s", "Granite-2")
+        self.assertEqual(self.read("etc/hostname"), "Granite-2\n")
+        self.assertIn(["/org/andesite/System1", "Properties", "PropertiesChanged",
+                       ["org.andesite.System1.Host", {"Hostname": "Granite-2"}, []]], self.ben.signals())
+        for bad in ("", "-a", "a-", "a.b", "a b", "a\nb", "x" * 64, "ü", "$(id)"):
+            self.denied("InvalidArgument", self.anna, "Host.SetHostname", "s", bad)
+        self.put("etc/hostname", "edited\n")  # by hand
+        self.wait(lambda: self.anna.get("Host.Hostname") == "edited")
+
+    def test_timezone(self):
+        self.unlock(self.anna)
+        self.anna.call("Time.SetTimezone", "s", "Europe/Berlin")
+        self.assertEqual(os.readlink(self.root / "etc/localtime"), "../usr/share/zoneinfo/Europe/Berlin")
+        self.assertEqual(self.anna.get("Time.Timezone"), "Europe/Berlin")
+        for bad in ("", "Europe", "Europe/README", "../../../etc/passwd", "/etc/passwd", "Mars/Base", "Europe/../Europe/Berlin", "x" * 100):
+            self.denied("InvalidArgument", self.anna, "Time.SetTimezone", "s", bad)
+
+    def test_clock(self):
+        self.unlock(self.anna)
+        self.anna.call("Time.SetNtp", "b", False)
+        self.assertIn("service disable --now chronyd", self.ran())
+        self.denied("InvalidArgument", self.anna, "Time.SetTime", "x", 5)
+        self.anna.call("Time.SetTime", "x", 1800000000)
+        (self.root / "etc/dinit.d/boot.d/chronyd").symlink_to("/usr/lib/dinit.d/chronyd")
+        self.wait(lambda: self.anna.get("Time.Ntp"))
+        self.denied("Failed", self.anna, "Time.SetTime", "x", 1800000000)
+
+    def test_locale(self):
+        self.unlock(self.anna)
+        self.anna.call("Locale.SetLanguage", "s", "de_DE.UTF-8")
+        self.anna.call("Locale.SetKeyboard", "ss", "de,us", "nodeadkeys,")
+        self.assertEqual(self.read("etc/locale.conf"), "LANG=de_DE.UTF-8\n")
+        conf = self.read("etc/vconsole.conf")
+        for x in ("# keep me", "KEYMAP=de-latin1-nodeadkeys", "FONT=ter", "XKBLAYOUT=de,us", "XKBVARIANT=nodeadkeys,"):
+            self.assertIn(x + "\n", conf)
+        self.assertEqual(self.anna.get("Locale.KeyboardLayout"), "de,us")
+        for bad in ("de_DE.UTF-8\nX=1", "$(id)", "de DE", ""):
+            self.denied("InvalidArgument", self.anna, "Locale.SetLanguage", "s", bad)
+        for bad in (("de\nKEYMAP=x", ""), ("de", "a;b"), ("", ""), ("de", "$x"), ("DE", "")):
+            self.denied("InvalidArgument", self.anna, "Locale.SetKeyboard", "ss", *bad)
+
+
+class Users(Base):
+    def user(self, name):
+        return next((u for u in self.anna.call("Users.ListUsers") if u["name"] == name), None)
+
+    def shadow(self, name):
+        return next(x for x in self.read("etc/shadow").splitlines() if x.startswith(name + ":")).split(":")
+
+    def test_list(self):
+        self.assertEqual([u["name"] for u in self.ben.call("Users.ListUsers")], ["anna", "ben", "nopw"])
+        a = self.user("anna")
+        self.assertEqual((a["full_name"], a["uid"], a["admin"], a["has_password"], a["autologin"]), ("Anna Berg", 1000, True, True, False))
+        self.assertFalse(self.user("nopw")["has_password"])
+
+    def test_create_and_delete(self):
+        self.unlock(self.anna)
+        self.anna.call("Users.CreateUser", "ssbs", "carl", "Carl Größe", True, "p:a ss$'\"\\")
+        c = self.user("carl")
+        self.assertEqual((c["full_name"], c["admin"], c["has_password"]), ("Carl Größe", True, True))
+        self.assertTrue((self.root / "home/carl").is_dir())
+        self.assertTrue(crypt_compat.check("p:a ss$'\"\\", self.shadow("carl")[1]))
+        self.assertEqual((self.root / "etc/shadow").stat().st_mode & 0o777, 0o600)
+        self.denied("InvalidArgument", self.anna, "Users.CreateUser", "ssbs", "carl", "", False, "x")
+        for bad in ("", "Carl", "0x", "a b", "-x", "a:b", "a\nb", "ü", "x" * 33, "../a"):
+            self.denied("InvalidArgument", self.anna, "Users.CreateUser", "ssbs", bad, "", False, "x")
+        for full, pw in (("a:b", "x"), ("a\nroot::0:0", "x"), ("a,b", "x"), ("ok", ""), ("ok", "a\nroot:x")):
+            self.denied("InvalidArgument", self.anna, "Users.CreateUser", "ssbs", "dora", full, False, pw)
+        self.assertIsNone(self.user("dora"))
+        self.anna.call("Users.SetAutologin", "s", "carl")
+        self.anna.call("Users.DeleteUser", "sb", "carl", True)
+        self.assertIsNone(self.user("carl"))
+        self.assertFalse((self.root / "home/carl").exists())
+        self.assertFalse((self.root / "etc/andesite/autologin").exists())
+        self.denied("InvalidArgument", self.anna, "Users.DeleteUser", "sb", "root", True)
+        self.denied("InvalidArgument", self.anna, "Users.DeleteUser", "sb", "www", True)
+        self.denied("NotAllowed", self.anna, "Users.DeleteUser", "sb", "anna", True)  # the last administrator
+
+    def test_password(self):
+        self.denied("AuthFailed", self.ben, "Users.SetPassword", "sss", "ben", "wrong", "new")
+        self.ben.call("Users.SetPassword", "sss", "ben", "hunter2", "new")
+        s = self.shadow("ben")
+        self.assertTrue(crypt_compat.check("new", s[1]))
+        self.assertEqual(s[3:], ["0", "99999", "7", "", "", ""])
+        self.denied("AuthRequired", self.ben, "Users.SetPassword", "sss", "anna", "secret", "mine")
+        self.unlock(self.anna)
+        self.anna.call("Users.SetPassword", "sss", "ben", "", "reset")
+        self.assertTrue(crypt_compat.check("reset", self.shadow("ben")[1]))
+        self.denied("AuthFailed", self.anna, "Users.SetPassword", "sss", "anna", "", "x")  # her own needs the old one
+        self.denied("InvalidArgument", self.anna, "Users.SetPassword", "sss", "ben", "", "a\nb")
+        self.denied("InvalidArgument", self.anna, "Users.SetPassword", "sss", "root", "", "a")
+        self.assertEqual(self.read("etc/shadow").count("\n"), 6)
+        self.assertFalse((self.root / "etc/shadow.lock").exists())
+        log = (self.t / "log").read_text()
+        for word in ("reset", "hunter2"):
+            self.assertNotIn(word, log)
+
+    def test_names_and_admin(self):
+        self.ben.signals(0)
+        self.ben.call("Users.SetFullName", "ss", "ben", "Ben Stein")
+        self.assertEqual(self.user("ben")["full_name"], "Ben Stein")
+        self.assertIn("UsersChanged", [s[2] for s in self.ben.signals()])
+        self.unlock(self.anna)
+        self.denied("NotAllowed", self.anna, "Users.SetAdmin", "sb", "anna", False)
+        self.anna.call("Users.SetAdmin", "sb", "ben", True)
+        self.assertTrue(self.user("ben")["admin"])
+        self.anna.call("Users.SetAdmin", "sb", "anna", False)
+        self.assertFalse(self.user("anna")["admin"])
+
+    def test_icon(self):
+        self.ben.call("Users.SetIcon", "say", "ben", png().hex())
+        icon = Path(self.user("ben")["icon"])
+        self.assertEqual((icon.read_bytes(), icon.stat().st_uid, icon.stat().st_mode & 0o777), (png(), 0, 0o644))
+        for bad in (b"x" * 100, b"\x89PNG\r\n\x1a\n", png(5000, 1), png() + b"\0" * (1 << 20), b"<svg/>" * 20):
+            self.denied("InvalidArgument", self.ben, "Users.SetIcon", "say", "ben", bad.hex())
+        # A link planted in the way is replaced, not followed
+        icon.unlink()
+        victim = self.put("etc/victim", "untouched")
+        icon.symlink_to(victim)
+        self.ben.call("Users.SetIcon", "say", "ben", png().hex())
+        self.assertEqual(victim.read_text(), "untouched")
+        self.ben.call("Users.SetIcon", "say", "ben", "")
+        self.assertEqual(self.user("ben")["icon"], "")
+
+    def test_autologin(self):
+        self.unlock(self.anna)
+        self.anna.call("Users.SetAutologin", "s", "ben")
+        self.assertEqual(self.read("etc/andesite/autologin"), "ben\n")
+        self.assertTrue(self.user("ben")["autologin"])
+        self.denied("InvalidArgument", self.anna, "Users.SetAutologin", "s", "root")
+        self.anna.call("Users.SetAutologin", "s", "")
+        self.assertFalse(self.user("ben")["autologin"])
+
+
+class PowerTest(Base):
+    def prepare(self):
+        s = "sys/class/power_supply/"
+        for k, v in dict(type="Battery", status="Discharging", present="1", energy_now="30000000", energy_full="50000000",
+                         power_now="10000000", capacity="60").items():
+            self.put(s + "BAT0/" + k, v + "\n")
+        for k, v in dict(type="Mains", online="0").items():
+            self.put(s + "AC/" + k, v + "\n")
+        for k, v in dict(type="Battery", scope="Device", capacity="5", status="Discharging").items():
+            self.put(s + "hid-mouse/" + k, v + "\n")
+        self.put("sys/power/state", "freeze mem disk\n")
+        for k, v in dict(type="raw", brightness="50", max_brightness="200").items():
+            self.put("sys/class/backlight/intel/" + k, v + "\n")
+        self.put("sys/firmware/acpi/platform_profile", "balanced\n")
+        self.put("sys/firmware/acpi/platform_profile_choices", "low-power balanced performance\n")
+
+    def test_battery(self):
+        g = lambda p: self.ben.get("Power." + p)  # noqa: E731
+        self.assertEqual((g("BatteryPresent"), g("OnBattery"), g("BatteryPercent"), g("BatteryState"), g("SecondsLeft")),
+                         (True, True, 60.0, "discharging", 10800))
+
+    def test_suspend(self):
+        self.ben.signals(0)
+        self.ben.call("Power.Suspend")
+        self.assertEqual([s[2] for s in self.ben.signals() if s[1] == "Power"], ["AboutToSleep", "Resumed"])
+        self.assertTrue(self.read("sys/power/state").startswith("mem"))
+
+    def test_profiles_and_brightness(self):
+        self.assertEqual((self.ben.get("Power.Profile"), self.ben.get("Power.Profiles")), ("balanced", ["power-saver", "balanced", "performance"]))
+        self.ben.call("Power.SetProfile", "s", "power-saver")
+        self.assertTrue(self.read("sys/firmware/acpi/platform_profile").startswith("low-power"))
+        self.denied("InvalidArgument", self.ben, "Power.SetProfile", "s", "low-power\nx")
+        self.assertEqual(self.ben.get("Backlight.Brightness"), 0.25)
+        self.ben.call("Backlight.SetBrightness", "d", 0.555)
+        self.assertEqual(self.read("sys/class/backlight/intel/brightness")[:3], "111")
+        self.put("sys/class/backlight/intel/brightness", "")
+        self.ben.call("Backlight.SetBrightness", "d", -3)
+        self.assertEqual(self.read("sys/class/backlight/intel/brightness"), "2")  # never dark
+        self.denied("InvalidArgument", self.ben, "Backlight.SetBrightness", "d", float("nan"))
+
+
+class ServicesTest(Base):
+    def prepare(self):
+        d = "usr/lib/dinit.d/"
+        self.put(d + "sshd", "description = OpenSSH server\ntype = process\n")
+        self.put(d + "getty", "description = Login on $1\n")
+        self.put(d + "sysinit", "description = Early boot\n# part of the boot sequence\n")
+        self.put(d + "dbus", "description = Message bus\n")
+        (self.root / "etc/dinit.d/boot.d/getty@tty1").symlink_to("/usr/lib/dinit.d/getty")
+        (self.root / "etc/dinit.d/boot.d/dbus").symlink_to("/usr/lib/dinit.d/dbus")
+        self.fake("dinitctl", 'if [ "$1" = list ]; then echo "[{+}     ] dbus (pid: 12)"; echo "[     {X}] sshd (exit status: 1)"; fi')
+        self.fake("service", '[ "$1" = logs ] && printf "line one\\nline two\\n"; true')
+
+    def test_all(self):
+        s = {x["name"]: x for x in self.ben.call("Services.ListServices")}
+        self.assertEqual(set(s), {"sshd", "dbus", "getty@tty1"})
+        self.assertEqual((s["sshd"]["state"], s["sshd"]["enabled"], s["sshd"]["protected"], s["sshd"]["description"]),
+                         ("failed", False, False, "OpenSSH server"))
+        self.assertEqual((s["dbus"]["state"], s["dbus"]["protected"]), ("running", True))
+        self.assertEqual(s["getty@tty1"]["description"], "Login on tty1")
+        self.unlock(self.anna)
+        self.anna.call("Services.Start", "s", "sshd")
+        self.anna.call("Services.SetEnabled", "sb", "sshd", True)
+        self.assertEqual(self.anna.call("Services.Logs", "s", "sshd"), "line one\nline two\n")
+        self.assertEqual([x for x in self.ran() if "list" not in x], ["dinitctl start sshd", "service enable sshd", "service logs sshd"])
+        self.denied("NotAllowed", self.anna, "Services.Stop", "s", "dbus")
+        self.denied("NotAllowed", self.anna, "Services.SetEnabled", "sb", "dbus", False)
+        for bad in ("../../etc/passwd", "--help", "nothing", "", "getty", "a/b"):
+            self.denied("InvalidArgument", self.anna, "Services.Start", "s", bad)
+
+
+class NetworkTest(Base):
+    def prepare(self):
+        for dev, wifi in (("eth0", False), ("wlan0", True)):
+            for k, v in dict(type="1", address="02:00:00:00:00:01", carrier="1", flags="0x1003", speed="1000").items():
+                self.put(f"sys/class/net/{dev}/{k}", v + "\n")
+            (self.root / f"sys/class/net/{dev}/device").mkdir()
+            if wifi:
+                (self.root / f"sys/class/net/{dev}/phy80211").mkdir()
+        self.put("sys/class/net/lo/type", "772\n")
+        self.put("proc/net/route", "Iface\tDestination\tGateway\tFlags\n" "eth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t0\n")
+        self.put("etc/resolv.conf", "nameserver 192.168.1.1\nnameserver junk\n")
+        self.put("etc/dhcpcd.conf", "hostname\n")
+
+    def before_daemon(self):
+        self.iwd = self.spawn(PY, "-I", HERE / "fake_iwd.py", self.address, stdout=subprocess.PIPE, text=True)
+
+    def networks(self):
+        return {n["ssid"]: n for n in self.ben.call("Network.ListWifi")}
+
+    def test_devices(self):
+        d = {x["name"]: x for x in self.ben.call("Network.ListDevices")}
+        self.assertEqual(set(d), {"eth0", "wlan0"})
+        self.assertEqual((d["eth0"]["type"], d["eth0"]["gateway"], d["eth0"]["dns"], d["eth0"]["speed"], d["wlan0"]["type"]),
+                         ("ethernet", "192.168.1.1", ["192.168.1.1"], 1000, "wifi"))
+        self.assertEqual((self.ben.get("Network.State"), self.ben.get("Network.PrimaryType")), ("online", "ethernet"))
+
+    def test_wifi(self):
+        self.wait(lambda: len(self.networks()) == 4)
+        self.assertTrue(self.ben.get("Network.WifiEnabled"))
+        n = self.networks()
+        self.assertEqual((n["Home"]["security"], n["Home"]["strength"], n["Home"]["known"]), ("psk", 100, False))
+        self.denied("Failed", self.ben, "Network.ConnectWifi", "ss", "Home", "")
+        self.denied("InvalidArgument", self.ben, "Network.ConnectWifi", "ss", "Home", "short")
+        self.assertIn("password", self.denied("Failed", self.ben, "Network.ConnectWifi", "ss", "Home", "wrong password"))
+        self.ben.call("Network.ConnectWifi", "ss", "Home", "correct horse")
+        self.wait(lambda: self.ben.get("Network.Ssid") == "Home")
+        self.assertEqual(self.ben.get("Network.Strength"), 100)
+        self.wait(lambda: self.networks()["Home"]["connected"])
+        self.ben.call("Network.DisconnectWifi")
+        self.ben.call("Network.ConnectWifi", "ss", "Home", "")  # known now
+        self.ben.call("Network.ForgetWifi", "s", "Home")
+        self.wait(lambda: not self.networks()["Home"]["known"])
+        self.ben.call("Network.ConnectWifi", "ss", "Café", "")
+        self.denied("Unavailable", self.ben, "Network.ConnectWifi", "ss", "Uni", "whatever password")
+        self.denied("Failed", self.ben, "Network.ConnectWifi", "ss", "Hidden", "some password")
+        self.denied("InvalidArgument", self.ben, "Network.ConnectWifi", "ss", "x" * 33, "")
+        self.denied("InvalidArgument", self.ben, "Network.ForgetWifi", "s", "Unknown")
+        self.ben.call("Network.ScanWifi")
+        log = (self.t / "log").read_text()
+        self.assertNotIn("horse", log)
+
+    def test_wifi_off(self):
+        self.wait(lambda: self.networks())
+        self.ben.call("Network.SetWifiEnabled", "b", False)
+        self.wait(lambda: not self.ben.get("Network.WifiEnabled"))
+        self.assertIn("turned off", self.denied("Unavailable", self.ben, "Network.ScanWifi"))
+        self.ben.call("Network.SetWifiEnabled", "b", True)
+        self.wait(lambda: self.networks())
+
+    def test_agent_answers_only_iwd(self):
+        self.wait(lambda: self.networks())
+        r = subprocess.run(["gdbus", "call", "--address", self.address, "--dest", "org.andesite.System1", "--object-path",
+                            "/org/andesite/System1/agent", "--method", "net.connman.iwd.Agent.RequestPassphrase", "/net/connman/iwd/0/3/net1"],
+                           capture_output=True, text=True)
+        self.assertIn("Not for you", r.stderr)
+
+    def test_addressing(self):
+        self.unlock(self.anna)
+        good = {"dhcp": ["b", False], "address": ["s", "10.0.0.2/24"], "gateway": ["s", "10.0.0.1"], "dns": ["as", ["9.9.9.9", "2620:fe::fe"]]}
+        self.anna.call("Network.SetAddressing", "sa{sv}", "eth0", good)
+        conf = self.read("etc/dhcpcd.conf")
+        self.assertIn("hostname\n", conf)
+        self.assertIn("interface eth0\nstatic ip_address=10.0.0.2/24\nstatic routers=10.0.0.1\nstatic domain_name_servers=9.9.9.9 2620:fe::fe\n", conf)
+        self.assertIn("dhcpcd --rebind eth0", self.ran())
+        self.assertFalse(next(d for d in self.ben.call("Network.ListDevices") if d["name"] == "eth0")["dhcp"])
+        for k, v in (("address", "10.0.0.2"), ("address", "10.0.0.2/99"), ("address", "1.1.1.1/8\nx"), ("gateway", "10.0.0.1 x"), ("dns", ["a b"])):
+            bad = dict(good, **{k: [good[k][0], v]})
+            self.denied("InvalidArgument", self.anna, "Network.SetAddressing", "sa{sv}", "eth0", bad)
+        for dev in ("lo", "../x", "eth1", "eth0\nx"):
+            self.denied("InvalidArgument", self.anna, "Network.SetAddressing", "sa{sv}", dev, good)
+        self.anna.call("Network.SetAddressing", "sa{sv}", "eth0", {"dhcp": ["b", True]})
+        self.assertEqual(self.read("etc/dhcpcd.conf"), "hostname\n")
+
+
+class PackagesTest(Base):
+    def prepare(self):
+        import test_quarry
+        self.tq = test_quarry
+        (self.bin / "quarry").symlink_to(QUARRY)
+        self.repo = self.t / "repo"
+        self.repo.mkdir()
+        subprocess.run([QUARRY, "keygen", self.t / "k.sec", self.t / "k.pub"], check=True)
+        (self.root / "usr/share/quarry/keys").mkdir(parents=True)
+        shutil.copy(self.t / "k.pub", self.root / "usr/share/quarry/keys")
+        self.put("etc/quarry.d/t.repo", f"url = file://{self.repo}\n")
+        self.serial = 1
+        self.pkg("lib", soname="lib.so.1")
+        self.pkg("paint", app="org.x.Paint.desktop\tPaint\tDraw pictures\tGraphics;GTK\torg.x.Paint", depend="lib>=1", command="paint")
+        self.pkg("bash")
+        self.publish()
+        subprocess.run([QUARRY, "--root", self.root, "-qy", "install", "bash"], check=True)
+        self.put("usr/share/andesite/app-icons/org.x.Paint.svg", "<svg/>")
+
+    def pkg(self, name, version="1.0-1", files=None, **kw):
+        for old in self.repo.glob(f"{name}-[0-9]*.qpk"):
+            old.unlink()
+        return self.tq.make_qpk(self.repo / f"{name}-{version}.x86_64.qpk", name, version,
+                                files or {f"usr/bin/{name}": self.tq.F(f"{name} {version}", 0o755)}, **kw)
+
+    def publish(self):
+        self.serial += 1
+        text = f"serial = {self.serial}\n"
+        for q in sorted(self.repo.glob("*.qpk")):
+            text += "\n" + self.tq.andesite.read_pkginfo(q) + \
+                f"file = {q.name}\ncsize = {q.stat().st_size}\nsha256 = {self.tq.sha(q.read_bytes())}\n"
+        (self.repo / "andesite.db").write_text(text)
+        subprocess.run([QUARRY, "sign", self.t / "k.sec", self.repo / "andesite.db", self.repo / "andesite.db.sig"], check=True)
+
+    def finish(self, client, job):
+        self.wait(lambda: client.get("Job.State", path=job) in ("done", "failed", "cancelled"))
+        return client.get("Job.State", path=job), client.get("Job.Message", path=job)
+
+    def names(self, method):
+        return [p["name"] for p in self.ben.call(method)]
+
+    def test_queries(self):
+        self.wait(lambda: self.names("Packages.ListInstalled") == ["bash"])
+        app, = self.ben.call("Packages.ListApps")
+        self.assertEqual((app["package"], app["id"], app["name"], app["categories"], app["installed"], app["icon"]),
+                         ("paint", "org.x.Paint.desktop", "Paint", ["Graphics", "GTK"], False, f"{self.root}/usr/share/andesite/app-icons/org.x.Paint.svg"))
+        self.assertEqual([p["name"] for p in self.ben.call("Packages.Search", "s", "draw PICT")], ["paint"])
+        self.assertEqual(self.ben.call("Packages.ProviderOf", "s", "paint"), ["paint"])
+        self.assertEqual(self.ben.call("Packages.ProviderOf", "s", "nope"), [])
+        self.assertEqual(self.ben.call("Packages.OwnerOf", "s", "/usr/bin/bash"), "bash")
+        self.assertEqual(self.ben.call("Packages.OwnerOf", "s", "/usr/bin/none"), "")
+        d = self.ben.call("Packages.Details", "s", "paint")
+        self.assertEqual((d["depends"], d["installed"], d["files"]), (["lib>=1"], False, []))
+        for bad in ("--help", "../x", "nope", ""):
+            self.denied("InvalidArgument", self.ben, "Packages.Details", "s", bad)
+
+    def test_install_upgrade_remove(self):
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        self.unlock(self.anna)
+        self.ben.signals(0)
+        job = self.anna.call("Packages.Install", "as", ["paint"])
+        self.assertEqual(self.finish(self.anna, job)[0], "done")
+        self.wait(lambda: self.names("Packages.ListInstalled") == ["bash", "lib", "paint"])
+        sig = [s for s in self.ben.signals() if s[0] == job]
+        self.assertEqual([s[3] for s in sig if s[2] == "Finished"], [[True, "Finished"]])
+        pct = [s[3][1]["Percent"] for s in sig if s[2] == "PropertiesChanged"]
+        self.assertEqual((pct[-1], pct), (100, sorted(pct)))
+        self.assertEqual(self.ben.call("Packages.Details", "s", "lib")["required_by"], ["paint"])
+        self.assertEqual(self.ben.call("Packages.ListApps")[0]["icon"], "org.x.Paint")
+        self.pkg("lib", "1.1-1", soname="lib.so.1")
+        self.publish()
+        job = self.ben.call("Packages.Refresh")  # anybody may look
+        self.finish(self.ben, job)
+        self.wait(lambda: self.ben.get("Packages.Updates") == 1)
+        self.assertGreater(self.ben.get("Packages.LastCheck"), 1700000000)
+        self.assertEqual([(u["name"], u["installed"], u["version"]) for u in self.ben.call("Packages.ListUpdates")], [("lib", "1.0-1", "1.1-1")])
+        self.finish(self.anna, self.anna.call("Packages.Upgrade", "as", []))
+        self.wait(lambda: self.ben.get("Packages.Updates") == 0)
+        state, text = self.finish(self.anna, self.anna.call("Packages.Remove", "as", ["lib"]))
+        self.assertEqual(state, "failed")
+        self.assertIn("cannot remove", text)
+        self.finish(self.anna, self.anna.call("Packages.Remove", "as", ["paint"]))
+        self.wait(lambda: self.names("Packages.ListInstalled") == ["bash", "lib"])
+        self.denied("NotAllowed", self.anna, "Packages.Remove", "as", ["bash"])
+        for bad in (["--root"], ["nope"], [], ["a b"], ["../x"], ["/etc/shadow", "paint"]):
+            self.denied("InvalidArgument", self.anna, "Packages.Install", "as", bad)
+
+    def test_local_file(self):
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        self.unlock(self.anna)
+        f = self.t / "mine.qpk"
+        self.tq.make_qpk(f, "mine", "1-1", {"usr/bin/mine": self.tq.F("x")})
+        f.chmod(0o600)
+        self.denied("Failed", self.anna, "Packages.Install", "as", [str(f)])  # root's, private
+        os.chown(f, ANNA, ANNA)
+        link = self.t / "link.qpk"
+        link.symlink_to("/etc/shadow")
+        self.denied("Failed", self.anna, "Packages.Install", "as", [str(link)])
+        self.assertEqual(self.finish(self.anna, self.anna.call("Packages.Install", "as", [str(f)]))[0], "done")
+        self.wait(lambda: "mine" in self.names("Packages.ListInstalled"))
+        self.assertEqual(list((self.root / "var/cache/andesite/uploads").iterdir()), [])
+        self.put("junk", "junk")
+        state, text = self.finish(self.anna, self.anna.call("Packages.Install", "as", [str(self.root / "junk")]))
+        self.assertEqual(state, "failed")
+
+    def test_cancel(self):
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        (self.bin / "quarry").unlink()
+        self.fake("quarry", "trap 'kill $!; exit 130' INT; printf 'progress\\t10\\t1\\tDownloading\\n'; sleep 20 & wait $!")
+        self.unlock(self.anna)
+        first = self.anna.call("Packages.Install", "as", ["paint"])
+        second = self.anna.call("Packages.Install", "as", ["lib"])
+        self.wait(lambda: self.ben.get("Job.Percent", path=first) == 10)
+        self.assertTrue(self.ben.get("Packages.Busy"))
+        with self.assertRaises(CallError) as e:
+            self.ben.call("Job.Cancel", path=first)
+        self.assertEqual(e.exception.name, "AuthRequired")
+        self.anna.call("Job.Cancel", path=second)
+        self.assertEqual(self.finish(self.ben, second)[0], "cancelled")
+        self.anna.call("Job.Cancel", path=first)
+        self.assertEqual(self.finish(self.ben, first), ("cancelled", "Cancelled"))
+        self.wait(lambda: not self.ben.get("Packages.Busy"))
+
+    def test_options(self):
+        self.assertTrue(self.ben.get("Packages.AutoCheck"))
+        self.unlock(self.anna)
+        self.anna.call("Packages.SetAutoInstall", "b", True)
+        self.anna.call("Packages.SetAutoCheck", "b", False)
+        self.assertEqual(self.read("etc/andesite/updates.conf"), "auto_install=yes\nauto_check=no\n")
+
+
+class StorageTest(Base):
+    def test_unknown_devices(self):
+        self.assertEqual(self.ben.call("Storage.ListVolumes"), [])
+        for m in ("Mount", "Unmount", "Eject"):
+            for bad in ("/dev/null", "/dev/../etc/passwd", "", "/dev/nothing"):
+                self.denied("InvalidArgument", self.ben, "Storage." + m, "s", bad)
+
+
+def with_users():
+    """The bus refuses users the host does not know, so run where /etc/passwd has them too."""
+    if os.geteuid() or os.environ.get("ANDESITED_TEST_NS"):
+        return
+    with tempfile.NamedTemporaryFile("w", prefix="passwd.", delete=False) as f:
+        text = Path("/etc/passwd").read_text()
+        have = {x.split(":")[2] for x in text.splitlines() if x.count(":") > 2}
+        f.write(text.rstrip("\n") + "\n" + "".join(f"test{u}:x:{u}:{u}::/:/bin/false\n" for u in (96, 1000, 1001, 1002) if str(u) not in have))
+        os.fchmod(f.fileno(), 0o644)
+    script = 'mount --bind "$0" /etc/passwd && rm -f "$0" && exec "$@"'
+    os.execvpe("unshare", ["unshare", "-m", "sh", "-c", script, f.name, sys.executable, "-B"] + sys.argv, dict(os.environ, ANDESITED_TEST_NS="1"))
+
+
+if __name__ == "__main__":
+    with_users()
+    unittest.main(warnings="ignore")

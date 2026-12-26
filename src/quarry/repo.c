@@ -6,6 +6,8 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -161,6 +163,7 @@ static bool curl(const char *url, int fd, const pkg *p, uint64_t done, uint64_t 
 		if (pid < 0)
 			die("fork: %s", strerror(errno));
 		if (!pid) {
+			prctl(PR_SET_PDEATHSIG, SIGTERM); /* cancelling quarry stops the download too */
 			dup2(fd, 1);
 			execlp("curl", "curl", "-fL", p && isatty(2) && !opt.porcelain ? "-#" : "-sS", "--proto", "=https,http",
 			       "--connect-timeout", "20", "--speed-limit", "100", "--speed-time", "60",

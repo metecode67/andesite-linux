@@ -1,0 +1,10 @@
+description = Andesite system service (settings, updates, devices)
+type = process
+command = @libexecdir@/andesited
+depends-on: sysinit
+depends-on: dbus
+after: dhcpcd
+after: iwd
+log-type = buffer
+restart = true
+smooth-recovery = yes
