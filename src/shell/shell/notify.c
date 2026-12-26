@@ -513,6 +513,9 @@ static void make_room(gpointer data)
     GtkWidget *c;
     while ((quick_is_open() || center_is_open()) && (c = gtk_widget_get_first_child(popups)))
         popup_remove(g_object_get_data(G_OBJECT(c), "notification"));
+    /* On a small screen Start reaches the corner: keep off its buttons */
+    gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_TOP, start_is_open());
+    gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_BOTTOM, !start_is_open());
 }
 
 void notify_init(void)
