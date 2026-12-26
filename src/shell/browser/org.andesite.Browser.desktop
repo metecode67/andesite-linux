@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=Web Browser
+GenericName=Web Browser
+Comment=Look at web pages
+Exec=andesite-browser %U
+Icon=org.andesite.Browser
+Categories=Network;WebBrowser;GTK;
+Keywords=internet;web;www;page;search;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=true
+Actions=new-window;private;
+
+[Desktop Action new-window]
+Name=New window
+Exec=andesite-browser --new-window
+
+[Desktop Action private]
+Name=New private window
+Exec=andesite-browser --private

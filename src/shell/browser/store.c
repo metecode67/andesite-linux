@@ -1,0 +1,236 @@
+#include "browser.h"
+#include <sqlite3.h>
+
+static sqlite3 *db;
+static GKeyFile *config;
+static char *config_path;
+
+void entry_free(Entry *e)
+{
+    g_free(e->uri);
+    g_free(e->title);
+    g_free(e);
+}
+
+static sqlite3_stmt *query(const char *sql)
+{
+    sqlite3_stmt *s = NULL;
+    if (db && sqlite3_prepare_v2(db, sql, -1, &s, NULL) != SQLITE_OK)
+        g_warning("history: %s", sqlite3_errmsg(db));
+    return s;
+}
+
+static void text(sqlite3_stmt *s, int at, const char *value) { sqlite3_bind_text(s, at, value ? value : "", -1, SQLITE_TRANSIENT); }
+
+static void run(sqlite3_stmt *s)
+{
+    if (!s)
+        return;
+    if (sqlite3_step(s) != SQLITE_DONE)
+        g_warning("history: %s", sqlite3_errmsg(db));
+    sqlite3_finalize(s);
+}
+
+static GPtrArray *collect(sqlite3_stmt *s)
+{
+    GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)entry_free);
+    while (s && sqlite3_step(s) == SQLITE_ROW) {
+        Entry *e = g_new0(Entry, 1);
+        e->uri = g_strdup((const char *)sqlite3_column_text(s, 0));
+        e->title = g_strdup((const char *)sqlite3_column_text(s, 1));
+        e->time = sqlite3_column_int64(s, 2);
+        g_ptr_array_add(out, e);
+    }
+    sqlite3_finalize(s);
+    return out;
+}
+
+/* A LIKE pattern that finds the text itself anywhere. */
+static char *pattern(const char *t)
+{
+    g_autoptr(GString) p = g_string_new("%");
+    for (; *t; t++) {
+        if (*t == '%' || *t == '_' || *t == '\\')
+            g_string_append_c(p, '\\');
+        g_string_append_c(p, *t);
+    }
+    g_string_append_c(p, '%');
+    return g_string_free(g_steal_pointer(&p), FALSE);
+}
+
+void store_init(void)
+{
+    g_autofree char *dir = g_build_filename(g_get_user_data_dir(), "andesite-browser", NULL);
+    g_autofree char *path = g_build_filename(dir, "history.db", NULL);
+    g_autofree char *config_dir = g_build_filename(g_get_user_config_dir(), "andesite", NULL);
+    g_mkdir_with_parents(dir, 0700);
+    g_mkdir_with_parents(config_dir, 0700);
+    config_path = g_build_filename(config_dir, "browser.ini", NULL);
+    config = g_key_file_new();
+    g_key_file_load_from_file(config, config_path, G_KEY_FILE_NONE, NULL);
+    char *error = NULL;
+    if (sqlite3_open(path, &db) != SQLITE_OK ||
+        sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;"
+            "CREATE TABLE IF NOT EXISTS history(uri TEXT PRIMARY KEY, title TEXT NOT NULL, visits INTEGER NOT NULL, last INTEGER NOT NULL);"
+            "CREATE INDEX IF NOT EXISTS history_last ON history(last);"
+            "CREATE TABLE IF NOT EXISTS bookmarks(uri TEXT PRIMARY KEY, title TEXT NOT NULL, added INTEGER NOT NULL);", NULL, NULL, &error) != SQLITE_OK) {
+        /* A broken file must not keep anybody from browsing. */
+        g_warning("history: %s", error ? error : sqlite3_errmsg(db));
+        sqlite3_free(error);
+    }
+    sqlite3_busy_timeout(db, 2000);
+    run(query("DELETE FROM history WHERE last < unixepoch() - 366*86400"));
+}
+
+void store_visit(const char *uri, const char *title)
+{
+    if (!g_str_has_prefix(uri, "http"))
+        return;
+    sqlite3_stmt *s = query("INSERT INTO history VALUES(?1, ?2, 1, unixepoch()) ON CONFLICT(uri) DO UPDATE SET visits = visits + 1, last = unixepoch(), "
+                            "title = CASE WHEN ?2 = '' THEN title ELSE ?2 END");
+    if (s) { text(s, 1, uri); text(s, 2, title); }
+    run(s);
+}
+
+void store_title(const char *uri, const char *title)
+{
+    sqlite3_stmt *s = query("UPDATE history SET title = ?2 WHERE uri = ?1");
+    if (s) { text(s, 1, uri); text(s, 2, title); }
+    run(s);
+}
+
+GPtrArray *store_history(const char *t, int limit)
+{
+    g_autofree char *p = pattern(t);
+    sqlite3_stmt *s = query("SELECT uri, title, last FROM history WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT ?2");
+    if (s) { text(s, 1, p); sqlite3_bind_int(s, 2, limit); }
+    return collect(s);
+}
+
+GPtrArray *store_top(int limit)
+{
+    sqlite3_stmt *s = query("SELECT uri, title, last FROM history WHERE visits > 1 AND length(uri) < 120 AND last > unixepoch() - 60*86400 "
+                            "ORDER BY visits DESC, last DESC LIMIT ?1");
+    if (s) sqlite3_bind_int(s, 1, limit);
+    return collect(s);
+}
+
+GPtrArray *store_suggest(const char *t, int limit)
+{
+    g_autofree char *p = pattern(t);
+    sqlite3_stmt *s = query("SELECT uri, max(title), max(time) FROM ("
+        "SELECT uri, title, added AS time, 50 AS weight FROM bookmarks WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' UNION ALL "
+        "SELECT uri, title, last, visits * 10.0 / (1 + (unixepoch() - last) / 86400.0 / 7) FROM history WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\') "
+        "GROUP BY uri ORDER BY sum(weight) + (instr(uri, '://' || ?3) > 0 OR instr(uri, '://www.' || ?3) > 0) * 100 - length(uri) / 50.0 DESC LIMIT ?2");
+    if (s) { text(s, 1, p); sqlite3_bind_int(s, 2, limit); text(s, 3, t); }
+    return collect(s);
+}
+
+void store_forget(const char *uri)
+{
+    sqlite3_stmt *s = query("DELETE FROM history WHERE uri = ?1");
+    if (s) text(s, 1, uri);
+    run(s);
+}
+
+void store_forget_since(gint64 since)
+{
+    sqlite3_stmt *s = query("DELETE FROM history WHERE last >= ?1");
+    if (s) sqlite3_bind_int64(s, 1, since);
+    run(s);
+    sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", NULL, NULL, NULL);
+}
+
+GPtrArray *store_bookmarks(const char *t)
+{
+    g_autofree char *p = pattern(t);
+    sqlite3_stmt *s = query("SELECT uri, title, added FROM bookmarks WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY title COLLATE NOCASE");
+    if (s) text(s, 1, p);
+    return collect(s);
+}
+
+gboolean store_is_bookmark(const char *uri)
+{
+    sqlite3_stmt *s = query("SELECT 1 FROM bookmarks WHERE uri = ?1");
+    if (!s)
+        return FALSE;
+    text(s, 1, uri);
+    gboolean found = sqlite3_step(s) == SQLITE_ROW;
+    sqlite3_finalize(s);
+    return found;
+}
+
+void store_set_bookmark(const char *uri, const char *title, gboolean on)
+{
+    sqlite3_stmt *s = query(on ? "INSERT OR REPLACE INTO bookmarks VALUES(?1, ?2, unixepoch())" : "DELETE FROM bookmarks WHERE uri = ?1");
+    if (s) {
+        text(s, 1, uri);
+        if (on)
+            text(s, 2, title && *title ? title : uri);
+    }
+    run(s);
+}
+
+/* --- Preferences and site choices ------------------------------------------ */
+
+static void save(void)
+{
+    g_autoptr(GError) error = NULL;
+    if (!g_key_file_save_to_file(config, config_path, &error))
+        g_warning("%s", error->message);
+}
+
+char *origin_of(const char *uri)
+{
+    g_autoptr(GUri) u = uri ? g_uri_parse(uri, G_URI_FLAGS_NON_DNS, NULL) : NULL;
+    if (!u || !g_uri_get_host(u) || !*g_uri_get_host(u))
+        return NULL;
+    int port = g_uri_get_port(u);
+    return port > 0 ? g_strdup_printf("%s://%s:%d", g_uri_get_scheme(u), g_uri_get_host(u), port)
+                    : g_strdup_printf("%s://%s", g_uri_get_scheme(u), g_uri_get_host(u));
+}
+
+/* "[" and "]" cannot be in a group name; IPv6 addresses go without a memory. */
+static gboolean usable(const char *origin) { return origin && !strpbrk(origin, "[]\n"); }
+
+char *store_site(const char *origin, const char *key)
+{
+    char *v = usable(origin) ? g_key_file_get_string(config, origin, key, NULL) : NULL;
+    return v ? v : g_strdup("");
+}
+
+void store_set_site(const char *origin, const char *key, const char *value)
+{
+    if (!usable(origin))
+        return;
+    if (value) g_key_file_set_string(config, origin, key, value);
+    else g_key_file_remove_key(config, origin, key, NULL);
+    save();
+}
+
+void store_forget_sites(void)
+{
+    g_auto(GStrv) groups = g_key_file_get_groups(config, NULL);
+    for (char **g = groups; *g; g++)
+        if (!g_str_equal(*g, "Preferences"))
+            g_key_file_remove_group(config, *g, NULL);
+    save();
+}
+
+char *pref_get(const char *key, const char *fallback)
+{
+    char *v = g_key_file_get_string(config, "Preferences", key, NULL);
+    return v ? v : g_strdup(fallback);
+}
+
+gboolean pref_bool(const char *key, gboolean fallback)
+{
+    g_autofree char *v = pref_get(key, fallback ? "true" : "false");
+    return g_str_equal(v, "true");
+}
+
+void pref_set(const char *key, const char *value)
+{
+    g_key_file_set_string(config, "Preferences", key, value);
+    save();
+}

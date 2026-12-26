@@ -54,7 +54,7 @@ static void keyboard(GString *s, int workspaces)
         { "W-S-s", "andesite-session call Screenshot area" }, { "A-Print", "andesite-session call Screenshot window" },
         { "S-Print", "andesite-session call Screenshot area" },
         { "W-e", "andesite-session open org.andesite.Files" }, { "W-i", "andesite-session open org.andesite.Settings" },
-        { "W-b", "andesite-session open org.andesite.Browser" }, { "W-t", "andesite-session open org.andesite.Terminal" },
+        { "W-b", "andesite-session browser" }, { "W-t", "andesite-session open org.andesite.Terminal" },
         { "W-Return", "andesite-session open org.andesite.Terminal" }, { "C-A-t", "andesite-session open org.andesite.Terminal" },
         { "C-S-Escape", "andesite-session open org.andesite.Monitor" }, { "XF86Calculator", "andesite-session open org.andesite.Calculator" },
         { "XF86AudioRaiseVolume", "andesite-session call AdjustVolume 0.05" }, { "XF86AudioLowerVolume", "andesite-session call AdjustVolume -0.05" },
@@ -107,7 +107,7 @@ static void rc(void)
                                places[i], points, i < 2 ? "semibold" : "normal");
     g_string_append(s, "  </theme>\n");
     g_string_append_printf(s, "  <desktops number=\"%d\"><popupTime>700</popupTime></desktops>\n", workspaces);
-    g_string_append(s, "  <windowSwitcher show=\"yes\" preview=\"yes\" outlines=\"yes\">\n    <fields>\n"
+    g_string_append(s, "  <windowSwitcher preview=\"yes\" outlines=\"yes\">\n    <osd show=\"yes\" style=\"thumbnail\" thumbnailLabelFormat=\"%T\"/>\n    <fields>\n"
         "      <field content=\"desktop_entry_name\" width=\"30%\"/>\n      <field content=\"title\" width=\"70%\"/>\n    </fields>\n  </windowSwitcher>\n");
     g_string_append(s, "  <snapping>\n    <range>24</range>\n    <overlay><enabled>yes</enabled><delay inner=\"300\" outer=\"300\"/></overlay>\n"
         "    <topMaximize>yes</topMaximize>\n    <notifyClient>always</notifyClient>\n  </snapping>\n"
@@ -156,15 +156,16 @@ static void colors(void)
         "menu.items.padding.x: 12\nmenu.items.padding.y: 7\nmenu.items.bg.color: %s\nmenu.items.text.color: %s\n"
         "menu.items.active.bg.color: %s\nmenu.items.active.text.color: #ffffff\nmenu.border.color: %s\nmenu.separator.color: %s\n"
         "osd.bg.color: %s\nosd.border.color: %s\nosd.border.width: 1\nosd.label.text.color: %s\n"
-        "osd.window-switcher.width: 560\nosd.window-switcher.padding: 10\nosd.window-switcher.item.padding.x: 12\nosd.window-switcher.item.padding.y: 9\n"
-        "osd.window-switcher.item.active.border.width: 2\n"
+        "osd.window-switcher.style-thumbnail.padding: 12\nosd.window-switcher.style-thumbnail.item.width: 260\nosd.window-switcher.style-thumbnail.item.height: 190\n"
+        "osd.window-switcher.style-thumbnail.item.padding: 10\nosd.window-switcher.style-thumbnail.item.active.border.width: 2\n"
+        "osd.window-switcher.style-thumbnail.item.active.border.color: %s\n"
         "osd.workspace-switcher.boxes.width: 22\nosd.workspace-switcher.boxes.height: 22\n"
         "snapping.overlay.region.bg.enabled: yes\nsnapping.overlay.region.border.enabled: yes\n"
         "snapping.overlay.region.bg.color: %s50\nsnapping.overlay.edge.bg.color: %s50\n"
         "snapping.overlay.region.border.width: 2\nsnapping.overlay.region.border.color: %s\n"
         "snapping.overlay.edge.border.width: 2\nsnapping.overlay.edge.border.color: %s\n",
         line, line, bar, back, text, dim, text, dim, radius, popover, text, accent(), line, line,
-        popover, line, text, accent(), accent(), accent(), accent());
+        popover, line, text, accent(), accent(), accent(), accent(), accent());
     put("labwc/themerc-override", css);
 }
 

@@ -3,6 +3,7 @@
  *   andesite-session                      the whole session; ends when the user logs out
  *   andesite-session call METHOD [ARG]    a method of org.andesite.Shell1, for key bindings
  *   andesite-session open APP [URI]       start a program by its desktop ID
+ *   andesite-session browser              the default web browser
  *   andesite-session terminal [ARG...]    the terminal with the desktop's colours
  *   andesite-session displays             apply the display settings (after a screen was connected)
  *   andesite-session power-button | suspend
@@ -451,10 +452,15 @@ int main(int argc, char **argv)
     if (g_str_equal(argv[1], "inside")) return inside();
     if (g_str_equal(argv[1], "call")) return call(argc - 2, argv + 2);
     if (g_str_equal(argv[1], "open")) return open_app(argc - 2, argv + 2);
+    if (g_str_equal(argv[1], "browser")) {
+        g_autoptr(GAppInfo) app = g_app_info_get_default_for_uri_scheme("https");
+        char *id = app ? (char *)g_app_info_get_id(app) : (char *)"org.andesite.Browser";
+        return open_app(1, &id);
+    }
     if (g_str_equal(argv[1], "terminal")) return terminal(argc - 2, argv + 2);
     if (g_str_equal(argv[1], "displays")) return config_apply_displays(), 0;
     if (g_str_equal(argv[1], "power-button")) return power_button();
     if (g_str_equal(argv[1], "suspend")) return system_power("Suspend");
-    g_printerr("usage: andesite-session [call METHOD [ARG] | open APP [URI] | terminal [ARG...] | displays | power-button | suspend]\n");
+    g_printerr("usage: andesite-session [call METHOD [ARG] | open APP [URI] | browser | terminal [ARG...] | displays | power-button | suspend]\n");
     return argc > 1 && g_str_equal(argv[1], "--help") ? 0 : 2;
 }

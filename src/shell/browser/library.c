@@ -1,0 +1,157 @@
+/* History and bookmarks in one dialog. */
+#include "browser.h"
+
+typedef struct { BrowserWindow *window; AdwDialog *dialog; GtkWidget *stack, *entry, *lists[2]; } Library;
+
+static void fill(Library *l, int which);
+
+static void on_row(GtkListBox *box, GtkListBoxRow *row, Library *l)
+{
+    const char *uri = g_object_get_data(G_OBJECT(row), "uri");
+    if (uri) {
+        browser_window_open(l->window, uri, TRUE);
+        adw_dialog_close(l->dialog);
+    }
+}
+
+static void on_remove(GtkButton *b, Library *l)
+{
+    GtkWidget *row = gtk_widget_get_ancestor(GTK_WIDGET(b), GTK_TYPE_LIST_BOX_ROW);
+    const char *uri = g_object_get_data(G_OBJECT(row), "uri");
+    int which = gtk_widget_get_parent(row) == l->lists[1];
+    if (which) store_set_bookmark(uri, NULL, FALSE);
+    else store_forget(uri);
+    gtk_list_box_remove(GTK_LIST_BOX(l->lists[which]), row);
+}
+
+static char *day(gint64 time)
+{
+    g_autoptr(GDateTime) t = g_date_time_new_from_unix_local(time), now = g_date_time_new_now_local(), yesterday = g_date_time_add_days(now, -1);
+    int a, b, c, x, y, z, u, v, w;
+    g_date_time_get_ymd(t, &a, &b, &c);
+    g_date_time_get_ymd(now, &x, &y, &z);
+    g_date_time_get_ymd(yesterday, &u, &v, &w);
+    return a == x && b == y && c == z ? g_strdup("Today") : a == u && b == v && c == w ? g_strdup("Yesterday") : g_date_time_format(t, "%A, %-d %B %Y");
+}
+
+static void header(GtkListBoxRow *row, GtkListBoxRow *before, gpointer data)
+{
+    const char *d = g_object_get_data(G_OBJECT(row), "day"), *e = before ? g_object_get_data(G_OBJECT(before), "day") : NULL;
+    if (!d || g_strcmp0(d, e) == 0) {
+        gtk_list_box_row_set_header(row, NULL);
+        return;
+    }
+    GtkWidget *label = gtk_label_new(d);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_widget_add_css_class(label, "heading");
+    gtk_widget_set_margin_top(label, 14);
+    gtk_widget_set_margin_bottom(label, 6);
+    gtk_widget_set_margin_start(label, 12);
+    gtk_list_box_row_set_header(row, label);
+}
+
+static void fill(Library *l, int which)
+{
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(l->entry));
+    g_autoptr(GPtrArray) items = which ? store_bookmarks(text) : store_history(text, 400);
+    gtk_list_box_remove_all(GTK_LIST_BOX(l->lists[which]));
+    for (guint i = 0; i < items->len; i++) {
+        Entry *e = items->pdata[i];
+        GtkWidget *row = adw_action_row_new(), *remove = gtk_button_new_from_icon_name("user-trash-symbolic");
+        g_autofree char *shown = address_for_display(e->uri);
+        adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), *e->title ? e->title : shown);
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), shown);
+        adw_action_row_set_title_lines(ADW_ACTION_ROW(row), 1);
+        adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(row), 1);
+        gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+        gtk_widget_add_css_class(remove, "flat");
+        gtk_widget_set_valign(remove, GTK_ALIGN_CENTER);
+        gtk_widget_set_tooltip_text(remove, "Remove");
+        g_signal_connect(remove, "clicked", G_CALLBACK(on_remove), l);
+        adw_action_row_add_suffix(ADW_ACTION_ROW(row), remove);
+        g_object_set_data_full(G_OBJECT(row), "uri", g_strdup(e->uri), g_free);
+        if (!which)
+            g_object_set_data_full(G_OBJECT(row), "day", day(e->time), g_free);
+        gtk_list_box_append(GTK_LIST_BOX(l->lists[which]), row);
+    }
+}
+
+static void on_search(GtkEditable *e, Library *l) { fill(l, 0); fill(l, 1); }
+
+static void on_clear_reply(AdwAlertDialog *d, const char *reply, Library *l)
+{
+    if (g_str_equal(reply, "cancel"))
+        return;
+    gint64 now = g_get_real_time() / G_USEC_PER_SEC;
+    store_forget_since(g_str_equal(reply, "hour") ? now - 3600 : g_str_equal(reply, "day") ? now - 86400 : 0);
+    fill(l, 0);
+}
+
+static void on_clear(GtkButton *b, Library *l)
+{
+    AdwDialog *d = adw_alert_dialog_new("Clear history", "Pages you visited are removed from the history and from suggestions.");
+    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "Cancel", "hour", "Last hour", "day", "Last day", "all", "Everything", NULL);
+    adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "all", ADW_RESPONSE_DESTRUCTIVE);
+    g_signal_connect(d, "response", G_CALLBACK(on_clear_reply), l);
+    adw_dialog_present(d, GTK_WIDGET(l->dialog));
+}
+
+static void on_closed(AdwDialog *d, Library *l) { g_free(l); }
+
+void library_show(BrowserWindow *window, const char *page)
+{
+    static const char *const names[] = { "history", "bookmarks" }, *const titles[] = { "History", "Bookmarks" };
+    static const char *const icons[] = { "document-open-recent-symbolic", "starred-symbolic" };
+    Library *l = g_new0(Library, 1);
+    l->window = window;
+    l->dialog = adw_dialog_new();
+    adw_dialog_set_title(l->dialog, "Library");
+    adw_dialog_set_content_width(l->dialog, 680);
+    adw_dialog_set_content_height(l->dialog, 620);
+    GtkWidget *view = adw_toolbar_view_new(), *bar = adw_header_bar_new(), *switcher = adw_view_switcher_new();
+    l->stack = adw_view_stack_new();
+    l->entry = gtk_search_entry_new();
+    g_object_set(l->entry, "placeholder-text", "Search titles and addresses", NULL);
+    for (int i = 0; i < 2; i++) {
+        GtkWidget *scroll = gtk_scrolled_window_new(), *clamp = adw_clamp_new(), *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *empty = gtk_label_new(i ? "No bookmarks yet" : "No pages here");
+        l->lists[i] = gtk_list_box_new();
+        gtk_list_box_set_selection_mode(GTK_LIST_BOX(l->lists[i]), GTK_SELECTION_NONE);
+        gtk_widget_add_css_class(l->lists[i], i ? "boxed-list" : "navigation-sidebar");
+        gtk_widget_add_css_class(empty, "dim-label");
+        gtk_widget_set_margin_top(empty, 60);
+        gtk_widget_set_margin_bottom(empty, 60);
+        gtk_list_box_set_placeholder(GTK_LIST_BOX(l->lists[i]), empty);
+        if (!i)
+            gtk_list_box_set_header_func(GTK_LIST_BOX(l->lists[i]), header, NULL, NULL);
+        g_signal_connect(l->lists[i], "row-activated", G_CALLBACK(on_row), l);
+        gtk_widget_set_margin_start(box, 12);
+        gtk_widget_set_margin_end(box, 12);
+        gtk_widget_set_margin_bottom(box, 18);
+        gtk_box_append(GTK_BOX(box), l->lists[i]);
+        adw_clamp_set_child(ADW_CLAMP(clamp), box);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), clamp);
+        adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(l->stack), scroll, names[i], titles[i], icons[i]);
+        fill(l, i);
+    }
+    adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_STACK(l->stack));
+    adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_SWITCHER_POLICY_WIDE);
+    adw_header_bar_set_title_widget(ADW_HEADER_BAR(bar), switcher);
+    GtkWidget *clear = gtk_button_new_with_label("Clear…");
+    g_signal_connect(clear, "clicked", G_CALLBACK(on_clear), l);
+    adw_header_bar_pack_start(ADW_HEADER_BAR(bar), clear);
+    GtkWidget *search = adw_clamp_new();
+    adw_clamp_set_child(ADW_CLAMP(search), l->entry);
+    gtk_widget_set_margin_start(search, 12);
+    gtk_widget_set_margin_end(search, 12);
+    gtk_widget_set_margin_bottom(search, 10);
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), bar);
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), search);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), l->stack);
+    adw_dialog_set_child(l->dialog, view);
+    adw_view_stack_set_visible_child_name(ADW_VIEW_STACK(l->stack), page);
+    g_signal_connect(l->entry, "search-changed", G_CALLBACK(on_search), l);
+    g_signal_connect(l->dialog, "closed", G_CALLBACK(on_closed), l);
+    adw_dialog_present(l->dialog, GTK_WIDGET(window));
+    gtk_widget_grab_focus(l->entry);
+}

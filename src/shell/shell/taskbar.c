@@ -358,7 +358,7 @@ static void update_tasks(gpointer data)
     for (char **p = pins; *p; p++) {
         GDesktopAppInfo *app = apps_get(*p);
         if (app)
-            bar_task(bar, seen, *p, app, &last);
+            bar_task(bar, seen, g_app_info_get_id(G_APP_INFO(app)), app, &last);
     }
     GListModel *list = windows_list();
     for (guint i = 0; i < g_list_model_get_n_items(list); i++) {

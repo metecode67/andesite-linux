@@ -1,0 +1,11 @@
+.address { border-radius: 99px; padding: 0 12px; }
+.address.insecure image:first-child { color: @warning_color; }
+window.private headerbar, window.private tabbar .box { background-color: #2b2440; color: #ece6fb; }
+.suggestions { padding: 4px; }
+.suggestions row { padding: 7px 12px; border-radius: 9px; }
+.start-site { padding: 14px 6px; border-radius: 14px; }
+.load { min-height: 2px; }
+.load trough, .load progress { min-height: 2px; border-radius: 0; border: none; background-color: transparent; }
+.load progress { background-color: @accent_color; }
+.ask { padding: 9px 14px; background-color: alpha(@accent_bg_color, 0.16); }
+.link-hint { background-color: @popover_bg_color; color: @popover_fg_color; padding: 3px 10px; border-top-right-radius: 9px; font-size: 0.88em; }

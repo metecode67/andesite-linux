@@ -44,6 +44,13 @@ GDesktopAppInfo *apps_get(const char *id)
     for (guint i = 0; i < apps->len; i++)
         if (g_strcmp0(g_app_info_get_id(apps->pdata[i]), id) == 0)
             return apps->pdata[i];
+    /* "The browser" is whatever opens links, when ours is not installed. */
+    if (g_strcmp0(id, "org.andesite.Browser.desktop") == 0) {
+        g_autoptr(GAppInfo) other = g_app_info_get_default_for_uri_scheme("https");
+        for (guint i = 0; other && i < apps->len; i++)
+            if (g_strcmp0(g_app_info_get_id(apps->pdata[i]), g_app_info_get_id(other)) == 0)
+                return apps->pdata[i];
+    }
     return NULL;
 }
 

@@ -1,10 +1,10 @@
 [Default Applications]
 inode/directory=org.andesite.Files.desktop
 text/plain=org.andesite.TextEditor.desktop
-text/html=org.andesite.Browser.desktop
-application/xhtml+xml=org.andesite.Browser.desktop
-x-scheme-handler/http=org.andesite.Browser.desktop
-x-scheme-handler/https=org.andesite.Browser.desktop
+text/html=org.andesite.Browser.desktop;dillo.desktop
+application/xhtml+xml=org.andesite.Browser.desktop;dillo.desktop
+x-scheme-handler/http=org.andesite.Browser.desktop;dillo.desktop
+x-scheme-handler/https=org.andesite.Browser.desktop;dillo.desktop
 x-scheme-handler/andesite-settings=org.andesite.Settings.desktop
 x-scheme-handler/andesite-software=org.andesite.Software.desktop
 application/x-quarry-package=org.andesite.Software.desktop
