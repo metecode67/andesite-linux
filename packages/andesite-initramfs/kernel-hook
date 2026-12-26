@@ -1,0 +1,23 @@
+#!/bin/sh
+# Run by the kernel packages after an installation, upgrade or removal: put the
+# kernel and a fresh initramfs in /boot, drop those whose modules are gone, and
+# refresh the boot menu.
+set -u
+[ -d /boot ] || exit 0
+[ -e /etc/andesite/no-kernel-hook ] && exit 0
+rc=0
+for d in /usr/lib/modules/*/vmlinuz; do
+	[ -e "$d" ] || continue
+	k=${d%/vmlinuz}; k=${k##*/}
+	cmp -s "$d" "/boot/vmlinuz-$k" || { cp "$d" "/boot/vmlinuz-$k.new" && mv "/boot/vmlinuz-$k.new" "/boot/vmlinuz-$k"; } || rc=1
+	mkinitramfs -k "$k" || rc=1
+done
+for f in /boot/vmlinuz-*; do
+	[ -e "$f" ] || continue
+	k=${f#/boot/vmlinuz-}
+	[ -e "/usr/lib/modules/$k/vmlinuz" ] || rm -f "$f" "/boot/initramfs-$k.img"
+done
+if [ -e /boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null; then
+	grub-mkconfig -o /boot/grub/grub.cfg.new 2>/dev/null && mv /boot/grub/grub.cfg.new /boot/grub/grub.cfg || rc=1
+fi
+exit $rc

@@ -18,5 +18,5 @@ for f in /etc/profile.d/*.sh; do
 	[ -r "$f" ] && . "$f"
 done
 unset f
-[ -n "$BASH_VERSION" ] && [ -n "$PS1" ] && [ -r /etc/bash.bashrc ] && . /etc/bash.bashrc
+[ -n "${BASH_VERSION-}" ] && [ -n "${PS1-}" ] && [ -r /etc/bash/bashrc ] && . /etc/bash/bashrc
 :

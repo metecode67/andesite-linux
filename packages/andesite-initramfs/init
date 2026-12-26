@@ -1,0 +1,180 @@
+#!/bin/busybox sh
+# /init of the Andesite initramfs: find the root file system and start it.
+# Kernel command line:
+#   root=UUID=...|LABEL=...|PARTUUID=...|/dev/...   rootfstype= rootflags= ro rw
+#   rootdelay=SECONDS     wait longer for the disk (default 30)
+#   cryptdevice=DEV:NAME[:discard]   unlock a LUKS volume first
+#   live=LABEL=...|/dev/...   boot the live system from a CD, stick or disk image
+#   copytoram             live: copy the system to memory, so the medium can go
+#   break[=premount|mount|init]      open a shell at that point
+#   init=PATH
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+/bin/busybox --install -s /bin 2>/dev/null
+
+mount -t proc -o nosuid,nodev,noexec proc /proc
+mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+mount -t devtmpfs -o nosuid,mode=0755 devtmpfs /dev 2>/dev/null
+[ -c /dev/console ] || mknod -m 600 /dev/console c 5 1
+exec </dev/console >/dev/console 2>&1
+mkdir -p /dev/pts /run
+mount -t devpts -o nosuid,noexec,gid=5,mode=0620,ptmxmode=0666 devpts /dev/pts
+mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /run
+[ -d /sys/firmware/efi/efivars ] && mount -t efivarfs -o nosuid,nodev,noexec efivarfs /sys/firmware/efi/efivars 2>/dev/null
+
+. /etc/initramfs.conf
+root= rootfstype= rootflags= rootdelay=30 ro=ro init=/usr/bin/init live= copytoram= break= quiet= cryptdevice= modules=
+for w in $(cat /proc/cmdline); do
+	case $w in
+	root=*|rootfstype=*|rootflags=*|rootdelay=*|init=*|live=*|break=*|cryptdevice=*|modules=*)
+		eval "${w%%=*}=\${w#*=}" ;;
+	ro|rw) ro=$w ;;
+	quiet) quiet=1 ;;
+	copytoram) copytoram=1 ;;
+	break) break=premount ;;
+	esac
+done
+
+say() { [ -n "$quiet" ] || echo ":: $*"; }
+warn() { echo "!! $*"; }
+rescue() {
+	echo
+	[ $# = 0 ] || warn "$*"
+	echo "This is the rescue shell of the initramfs. Useful: blkid, dmesg, lsmod, reboot."
+	echo "Type \"exit\" to try again and go on."
+	echo
+	setsid cttyhack sh -l 2>/dev/null || sh
+}
+at() { [ "$break" = "$1" ] && rescue "stopped at break=$1"; :; }
+
+# Load the drivers of everything on the buses; repeated while waiting for the
+# root device, because hardware behind a hub or controller shows up later.
+coldplug() {
+	find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u >/run/aliases
+	if ! cmp -s /run/aliases /run/aliases.old; then
+		xargs -r modprobe -q -b -a </run/aliases 2>/dev/null
+		mv /run/aliases /run/aliases.old
+	fi
+}
+resolve() { # device name: print its path when it exists
+	case $1 in
+	UUID=*|LABEL=*) findfs "$1" 2>/dev/null ;;
+	PARTUUID=*|PARTLABEL=*)
+		k=${1%%=*} v=${1#*=}
+		[ "$k" = PARTUUID ] || k=PARTNAME
+		for u in /sys/class/block/*/uevent; do
+			if grep -qix "$k=$v" "$u"; then u=${u%/uevent}; echo "/dev/${u##*/}"; return; fi
+		done; return 1 ;;
+	/dev/*) [ -b "$1" ] && echo "$1" ;;
+	*) return 1 ;;
+	esac
+}
+wait_for() { # device seconds: sets $dev
+	n=0
+	while :; do
+		dev=$(resolve "$1") && [ -n "$dev" ] && return 0
+		[ $n -ge $(($2 * 5)) ] && return 1
+		[ $n = 10 ] && say "waiting for $1"
+		coldplug
+		n=$((n + 1)); sleep 0.2
+	done
+}
+
+say "loading drivers"
+for m in $MODULES_LOAD $(echo "$modules" | tr , ' '); do modprobe -q -b "$m"; done
+coldplug
+[ -s /etc/keymap.bmap ] && loadkmap </etc/keymap.bmap
+at premount
+
+unlock() { # spec DEV:NAME[:options]; UUID=... has no colon of its own
+	d=${1%%:*} r=${1#*:}
+	name=${r%%:*} o=; [ "$r" != "$name" ] && o=${r#*:}
+	while ! wait_for "$d" "$rootdelay"; do rescue "The encrypted disk $d was not found."; done
+	command -v cryptsetup >/dev/null || { rescue "cryptsetup is not in this initramfs"; return; }
+	modprobe -q -a dm-mod dm-crypt
+	mkdir -p /run/cryptsetup
+	set -- --tries 1
+	case ,$o, in *,discard,*) set -- "$@" --allow-discards ;; esac
+	i=0
+	while [ $i -lt 5 ]; do
+		echo
+		cryptsetup open "$@" --type luks "$dev" "$name" && return
+		i=$((i + 1))
+	done
+	rescue "The disk could not be unlocked."
+}
+
+mount_live() {
+	modprobe -q -a loop squashfs overlay isofs vfat
+	base=/run/live
+	mkdir -p $base/medium $base/rootfs $base/cow
+	while :; do
+		if ! wait_for "$live" "$rootdelay"; then
+			# A stick written by copying files may have lost the label.
+			for b in /sys/class/block/*; do
+				d=/dev/${b##*/}
+				[ -b "$d" ] && mount -o ro "$d" $base/medium 2>/dev/null || continue
+				[ -f $base/medium/andesite/rootfs.sfs ] && { dev=$d; break 2; }
+				umount $base/medium
+			done
+			rescue "The live medium ($live) was not found."
+			continue
+		fi
+		mount -o ro "$dev" $base/medium && [ -f $base/medium/andesite/rootfs.sfs ] && break
+		umount $base/medium 2>/dev/null
+		rescue "$dev has no Andesite live system."
+	done
+	img=$base/medium/andesite/rootfs.sfs
+	if [ -n "$copytoram" ]; then
+		size=$(du -sk $base/medium/andesite | cut -f1)
+		free=$(sed -n 's/^MemAvailable: *\([0-9]*\).*/\1/p' /proc/meminfo)
+		if [ $((size + 400000)) -lt "$free" ]; then
+			echo ":: copying the system to memory ($((size / 1024)) MiB)"
+			mkdir -p $base/ram
+			mount -t tmpfs -o size=$((size + 20480))k,mode=0755 tmpfs $base/ram
+			cp -a $base/medium/andesite $base/ram/ && umount $base/medium &&
+				mount --bind $base/ram $base/medium && img=$base/medium/andesite/rootfs.sfs
+		else
+			warn "not enough memory for copytoram, going on without it"
+		fi
+	fi
+	mount -t squashfs -o ro,loop "$img" $base/rootfs || { rescue "cannot mount $img"; }
+	mount -t tmpfs -o mode=0755,size=75% tmpfs $base/cow
+	mkdir -p $base/cow/upper $base/cow/work
+	mount -t overlay -o lowerdir=$base/rootfs,upperdir=$base/cow/upper,workdir=$base/cow/work overlay /root ||
+		rescue "cannot mount the overlay"
+	mkdir -p /run/andesite
+	echo "$dev" >/run/andesite/live
+	# Copy live settings from the medium, for example an answer file.
+	[ -d $base/medium/andesite/overlay ] && cp -a $base/medium/andesite/overlay/. /root/
+	:
+}
+
+mount_root() {
+	[ -n "$root" ] || rescue "There is no root= on the kernel command line."
+	while ! wait_for "$root" "$rootdelay"; do
+		rescue "The root device $root was not found."
+	done
+	type=$rootfstype
+	[ -n "$type" ] || type=$(blkid "$dev" | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
+	[ -n "$type" ] && modprobe -q "$type"
+	say "mounting $dev"
+	# The real system checks the file system and remounts it read-write.
+	set -- -o "$ro${rootflags:+,$rootflags}"
+	[ -n "$type" ] && set -- -t "$type" "$@"
+	while ! mount "$@" "$dev" /root; do rescue "cannot mount $dev"; done
+}
+
+[ -n "$cryptdevice" ] && unlock "$cryptdevice"
+at mount
+if [ -n "$live" ]; then mount_live; else mount_root; fi
+
+while [ ! -x "/root$init" ] && [ ! -L "/root$init" ]; do
+	rescue "There is no $init on the root file system (it is mounted on /root)."
+done
+at init
+
+# Leave with the kernel file systems in place, and forward the arguments the
+# kernel did not know ("single" and the like).
+for m in dev proc sys run; do mkdir -p /root/$m 2>/dev/null; mount --move /$m /root/$m; done
+exec switch_root /root "$init" "$@"
+rescue "switch_root failed"

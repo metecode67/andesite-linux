@@ -6,7 +6,7 @@ url="https://github.com/metecode67/andesite-linux"
 license="MIT"
 conffiles=(
 	/etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/fstab /etc/hostname /etc/hosts
-	/etc/shells /etc/profile /etc/bash.bashrc /etc/inputrc /etc/locale.conf /etc/vconsole.conf
+	/etc/shells /etc/profile /etc/locale.conf /etc/vconsole.conf
 	/etc/issue /etc/motd /etc/skel/.bashrc /etc/skel/.bash_profile
 )
 
@@ -48,7 +48,7 @@ package() {
 	done
 
 	# Accounts and configuration.
-	install -m 644 -t "$PKG/etc" "$f"/{passwd,group,fstab,hostname,hosts,shells,profile,bash.bashrc,inputrc,locale.conf,vconsole.conf}
+	install -m 644 -t "$PKG/etc" "$f"/{passwd,group,fstab,hostname,hosts,shells,profile,locale.conf,vconsole.conf}
 	install -m 600 -t "$PKG/etc" "$f"/{shadow,gshadow}
 	install -d "$PKG"/etc/{profile.d,sysctl.d,modprobe.d,modules-load.d,tmpfiles.d}
 	install -d "$PKG"/etc/dinit.d/{boot,login,network}.d

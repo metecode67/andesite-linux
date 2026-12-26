@@ -1,0 +1,3 @@
+d /run/dbus 0755 messagebus messagebus -
+d /var/lib/dbus 0755 root root -
+L /var/lib/dbus/machine-id - - - - /etc/machine-id

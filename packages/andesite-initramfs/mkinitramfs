@@ -1,0 +1,165 @@
+#!/bin/sh
+# mkinitramfs: build the initial RAM file system.
+set -eu
+umask 022
+conf=/etc/mkinitramfs.conf
+kver= out= all= verbose=
+usage() {
+	cat <<'U'
+Usage: mkinitramfs [options]
+  -k VERSION   kernel version (default: every installed kernel)
+  -o FILE      output (default: /boot/initramfs-VERSION.img)
+  -c FILE      configuration (default: /etc/mkinitramfs.conf)
+  -v           list the modules
+U
+}
+die() { echo "mkinitramfs: $*" >&2; exit 1; }
+while getopts k:o:c:vh o; do
+	case $o in
+	k) kver=$OPTARG ;; o) out=$OPTARG ;; c) conf=$OPTARG ;; v) verbose=1 ;;
+	h) usage; exit 0 ;; *) usage >&2; exit 2 ;;
+	esac
+done
+MODULES=generic MODULES_ADD= MODULES_LOAD= CRYPTSETUP=auto FILES= COMPRESS_LEVEL=15
+[ -r "$conf" ] && . "$conf"
+
+if [ -z "$kver" ]; then
+	[ -z "$out" ] || die "-o needs -k"
+	n=0
+	for d in /usr/lib/modules/*/modules.dep; do
+		[ -e "$d" ] || continue
+		d=${d%/modules.dep}
+		"$0" -c "$conf" ${verbose:+-v} -k "${d##*/}"
+		n=1
+	done
+	[ $n = 1 ] || die "no kernel is installed"
+	exit
+fi
+moddir=/usr/lib/modules/$kver
+[ -r "$moddir/modules.dep" ] || die "no modules for kernel $kver"
+out=${out:-/boot/initramfs-$kver.img}
+[ -x /usr/bin/busybox ] || die "busybox is missing"
+
+T=$(mktemp -d "${TMPDIR:-/tmp}/mkinitramfs.XXXXXX")
+trap 'rm -rf "${T:?}"' EXIT
+trap 'exit 1' HUP INT TERM
+R=$T/root
+mkdir -p "$R/bin" "$R/dev" "$R/etc" "$R/proc" "$R/sys" "$R/run" "$R/root" "$R/tmp" "$R/usr/lib/modules/$kver"
+ln -s ../bin "$R/usr/bin"; ln -s ../bin "$R/usr/sbin"; ln -s bin "$R/sbin"
+ln -s usr/lib "$R/lib"; ln -s usr/lib "$R/lib64"
+cp /usr/bin/busybox "$R/bin/busybox"
+for a in sh mount modprobe; do ln -s busybox "$R/bin/$a"; done
+cp /usr/lib/andesite/initramfs/init "$R/init"
+chmod 755 "$R/init"
+
+copy_bin() { # program or file: copy it with its libraries
+	src=$(command -v "$1") || src=$1
+	[ -e "$src" ] || die "no $1"
+	real=$(readlink -f "$src")
+	dst=$R$src; case $src in /usr/bin/*) dst=$R/bin/${src##*/} ;; esac
+	mkdir -p "${dst%/*}"
+	[ -e "$dst" ] || cp "$real" "$dst"
+	ldd "$real" 2>/dev/null | sed -n 's/.*=> *\(\/[^ ]*\).*/\1/p;s/^[	 ]*\(\/[^ ]*\) (.*/\1/p' | sort -u |
+	while read -r l; do
+		b=$R/usr/lib/${l##*/}
+		[ -e "$b" ] || cp "$(readlink -f "$l")" "$b"
+	done
+}
+
+# --- modules
+{
+	for m in $MODULES_ADD $MODULES_LOAD loop squashfs overlay isofs vfat nls_cp437 nls_iso8859-1 nls_utf8 ext4 crc32c; do
+		echo "$m"
+	done
+	if [ "$MODULES" = host ]; then
+		# Drivers of the devices that exist here, limited to what can lead to
+		# a disk or a keyboard.
+		find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u >"$T/alias"
+		xargs -r modprobe -S "$kver" -a -q -R <"$T/alias" 2>/dev/null | sort -u |
+			while read -r m; do
+				p=$(modinfo -k "$kver" -n "$m" 2>/dev/null) || continue
+				case $p in
+				*/drivers/ata/*|*/drivers/scsi/*|*/drivers/nvme/*|*/drivers/usb/*|*/drivers/mmc/*|*/drivers/memstick/*|\
+				*/drivers/block/*|*/drivers/md/*|*/drivers/hid/*|*/drivers/input/*|*/drivers/virtio/*|*/drivers/hv/*|\
+				*/drivers/ufs/*|*/drivers/message/*|*/drivers/pci/*|*/drivers/i2c/*|*/drivers/misc/cardreader/*) echo "$m" ;;
+				esac
+			done
+		sed 's/ .*//' /proc/modules | while read -r m; do
+			case $(modinfo -k "$kver" -n "$m" 2>/dev/null) in
+			*/drivers/ata/*|*/drivers/scsi/*|*/drivers/nvme/*|*/drivers/md/*|*/drivers/mmc/*|*/drivers/block/*|*/fs/*) echo "$m" ;;
+			esac
+		done
+		findmnt -no FSTYPE / 2>/dev/null || :
+		echo sd_mod; echo usb-storage; echo uas
+	else
+		(cd "$moddir/kernel" && find \
+			drivers/ata drivers/nvme/host drivers/scsi drivers/usb/storage drivers/mmc drivers/misc/cardreader \
+			drivers/ufs drivers/message drivers/virtio drivers/block/virtio_blk* drivers/hv/hv_vmbus* \
+			drivers/pci/controller drivers/hid/usbhid drivers/hid/hid-hyperv* drivers/hid/hid-generic* \
+			drivers/hid/hid-logitech* drivers/hid/hid-apple* drivers/hid/hid-microsoft* drivers/hid/hid-cherry* \
+			drivers/hid/i2c-hid drivers/hid/intel-ish-hid drivers/input/serio drivers/mfd/intel-lpss* drivers/i2c/busses/i2c-designware* \
+			drivers/md/dm-mod* drivers/md/dm-crypt* \
+			fs/ext4 fs/xfs fs/btrfs fs/f2fs fs/fat fs/exfat \
+			-name '*.ko*' 2>/dev/null) |
+			grep -Ev '/(qla|lpfc|bfa|csiostor|fcoe|libfc|bnx2|cxgb|scsi_debug|libsas/|mvsas|pm8001|aic7|aic9|isci|elx|be2iscsi|qedf|qedi|target)|_test\.ko' |
+			sed 's/.*\///;s/\.ko.*//'
+		printf '%s\n' xhci-pci hyperv-keyboard uhci-hcd dm-mod dm-crypt xts aesni-intel cryptd sha256 essiv
+	fi
+} | sort -u >"$T/modules"
+
+# Resolve dependencies. modules.dep has paths; softdeps come through modprobe.
+xargs modprobe -S "$kver" -a --show-depends --ignore-install -q <"$T/modules" 2>/dev/null >"$T/show" || :
+if [ ! -s "$T/show" ]; then
+	while read -r m; do modprobe -S "$kver" --show-depends --ignore-install -q "$m" 2>/dev/null || :; done <"$T/modules" >"$T/show"
+fi
+sed -n 's/^insmod \([^ ]*\).*/\1/p' "$T/show" | sort -u >"$T/paths"
+while read -r p; do
+	case $p in /lib/*) p=/usr$p ;; esac
+	rel=${p#"$moddir"/}
+	mkdir -p "$R$moddir/${rel%/*}"
+	# The kernel can read compressed modules, but busybox cannot; the archive
+	# as a whole is compressed anyway.
+	case $p in
+	*.zst) zstd -dqf "$p" -o "$R$moddir/${rel%.zst}" ;;
+	*.xz) xz -dc "$p" >"$R$moddir/${rel%.xz}" ;;
+	*) cp "$p" "$R$moddir/$rel" ;;
+	esac
+done <"$T/paths"
+for f in modules.order modules.builtin modules.builtin.modinfo; do
+	[ -e "$moddir/$f" ] && cp "$moddir/$f" "$R$moddir/$f"
+done
+depmod -b "$R" "$kver"
+rm -f "$R$moddir"/modules.*.bin "$R$moddir/modules.order"
+[ -n "$verbose" ] && sed 's/.*\///' "$T/paths"
+
+# --- encrypted root
+case $CRYPTSETUP in
+auto)
+	CRYPTSETUP=no
+	if [ -x /usr/bin/cryptsetup ] && { grep -qs '^[^#]' /etc/crypttab || grep -qs cryptdevice= /etc/default/grub /proc/cmdline; }; then
+		CRYPTSETUP=yes
+	fi ;;
+esac
+if [ "$CRYPTSETUP" = yes ]; then
+	copy_bin cryptsetup
+	# Loaded by cryptsetup at run time through the legacy provider, if at all.
+	for l in /usr/lib/ossl-modules/legacy.so /usr/lib/libgcc_s.so.1; do [ -e $l ] && copy_bin $l; done
+fi
+
+# --- keymap for the passphrase and the rescue shell
+KEYMAP=
+[ -r /etc/vconsole.conf ] && . /etc/vconsole.conf
+if [ -n "$KEYMAP" ] && command -v loadkeys >/dev/null; then
+	loadkeys -q -b -u "$KEYMAP" >"$R/etc/keymap.bmap" 2>/dev/null || rm -f "$R/etc/keymap.bmap"
+fi
+for f in $FILES; do copy_bin "$f"; done
+echo "MODULES_LOAD=\"$MODULES_LOAD\"" >"$R/etc/initramfs.conf"
+cp /usr/lib/os-release "$R/etc/initrd-release" 2>/dev/null || :
+
+# --- archive, with fixed times for a reproducible result
+find "$R" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-0}" {} +
+(cd "$R" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) |
+	zstd -q -T0 "-$COMPRESS_LEVEL" >"$out.new" || die "cannot write $out"
+chmod 600 "$out.new"
+mv "$out.new" "$out"
+echo "$out: $(($(wc -c <"$out") / 1024)) KiB, $(wc -l <"$T/paths") modules"

@@ -1,0 +1,8 @@
+description = System log
+type = process
+command = /usr/bin/syslogd -F
+depends-on: tmpfiles
+after: hostname
+restart = on-failure
+smooth-recovery = true
+# part of the boot sequence

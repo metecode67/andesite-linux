@@ -1,0 +1,9 @@
+description = Device manager
+type = process
+command = /usr/bin/udevd --ready-notify=3
+ready-notification = pipefd:3
+depends-on: early-fs
+log-type = buffer
+restart = on-failure
+smooth-recovery = true
+# part of the boot sequence

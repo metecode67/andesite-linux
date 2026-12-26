@@ -1,0 +1,8 @@
+description = D-Bus system message bus
+type = process
+command = /usr/bin/dbus-daemon --system --nofork --nopidfile --print-address=3
+ready-notification = pipefd:3
+depends-on: sysinit
+log-type = buffer
+restart = on-failure
+smooth-recovery = true
