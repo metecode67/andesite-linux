@@ -1,0 +1,20 @@
+name=fontconfig
+version=2.18.4
+release=1
+summary="Font configuration and matching"
+url="https://www.freedesktop.org/wiki/Software/fontconfig/"
+license="MIT"
+sources=("https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/$version/fontconfig-$version.tar.gz")
+sha256=("cecf4125622ed674d5630b6deaeff43e3695afe197bdcc560363a1820d858112")
+depends=(freetype expat)
+makedepends=(meson gperf)
+
+build() {
+	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --localstatedir=/var --sbindir=bin --buildtype=plain --wrap-mode=nodownload \
+		-Ddoc=disabled -Dtests=disabled -Dnls=disabled -Dcache-build=disabled -Dxml-backend=expat -Ddefault-hinting=slight -Ddefault-sub-pixel-rendering=none
+	ninja -C build -j"$JOBS"
+}
+
+package() {
+	DESTDIR="$PKG" meson install -C build --no-rebuild
+}
