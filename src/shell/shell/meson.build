@@ -29,3 +29,4 @@ executable('andesite-session', 'session.c', 'session-config.c', dependencies: gi
 test('calc', executable('test-calc', 'test-calc.c', 'calc.c', dependencies: [gio, cc.find_library('m')]))
 install_data('data/andesite.desktop', install_dir: get_option('datadir') / 'wayland-sessions')
 install_data('data/andesite-mimeapps.list', install_dir: get_option('datadir') / 'applications')
+install_data('data/xdg-open', install_dir: get_option('bindir'), install_mode: 'rwxr-xr-x')

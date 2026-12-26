@@ -1,0 +1,3 @@
+#!/bin/sh
+# Opens files and links in the default app.
+exec gio open "$@"
