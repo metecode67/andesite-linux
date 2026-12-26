@@ -7,7 +7,7 @@ license="MIT"
 sources=("tree::src/shell")
 depends=(musl glib gtk4 libadwaita gtk4-layer-shell gtksourceview wireplumber wayland
 	andesited andesite-artwork andesite-fonts adwaita-icon-theme gsettings-desktop-schemas
-	labwc foot dbus xdg-user-dirs wlr-randr wl-clipboard xkeyboard-config tzdata)
+	labwc foot dbus xdg-user-dirs wlr-randr wl-clipboard grim xkeyboard-config tzdata)
 makedepends=(meson ninja wayland-protocols eudev)
 subpackages=(andesited andesite-greeter andesite-live)
 
