@@ -1,0 +1,8 @@
+description = Seat management for graphical sessions
+type = process
+command = /usr/bin/seatd -g seat -n 3
+depends-on: sysinit
+log-type = buffer
+restart = on-failure
+smooth-recovery = no
+ready-notification = pipefd:3

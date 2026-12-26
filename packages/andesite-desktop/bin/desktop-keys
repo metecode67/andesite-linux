@@ -1,0 +1,30 @@
+#!/bin/sh
+# Shows the key bindings described in the sway configuration, searchable.
+pkill -u "$(id -u)" -x fuzzel && exit 0
+conf=${XDG_CONFIG_HOME-$HOME/.config}/sway/config
+[ -f "$conf" ] || conf=/etc/sway/config
+grep -q '^#: ' "$conf" || conf=/etc/sway/config
+awk '
+function pretty(k) {
+	gsub(/\$mod/, "Super", k); gsub(/\+/, " + ", k)
+	sub(/Return/, "Enter", k); sub(/slash/, "/", k); sub(/minus/, "-", k)
+	sub(/space/, "Space", k); sub(/Escape/, "Esc", k); sub(/BackSpace/, "Backspace", k)
+	sub(/Control/, "Ctrl", k); sub(/Page_Down/, "Page Down", k); sub(/Page_Up/, "Page Up", k)
+	sub(/XF86AudioRaiseVolume/, "Volume up key", k); sub(/XF86AudioLowerVolume/, "Volume down key", k)
+	sub(/XF86AudioMute/, "Mute key", k); sub(/XF86AudioMicMute/, "Microphone key", k)
+	sub(/XF86MonBrightnessUp/, "Brightness up key", k); sub(/XF86MonBrightnessDown/, "Brightness down key", k)
+	n = split(k, part, " "); if (length(part[n]) == 1) part[n] = toupper(part[n])
+	k = part[1]; for (i = 2; i <= n; i++) k = k " " part[i]
+	return k
+}
+/^#: / { sub(/^#: /, ""); split($0, d, / \| /); next }
+/^bindsym / && d[2] != "" {
+	k = ($2 ~ /^--/) ? $3 : $2
+	k = pretty(k)
+	if (d[2] ~ /1-9/) sub(/1$/, "1-9", k)
+	if (d[2] ~ /^(Move focus|Move window|Resize window)$/) sub(/Left$/, "arrows or H J K L", k)
+	printf "%-13s %-38s %s\n", d[1], d[2], k
+	d[2] = ""
+}' "$conf" |
+	fuzzel --dmenu --font "JetBrains Mono:size=11" --width 82 --lines 24 --line-height 22 \
+		--prompt "" --placeholder "Key bindings" >/dev/null

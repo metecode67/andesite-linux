@@ -1,0 +1,221 @@
+# Andesite desktop: sway configuration.
+#
+# To change things, either copy this file to ~/.config/sway/config (it then
+# replaces this one), or put small additions in ~/.config/sway/config.d/*.conf
+# (they are read last and win).
+#
+# Lines of the form "#: group | action" describe the binding that follows them;
+# Super+/ shows them all.
+
+### Colours and fonts
+set $bg      #14171c
+set $surface #1c2027
+set $line    #2c333f
+set $text    #d5dbe5
+set $muted   #8893a6
+set $ember   #f0883e
+set $red     #e5646e
+
+font pango:Inter 10
+default_border pixel 2
+default_floating_border pixel 2
+hide_edge_borders none
+gaps inner 8
+gaps outer 0
+title_align center
+titlebar_padding 12 5
+
+#                       border   background text    indicator child border
+client.focused          $ember   $line      #ffffff $ember    $ember
+client.focused_inactive $line    $surface   $text   $line     $line
+client.unfocused        $line    $surface   $muted  $line     $line
+client.urgent           $red     $red       #ffffff $red      $red
+
+### Screens and input
+output * bg /usr/share/backgrounds/andesite/columns.png fill #14171c
+seat * xcursor_theme Andesite 24
+focus_follows_mouse yes
+mouse_warping output
+
+input type:keyboard {
+    repeat_delay 300
+    repeat_rate 35
+}
+input type:touchpad {
+    tap enabled
+    natural_scroll enabled
+    dwt enabled
+    middle_emulation enabled
+}
+
+### Names
+set $mod Mod4
+set $left h
+set $down j
+set $up k
+set $right l
+set $term foot
+set $menu fuzzel
+
+### Applications
+#: Applications | Terminal
+bindsym $mod+Return exec $term
+#: Applications | Application launcher
+bindsym $mod+d exec $menu
+#: Applications | Application launcher
+bindsym $mod+space exec $menu
+#: Applications | File manager
+bindsym $mod+e exec $term --app-id=files --title=Files nnn
+#: Applications | Web browser
+bindsym $mod+b exec desktop-open browser
+#: Applications | Show these key bindings
+bindsym $mod+slash exec desktop-keys
+
+### Windows
+#: Windows | Close window
+bindsym $mod+q kill
+#: Windows | Full screen
+bindsym $mod+f fullscreen toggle
+#: Windows | Float or tile
+bindsym $mod+Shift+space floating toggle
+#: Windows | Move focus between tiled and floating
+bindsym $mod+Tab focus mode_toggle
+#: Windows | Move focus
+bindsym $mod+Left focus left
+bindsym $mod+Down focus down
+bindsym $mod+Up focus up
+bindsym $mod+Right focus right
+bindsym $mod+$left focus left
+bindsym $mod+$down focus down
+bindsym $mod+$up focus up
+bindsym $mod+$right focus right
+#: Windows | Move window
+bindsym $mod+Shift+Left move left 40px
+bindsym $mod+Shift+Down move down 40px
+bindsym $mod+Shift+Up move up 40px
+bindsym $mod+Shift+Right move right 40px
+bindsym $mod+Shift+$left move left 40px
+bindsym $mod+Shift+$down move down 40px
+bindsym $mod+Shift+$up move up 40px
+bindsym $mod+Shift+$right move right 40px
+#: Windows | Resize window
+bindsym $mod+Control+Left resize shrink width 40px
+bindsym $mod+Control+Down resize grow height 40px
+bindsym $mod+Control+Up resize shrink height 40px
+bindsym $mod+Control+Right resize grow width 40px
+bindsym $mod+Control+$left resize shrink width 40px
+bindsym $mod+Control+$down resize grow height 40px
+bindsym $mod+Control+$up resize shrink height 40px
+bindsym $mod+Control+$right resize grow width 40px
+# Super + left button moves a window, Super + right button resizes it.
+floating_modifier $mod normal
+
+### Layout
+#: Layout | Split side by side
+bindsym $mod+n splith
+#: Layout | Split one above the other
+bindsym $mod+v splitv
+#: Layout | Tabs
+bindsym $mod+t layout tabbed
+#: Layout | Change direction of the split
+bindsym $mod+s layout toggle split
+#: Layout | Select the enclosing container
+bindsym $mod+a focus parent
+#: Layout | Move window to the scratchpad
+bindsym $mod+Shift+minus move scratchpad
+#: Layout | Show the scratchpad
+bindsym $mod+minus scratchpad show
+
+### Workspaces
+#: Workspaces | Switch to workspace 1-9
+bindsym $mod+1 workspace number 1
+bindsym $mod+2 workspace number 2
+bindsym $mod+3 workspace number 3
+bindsym $mod+4 workspace number 4
+bindsym $mod+5 workspace number 5
+bindsym $mod+6 workspace number 6
+bindsym $mod+7 workspace number 7
+bindsym $mod+8 workspace number 8
+bindsym $mod+9 workspace number 9
+#: Workspaces | Move window to workspace 1-9
+bindsym $mod+Shift+1 move container to workspace number 1
+bindsym $mod+Shift+2 move container to workspace number 2
+bindsym $mod+Shift+3 move container to workspace number 3
+bindsym $mod+Shift+4 move container to workspace number 4
+bindsym $mod+Shift+5 move container to workspace number 5
+bindsym $mod+Shift+6 move container to workspace number 6
+bindsym $mod+Shift+7 move container to workspace number 7
+bindsym $mod+Shift+8 move container to workspace number 8
+bindsym $mod+Shift+9 move container to workspace number 9
+#: Workspaces | Next workspace
+bindsym $mod+Page_Down workspace next_on_output
+#: Workspaces | Previous workspace
+bindsym $mod+Page_Up workspace prev_on_output
+
+### Screenshots and clipboard
+#: Screenshots | Whole screen
+bindsym Print exec desktop-screenshot screen
+#: Screenshots | Region
+bindsym Shift+Print exec desktop-screenshot region
+#: Screenshots | Region
+bindsym $mod+Shift+s exec desktop-screenshot region
+#: Screenshots | Focused window
+bindsym $mod+Print exec desktop-screenshot window
+
+### Sound, brightness
+#: Media | Volume up
+bindsym --locked XF86AudioRaiseVolume exec desktop-volume up
+#: Media | Volume down
+bindsym --locked XF86AudioLowerVolume exec desktop-volume down
+#: Media | Mute
+bindsym --locked XF86AudioMute exec desktop-volume mute
+#: Media | Mute microphone
+bindsym --locked XF86AudioMicMute exec desktop-volume mic
+#: Media | Brighter
+bindsym --locked XF86MonBrightnessUp exec desktop-brightness up
+#: Media | Darker
+bindsym --locked XF86MonBrightnessDown exec desktop-brightness down
+
+### Session
+#: Session | Dismiss notification
+bindsym $mod+BackSpace exec makoctl dismiss
+#: Session | Lock screen
+bindsym $mod+Escape exec desktop-lock
+#: Session | Reload configuration
+bindsym $mod+Shift+c reload
+#: Session | Lock, log out, restart, power off
+bindsym $mod+Shift+e exec desktop-power
+
+### Windows that float
+for_window [app_id="floating"] floating enable, resize set 960 600, move position center
+for_window [app_id="fltk-options"] floating enable
+for_window [app_id="files"] floating enable, resize set 960 600, move position center
+
+### Bar
+bar {
+    position top
+    status_command desktop-status
+    font pango:Inter Medium, Symbols Nerd Font 10.5
+    height 34
+    status_padding 0
+    status_edge_padding 14
+    tray_padding 6
+    workspace_min_width 34
+    separator_symbol " "
+    colors {
+        background #14171cf2
+        statusline $text
+        separator  $line
+        #                  border  background text
+        focused_workspace  $ember  $ember     #14171c
+        active_workspace   $line   $line      $text
+        inactive_workspace #14171cf2 #14171cf2 $muted
+        urgent_workspace   $red    $red       #14171c
+    }
+}
+
+### Services of the session
+exec /usr/lib/andesite/desktop-session
+
+include /etc/sway/config.d/*.conf
+include ~/.config/sway/config.d/*.conf

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Locks the screen.
+if [ -e /etc/andesite/live ]; then
+	exec notify-send -a desktop-osd "The live session cannot be locked" "Its user has no password."
+fi
+pgrep -u "$(id -u)" -x swaylock >/dev/null && exit 0
+exec swaylock -f

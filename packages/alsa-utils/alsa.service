@@ -1,0 +1,7 @@
+description = Sound card mixer levels
+type = scripted
+command = /usr/lib/dinit.d/scripts/alsa start
+stop-command = /usr/lib/dinit.d/scripts/alsa stop
+depends-on: sysinit
+log-type = buffer
+restart = false

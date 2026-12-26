@@ -1,0 +1,19 @@
+#!/bin/sh
+# desktop-brightness up|down: screen backlight in steps of 5 percent.
+# A udev rule lets the group "video" write to the backlight.
+for d in /sys/class/backlight/*; do
+	[ -e "$d/brightness" ] && break
+	exec notify-send -a desktop-level -r 9101 "No adjustable backlight"
+done
+max=$(cat "$d/max_brightness") now=$(cat "$d/brightness")
+step=$((max / 20)); [ $step -gt 0 ] || step=1
+case ${1-} in
+up) now=$((now + step)) ;;
+down) now=$((now - step)) ;;
+*) echo "usage: desktop-brightness up|down" >&2; exit 2 ;;
+esac
+[ $now -gt "$max" ] && now=$max
+[ $now -lt $step ] && now=$step   # never entirely dark
+echo $now >"$d/brightness" || exit 1
+percent=$((now * 100 / max))
+exec notify-send -a desktop-level -r 9101 -h "int:value:$percent" "Brightness $percent%"

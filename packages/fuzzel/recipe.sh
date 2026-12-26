@@ -17,4 +17,8 @@ build() {
 
 package() {
 	DESTDIR="$PKG" meson install -C build --no-rebuild
+	# The desktop's own configuration is in andesite-desktop.
+	mkdir -p "$PKG/usr/share/doc/fuzzel"
+	mv "$PKG/etc/xdg/fuzzel/fuzzel.ini" "$PKG/usr/share/doc/fuzzel/fuzzel.ini.example"
+	cd "$PKG" && rmdir -p etc/xdg/fuzzel
 }

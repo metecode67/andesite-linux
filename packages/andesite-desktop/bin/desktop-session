@@ -1,0 +1,39 @@
+#!/bin/sh
+# Programs that belong to the desktop session. Started once by sway.
+conf() { [ -f "$1" ] && echo "$1" || echo "$2"; }
+home=${XDG_CONFIG_HOME-$HOME/.config}
+
+dbus-update-activation-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
+
+mako -c "$(conf "$home/mako/config" /etc/andesite/mako.conf)" &
+
+if command -v pipewire >/dev/null; then
+	pipewire &
+	# The other two connect to the socket the first one opens.
+	n=0
+	while [ ! -S "$XDG_RUNTIME_DIR/pipewire-0" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+	wireplumber &
+	pipewire-pulse &
+	(sleep 2; pkill -USR1 -u "$(id -u)" -x desktop-status) &
+fi
+
+# The live session has no password, so it never locks by itself.
+if [ -e /etc/andesite/live ]; then
+	swayidle -w timeout 900 'swaymsg "output * power off"' resume 'swaymsg "output * power on"' &
+	if [ ! -e "${XDG_RUNTIME_DIR}/welcomed" ]; then
+		: >"${XDG_RUNTIME_DIR}/welcomed"
+		n=0
+		until notify-send -t 20000 "Welcome to Andesite Linux" "Super+Return  terminal
+Super+D  applications
+Super+/  all key bindings
+
+Run <b>andesite-install</b> in a terminal to install." 2>/dev/null || [ $n -ge 20 ]; do
+			sleep 0.2; n=$((n + 1))
+		done
+	fi
+else
+	swayidle -w \
+		timeout 600 desktop-lock \
+		timeout 720 'swaymsg "output * power off"' resume 'swaymsg "output * power on"' &
+fi
+wait

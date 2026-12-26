@@ -1,0 +1,15 @@
+#!/bin/sh
+# Menu to lock, log out, restart or power off.
+pgrep -u "$(id -u)" -x fuzzel >/dev/null && exit 0
+choice=$(printf '%s\n' "󰌾   Lock" "󰍃   Log out" "󰜉   Restart" "󰐥   Power off" |
+	fuzzel --dmenu --index --lines 4 --width 22 --font "Inter:size=12, Symbols Nerd Font:size=12" \
+		--prompt "" --placeholder "Session") || exit 0
+case $choice in
+0) exec desktop-lock ;;
+1) exec swaymsg exit ;;
+2) cmd=reboot ;;
+3) cmd=poweroff ;;
+*) exit 0 ;;
+esac
+doas -n /usr/bin/$cmd 2>/dev/null ||
+	notify-send -u critical "Cannot $cmd" "Your account may not do that. Members of the group wheel may."

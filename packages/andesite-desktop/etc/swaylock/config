@@ -1,0 +1,25 @@
+# Andesite desktop: lock screen
+image=/usr/share/backgrounds/andesite/columns-dim.png
+scaling=fill
+color=14171c
+font=Inter
+font-size=22
+ignore-empty-password
+indicator-radius=90
+indicator-thickness=8
+inside-color=14171ccc
+inside-ver-color=14171ccc
+inside-wrong-color=14171ccc
+inside-clear-color=14171ccc
+ring-color=3d4757
+ring-ver-color=7aa8d8
+ring-wrong-color=e5646e
+ring-clear-color=e6c26a
+key-hl-color=f0883e
+bs-hl-color=e5646e
+line-uses-inside
+separator-color=00000000
+text-color=d5dbe5
+text-ver-color=d5dbe5
+text-wrong-color=e5646e
+text-clear-color=e6c26a

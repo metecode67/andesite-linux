@@ -1,0 +1,21 @@
+#!/bin/sh
+# desktop-volume up|down|mute|mic
+sink=@DEFAULT_AUDIO_SINK@
+case ${1-} in
+up) wpctl set-mute $sink 0 && wpctl set-volume -l 1.0 $sink 5%+ ;;
+down) wpctl set-volume $sink 5%- ;;
+mute) wpctl set-mute $sink toggle ;;
+mic)
+	sink=@DEFAULT_AUDIO_SOURCE@
+	wpctl set-mute $sink toggle ;;
+*) echo "usage: desktop-volume up|down|mute|mic" >&2; exit 2 ;;
+esac 2>/dev/null
+pkill -USR1 -u "$(id -u)" -x desktop-status
+now=$(wpctl get-volume $sink 2>/dev/null)
+[ -n "$now" ] || exec notify-send -a desktop-level -r 9101 "No sound card"
+name=Volume; [ "$1" = mic ] && name=Microphone
+percent=$(echo "$now" | awk '{printf "%d", $2 * 100 + 0.5}')
+case $now in
+*MUTED*) exec notify-send -a desktop-level -r 9101 "$name muted" ;;
+esac
+exec notify-send -a desktop-level -r 9101 -h "int:value:$percent" "$name $percent%"

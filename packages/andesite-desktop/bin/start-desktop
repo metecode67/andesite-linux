@@ -1,0 +1,57 @@
+#!/bin/sh
+# Starts the Andesite desktop on the current virtual terminal.
+set -u
+die() { echo "start-desktop: $*" >&2; exit 1; }
+
+case ${1-} in
+-h|--help) echo "usage: start-desktop   (run it on a text console, as a normal user)"; exit 0 ;;
+'') ;;
+*) die "unknown argument: $1" ;;
+esac
+[ -z "${WAYLAND_DISPLAY-}" ] || die "a desktop is already running here"
+uid=$(id -u)
+
+if [ -z "${XDG_RUNTIME_DIR-}" ]; then
+	XDG_RUNTIME_DIR=/run/user/$uid
+	export XDG_RUNTIME_DIR
+fi
+[ -d "$XDG_RUNTIME_DIR" ] || mkdir -p -m 700 "$XDG_RUNTIME_DIR" || die "cannot create $XDG_RUNTIME_DIR"
+[ -O "$XDG_RUNTIME_DIR" ] || die "$XDG_RUNTIME_DIR belongs to somebody else"
+
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=andesite
+export MOZ_ENABLE_WAYLAND=1 QT_QPA_PLATFORM=wayland SDL_VIDEODRIVER=wayland GDK_BACKEND=wayland
+export XCURSOR_THEME=Andesite XCURSOR_SIZE=24
+[ -n "${EDITOR-}" ] || export EDITOR=nano
+
+# Without a usable GPU, draw with the CPU; virtual cards also get a software
+# cursor, because their hardware cursor planes are unreliable.
+software=
+if [ ! -e /dev/dri/renderD128 ]; then
+	software=1
+fi
+for d in /sys/class/drm/card*/device/driver; do
+	[ -e "$d" ] || continue
+	case $(readlink "$d") in
+	*/simple-framebuffer|*/simpledrm|*/bochs-drm|*/bochs|*/cirrus*|*/qxl|*/virtio_gpu|*/virtio-pci|*/vmwgfx|*/hyperv_drm|*/vboxvideo)
+		export WLR_NO_HARDWARE_CURSORS="${WLR_NO_HARDWARE_CURSORS-1}" ;;
+	esac
+done
+if [ -n "$software" ]; then
+	export WLR_RENDERER="${WLR_RENDERER-pixman}"
+fi
+
+[ -S "${SEATD_SOCK-/run/seatd.sock}" ] || [ "$uid" = 0 ] || [ -n "${WLR_BACKENDS-}" ] ||
+	die "seatd is not running (as root: service start seatd)"
+
+state=${XDG_STATE_HOME-$HOME/.local/state}/andesite
+mkdir -p "$state" || die "cannot create $state"
+log=$state/desktop.log
+[ -f "$log" ] && mv -f "$log" "$log.old"
+
+dbus-run-session -- sway >"$log" 2>&1
+rc=$?
+if [ "$rc" != 0 ]; then
+	echo "The desktop ended with an error (status $rc). The last lines of $log:" >&2
+	tail -n 15 "$log" >&2
+fi
+exit "$rc"

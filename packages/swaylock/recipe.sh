@@ -17,4 +17,6 @@ build() {
 
 package() {
 	DESTDIR="$PKG" meson install -C build --no-rebuild
+	# Without PAM swaylock reads /etc/shadow itself, then drops its privileges.
+	chmod 4755 "$PKG/usr/bin/swaylock"
 }

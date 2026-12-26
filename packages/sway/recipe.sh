@@ -17,4 +17,8 @@ build() {
 
 package() {
 	DESTDIR="$PKG" meson install -C build --no-rebuild
+	# The desktop's own configuration is in andesite-desktop.
+	mkdir -p "$PKG/usr/share/doc/sway"
+	mv "$PKG/etc/sway/config" "$PKG/usr/share/doc/sway/config.example"
+	cd "$PKG" && rmdir -p etc/sway
 }
