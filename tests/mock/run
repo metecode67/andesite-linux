@@ -1,0 +1,49 @@
+#!/bin/bash
+# Run a program against the mock andesited, in headless labwc, on private buses.
+#   tests/mock/run [-s shot.png] [-w seconds] [-g 1280x800] [-m] BUILD_DIR PROGRAM [ARGS...]
+# -s takes a screenshot after -w seconds (default 4) and ends; -m starts no compositor.
+# SHELL_CMD, if set, is run in the background first (such as the shell, or grim/wtype steps).
+set -euo pipefail
+shot='' wait=4 geometry=1280x800 compositor=1
+while getopts s:w:g:m o; do
+  case $o in s) shot=$(realpath -m "$OPTARG");; w) wait=$OPTARG;; g) geometry=$OPTARG;; m) compositor=0;; *) exit 2;; esac
+done
+shift $((OPTIND - 1))
+build=$(realpath "$1"); shift
+here=$(dirname "$(realpath "$0")")
+tmp=$(mktemp -d); pids=()
+cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$tmp"; }
+trap cleanup EXIT
+mkdir -m 700 "$tmp/run" "$tmp/home" "$tmp/schemas"
+cp "$here/../../src/shell/data/"*.gschema.xml "$tmp/schemas/"
+for x in org.gnome.desktop.interface org.gnome.desktop.enums; do
+  for f in /usr/share/glib-2.0/schemas/$x*.xml; do [ -e "$f" ] && cp "$f" "$tmp/schemas/"; done
+done
+glib-compile-schemas "$tmp/schemas"
+export XDG_RUNTIME_DIR=$tmp/run HOME=${MOCK_HOME:-$tmp/home} XDG_CONFIG_HOME=${MOCK_HOME:-$tmp/home}/.config
+export GSETTINGS_SCHEMA_DIR=$tmp/schemas GSETTINGS_BACKEND=keyfile GSK_RENDERER=cairo GDK_BACKEND=wayland
+export XDG_DATA_DIRS=$here/../../src/shell/data:$build/data:/usr/local/share:/usr/share
+export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 LIBSEAT_BACKEND=noop XDG_CURRENT_DESKTOP=Andesite
+unset DISPLAY WAYLAND_DISPLAY
+for b in system session; do
+  dbus-daemon --session --nofork --address="unix:path=$tmp/run/$b" --print-address >"$tmp/$b.addr" 2>"$tmp/$b.log" & pids+=($!)
+done
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/run/system DBUS_SESSION_BUS_ADDRESS=unix:path=$tmp/run/session
+for _ in {1..50}; do [ -S "$tmp/run/system" ] && [ -S "$tmp/run/session" ] && break; sleep 0.05; done
+"$here/andesited-mock" & pids+=($!)
+if ((compositor)); then
+  mkdir -p "$tmp/labwc"; [ -d "${LABWC_CONFIG:-}" ] && cp -r "$LABWC_CONFIG/." "$tmp/labwc/"
+  labwc -C "$tmp/labwc" >"$tmp/labwc.log" 2>&1 & pids+=($!)
+  for _ in {1..100}; do s=$(find "$tmp/run" -name 'wayland-*' ! -name '*.lock' -printf '%f\n' | head -1); [ -n "$s" ] && break; sleep 0.05; done
+  [ -n "$s" ] || { cat "$tmp/labwc.log" >&2; exit 1; }
+  export WAYLAND_DISPLAY=$s
+  command -v wlr-randr >/dev/null && wlr-randr --output HEADLESS-1 --custom-mode "$geometry" 2>/dev/null || true
+fi
+if [ -n "${SHELL_CMD:-}" ]; then bash -c "$SHELL_CMD" & pids+=($!); sleep 1; fi
+if [ -n "$shot" ]; then
+  "$@" & pids+=($!)
+  sleep "$wait"
+  grim "$shot"; echo "screenshot: $shot"
+else
+  "$@"
+fi

@@ -1,0 +1,315 @@
+#!/usr/bin/env python3.12
+"""A stand-in for andesited with plausible, changeable data, for testing the desktop.
+
+Serves the real interface files, so a contract change shows up here. "Privileged"
+methods answer AuthRequired until Auth.UnlockFor is called with the password "test".
+Environment: MOCK_LIVE=1 no passwords; MOCK_NO_BATTERY=1; MOCK_NO_WIFI=1.
+"""
+import os
+import sys
+import time
+from pathlib import Path
+
+from gi.repository import Gio, GLib
+
+TOP = Path(__file__).resolve().parents[2]
+NAME, PATH = "org.andesite.System1", "/org/andesite/System1"
+XML = TOP / "src/shell/data/dbus"
+LIVE = os.environ.get("MOCK_LIVE") == "1"
+BATTERY = os.environ.get("MOCK_NO_BATTERY") != "1"
+WIFI = os.environ.get("MOCK_NO_WIFI") != "1"
+GIB = 1 << 30
+
+system = Gio.DBusNodeInfo.new_for_xml((XML / "org.andesite.System1.xml").read_text())
+jobinfo = Gio.DBusNodeInfo.new_for_xml((XML / "org.andesite.System1.Job.xml").read_text()).interfaces[0]
+bus = None
+unlocked = {}
+jobs = 0
+
+
+class Error(Exception):
+    pass
+
+
+def d(**kw):
+    """dict -> a{sv} with sensible types."""
+    out = {}
+    for k, v in kw.items():
+        t = ("b" if isinstance(v, bool) else "t" if k in ("size", "used", "installed_size") else
+             "u" if isinstance(v, int) else "as" if isinstance(v, list) else "s")
+        out[k] = GLib.Variant(t, v)
+    return out
+
+
+P = {
+    "Auth": {},
+    "Host": dict(Hostname="andesite", OsName="Andesite Linux", OsVersion="1.0", Kernel="6.18.71",
+                 Model="Test Machine 14", Cpu="Example CPU, 8 cores", Gpu="Example Graphics",
+                 MemoryTotal=16 * GIB, Firmware="UEFI", Live=LIVE),
+    "Time": dict(Timezone="Europe/Berlin", Ntp=True, Synchronized=True),
+    "Locale": dict(Language="en_US.UTF-8", KeyboardLayout="us", KeyboardVariant=""),
+    "Power": dict(OnBattery=BATTERY, BatteryPresent=BATTERY, BatteryPercent=74.0 if BATTERY else 0.0,
+                  BatteryState="discharging" if BATTERY else "unknown", SecondsLeft=13800 if BATTERY else 0,
+                  CanSuspend=True, LidClosed=False, Profile="balanced",
+                  Profiles=["power-saver", "balanced", "performance"]),
+    "Backlight": dict(Available=BATTERY, Brightness=0.7),
+    "Network": dict(State="online", PrimaryType="wifi" if WIFI else "ethernet", HasWifi=WIFI, WifiEnabled=WIFI,
+                    Ssid="Lava Lamp" if WIFI else "", Strength=82 if WIFI else 0),
+    "Users": {},
+    "Packages": dict(Updates=2, LastCheck=int(time.time()) - 5400, AutoCheck=True, AutoInstall=False, Busy=False,
+                     RebootNeeded=False),
+    "Services": {},
+    "Storage": {},
+}
+wifi = [dict(ssid="Lava Lamp", strength=82, security="psk", known=True, connected=True),
+        dict(ssid="Cafe Guest", strength=61, security="open", known=False, connected=False),
+        dict(ssid="Quarry 5G", strength=44, security="psk", known=True, connected=False),
+        dict(ssid="Neighbours", strength=21, security="psk", known=False, connected=False)] if WIFI else []
+users = [dict(name="mara", full_name="Mara Stone", uid=1000, admin=True, icon="", autologin=False, has_password=True),
+         dict(name="kit", full_name="Kit Flint", uid=1001, admin=False, icon="", autologin=False, has_password=True)]
+packages = {n: dict(name=n, version=v, summary=s, installed=i, update=u, size=z << 20) for n, v, s, i, u, z in [
+    ("andesite-shell", "1.0", "The Andesite desktop", True, "", 3), ("foot", "1.26.0", "Fast Wayland terminal", True, "", 1),
+    ("curl", "8.17.0", "Command line tool for transferring data", True, "8.18.0", 2),
+    ("mpv", "0.41.0", "Media player", False, "", 6), ("dillo", "3.2.0", "Small, fast web browser", True, "", 2),
+    ("git", "2.52.0", "Distributed version control", True, "2.53.0", 14), ("nnn", "5.1", "Terminal file manager", False, "", 1)]}
+apps = [dict(package="mpv", id="mpv.desktop", name="mpv Media Player", summary="Play movies and songs",
+             categories=["AudioVideo", "Player"], icon="multimedia-player", version="0.41.0", installed=False, size=6 << 20),
+        dict(package="dillo", id="org.andesite.Browser.desktop", name="Web Browser", summary="Browse the web",
+             categories=["Network", "WebBrowser"], icon="org.andesite.Browser", version="3.2.0", installed=True, size=2 << 20),
+        dict(package="foot", id="org.andesite.Terminal.desktop", name="Terminal", summary="Use the command line",
+             categories=["System", "TerminalEmulator"], icon="org.andesite.Terminal", version="1.26.0", installed=True, size=1 << 20)]
+services = [dict(name="sshd", description="OpenSSH server", state="stopped", enabled=False, protected=False),
+            dict(name="chronyd", description="Network time", state="running", enabled=True, protected=False),
+            dict(name="dbus", description="Message bus", state="running", enabled=True, protected=True),
+            dict(name="nftables", description="Firewall", state="failed", enabled=True, protected=False)]
+volumes = [dict(device="/dev/nvme0n1p2", label="Andesite", fstype="ext4", size=238 * GIB, used=61 * GIB, mount_point="/",
+                removable=False, system=True, drive="Example SSD 256 GB"),
+           dict(device="/dev/nvme0n1p1", label="EFI", fstype="vfat", size=GIB // 2, used=GIB // 50, mount_point="/boot/efi",
+                removable=False, system=True, drive="Example SSD 256 GB"),
+           dict(device="/dev/sda1", label="HOLIDAY", fstype="exfat", size=29 * GIB, used=12 * GIB, mount_point="",
+                removable=True, system=False, drive="USB Stick")]
+
+
+def emit(iface, signal, params=None):
+    bus.emit_signal(None, PATH, f"{NAME}.{iface}", signal, params)
+
+
+def change(iface, **props):
+    P[iface].update(props)
+    sig = {p.name: p.signature for p in system.lookup_interface(f"{NAME}.{iface}").properties}
+    bus.emit_signal(None, PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                    GLib.Variant("(sa{sv}as)", (f"{NAME}.{iface}", {k: GLib.Variant(sig[k], v) for k, v in props.items()}, [])))
+
+
+def job(kind, names, done):
+    global jobs
+    jobs += 1
+    path = f"{PATH}/job/{jobs}"
+    st = dict(Kind=kind, Packages=names, State="running", Percent=0.0, Message="Starting")
+    sig = {p.name: p.signature for p in jobinfo.properties}
+
+    def put(**kw):
+        st.update(kw)
+        bus.emit_signal(None, path, "org.freedesktop.DBus.Properties", "PropertiesChanged", GLib.Variant(
+            "(sa{sv}as)", (jobinfo.name, {k: GLib.Variant(sig[k], v) for k, v in kw.items()}, [])))
+
+    def end(ok, text):
+        put(State="done" if ok else "cancelled", Percent=100.0 if ok else st["Percent"], Message=text)
+        bus.emit_signal(None, path, jobinfo.name, "Finished", GLib.Variant("(bs)", (ok, text)))
+        change("Packages", Busy=False)
+
+    def call(_c, _s, _p, _i, _m, _a, inv):
+        if st["State"] == "running" and st["Percent"] < 60:
+            end(False, "Cancelled")
+        inv.return_value(None)
+
+    reg = bus.register_object(path, jobinfo, call, lambda _c, _s, _p, _i, n: GLib.Variant(sig[n], st[n]), None)
+
+    def tick():
+        if st["State"] != "running":
+            return False
+        pct = st["Percent"] + 4
+        if pct >= 100:
+            done()
+            end(True, "Finished")
+            return False
+        what = names[0] if names else "the package list"
+        put(Percent=pct, Message=("Downloading " if pct < 60 else "Installing ") + what)
+        return True
+
+    change("Packages", Busy=True)
+    GLib.timeout_add(120, tick)
+    GLib.timeout_add_seconds(40, lambda: bus.unregister_object(reg) and False)
+    return ("o", path)
+
+
+def admin(sender):
+    if not LIVE and unlocked.get(sender, 0) < time.monotonic():
+        raise Error("AuthRequired", "Administrator permission is needed")
+
+
+def find(items, key, value):
+    for i in items:
+        if i[key] == value:
+            return i
+    raise Error("InvalidArgument", f"There is no {key} “{value}”")
+
+
+ADMIN = {"SetHostname", "SetTimezone", "SetNtp", "SetTime", "SetLanguage", "SetKeyboard", "SetAddressing", "CreateUser",
+         "DeleteUser", "SetAdmin", "SetAutologin", "Install", "Remove", "Upgrade", "SetAutoCheck", "SetAutoInstall",
+         "Start", "Stop", "SetEnabled", "Logs"}
+
+
+def handle(iface, method, a, sender):
+    if method in ADMIN:
+        admin(sender)
+    prop = {"SetHostname": "Hostname", "SetTimezone": "Timezone", "SetNtp": "Ntp", "SetLanguage": "Language",
+            "SetProfile": "Profile", "SetBrightness": "Brightness", "SetWifiEnabled": "WifiEnabled",
+            "SetAutoCheck": "AutoCheck", "SetAutoInstall": "AutoInstall"}.get(method)
+    if prop:
+        change(iface, **{prop: a[0]})
+    elif method == "UnlockFor":
+        if a[2] != "test":
+            raise Error("AuthFailed", "That password is not right")
+        unlocked[a[0]] = time.monotonic() + 300
+        return ("u", 300)
+    elif method == "CheckPassword":
+        return ("b", LIVE or a[0] == "test")
+    elif method == "IsUnlocked":
+        return ("b", LIVE or unlocked.get(sender, 0) > time.monotonic())
+    elif method == "Lock":
+        unlocked.pop(sender, None)
+    elif method == "SetKeyboard":
+        change("Locale", KeyboardLayout=a[0], KeyboardVariant=a[1])
+    elif method == "ListDevices":
+        return ("aa{sv}", [d(name="enp1s0", type="ethernet", state="offline" if WIFI else "online", mac="52:54:00:12:34:56",
+                             addresses=[] if WIFI else ["192.168.1.40/24"], gateway="192.168.1.1", dns=["192.168.1.1"], dhcp=True, speed=1000)]
+                + ([d(name="wlan0", type="wifi", state="online", mac="3c:58:c2:aa:bb:cc", addresses=["192.168.1.23/24", "fe80::1/64"],
+                      gateway="192.168.1.1", dns=["192.168.1.1", "9.9.9.9"], dhcp=True, speed=866)] if WIFI else []))
+    elif method == "ScanWifi":
+        GLib.timeout_add(900, lambda: emit("Network", "WifiChanged") and False)
+    elif method == "ListWifi":
+        return ("aa{sv}", [d(**w) for w in wifi])
+    elif method == "ConnectWifi":
+        net = find(wifi, "ssid", a[0])
+        if net["security"] == "psk" and not net["known"] and len(a[1]) < 8:
+            raise Error("InvalidArgument", "A Wi-Fi password has at least 8 characters")
+        for w in wifi:
+            w["connected"] = w is net
+        net["known"] = True
+        change("Network", Ssid=a[0], Strength=net["strength"], State="online", PrimaryType="wifi")
+        emit("Network", "WifiChanged")
+    elif method in ("DisconnectWifi", "ForgetWifi"):
+        for w in wifi:
+            if method == "DisconnectWifi" or w["ssid"] == a[0]:
+                if w["connected"]:
+                    change("Network", Ssid="", Strength=0, State="offline", PrimaryType="")
+                w["connected"] = False
+                w["known"] = w["known"] and method == "DisconnectWifi"
+        emit("Network", "WifiChanged")
+    elif method == "ListUsers":
+        return ("aa{sv}", [d(**u) for u in users])
+    elif method == "CreateUser":
+        if any(u["name"] == a[0] for u in users):
+            raise Error("InvalidArgument", f"There is already an account named {a[0]}")
+        users.append(dict(name=a[0], full_name=a[1], uid=1000 + len(users), admin=a[2], icon="", autologin=False, has_password=bool(a[3])))
+        emit("Users", "UsersChanged")
+    elif method == "DeleteUser":
+        users.remove(find(users, "name", a[0]))
+        emit("Users", "UsersChanged")
+    elif method == "SetPassword":
+        if a[1] != "test":
+            raise Error("AuthFailed", "The current password is not right")
+    elif method in ("SetFullName", "SetAdmin"):
+        find(users, "name", a[0])["full_name" if method == "SetFullName" else "admin"] = a[1]
+        emit("Users", "UsersChanged")
+    elif method == "SetAutologin":
+        for u in users:
+            u["autologin"] = u["name"] == a[0]
+        emit("Users", "UsersChanged")
+    elif method == "Refresh":
+        return job("refresh", [], lambda: change("Packages", LastCheck=int(time.time())))
+    elif method == "ListApps":
+        return ("aa{sv}", [d(**x) for x in apps])
+    elif method == "Search":
+        return ("aa{sv}", [d(**p) for p in packages.values() if a[0].lower() in (p["name"] + p["summary"]).lower()])
+    elif method == "Details":
+        p = packages.get(a[0]) or find([], "package", a[0])
+        return ("a{sv}", d(**p, url="https://example.org/", license="MIT", depends=["musl"], required_by=[],
+                           installed_size=p["size"] * 3, explicit=True, files=["/usr/bin/" + a[0]]))
+    elif method == "ListInstalled":
+        return ("aa{sv}", [d(**p) for p in packages.values() if p["installed"]])
+    elif method == "ListUpdates":
+        return ("aa{sv}", [d(name=p["name"], installed=p["version"], version=p["update"], size=p["size"])
+                           for p in packages.values() if p["installed"] and p["update"]])
+    elif method == "OwnerOf":
+        return ("s", "curl" if a[0] == "/usr/bin/curl" else "")
+    elif method == "ProviderOf":
+        return ("as", [a[0]] if a[0] in packages else [])
+    elif method in ("Install", "Remove", "Upgrade"):
+        names = a[0] or [p["name"] for p in packages.values() if p["update"]]
+
+        def done():
+            for n in names:
+                p = packages.get(n)
+                if p and method == "Upgrade":
+                    p["version"], p["update"] = p["update"] or p["version"], ""
+                elif p:
+                    p["installed"] = method == "Install"
+                for x in apps:
+                    if x["package"] == n:
+                        x["installed"] = method != "Remove"
+            change("Packages", Updates=sum(1 for p in packages.values() if p["installed"] and p["update"]))
+            emit("Packages", "Changed")
+        return job(method.lower(), names, done)
+    elif method == "ListServices":
+        return ("aa{sv}", [d(**s) for s in services])
+    elif iface == "Services" and method == "Logs":
+        return ("s", f"{a[0]}: started\n{a[0]}: ready\n")
+    elif iface == "Services":
+        s = find(services, "name", a[0])
+        if s["protected"] and method != "Start":
+            raise Error("NotAllowed", "The system needs this service")
+        if method == "SetEnabled":
+            s["enabled"] = a[1]
+        else:
+            s["state"] = "running" if method == "Start" else "stopped"
+        emit("Services", "ServicesChanged")
+    elif method == "ListVolumes":
+        return ("aa{sv}", [d(**v) for v in volumes])
+    elif iface == "Storage":
+        v = find(volumes, "device", a[0])
+        if v["system"]:
+            raise Error("NotAllowed", "This volume belongs to the system")
+        v["mount_point"] = f"/run/media/mara/{v['label']}" if method == "Mount" else ""
+        emit("Storage", "VolumeRemoved", GLib.Variant("(s)", (a[0],)))
+        emit("Storage", "VolumeAdded", GLib.Variant("(a{sv})", (d(**v),)))
+        return ("s", v["mount_point"]) if method == "Mount" else None
+    else:
+        print(f"mock: {iface}.{method}{tuple(a)}", flush=True)
+    return None
+
+
+def on_call(_c, sender, _path, iface, method, params, inv):
+    try:
+        out = handle(iface.rsplit(".", 1)[1], method, params.unpack(), sender)
+        inv.return_value(GLib.Variant(f"({out[0]})", (out[1],)) if out else None)
+    except Error as e:
+        inv.return_dbus_error(f"org.andesite.Error.{e.args[0]}", e.args[1])
+
+
+def on_get(_c, _s, _p, iface, name):
+    info = system.lookup_interface(iface)
+    return GLib.Variant(info.lookup_property(name).signature, P[iface.rsplit(".", 1)[1]][name])
+
+
+def acquired(conn, _name):
+    global bus
+    bus = conn
+    for i in system.interfaces:
+        conn.register_object(PATH, i, on_call, on_get, None)
+
+
+Gio.bus_own_name(Gio.BusType.SYSTEM, NAME, Gio.BusNameOwnerFlags.NONE, acquired,
+                 lambda *_: print("mock: ready", flush=True), lambda *_: sys.exit("mock: no system bus"))
+GLib.MainLoop().run()
