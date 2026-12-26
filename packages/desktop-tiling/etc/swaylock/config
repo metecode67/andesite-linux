@@ -1,5 +1,5 @@
 # Andesite desktop: lock screen
-image=/usr/share/backgrounds/andesite/columns-dim.png
+image=/usr/share/andesite/greeter/background.png
 scaling=fill
 color=14171c
 font=Inter

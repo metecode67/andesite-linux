@@ -1,0 +1,24 @@
+[Default Applications]
+inode/directory=org.andesite.Files.desktop
+text/plain=org.andesite.TextEditor.desktop
+text/html=org.andesite.Browser.desktop
+application/xhtml+xml=org.andesite.Browser.desktop
+x-scheme-handler/http=org.andesite.Browser.desktop
+x-scheme-handler/https=org.andesite.Browser.desktop
+x-scheme-handler/andesite-settings=org.andesite.Settings.desktop
+x-scheme-handler/andesite-software=org.andesite.Software.desktop
+application/x-quarry-package=org.andesite.Software.desktop
+image/png=org.andesite.ImageViewer.desktop
+image/jpeg=org.andesite.ImageViewer.desktop
+image/gif=org.andesite.ImageViewer.desktop
+image/webp=org.andesite.ImageViewer.desktop
+image/bmp=org.andesite.ImageViewer.desktop
+image/tiff=org.andesite.ImageViewer.desktop
+image/svg+xml=org.andesite.ImageViewer.desktop
+audio/mpeg=mpv.desktop
+audio/flac=mpv.desktop
+audio/ogg=mpv.desktop
+audio/x-wav=mpv.desktop
+video/mp4=mpv.desktop
+video/x-matroska=mpv.desktop
+video/webm=mpv.desktop

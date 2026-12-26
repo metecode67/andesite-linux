@@ -100,7 +100,7 @@ static void rc(void)
     g_string_append_printf(s, "  <core>\n    <decoration>server</decoration>\n    <gap>0</gap>\n    <adaptiveSync>fullscreen</adaptiveSync>\n"
         "    <reuseOutputMode>yes</reuseOutputMode>\n  </core>\n  <placement><policy>cascade</policy></placement>\n");
     g_string_append_printf(s, "  <theme>\n    <name>Andesite-%s</name>\n    <cornerRadius>10</cornerRadius>\n    <keepBorder>yes</keepBorder>\n    <dropShadows>yes</dropShadows>\n"
-        "    <titlebar><layout>icon:iconify,max,close</layout><showTitle>yes</showTitle></titlebar>\n", session_is_dark() ? "dark" : "light");
+        "    <titlebar><layout>:iconify,max,close</layout><showTitle>yes</showTitle></titlebar>\n", session_is_dark() ? "dark" : "light");
     static const char *const places[] = { "ActiveWindow", "InactiveWindow", "MenuItem", "OnScreenDisplay" };
     for (gsize i = 0; i < G_N_ELEMENTS(places); i++)
         g_string_append_printf(s, "    <font place=\"%s\"><name>Inter</name><size>%d</size><weight>%s</weight></font>\n",
@@ -108,7 +108,7 @@ static void rc(void)
     g_string_append(s, "  </theme>\n");
     g_string_append_printf(s, "  <desktops number=\"%d\"><popupTime>700</popupTime></desktops>\n", workspaces);
     g_string_append(s, "  <windowSwitcher show=\"yes\" preview=\"yes\" outlines=\"yes\">\n    <fields>\n"
-        "      <field content=\"icon\" width=\"6%\"/>\n      <field content=\"title\" width=\"94%\"/>\n    </fields>\n  </windowSwitcher>\n");
+        "      <field content=\"desktop_entry_name\" width=\"30%\"/>\n      <field content=\"title\" width=\"70%\"/>\n    </fields>\n  </windowSwitcher>\n");
     g_string_append(s, "  <snapping>\n    <range>24</range>\n    <overlay><enabled>yes</enabled><delay inner=\"300\" outer=\"300\"/></overlay>\n"
         "    <topMaximize>yes</topMaximize>\n    <notifyClient>always</notifyClient>\n  </snapping>\n"
         "  <resistance><screenEdgeStrength>20</screenEdgeStrength></resistance>\n");

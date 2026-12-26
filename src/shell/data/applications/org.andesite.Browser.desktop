@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Web Browser
+GenericName=Dillo, light web browser
+Comment=Read web pages; light and fast, without scripts
+Exec=dillo %u
+TryExec=dillo
+Icon=org.andesite.Browser
+Categories=Network;WebBrowser;
+Keywords=internet;web;www;dillo;html;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=dillo

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Andesite Tiling
+Comment=The tiling compositor sway
+Exec=start-tiling
+TryExec=start-tiling
+Type=Application
+DesktopNames=sway

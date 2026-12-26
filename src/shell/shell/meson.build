@@ -28,3 +28,4 @@ executable('andesite-shell',
 executable('andesite-session', 'session.c', 'session-config.c', dependencies: gio, install: true)
 test('calc', executable('test-calc', 'test-calc.c', 'calc.c', dependencies: [gio, cc.find_library('m')]))
 install_data('data/andesite.desktop', install_dir: get_option('datadir') / 'wayland-sessions')
+install_data('data/andesite-mimeapps.list', install_dir: get_option('datadir') / 'applications')

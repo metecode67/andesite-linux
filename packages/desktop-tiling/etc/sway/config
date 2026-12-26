@@ -32,7 +32,7 @@ client.unfocused        $line    $surface   $muted  $line     $line
 client.urgent           $red     $red       #ffffff $red      $red
 
 ### Screens and input
-output * bg /usr/share/backgrounds/andesite/columns.png fill #14171c
+output * bg /usr/share/backgrounds/andesite/default-dark.png fill #14171c
 seat * xcursor_theme Andesite 24
 focus_follows_mouse yes
 mouse_warping output
@@ -215,7 +215,7 @@ bar {
 }
 
 ### Services of the session
-exec /usr/lib/andesite/desktop-session
+exec /usr/lib/andesite/tiling-session
 
 include /etc/sway/config.d/*.conf
 include ~/.config/sway/config.d/*.conf

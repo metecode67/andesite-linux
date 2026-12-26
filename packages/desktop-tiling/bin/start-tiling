@@ -1,10 +1,10 @@
 #!/bin/sh
-# Starts the Andesite desktop on the current virtual terminal.
+# Starts the tiling (sway) session on the current virtual terminal.
 set -u
-die() { echo "start-desktop: $*" >&2; exit 1; }
+die() { echo "start-tiling: $*" >&2; exit 1; }
 
 case ${1-} in
--h|--help) echo "usage: start-desktop   (run it on a text console, as a normal user)"; exit 0 ;;
+-h|--help) echo "usage: start-tiling   (run it on a text console, as a normal user)"; exit 0 ;;
 '') ;;
 *) die "unknown argument: $1" ;;
 esac
@@ -18,7 +18,7 @@ fi
 [ -d "$XDG_RUNTIME_DIR" ] || mkdir -p -m 700 "$XDG_RUNTIME_DIR" || die "cannot create $XDG_RUNTIME_DIR"
 [ -O "$XDG_RUNTIME_DIR" ] || die "$XDG_RUNTIME_DIR belongs to somebody else"
 
-export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=andesite
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=sway
 export MOZ_ENABLE_WAYLAND=1 QT_QPA_PLATFORM=wayland SDL_VIDEODRIVER=wayland GDK_BACKEND=wayland
 export XCURSOR_THEME=Andesite XCURSOR_SIZE=24
 [ -n "${EDITOR-}" ] || export EDITOR=nano
