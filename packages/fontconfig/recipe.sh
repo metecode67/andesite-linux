@@ -17,4 +17,5 @@ build() {
 
 package() {
 	DESTDIR="$PKG" meson install -C build --no-rebuild
+	install -Dm644 "$RECIPE/font-cache.trigger" "$PKG/usr/lib/quarry/triggers/font-cache"
 }

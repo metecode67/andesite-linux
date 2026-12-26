@@ -17,4 +17,7 @@ build() {
 
 package() {
 	DESTDIR="$PKG" meson install -C build --no-rebuild
+	install -Dm644 "$RECIPE/glib-schemas.trigger" "$PKG/usr/lib/quarry/triggers/glib-schemas"
+	mkdir -p "$PKG/usr/lib/gio/modules"
+	install -Dm644 "$RECIPE/gio-modules.trigger" "$PKG/usr/lib/quarry/triggers/gio-modules"
 }

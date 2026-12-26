@@ -17,6 +17,8 @@ build() {
 
 package() {
 	DESTDIR="$PKG" meson install -C build --no-rebuild
+	# desktop-tiling has a session entry that sets things up first.
+	rm "$PKG/usr/share/wayland-sessions/sway.desktop"
 	# The desktop's own configuration is in andesite-desktop.
 	mkdir -p "$PKG/usr/share/doc/sway"
 	mv "$PKG/etc/sway/config" "$PKG/usr/share/doc/sway/config.example"

@@ -17,4 +17,5 @@ build() {
 
 package() {
 	DESTDIR="$PKG" meson install -C build --no-rebuild
+	sed -i '/^Type=/a NotShowIn=Andesite;' "$PKG/usr/share/applications/swayimg.desktop"
 }

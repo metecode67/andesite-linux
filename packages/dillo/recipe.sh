@@ -14,4 +14,7 @@ build() {
 	make -j"$JOBS"
 }
 
-package() { make DESTDIR="$PKG" install; }
+package() {
+	make DESTDIR="$PKG" install
+	sed -i '/^Type=/a NotShowIn=Andesite;' "$PKG/usr/share/applications/dillo.desktop"
+}

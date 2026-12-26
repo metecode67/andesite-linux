@@ -23,4 +23,6 @@ package() {
 	cd "$PKG" && rmdir -p etc/xdg/foot
 	# These entries would only clutter the launcher.
 	rm "$PKG/usr/share/applications/foot-server.desktop" "$PKG/usr/share/applications/footclient.desktop"
+	# The Andesite desktop has its own Terminal entry.
+	sed -i '/^Type=/a NotShowIn=Andesite;' "$PKG/usr/share/applications/foot.desktop"
 }
