@@ -14,6 +14,9 @@ STAGE=stage1
 STAMPS=$TOP/build/stage1.stamps
 WORK=$TOP/build/work/stage1
 export PATH=$STAGE0/bin:$PATH
+# without this the default is "-g -O2", which doubles the time and size
+export CFLAGS="-O2 -pipe" CXXFLAGS="-O2 -pipe"
+export CFLAGS_FOR_TARGET=$CFLAGS CXXFLAGS_FOR_TARGET=$CXXFLAGS
 [ -e "$STAGE0/.stamps/check" ] || die "run bootstrap/stage0.sh first"
 [ -e "$STAGE1/usr/bin" ] || rm -rf "$STAMPS"
 

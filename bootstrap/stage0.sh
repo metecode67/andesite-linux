@@ -13,6 +13,9 @@ STAGE=stage0
 STAMPS=$STAGE0/.stamps
 WORK=$TOP/build/work/stage0
 export PATH=$STAGE0/bin:$PATH
+# without this the default is "-g -O2", which doubles the time and size
+export CFLAGS="-O2 -pipe" CXXFLAGS="-O2 -pipe"
+export CFLAGS_FOR_TARGET=$CFLAGS CXXFLAGS_FOR_TARGET=$CXXFLAGS
 mkdir -p "$STAGE0"
 
 headers() {

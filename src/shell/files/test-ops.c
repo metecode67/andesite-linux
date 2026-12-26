@@ -1,0 +1,626 @@
+/* Tests of ops.c. Uses two file systems when it can: the build directory (or $TMPDIR)
+ * and /dev/shm. */
+#include "ops.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <glib/gstdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/xattr.h>
+#include <unistd.h>
+
+static char *root, *disk, *shm;   /* shm is NULL without a second file system */
+
+static char *at(const char *dir, const char *rel) { return g_build_filename(dir, rel, NULL); }
+
+static void put(const char *dir, const char *rel, const char *text)
+{
+  g_autofree char *p = at(dir, rel), *parent = g_path_get_dirname(p);
+  g_assert_no_errno(g_mkdir_with_parents(parent, 0755));
+  g_assert_true(g_file_set_contents(p, text, -1, NULL));
+}
+
+static void assert_text(const char *dir, const char *rel, const char *want)
+{
+  g_autofree char *p = at(dir, rel), *text = NULL;
+  g_autoptr(GError) e = NULL;
+  g_file_get_contents(p, &text, NULL, &e);
+  g_assert_no_error(e);
+  g_assert_cmpstr(text, ==, want);
+}
+
+static gboolean have(const char *dir, const char *rel)
+{
+  g_autofree char *p = at(dir, rel);
+  struct stat st;
+  return lstat(p, &st) == 0;
+}
+
+static guint count(const char *dir)
+{
+  guint n = 0;
+  GDir *d = g_dir_open(dir, 0, NULL);
+  while (d && g_dir_read_name(d))
+    n++;
+  g_dir_close(d);
+  return n;
+}
+
+static void wipe(const char *path)
+{
+  const char *paths[] = { path, NULL };
+  FileOp *op = file_op_new(OP_DELETE, paths, NULL);
+  g_autoptr(GError) e = NULL;
+  file_op_run(op, NULL, &e);
+  g_assert_no_error(e);
+  file_op_free(op);
+  g_assert_cmpint(g_access(path, F_OK), ==, -1);
+}
+
+static char *fresh(const char *base)
+{
+  char *p = g_build_filename(base, "t-XXXXXX", NULL);
+  g_assert_nonnull(g_mkdtemp(p));
+  return p;
+}
+
+typedef struct { ConflictAnswer answer; gboolean all; int asked; } Answer;
+static ConflictAnswer on_conflict(FileOp *op, const char *s, const char *t, gboolean dirs, gboolean can, gboolean *all, gpointer data)
+{
+  Answer *a = data;
+  a->asked++;
+  *all = a->all;
+  return a->answer;
+}
+
+typedef struct { TroubleAnswer answer; int asked; } Trouble;
+
+static FileOp *run(OpKind kind, const char *from, const char *dest, Answer *answer, GCancellable *c, GError **error)
+{
+  const char *paths[] = { from, NULL };
+  FileOp *op = file_op_new(kind, paths, dest);
+  if (answer)
+    file_op_set_callbacks(op, on_conflict, NULL, answer);
+  file_op_run(op, c, error);
+  return op;
+}
+
+static void run_ok(OpKind kind, const char *from, const char *dest, Answer *answer)
+{
+  g_autoptr(GError) e = NULL;
+  FileOp *op = run(kind, from, dest, answer, NULL, &e);
+  g_assert_no_error(e);
+  file_op_free(op);
+}
+
+static void make_tree(const char *dir)
+{
+  put(dir, "tree/a.txt", "alpha");
+  put(dir, "tree/sub/b.txt", "beta");
+  put(dir, "tree/sub/deep/c.txt", "");
+  g_autofree char *link = at(dir, "tree/link"), *dangling = at(dir, "tree/dangling"), *up = at(dir, "tree/up");
+  g_assert_no_errno(symlink("sub/b.txt", link));
+  g_assert_no_errno(symlink("/nonexistent", dangling));
+  g_assert_no_errno(symlink("..", up));      /* a loop, if anybody followed it */
+  g_autofree char *b = at(dir, "tree/sub/b.txt"), *deep = at(dir, "tree/sub/deep");
+  g_assert_no_errno(chmod(b, 0640));
+  g_assert_no_errno(chmod(deep, 0750));
+  struct timespec t[2] = { { 1000000000, 0 }, { 1000000000, 123000000 } };
+  g_assert_no_errno(utimensat(AT_FDCWD, b, t, 0));
+  g_assert_no_errno(utimensat(AT_FDCWD, deep, t, 0));
+}
+
+static void check_tree(const char *dir)
+{
+  assert_text(dir, "tree/a.txt", "alpha");
+  assert_text(dir, "tree/sub/b.txt", "beta");
+  assert_text(dir, "tree/link", "beta");
+  assert_text(dir, "tree/sub/deep/c.txt", "");
+  g_autofree char *l = at(dir, "tree/up"), *target = g_file_read_link(l, NULL);
+  g_assert_cmpstr(target, ==, "..");
+  g_assert_true(have(dir, "tree/dangling"));
+  struct stat st;
+  g_autofree char *b = at(dir, "tree/sub/b.txt"), *deep = at(dir, "tree/sub/deep"), *tree = at(dir, "tree");
+  g_assert_no_errno(stat(b, &st));
+  g_assert_cmpint(st.st_mode & 0777, ==, 0640);
+  g_assert_cmpint(st.st_mtim.tv_sec, ==, 1000000000);
+  g_assert_cmpint(st.st_mtim.tv_nsec, ==, 123000000);
+  g_assert_no_errno(stat(deep, &st));
+  g_assert_cmpint(st.st_mode & 0777, ==, 0750);
+  g_assert_cmpint(st.st_mtim.tv_sec, ==, 1000000000);
+  g_assert_cmpuint(count(tree), ==, 5);
+}
+
+/* Runs a test with source and destination on the same and on different file systems. */
+static void on_both(void (*fn)(const char *src, const char *dst))
+{
+  const char *bases[] = { disk, shm };
+  for (int i = 0; i < 4; i++) {
+    if (!bases[i & 1] || !bases[i >> 1])
+      continue;
+    g_autofree char *s = fresh(bases[i & 1]), *d = fresh(bases[i >> 1]);
+    fn(s, d);
+    wipe(s);
+    wipe(d);
+  }
+}
+
+static void copy_tree(const char *s, const char *d)
+{
+  make_tree(s);
+  g_autofree char *tree = at(s, "tree");
+  g_autoptr(GError) e = NULL;
+  FileOp *op = run(OP_COPY, tree, d, NULL, NULL, &e);
+  g_assert_no_error(e);
+  check_tree(s);
+  check_tree(d);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 1);
+  OpProgress p;
+  file_op_get_progress(op, &p);
+  g_assert_cmpuint(p.bytes_done, ==, p.bytes_total);
+  g_assert_cmpuint(p.items_done, ==, p.items_total);
+  g_assert_cmpuint(p.items_total, ==, 9);
+  file_op_free(op);
+}
+static void test_copy(void) { on_both(copy_tree); }
+
+static void move_tree(const char *s, const char *d)
+{
+  make_tree(s);
+  g_autofree char *tree = at(s, "tree");
+  g_autoptr(GError) e = NULL;
+  FileOp *op = run(OP_MOVE, tree, d, NULL, NULL, &e);
+  g_assert_no_error(e);
+  check_tree(d);
+  g_assert_false(have(s, "tree"));
+  /* and back again, as undo does */
+  FileOp *undo = file_op_new_pairs(OP_MOVE, file_op_get_results(op), TRUE);
+  g_assert_true(file_op_run(undo, NULL, &e));
+  g_assert_no_error(e);
+  check_tree(s);
+  g_assert_false(have(d, "tree"));
+  file_op_free(undo);
+  file_op_free(op);
+}
+static void test_move(void) { on_both(move_tree); }
+
+static void conflicts(const char *s, const char *d)
+{
+  OpKind kinds[] = { OP_COPY, OP_MOVE };
+  for (int k = 0; k < 2; k++) {
+    g_autofree char *f = at(s, "f.txt");
+    g_autoptr(GError) e = NULL;
+    put(s, "f.txt", "new");
+    put(d, "f.txt", "old");
+
+    /* nobody to ask: cancelled, nothing changes */
+    file_op_free(run(kinds[k], f, d, NULL, NULL, &e));
+    g_assert_error(e, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    assert_text(d, "f.txt", "old");
+    assert_text(s, "f.txt", "new");
+
+    Answer a = { CONFLICT_SKIP };
+    run_ok(kinds[k], f, d, &a);
+    assert_text(d, "f.txt", "old");
+    assert_text(s, "f.txt", "new");
+
+    a.answer = CONFLICT_KEEP_BOTH;
+    run_ok(kinds[k], f, d, &a);
+    assert_text(d, "f.txt", "old");
+    assert_text(d, "f (2).txt", "new");
+    g_assert_cmpint(have(s, "f.txt"), ==, k == 0);
+
+    put(s, "f.txt", "newer");
+    a.answer = CONFLICT_REPLACE;
+    run_ok(kinds[k], f, d, &a);
+    assert_text(d, "f.txt", "newer");
+    g_assert_cmpint(have(s, "f.txt"), ==, k == 0);
+    g_assert_cmpint(a.asked, ==, 3);
+
+    /* a file never replaces a folder, whatever the answer */
+    put(s, "x", "file");
+    put(d, "x/inside", "precious");
+    g_autofree char *x = at(s, "x");
+    run_ok(kinds[k], x, d, &a);
+    assert_text(d, "x/inside", "precious");
+    assert_text(s, "x", "file");
+    /* nor a folder a file */
+    put(s, "y/inside", "folder");
+    put(d, "y", "precious");
+    g_autofree char *y = at(s, "y");
+    run_ok(kinds[k], y, d, &a);
+    assert_text(d, "y", "precious");
+    assert_text(s, "y/inside", "folder");
+    wipe(x);
+    wipe(y);
+    g_autofree char *f2 = at(d, "f (2).txt");
+    wipe(f2);
+  }
+}
+static void test_conflicts(void) { on_both(conflicts); }
+
+static void merge(const char *s, const char *d)
+{
+  put(s, "m/same", "new");
+  put(s, "m/only-source", "1");
+  put(s, "m/sub/x", "2");
+  put(d, "m/same", "old");
+  put(d, "m/only-target", "3");
+  put(d, "m/sub/y", "4");
+  g_autofree char *m = at(s, "m");
+  Answer a = { CONFLICT_REPLACE, TRUE };
+  run_ok(OP_MOVE, m, d, &a);
+  assert_text(d, "m/same", "new");
+  assert_text(d, "m/only-source", "1");
+  assert_text(d, "m/only-target", "3");
+  assert_text(d, "m/sub/x", "2");
+  assert_text(d, "m/sub/y", "4");
+  g_assert_false(have(s, "m"));
+  /* once for folders, once for files */
+  g_assert_cmpint(a.asked, ==, 2);
+}
+static void test_merge(void) { on_both(merge); }
+
+/* Merging, but keeping the existing file: the skipped source must stay. */
+static ConflictAnswer merge_skip(FileOp *op, const char *s, const char *t, gboolean dirs, gboolean can, gboolean *all, gpointer data)
+{
+  return dirs ? CONFLICT_REPLACE : CONFLICT_SKIP;
+}
+static void merge_skipping(const char *s, const char *d)
+{
+  put(s, "m/same", "new");
+  put(s, "m/other", "1");
+  put(d, "m/same", "old");
+  g_autofree char *m = at(s, "m");
+  const char *paths[] = { m, NULL };
+  FileOp *op = file_op_new(OP_MOVE, paths, d);
+  file_op_set_callbacks(op, merge_skip, NULL, NULL);
+  g_autoptr(GError) e = NULL;
+  g_assert_true(file_op_run(op, NULL, &e));
+  assert_text(d, "m/same", "old");
+  assert_text(d, "m/other", "1");
+  assert_text(s, "m/same", "new");
+  g_assert_false(have(s, "m/other"));
+  g_assert_cmpuint(file_op_get_skipped(op), ==, 1);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 0);   /* half done: no undo */
+  file_op_free(op);
+}
+static void test_merge_skipping(void) { on_both(merge_skipping); }
+
+static void test_same_place(void)
+{
+  g_autofree char *d = fresh(disk);
+  put(d, "a.tar.gz", "x");
+  g_autofree char *a = at(d, "a.tar.gz");
+  run_ok(OP_COPY, a, d, NULL);
+  run_ok(OP_COPY, a, d, NULL);
+  assert_text(d, "a (2).tar.gz", "x");
+  assert_text(d, "a (3).tar.gz", "x");
+  run_ok(OP_MOVE, a, d, NULL);
+  g_assert_cmpuint(count(d), ==, 3);
+
+  /* a second name of the same file must not be truncated by "replace" */
+  g_autofree char *sub = at(d, "sub"), *hard = at(d, "sub/a.tar.gz");
+  g_assert_no_errno(g_mkdir(sub, 0755));
+  g_assert_no_errno(link(a, hard));
+  Answer ans = { CONFLICT_REPLACE };
+  run_ok(OP_COPY, a, sub, &ans);
+  run_ok(OP_MOVE, a, sub, &ans);
+  assert_text(d, "a.tar.gz", "x");
+  assert_text(d, "sub/a.tar.gz", "x");
+  wipe(d);
+}
+
+static void test_into_itself(void)
+{
+  g_autofree char *d = fresh(disk);
+  make_tree(d);
+  g_autofree char *tree = at(d, "tree"), *deep = at(d, "tree/sub/deep"), *alias = at(d, "alias");
+  g_assert_no_errno(symlink("tree/sub", alias));
+  const char *targets[] = { tree, deep, alias };
+  for (int i = 0; i < 3; i++)
+    for (int k = OP_COPY; k <= OP_MOVE; k++) {
+      g_autoptr(GError) e = NULL;
+      file_op_free(run(k, tree, targets[i], NULL, NULL, &e));
+      g_assert_error(e, G_IO_ERROR, G_IO_ERROR_WOULD_RECURSE);
+      check_tree(d);
+    }
+  wipe(d);
+}
+
+/* Cancel in the middle of a big file: no partial file under any name, source intact. */
+typedef struct { FileOp *op; GCancellable *c; } Watch;
+static gpointer cancel_soon(gpointer data)
+{
+  Watch *w = data;
+  OpProgress p;
+  do {
+    g_usleep(200);
+    file_op_get_progress(w->op, &p);
+  } while (p.bytes_done < (8 << 20));
+  g_cancellable_cancel(w->c);
+  return NULL;
+}
+static void cancel(const char *s, const char *d)
+{
+  struct stat a, b;
+  if (stat(s, &a) || stat(d, &b) || a.st_dev == b.st_dev)
+    return; /* a rename cannot be interrupted, and a reflink is instant */
+  g_autofree char *big = at(s, "big"), *data = g_malloc(256 << 20);
+  memset(data, 'x', 256 << 20);
+  g_assert_true(g_file_set_contents(big, data, 256 << 20, NULL));
+  const char *paths[] = { big, NULL };
+  Watch w = { file_op_new(OP_MOVE, paths, d), g_cancellable_new() };
+  GThread *t = g_thread_new("cancel", cancel_soon, &w);
+  g_autoptr(GError) e = NULL;
+  g_assert_false(file_op_run(w.op, w.c, &e));
+  g_assert_error(e, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  g_thread_join(t);
+  g_assert_cmpuint(count(d), ==, 0);
+  g_assert_no_errno(stat(big, &a));
+  g_assert_cmpint(a.st_size, ==, 256 << 20);
+  file_op_free(w.op);
+  g_object_unref(w.c);
+}
+static void test_cancel(void) { on_both(cancel); }
+
+/* The target runs full: the move fails and keeps everything. */
+static void test_full(void)
+{
+  if (geteuid() != 0) {
+    g_test_skip("needs root to mount a small file system");
+    return;
+  }
+  g_autofree char *s = fresh(disk), *d = fresh(disk);
+  g_autofree char *cmd = g_strdup_printf("mount -t tmpfs -o size=1m small %s", d);
+  if (g_spawn_command_line_sync(cmd, NULL, NULL, NULL, NULL), !g_file_test(d, G_FILE_TEST_IS_DIR))
+    return;
+  g_autofree char *data = g_strnfill(700 * 1024, 'x');
+  put(s, "m/one", data);
+  put(s, "m/two", data);
+  g_autofree char *m = at(s, "m");
+  g_autoptr(GError) e = NULL;
+  file_op_free(run(OP_MOVE, m, d, NULL, NULL, &e));
+  g_assert_error(e, G_IO_ERROR, G_IO_ERROR_NO_SPACE);
+  g_assert_true(have(s, "m/one") && have(s, "m/two"));
+  g_assert_cmpuint(count(d), ==, 0);
+  g_autofree char *um = g_strdup_printf("umount %s", d);
+  g_spawn_command_line_sync(um, NULL, NULL, NULL, NULL);
+  wipe(s);
+  wipe(d);
+}
+
+static TroubleAnswer on_trouble(FileOp *op, const char *path, const GError *error, gboolean *all, gpointer data)
+{
+  Trouble *t = data;
+  t->asked++;
+  return t->answer;
+}
+
+/* A socket cannot be copied: skipping it must keep it, and move the rest. */
+static void trouble(const char *s, const char *d)
+{
+  struct stat a, b;
+  put(s, "m/ok", "1");
+  g_autofree char *m = at(s, "m"), *dev = at(s, "m/dev");
+  if (mknod(dev, S_IFCHR | 0600, makedev(1, 3)))
+    return; /* not root */
+  stat(s, &a);
+  stat(d, &b);
+  if (a.st_dev == b.st_dev)
+    return;
+  const char *paths[] = { m, NULL };
+  Trouble t = { TROUBLE_CANCEL, 0 };
+  FileOp *op = file_op_new(OP_MOVE, paths, d);
+  file_op_set_callbacks(op, NULL, on_trouble, &t);
+  g_autoptr(GError) e = NULL;
+  g_assert_false(file_op_run(op, NULL, &e));
+  g_assert_error(e, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+  g_assert_true(have(s, "m/ok") && have(s, "m/dev"));
+  file_op_free(op);
+  g_clear_error(&e);
+
+  g_autofree char *dm = at(d, "m");
+  wipe(dm);
+  t = (Trouble){ TROUBLE_SKIP, 0 };
+  op = file_op_new(OP_MOVE, paths, d);
+  file_op_set_callbacks(op, NULL, on_trouble, &t);
+  g_assert_true(file_op_run(op, NULL, &e));
+  g_assert_cmpint(t.asked, ==, 1);
+  assert_text(d, "m/ok", "1");
+  g_assert_false(have(s, "m/ok"));
+  g_assert_true(have(s, "m/dev"));
+  file_op_free(op);
+}
+static void test_trouble(void) { on_both(trouble); }
+
+static void test_delete_links(void)
+{
+  g_autofree char *d = fresh(disk);
+  put(d, "keep/precious", "gold");
+  put(d, "victim/x", "1");
+  g_autofree char *l = at(d, "victim/link"), *victim = at(d, "victim"), *ro = at(d, "victim/ro"), *keep = at(d, "keep");
+  g_assert_no_errno(symlink(keep, l));
+  put(d, "victim/ro/file", "1");
+  g_assert_no_errno(chmod(ro, 0555));
+  wipe(victim);
+  assert_text(d, "keep/precious", "gold");
+  /* deleting a link to a folder deletes the link */
+  g_autofree char *direct = at(d, "direct");
+  g_assert_no_errno(symlink("keep", direct));
+  wipe(direct);
+  assert_text(d, "keep/precious", "gold");
+  wipe(d);
+}
+
+static void trash_on(const char *base)
+{
+  g_autofree char *d = fresh(base);
+  put(d, "sub/50% ü\n.txt", "one");
+  put(d, "sub/folder/x", "two");
+  g_autofree char *a = at(d, "sub/50% ü\n.txt"), *f = at(d, "sub/folder"), *sub = at(d, "sub");
+  const char *paths[] = { a, f, NULL };
+  FileOp *op = file_op_new(OP_TRASH, paths, NULL);
+  g_autoptr(GError) e = NULL;
+  file_op_run(op, NULL, &e);
+  if (g_error_matches(e, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED)) {
+    g_test_message("%s has no trash", base);
+    file_op_free(op);
+    wipe(d);
+    return;
+  }
+  g_assert_no_error(e);
+  g_assert_cmpuint(count(sub), ==, 0);
+  GPtrArray *res = file_op_get_results(op);
+  g_assert_cmpuint(res->len, ==, 2);
+  g_autofree char *orig = trash_original_path(((OpResult *)res->pdata[0])->to);
+  g_autofree char *real = realpath(d, NULL), *want = at(real, "sub/50% ü\n.txt");
+  g_assert_cmpstr(orig, ==, want);
+  g_assert_true(trash_path_is_inside(((OpResult *)res->pdata[0])->to));
+
+  g_autoptr(GPtrArray) items = trash_list();
+  int found = 0;
+  for (guint i = 0; i < items->len; i++) {
+    TrashItem *t = items->pdata[i];
+    if (!g_strcmp0(t->original, want)) {
+      found++;
+      g_assert_cmpint(ABS(t->deleted - g_get_real_time() / G_USEC_PER_SEC), <, 60);
+    }
+  }
+  g_assert_cmpint(found, ==, 1);
+
+  /* restoring recreates a missing folder */
+  wipe(sub);
+  FileOp *undo = file_op_new_pairs(OP_RESTORE, res, TRUE);
+  g_assert_true(file_op_run(undo, NULL, &e));
+  g_assert_no_error(e);
+  assert_text(d, "sub/50% ü\n.txt", "one");
+  assert_text(d, "sub/folder/x", "two");
+  for (int i = 0; i < 2; i++) {
+    g_autofree char *info = trash_info_path(((OpResult *)res->pdata[i])->to);
+    g_assert_null(info);
+  }
+  file_op_free(undo);
+  file_op_free(op);
+
+  /* restoring does not overwrite what took the place */
+  for (int i = 0; i < 2; i++) {
+    put(d, "again", i ? "second" : "first");
+    g_autofree char *again = at(d, "again");
+    op = file_op_new(OP_TRASH, (const char *[]){ again, NULL }, NULL);
+    g_assert_true(file_op_run(op, NULL, &e));
+    if (i) {
+      put(d, "again", "newer");
+      undo = file_op_new_pairs(OP_RESTORE, file_op_get_results(op), TRUE);
+      Answer ans = { CONFLICT_KEEP_BOTH };
+      file_op_set_callbacks(undo, on_conflict, NULL, &ans);
+      g_assert_true(file_op_run(undo, NULL, &e));
+      assert_text(d, "again", "newer");
+      assert_text(d, "again (2)", "second");
+      file_op_free(undo);
+    }
+    file_op_free(op);
+  }
+  /* emptying: deleting an item removes its info file too */
+  g_autoptr(GPtrArray) left = trash_list();
+  for (guint i = 0; i < left->len; i++) {
+    TrashItem *t = left->pdata[i];
+    if (!g_str_has_prefix(t->path, root) && !(shm && g_str_has_prefix(t->path, "/dev/shm/")))
+      continue;
+    g_autofree char *info = trash_info_path(t->path);
+    wipe(t->path);
+    if (info)
+      g_assert_false(g_file_test(info, G_FILE_TEST_EXISTS));
+  }
+  wipe(d);
+}
+static void test_trash(void)
+{
+  trash_on(disk);
+  if (shm)
+    trash_on(shm);
+}
+
+static void test_names(void)
+{
+  g_autofree char *d = fresh(disk);
+  g_autoptr(GError) e = NULL;
+  g_assert_nonnull(ops_name_problem(""));
+  g_assert_nonnull(ops_name_problem(".."));
+  g_assert_nonnull(ops_name_problem("a/b"));
+  g_assert_null(ops_name_problem("-rf *"));
+  g_autofree char *a = ops_create(d, "New folder", TRUE, &e), *b = ops_create(d, "New folder", TRUE, &e);
+  g_autofree char *want = at(d, "New folder (2)");
+  g_assert_cmpstr(b, ==, want);
+  put(d, "f", "1");
+  g_autofree char *f = at(d, "f");
+  g_assert_null(ops_rename(f, "New folder", &e));
+  g_assert_error(e, G_IO_ERROR, G_IO_ERROR_EXISTS);
+  g_clear_error(&e);
+  g_autofree char *r = ops_rename(f, "g", &e);
+  g_assert_no_error(e);
+  assert_text(d, "g", "1");
+  /* names at the limit of 255 bytes */
+  g_autofree char *stem = g_strnfill(253, 'u'), *longest = g_strconcat(stem, "é", NULL);
+  g_autofree char *longest_path = at(d, longest);
+  int fd = open(longest_path, O_CREAT | O_WRONLY, 0644);
+  g_assert_no_errno(fd);
+  close(fd);
+  g_autofree char *free_name = ops_free_name(d, longest), *base = g_path_get_basename(free_name);
+  g_assert_cmpuint(strlen(base), <=, 255);
+  g_assert_true(g_utf8_validate(base, -1, NULL));
+  wipe(d);
+}
+
+static void test_xattr(void)
+{
+  g_autofree char *d = fresh(disk), *sub = at(d, "sub"), *f = at(d, "f"), *t = at(d, "sub/f");
+  put(d, "f", "1");
+  g_assert_no_errno(g_mkdir(sub, 0755));
+  if (setxattr(f, "user.test", "v", 1, 0) == 0) {
+    char v[4];
+    run_ok(OP_COPY, f, sub, NULL);
+    g_assert_cmpint(getxattr(t, "user.test", v, sizeof v), ==, 1);
+  } else {
+    g_test_skip("no extended attributes here");
+  }
+  wipe(d);
+}
+
+int main(int argc, char **argv)
+{
+  root = g_strdup_printf("%s/andesite-ops-XXXXXX", g_getenv("ANDESITE_TEST_DIR") ? g_getenv("ANDESITE_TEST_DIR") : g_get_tmp_dir());
+  g_assert_nonnull(g_mkdtemp(root));
+  disk = at(root, "disk");
+  g_assert_no_errno(g_mkdir(disk, 0755));
+  g_autofree char *data = at(root, "data");
+  g_setenv("XDG_DATA_HOME", data, TRUE);
+  g_test_init(&argc, &argv, NULL);
+  struct stat a, b;
+  if (!stat("/dev/shm", &a) && !stat(disk, &b) && a.st_dev != b.st_dev) {
+    shm = g_strdup("/dev/shm/andesite-ops-XXXXXX");
+    if (!g_mkdtemp(shm))
+      g_clear_pointer(&shm, g_free);
+  }
+  g_test_message("second file system: %s", shm ? shm : "none");
+  g_test_add_func("/ops/copy", test_copy);
+  g_test_add_func("/ops/move", test_move);
+  g_test_add_func("/ops/conflicts", test_conflicts);
+  g_test_add_func("/ops/merge", test_merge);
+  g_test_add_func("/ops/merge-skipping", test_merge_skipping);
+  g_test_add_func("/ops/same-place", test_same_place);
+  g_test_add_func("/ops/into-itself", test_into_itself);
+  g_test_add_func("/ops/cancel", test_cancel);
+  g_test_add_func("/ops/full", test_full);
+  g_test_add_func("/ops/trouble", test_trouble);
+  g_test_add_func("/ops/delete-links", test_delete_links);
+  g_test_add_func("/ops/trash", test_trash);
+  g_test_add_func("/ops/names", test_names);
+  g_test_add_func("/ops/xattr", test_xattr);
+  int rc = g_test_run();
+  wipe(root);
+  if (shm)
+    wipe(shm);
+  return rc;
+}
