@@ -1,0 +1,10 @@
+" System-wide vimrc; ~/.vimrc is read after this.
+unlet! skip_defaults_vim
+source $VIMRUNTIME/defaults.vim
+let skip_defaults_vim = 1
+
+set mouse=
+set hlsearch
+set autoindent
+set modelines=0
+set viminfofile=$HOME/.viminfo
