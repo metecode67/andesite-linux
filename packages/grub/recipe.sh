@@ -38,7 +38,7 @@ package() {
 
 	local t="$PKG/usr/share/grub/themes/andesite" size
 	gzip -dc "$SRC/unifont-$_unifont.pcf.gz" >"$SRC/unifont.pcf"
-	"$SRC/i386-pc/grub-mkfont" -o "$PKG/usr/share/grub/unicode.pf2" "$SRC/unifont.pcf"
+	"$SRC/i386-pc/grub-mkfont" -n Unifont -o "$PKG/usr/share/grub/unicode.pf2" "$SRC/unifont.pcf"
 	install -d "$t"
 	install -m 644 -t "$t" "$RECIPE"/theme/*
 	for size in 14 17 22; do

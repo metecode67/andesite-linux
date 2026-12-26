@@ -1,0 +1,35 @@
+#!/bin/bash
+# Start an image in QEMU.  image/run [-u] [-s] [-d DISK] [ISO] [-- qemu options]
+#   -u  UEFI instead of BIOS     -s  serial console in this terminal, no window
+#   -d  also attach this disk image (made with 12 GiB if it is not there)
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+B=${ANDESITE_BUILD:-build}
+uefi='' serial='' disk=''
+while getopts usd:h o; do
+	case $o in u) uefi=1 ;; s) serial=1 ;; d) disk=$OPTARG ;; *) sed -n '2,4s/^# *//p' "$0"; exit 2 ;; esac
+done
+shift $((OPTIND - 1))
+iso=
+if [[ $# -gt 0 && $1 != -- ]]; then iso=$1; shift; fi
+[[ ${1-} == -- ]] && shift
+[[ -n $iso ]] || iso=$(ls -t "$B"/images/*.iso 2>/dev/null | head -n 1)
+[[ -n $iso || -n $disk ]] || { echo "no image; run: make iso" >&2; exit 1; }
+args=(-m 3G -smp 2 -device virtio-rng-pci -nic user,model=virtio-net-pci,hostfwd=tcp::2222-:22)
+if [[ -w /dev/kvm ]]; then args+=(-enable-kvm -cpu host); else args+=(-cpu max); fi
+[[ -z $iso ]] || args+=(-cdrom "$iso")
+if [[ -n $disk ]]; then
+	[[ -e $disk ]] || qemu-img create -f qcow2 "$disk" 12G
+	args+=(-drive "file=$disk,if=virtio")
+fi
+if [[ $uefi ]]; then
+	code=
+	for f in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd \
+		/usr/share/edk2/ovmf/OVMF_CODE.fd; do [[ -e $f ]] && { code=$f; break; }; done
+	[[ $code ]] || { echo "OVMF is not installed" >&2; exit 1; }
+	vars=$(mktemp); trap 'rm -f "$vars"' EXIT
+	cp "${code/CODE/VARS}" "$vars"
+	args+=(-machine q35 -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$vars")
+fi
+if [[ $serial ]]; then args+=(-nographic); else args+=(-vga virtio -device virtio-sound-pci); fi
+qemu-system-x86_64 "${args[@]}" "$@"

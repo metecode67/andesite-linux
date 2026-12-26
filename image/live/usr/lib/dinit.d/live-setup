@@ -1,0 +1,10 @@
+description = Live session
+type = scripted
+command = /usr/lib/andesite/boot/live-setup
+depends-on: sysinit
+before: login
+before: getty@tty1
+before: serial-getty
+log-type = buffer
+restart = false
+# part of the boot sequence

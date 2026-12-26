@@ -1,0 +1,7 @@
+
+  This is the live system. Changes are kept in memory and gone after a restart.
+
+    andesite-install     install Andesite on this computer
+    iwctl                connect to a wireless network
+    doas <command>       run something as root (no password)
+

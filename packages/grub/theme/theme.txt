@@ -31,29 +31,27 @@ terminal-border: "4"
 	left = 50%-300
 	top = 12%+176
 	width = 600
-	height = 306
+	height = 312
 	item_font = "Inter Regular 17"
 	selected_item_font = "Inter Regular 17"
 	item_color = "#a9b4c6"
 	selected_item_color = "#ffffff"
 	menu_pixmap_style = "menu_*.png"
 	selected_item_pixmap_style = "select_*.png"
-	item_height = 38
-	item_padding = 14
-	item_spacing = 4
+	item_height = 32
+	item_padding = 6
+	item_spacing = 12
 	scrollbar = false
 }
-+ progress_bar {
++ label {
 	id = "__timeout__"
-	left = 50%-300
-	top = 12%+506
-	width = 600
-	height = 6
-	text = ""
+	left = 0
+	top = 12%+508
+	width = 100%
+	align = "center"
+	text = "Starting in %d s"
 	font = "Inter Regular 14"
-	text_color = "#8893a6"
-	bar_style = "track_*.png"
-	highlight_style = "bar_*.png"
+	color = "#f0883e"
 }
 + label {
 	left = 0

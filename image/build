@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Make the live and installer image: a hybrid ISO that starts from a CD or a USB
+stick, on BIOS and UEFI. Needs root and, on the host, xorriso, mksquashfs,
+mkfs.fat and mtools. Everything on the image comes from build/repo."""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/lib"))
+import andesite  # noqa: E402
+from andesite import BUILD, REPO, TOP, Error, say  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+WORK = BUILD / "work/image"
+PROFILES = TOP / "src/installer/profiles"
+FIRMWARE = ["linux-firmware-amd", "linux-firmware-intel", "linux-firmware-nvidia"]
+
+
+def sh(*cmd, **kw):
+    r = subprocess.run([str(c) for c in cmd], **kw)
+    if r.returncode:
+        raise Error(f"{Path(str(cmd[0])).name} failed: {' '.join(str(c) for c in cmd)[:300]}")
+    return r
+
+
+def profile(name):
+    text = (PROFILES / name).read_text()
+    return re.sub(r"#.*", "", text).split()
+
+
+def unmount(root):
+    """Unmount whatever an interrupted run left below root."""
+    mounts = [line.split()[1] for line in open("/proc/self/mounts")]
+    for m in sorted((m for m in mounts if m.startswith(str(root) + "/")), reverse=True):
+        subprocess.run(["umount", "-l", m])
+
+
+class Image:
+    def __init__(self, a):
+        self.a = a
+        self.conf = andesite.distro_conf()
+        self.root, self.iso = WORK / "root", WORK / "iso"
+        self.version = self.conf["DISTRO_VERSION"]
+        self.label = f"ANDESITE_{re.sub(r'[^0-9A-Z]', '_', self.version.upper())}"
+        self.epoch = int(self.conf["SOURCE_DATE_EPOCH"])
+        self.env = dict(os.environ, SOURCE_DATE_EPOCH=str(self.epoch), LC_ALL="C.UTF-8")
+        self.index = andesite.Index()
+        self.desktop = not a.console and self.index.find("desktop") is not None
+
+    def chroot(self, *cmd, **kw):
+        env = {"PATH": "/usr/bin", "LC_ALL": "C.UTF-8", "HOME": "/root", "SOURCE_DATE_EPOCH": str(self.epoch)}
+        return sh("unshare", "--mount", "--pid", "--fork", "--kill-child", "sh", "-c",
+                  'r=$1; shift; mount -t proc proc "$r/proc"; mount --rbind /dev "$r/dev"; '
+                  'mount -t tmpfs tmpfs "$r/run"; mount -t tmpfs tmpfs "$r/tmp"; exec chroot "$r" "$@"',
+                  "sh", self.root, *cmd, env=env | {"PATH": os.environ["PATH"] + ":/usr/sbin:/usr/bin"}, **kw)
+
+    def make_root(self):
+        want = profile("desktop" if self.desktop else "standard") + ["andesite-installer"] + FIRMWARE[:2] + self.a.add
+        missing = self.index.closure(want)[1]
+        if missing:
+            raise Error("build/repo lacks: " + ", ".join(sorted({f"{d} (for {b or 'the image'})" for d, b in missing})))
+        say(f"installing {'the desktop' if self.desktop else 'the console'} live system")
+        q = andesite.host_quarry()
+        if not q:
+            raise Error("build/host/bin/quarry is missing (run: make host)")
+        self.root.mkdir(parents=True)
+        (self.root / "etc/andesite").mkdir(parents=True)
+        (self.root / "etc/andesite/no-kernel-hook").touch()
+        sh(q, "--root", self.root, "--repo", REPO, "--key", andesite.KEYS / "andesite.pub", "--no-sync", "-y",
+           "install", *want, env=self.env, stdout=subprocess.DEVNULL if not self.a.verbose else None)
+        (self.root / "etc/andesite/no-kernel-hook").unlink()
+
+    def make_live(self):
+        say("setting up the live session")
+        r = self.root
+        sh("cp", "-a", "--no-preserve=ownership", f"{HERE}/live/.", r)
+        (r / "etc/andesite/live").write_text("This file tells programs that they run in the live system.\n")
+        (r / "etc/hostname").write_text("andesite-live\n")
+        groups = [g for g in ("wheel", "audio", "video", "input", "render", "seat")
+                  if re.search(rf"^{g}:", (r / "etc/group").read_text(), re.M)]
+        self.chroot("useradd", "-m", "-u", "1000", "-s", "/bin/bash", "-c", "Live user", "-G", ",".join(groups), "live")
+        self.chroot("passwd", "-d", "live", stdout=subprocess.DEVNULL)
+        with open(r / "etc/doas.conf", "a") as f:
+            f.write("\n# Live system: no password.\npermit nopass keepenv :wheel\n")
+        self.chroot("service", "enable", "live-setup")
+        # Generated on each start, or needless in the image.
+        for p in ("etc/machine-id", "var/lib/andesite/random-seed"):
+            (r / p).unlink(missing_ok=True)
+        for p in r.glob("etc/ssh/ssh_host_*"):
+            p.unlink()
+        shutil.rmtree(r / "var/cache/quarry", ignore_errors=True)
+
+    def make_boot(self):
+        say("making the initramfs and the boot loader")
+        r, boot = self.root, self.iso / "boot"
+        (boot / "grub").mkdir(parents=True)
+        kver = next(r.glob("usr/lib/modules/*/vmlinuz")).parent.name
+        shutil.copy(r / f"usr/lib/modules/{kver}/vmlinuz", boot / "vmlinuz")
+        self.chroot("mkinitramfs", "-k", kver, "-o", "/boot/initramfs.img")
+        shutil.move(r / "boot/initramfs.img", boot / "initramfs.img")
+        (boot / "initramfs.img").chmod(0o644)
+
+        # GRUB: its modules and theme, and one core image for each firmware.
+        share = r / "usr/share/grub"
+        shutil.copy(share / "unicode.pf2", boot / "grub/unicode.pf2")
+        shutil.copytree(share / "themes/andesite", boot / "grub/themes/andesite")
+        for p in ("i386-pc", "x86_64-efi"):
+            d = boot / "grub" / p
+            d.mkdir()
+            for f in (r / "usr/lib/grub" / p).iterdir():
+                if f.suffix in (".mod", ".lst"):
+                    shutil.copy(f, d / f.name)
+        cfg = (HERE / "grub/grub.cfg").read_text()
+        name = f"{self.conf['DISTRO_NAME']} {self.version}"
+        entry = f'menuentry "{name}" --hotkey=d --class andesite {{\n\tstart desktop quiet loglevel=3\n}}' if self.desktop else ""
+        for k, v in {"LABEL": self.label, "NAME": name, "DESKTOP": entry,
+                     "DESKTOPARG": "desktop" if self.desktop else ""}.items():
+            cfg = cfg.replace(f"@{k}@", v)
+        (boot / "grub/grub.cfg").write_text(cfg)
+
+        tmp = r / "boot/image"
+        tmp.mkdir()
+        (tmp / "early.cfg").write_text(
+            f"search --no-floppy --set=root --label {self.label}\nset prefix=($root)/boot/grub\n")
+        self.chroot("grub-mkimage", "-O", "i386-pc", "-p", "/boot/grub", "-o", "/boot/image/core.img",
+                    "biosdisk", "iso9660", "part_msdos", "part_gpt")
+        cdboot = (r / "usr/lib/grub/i386-pc/cdboot.img").read_bytes()
+        (boot / "grub/bios.img").write_bytes(cdboot + (tmp / "core.img").read_bytes())
+        self.chroot("grub-mkimage", "-O", "x86_64-efi", "-p", "/boot/grub", "-c", "/boot/image/early.cfg",
+                    "-o", "/boot/image/bootx64.efi", "iso9660", "part_msdos", "part_gpt", "fat", "search",
+                    "search_label", "normal", "linux", "configfile", "all_video", "efi_gop", "efi_uga", "gfxterm")
+        shutil.copy(r / "usr/lib/grub/i386-pc/boot_hybrid.img", WORK / "boot_hybrid.img")
+        # The loader is in a FAT image for firmware that starts CDs, and in the
+        # tree for people who copy the files to a stick.
+        efi = self.iso / "EFI/BOOT/BOOTX64.EFI"
+        efi.parent.mkdir(parents=True)
+        shutil.copy(tmp / "bootx64.efi", efi)
+        fat = boot / "grub/efi.img"
+        with open(fat, "wb") as f:
+            f.truncate(max(2880, efi.stat().st_size // 1024 + 512) * 1024)
+        sh("mkfs.fat", "-n", "ANDESITEEFI", "-i", "a4de517e", "--invariant", fat, stdout=subprocess.DEVNULL)
+        menv = self.env | {"MTOOLS_SKIP_CHECK": "1"}
+        sh("mmd", "-i", fat, "::/EFI", "::/EFI/BOOT", env=menv)
+        sh("mcopy", "-i", fat, efi, "::/EFI/BOOT/BOOTX64.EFI", env=menv)
+        shutil.rmtree(tmp)
+        # The installer writes its own kernel and loader.
+        for f in (r / "boot").iterdir():
+            shutil.rmtree(f) if f.is_dir() else f.unlink()
+
+    def make_repo(self):
+        """The packages for an installation without network, with a signed index."""
+        want = set(FIRMWARE) | {"andesite-installer"}
+        for p in ("minimal", "standard") + (("desktop",) if self.desktop else ()):
+            want |= set(profile(p))
+        want = sorted(x for x in want if self.index.find(x))
+        names, missing = self.index.closure(want + self.a.add)
+        if missing:
+            raise Error("cannot make the package repository, missing: " + ", ".join(d for d, _ in missing))
+        d = self.iso / "andesite/repo"
+        d.mkdir(parents=True)
+        for n in names:
+            f = self.index.pkgs[n]["file"][0]
+            sh("cp", "--reflink=auto", REPO / f, d / f)
+        with andesite.lock("repo"):
+            n, signed = andesite.update_index(d)
+        if not signed:
+            raise Error("the repository of the image could not be signed")
+        (d / ".cache.json").unlink(missing_ok=True)
+        say(f"{n} packages in the repository of the image")
+
+    def pack(self):
+        say("compressing the root file system")
+        sfs = self.iso / "andesite/rootfs.sfs"
+        sh("mksquashfs", self.root, sfs, "-comp", "zstd", "-Xcompression-level", self.a.level, "-b", "1M",
+           "-noappend", "-no-progress", "-quiet", "-wildcards",
+           "-e", "proc/*", "sys/*", "dev/*", "run/*", "tmp/*", "var/tmp/*", env=self.env)
+        name = f"andesite-{self.version}{'' if self.desktop else '-console'}-{self.conf['DISTRO_ARCH']}.iso"
+        out = Path(self.a.output) if self.a.output else BUILD / "images" / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        say(f"writing {out}")
+        tmp = out.with_name("." + out.name + ".new")
+        tmp.unlink(missing_ok=True)
+        date = subprocess.run(["date", "-u", "-d", f"@{self.epoch}", "+%Y%m%d%H%M%S00"], capture_output=True, text=True).stdout.strip()
+        sh("xorriso", "-as", "mkisofs", "-quiet", "-iso-level", "3", "-r", "-J", "-joliet-long",
+           "-V", self.label, "-A", self.conf["DISTRO_NAME"], "--modification-date=" + date,
+           "-b", "boot/grub/bios.img", "-no-emul-boot", "-boot-load-size", "4", "-boot-info-table",
+           "--grub2-boot-info", "--grub2-mbr", WORK / "boot_hybrid.img", "--protective-msdos-label",
+           "--efi-boot", "boot/grub/efi.img", "-efi-boot-part", "--efi-boot-image",
+           "-o", tmp, self.iso, env=self.env)
+        tmp.rename(out)
+        digest = andesite.sha256_file(out)
+        out.with_name(out.name + ".sha256").write_text(f"{digest}  {out.name}\n")
+        say(f"{out} ({out.stat().st_size >> 20} MiB)")
+
+    def build(self):
+        unmount(self.root)
+        shutil.rmtree(WORK, ignore_errors=True)
+        WORK.mkdir(parents=True)
+        self.make_root()
+        self.make_live()
+        self.make_boot()
+        self.make_repo()
+        self.pack()
+        if not self.a.keep:
+            shutil.rmtree(WORK, ignore_errors=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--console", action="store_true", help="leave the desktop out even if it is in the repository")
+    ap.add_argument("--add", action="append", default=[], metavar="PACKAGE", help="one more package (repeatable)")
+    ap.add_argument("--level", default="19", help="zstd level of the root file system (default 19)")
+    ap.add_argument("-o", "--output", help="default: build/images/andesite-VERSION-ARCH.iso")
+    ap.add_argument("--keep", action="store_true", help="keep build/work/image")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    a = ap.parse_args()
+    if os.geteuid() != 0:
+        raise Error("image/build must run as root")
+    for t in ("xorriso", "mksquashfs", "mkfs.fat", "mcopy"):
+        if not shutil.which(t):
+            raise Error(f"{t} is not installed on this host")
+    andesite.make_dirs()
+    with andesite.lock("image", wait_msg="another image build is running"):
+        Image(a).build()
+
+
+andesite.main(main)

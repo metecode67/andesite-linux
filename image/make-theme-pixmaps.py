@@ -28,5 +28,3 @@ out = sys.argv[1]
 box(out, "menu", SURFACE + (225,), LINE + (255,), 10)
 box(out, "select", EMBER + (46,), EMBER + (150,), 6)
 box(out, "term", (20, 23, 28, 245), LINE + (255,), 10)
-box(out, "track", (44, 51, 63, 200), (44, 51, 63, 255), 3)
-box(out, "bar", EMBER + (255,), EMBER + (255,), 3)
