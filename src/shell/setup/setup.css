@@ -1,0 +1,10 @@
+.setup-card { background: alpha(@window_bg_color, 0.94); border-radius: 22px; box-shadow: 0 18px 60px rgba(0,0,0,0.45); }
+.step-dot { min-width: 8px; min-height: 8px; border-radius: 99px; background: alpha(currentColor, 0.18); }
+.step-dot.done { background: @accent_bg_color; }
+.choice-list { border-radius: 14px; }
+.choice-list row { padding: 10px 14px; border-radius: 10px; margin: 2px 6px; }
+.scheme-card { padding: 6px; border-radius: 16px; }
+.scheme-card:checked { box-shadow: 0 0 0 3px @accent_bg_color; }
+.welcome-card { padding: 22px 26px; border-radius: 18px; }
+.big-check { color: @success_color; }
+.warning-box { padding: 14px 18px; border-radius: 14px; background: alpha(@error_bg_color, 0.16); }

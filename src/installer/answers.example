@@ -10,6 +10,8 @@ SWAP=auto
 HOSTNAME=andesite
 TIMEZONE=Europe/Istanbul
 KEYMAP=us
+XKB_LAYOUT=us
+LANGUAGE=en_US.UTF-8
 # minimal, standard or desktop
 PROFILE=standard
 PACKAGES=
@@ -20,7 +22,7 @@ USER_ADMIN=yes
 # Empty: root cannot log in, administrators use doas
 ROOT_PASSWORD=
 SSH=no
-AUTOSTART_DESKTOP=yes
+AUTOLOGIN=no
 KERNEL_OPTIONS=
 # reboot, poweroff or nothing
 FINISH=nothing

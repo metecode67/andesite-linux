@@ -1,0 +1,54 @@
+# Keyboard layouts: name, XKB layout, XKB variant, keymap of the text console.
+# Used by the installers, the first-start assistant and Settings. Tabs separate.
+English (US)	us		us
+English (US, international)	us	intl	us-acentos
+English (US, Dvorak)	us	dvorak	dvorak
+English (US, Colemak)	us	colemak	colemak/en-latin9
+English (UK)	gb		uk
+Belarusian	by		by
+Belgian	be		be-latin1
+Bulgarian	bg		bg_bds-utf8
+Canadian (French)	ca		cf
+Croatian	hr		croat
+Czech	cz		cz
+Danish	dk		dk-latin1
+Dutch	nl		nl
+Estonian	ee		et
+Finnish	fi		fi
+French	fr		fr
+French (Bépo)	fr	bepo	fr-bepo
+Georgian	ge		ge
+German	de		de-latin1
+German (Neo 2)	de	neo	neo
+German (Switzerland)	ch		de_CH-latin1
+French (Switzerland)	ch	fr	fr_CH-latin1
+Greek	gr		gr
+Hebrew	il		il
+Hungarian	hu		hu
+Icelandic	is		is-latin1
+Irish	ie		ie
+Italian	it		it
+Japanese	jp		jp106
+Kazakh	kz		kazakh
+Korean	kr		us
+Kyrgyz	kg		kyrgyz
+Latvian	lv		lv
+Lithuanian	lt		lt
+Macedonian	mk		mk-utf
+Norwegian	no		no-latin1
+Persian	ir		fa
+Polish	pl		pl
+Portuguese	pt		pt-latin1
+Portuguese (Brazil)	br		br-abnt2
+Romanian	ro		ro
+Russian	ru		ru
+Serbian	rs		sr-cy
+Serbian (Latin)	rs	latin	sr-latin
+Slovak	sk		sk-qwertz
+Slovenian	si		slovene
+Spanish	es		es
+Spanish (Latin America)	latam		la-latin1
+Swedish	se		sv-latin1
+Turkish	tr		trq
+Turkish (F)	tr	f	trf
+Ukrainian	ua		ua-utf

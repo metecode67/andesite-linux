@@ -21,26 +21,33 @@ PASSPHRASE=
 SWAP=auto            # size of the swap file in MiB, 0 for none
 HOSTNAME=andesite
 TIMEZONE=UTC
-KEYMAP=
+KEYMAP=              # of the text console, for example de-latin1
+XKB_LAYOUT= XKB_VARIANT= # of the desktop, for example de; default: from KEYMAP
+LANGUAGE=            # for example de_DE.UTF-8
 PROFILE=standard     # minimal, standard or desktop
 PACKAGES=            # more packages, separated by spaces
 USER_NAME= USER_FULLNAME= USER_PASSWORD= USER_ADMIN=yes
 ROOT_PASSWORD=       # empty: root cannot log in, the administrator uses doas
 SSH=no               # yes: start the SSH server at boot
-AUTOSTART_DESKTOP=yes # desktop profile: start the desktop after login on tty1
+AUTOLOGIN=no         # yes: the first user needs no password to log in
+COLOR_SCHEME= ACCENT= # look of the first user's desktop, for example dark and ember
 KERNEL_OPTIONS=      # added to the kernel command line
 REPO=                # default: the medium, else the configured repositories
-FINISH=ask           # ask, reboot, poweroff or nothing
-ANSWER_KEYS="MODE DISK MOUNTS BOOT_DISK ENCRYPT PASSPHRASE SWAP HOSTNAME TIMEZONE KEYMAP PROFILE PACKAGES
-	USER_NAME USER_FULLNAME USER_PASSWORD USER_ADMIN ROOT_PASSWORD SSH AUTOSTART_DESKTOP KERNEL_OPTIONS REPO FINISH"
+FINISH=              # reboot, poweroff or nothing; empty: ask, or nothing with an answer file
+ANSWER_KEYS="MODE DISK MOUNTS BOOT_DISK ENCRYPT PASSPHRASE SWAP HOSTNAME TIMEZONE KEYMAP XKB_LAYOUT XKB_VARIANT LANGUAGE PROFILE PACKAGES
+	USER_NAME USER_FULLNAME USER_PASSWORD USER_ADMIN ROOT_PASSWORD SSH AUTOLOGIN COLOR_SCHEME ACCENT KERNEL_OPTIONS REPO FINISH"
 
 usage() {
 	cat <<U
-Usage: andesite-install [--answers FILE] [--check]
+Usage: andesite-install [--answers FILE [--check] [--progress]]
+       andesite-install --disks
 
 Without options, asks what it needs to know and shows a summary before it
-changes any disk. --answers installs without questions; --check only tells
-whether the answers make sense. See /usr/share/doc/andesite-install.
+changes any disk. --answers installs without questions (FILE may be - for
+standard input); --check only tells whether the answers make sense.
+--progress prints "PROGRESS percent text", "ERROR text" and "DONE" lines for
+another program; --disks lists the disks, tab-separated: device, bytes, model,
+what is on it. An example is in /usr/share/doc/andesite-install.
 U
 }
 log() { echo "[$(date +%T)] $*" >>"$LOG"; }
@@ -55,7 +62,7 @@ The last messages are in $LOG:
 $(tail -n 6 "$LOG" | cut -c1-110)"
 		ui_stop
 	fi
-	echo "andesite-install: $*" >&2
+	if [[ $PROGRESS ]]; then echo "ERROR $*"; else echo "andesite-install: $*" >&2; fi
 	exit 1
 }
 run() { log "+ $*"; "$@" >>"$LOG" 2>&1 </dev/null; }
@@ -64,6 +71,7 @@ must() { run "$@" || fail "\"$1\" failed."; }
 read_answers() { # KEY=value lines, not executed
 	local line k v n=0
 	[[ -r $1 ]] || { echo "cannot read $1" >&2; exit 1; }
+	(($(stat -Lc %s "$1") < 65536)) || { echo "$1 is not an answer file" >&2; exit 1; }
 	while IFS= read -r line || [[ -n $line ]]; do
 		n=$((n + 1))
 		line=${line%$'\r'}
@@ -124,10 +132,16 @@ validate() { # prints what is wrong
 	[[ -r $LIB/profiles/$PROFILE && $PROFILE != */* ]] || echo "unknown profile $PROFILE"
 	[[ -z $USER_NAME ]] || valid_user "$USER_NAME" || echo "\"$USER_NAME\" cannot be used as a user name"
 	[[ -z $USER_NAME || -n $USER_PASSWORD ]] || echo "the user $USER_NAME needs a password"
-	[[ -n $USER_NAME || -n $ROOT_PASSWORD ]] || echo "set ROOT_PASSWORD or USER_NAME, or nobody can log in"
+	[[ -n $USER_NAME || -n $ROOT_PASSWORD || $PROFILE == desktop ]] || echo "set ROOT_PASSWORD or USER_NAME, or nobody can log in"
+	[[ -z $XKB_LAYOUT || $XKB_LAYOUT =~ ^[a-z]+(,[a-z]+)*$ ]] || echo "bad keyboard layout $XKB_LAYOUT"
+	[[ -z $XKB_VARIANT || $XKB_VARIANT =~ ^[A-Za-z0-9_,-]+$ ]] || echo "bad keyboard variant $XKB_VARIANT"
+	[[ -z $LANGUAGE || $LANGUAGE =~ ^[A-Za-z_]+\.UTF-8$ ]] || echo "LANGUAGE must look like de_DE.UTF-8"
+	[[ $AUTOLOGIN == @(yes|no) ]] || echo "AUTOLOGIN must be yes or no"
+	[[ $COLOR_SCHEME == @(|dark|light|auto) ]] || echo "COLOR_SCHEME must be dark, light or auto"
+	[[ $ACCENT == @(|ember|blue|teal|green|yellow|red|pink|purple|slate) ]] || echo "unknown ACCENT $ACCENT"
 	[[ -n $ROOT_PASSWORD || $USER_ADMIN == yes ]] || echo "without a root password the user must be an administrator"
 	[[ $USER_FULLNAME != *[:,]* ]] || echo "the full name must not have a colon or comma"
-	[[ $FINISH == @(ask|reboot|poweroff|nothing) ]] || echo "FINISH must be ask, reboot, poweroff or nothing"
+	[[ $FINISH == @(|reboot|poweroff|nothing) ]] || echo "FINISH must be reboot, poweroff or nothing"
 	return 0
 }
 
@@ -295,7 +309,13 @@ configure_system() {
 	sed -i "/^127\.0\.1\.1/d" "$T/etc/hosts"
 	printf '127.0.1.1\t%s%s\n' "$HOSTNAME" "$([[ $HOSTNAME == *.* ]] && echo " ${HOSTNAME%%.*}")" >>"$T/etc/hosts"
 	ln -sfn "../usr/share/zoneinfo/$TIMEZONE" "$T/etc/localtime"
-	sed -i "s/^KEYMAP=.*/KEYMAP=$KEYMAP/" "$T/etc/vconsole.conf"
+	if [[ -z $XKB_LAYOUT && -n $KEYMAP ]]; then
+		IFS='|' read -r XKB_LAYOUT XKB_VARIANT < <(grep -v '^#' /usr/share/andesite/keyboards |
+			awk -F '\t' -v k="$KEYMAP" '{n = split($4, p, "/")} p[n] == k {print $2 "|" $3; exit}')
+	fi
+	sed -i -e "s/^KEYMAP=.*/KEYMAP=${KEYMAP##*/}/" -e "s/^XKBLAYOUT=.*/XKBLAYOUT=${XKB_LAYOUT:-us}/" \
+		-e "s/^XKBVARIANT=.*/XKBVARIANT=$XKB_VARIANT/" "$T/etc/vconsole.conf"
+	[[ -z $LANGUAGE ]] || echo "LANG=$LANGUAGE" >"$T/etc/locale.conf"
 	# Network settings made in the live system.
 	for f in /etc/dhcpcd.conf /etc/resolv.conf.head; do [[ -f $f ]] && run cp -p "$f" "$T$f"; done
 	if compgen -G '/var/lib/iwd/*' >/dev/null && [[ -d $T/usr/lib/iwd || -e $T/usr/bin/iwctl ]]; then
@@ -313,7 +333,23 @@ configure_system() {
 		set_password "$USER_NAME" "$USER_PASSWORD"
 	fi
 	if [[ $SSH == yes ]]; then in_target service enable sshd || fail "Cannot enable the SSH server."; fi
-	if [[ $PROFILE == desktop && $AUTOSTART_DESKTOP == yes ]]; then : >"$T/etc/andesite/desktop-autostart"; fi
+	if [[ $PROFILE == desktop ]]; then
+		if [[ -z $USER_NAME ]]; then
+			: >"$T/etc/andesite/first-start" # the assistant makes the account
+		else
+			if [[ $AUTOLOGIN == yes ]]; then echo "$USER_NAME" >"$T/etc/andesite/autologin"; fi
+			g=$T/home/$USER_NAME/.config/glib-2.0/settings
+			mkdir -p "$g"
+			{
+				echo "[org/andesite/desktop]"
+				[[ -z $COLOR_SCHEME ]] || echo "color-scheme='$COLOR_SCHEME'"
+				[[ -z $ACCENT ]] || echo "accent='$ACCENT'"
+				echo "setup-done=true"
+			} >"$g/keyfile"
+			chmod 700 "$T/home/$USER_NAME/.config"
+			in_target chown -R "$USER_NAME:" "/home/$USER_NAME/.config" || fail "Cannot prepare the home directory."
+		fi
+	fi
 }
 
 install_boot() {
@@ -355,7 +391,9 @@ install_boot() {
 STEPS=("Prepare the disk" "Install the packages" "Configure the system" "Install the boot loader" "Finish")
 progress() {
 	log "== ${STEPS[$1]:-done}"
-	if ((UI_ON)); then ui_progress "$1" "$2"; else echo "[$2%] ${STEPS[$1]:-Done}"; fi
+	if ((UI_ON)); then ui_progress "$1" "$2"
+	elif [[ $PROGRESS ]]; then echo "PROGRESS $2 ${STEPS[$1]:-Done}"
+	else echo "[$2%] ${STEPS[$1]:-Done}"; fi
 }
 do_install() {
 	: >"$LOG" || { echo "cannot write $LOG" >&2; exit 1; }
@@ -375,11 +413,11 @@ do_install() {
 	# Follow the size of /usr while quarry works.
 	while kill -0 $pid 2>/dev/null; do
 		sleep 1
-		if ((UI_ON)); then
+		if ((UI_ON)) || [[ $PROGRESS ]]; then
 			n=$(du -sm "$T/usr" 2>/dev/null | cut -f1); n=${n:-0}
 			case $PROFILE in minimal) total=700 ;; standard) total=1400 ;; *) total=2600 ;; esac
 			n=$((n * 67 / total)); ((n > 66)) && n=66
-			ui_progress 1 $((8 + n))
+			if ((UI_ON)); then ui_progress 1 $((8 + n)); else echo "PROGRESS $((8 + n)) ${STEPS[1]}"; fi
 		fi
 	done
 	wait $pid || fail "The packages could not be installed."
@@ -498,9 +536,6 @@ ask_profile() {
 	[[ -r $LIB/profiles/desktop ]] && items+=(desktop "Desktop    the Andesite desktop on Wayland, with a terminal, browser and sound")
 	ui_menu -d "$PROFILE" "Software" "What should be installed? You can add packages later with quarry." "${items[@]}" || return 1
 	PROFILE=$REPLY
-	if [[ $PROFILE == desktop ]]; then
-		if ui_yesno "Desktop" "Start the desktop when you log in on the first console?"; then AUTOSTART_DESKTOP=yes; else AUTOSTART_DESKTOP=no; fi
-	fi
 	if ui_yesno -n "Remote login" "Start the SSH server, so that you can log in over the network?"; then SSH=yes; else SSH=no; fi
 }
 ask_users() {
@@ -581,30 +616,52 @@ You will be asked a few questions. Nothing is written to a disk until you have s
 	done
 	UI_STEP=
 	do_install
-	if [[ $FINISH == ask ]]; then
+	if [[ -z $FINISH ]]; then
 		if ui_yesno "Finished" "$NAME is installed. Remove the live medium when the computer restarts." "Restart now" "Stay here"; then FINISH=reboot; else FINISH=nothing; fi
 	fi
 	ui_stop
 }
 
 # --- main -------------------------------------------------------------------------
-answers= check=
+answers='' check='' PROGRESS=''
+print_disks() {
+	local name size type ro model live
+	live=$(live_disk)
+	while read -r name size type ro model; do
+		[[ $name == "$live" ]] && continue
+		printf '%s\t%s\t%s\t%s\n' "$name" "$size" "$model" \
+			"$(lsblk -nro FSTYPE,LABEL "$name" | awk '$1 != "" {printf "%s%s", s, ($2 != "" ? $2 " (" $1 ")" : $1); s = ", "}')"
+	done < <(list_disks)
+}
 while (($#)); do
 	case $1 in
 	--answers) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; answers=$2; shift 2 ;;
 	--check) check=1; shift ;;
+	--progress) PROGRESS=1; shift ;;
+	--disks) print_disks; exit 0 ;;
 	-h | --help) usage; exit 0 ;;
 	*) usage >&2; exit 2 ;;
 	esac
 done
-((EUID == 0)) || { command -v doas >/dev/null && exec doas "$0" ${answers:+--answers "$answers"} ${check:+--check}; echo "andesite-install must run as root" >&2; exit 1; }
+((EUID == 0)) || { command -v doas >/dev/null && exec doas "$0" ${answers:+--answers "$answers"} ${check:+--check} ${PROGRESS:+--progress}; echo "andesite-install must run as root" >&2; exit 1; }
 if [[ -n $answers ]]; then
-	read_answers "$answers"
+	if [[ $answers == - ]]; then
+		umask 077
+		answers=$(mktemp /run/andesite-install.XXXXXX) && cat >"$answers" || exit 1
+		read_answers "$answers"
+		rm -f "$answers"
+		umask 022
+	else
+		read_answers "$answers"
+	fi
 	problems=$(validate)
-	if [[ -n $problems ]]; then sed 's/^/andesite-install: /' <<<"$problems" >&2; exit 1; fi
+	if [[ -n $problems ]]; then
+		if [[ $PROGRESS ]]; then echo "ERROR ${problems//$'\n'/; }"; else sed 's/^/andesite-install: /' <<<"$problems" >&2; fi
+		exit 1
+	fi
 	[[ -n $check ]] && { echo "The answers are fine."; exit 0; }
 	do_install
-	echo "$NAME is installed."
+	if [[ $PROGRESS ]]; then echo DONE; else echo "$NAME is installed."; fi
 else
 	[[ -t 0 && -t 1 ]] || { echo "andesite-install needs a terminal, or --answers FILE" >&2; exit 1; }
 	interactive

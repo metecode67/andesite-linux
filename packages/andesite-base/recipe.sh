@@ -58,5 +58,6 @@ package() {
 	install -Dm 644 "$f/modprobe-blacklist.conf" "$PKG/usr/lib/modprobe.d/50-andesite.conf"
 
 	install -Dm 755 "$f/sysuser" "$PKG/usr/lib/andesite/sysuser"
+	install -Dm 644 "$f/keyboards" "$PKG/usr/share/andesite/keyboards"
 	install -Dm 755 "$f/service" "$PKG/usr/bin/service"
 }

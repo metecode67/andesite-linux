@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install Andesite
+Comment=Put the system on this computer
+Exec=andesite-installer
+TryExec=andesite-install
+Icon=org.andesite.Installer
+Categories=System;
+Keywords=install;setup;disk;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Welcome
+Exec=andesite-welcome
+TryExec=andesite-install
+Icon=andesite
+OnlyShowIn=Andesite;
+NoDisplay=true
