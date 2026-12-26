@@ -172,7 +172,8 @@ small_tools() {
 	step grep cross grep --disable-perl-regexp
 	step sed cross sed
 	step gawk gawk
-	step diffutils cross diffutils
+	# configure can only find this out by running a program
+	step diffutils cross diffutils gl_cv_func_strcasecmp_works=yes
 	step tar cross tar
 	step gzip cross gzip
 	step xz cross xz --disable-static --disable-doc
@@ -188,6 +189,11 @@ compiler() {
 }
 
 step skeleton skeleton
+# "stage1.sh small": only these, to retry one while the compiler still builds
+if [ "${1:-}" = small ]; then
+	small_tools
+	exit
+fi
 # The small ones are mostly single-threaded configure scripts: build the
 # compiler, which is not, at the same time.
 (small_tools) & small=$!

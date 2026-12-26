@@ -3,7 +3,8 @@
 # A udev rule lets the group "video" write to the backlight.
 for d in /sys/class/backlight/*; do
 	[ -e "$d/brightness" ] && break
-	exec notify-send -a desktop-level -r 9101 "No adjustable backlight"
+	notify-send -a desktop-level -r 9101 "No adjustable backlight"
+	exit 0
 done
 max=$(cat "$d/max_brightness") now=$(cat "$d/brightness")
 step=$((max / 20)); [ $step -gt 0 ] || step=1

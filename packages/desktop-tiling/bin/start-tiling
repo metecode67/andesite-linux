@@ -15,7 +15,7 @@ if [ -z "${XDG_RUNTIME_DIR-}" ]; then
 	XDG_RUNTIME_DIR=/run/user/$uid
 	export XDG_RUNTIME_DIR
 fi
-[ -d "$XDG_RUNTIME_DIR" ] || mkdir -p -m 700 "$XDG_RUNTIME_DIR" || die "cannot create $XDG_RUNTIME_DIR"
+[ -d "$XDG_RUNTIME_DIR" ] || (umask 077 && mkdir -p "$XDG_RUNTIME_DIR") || die "cannot create $XDG_RUNTIME_DIR"
 [ -O "$XDG_RUNTIME_DIR" ] || die "$XDG_RUNTIME_DIR belongs to somebody else"
 
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=sway
