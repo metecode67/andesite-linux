@@ -1,0 +1,112 @@
+# Making packages
+
+A package is a directory `packages/<name>/` with a `recipe.sh`. The format is
+defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with it.
+
+## A new package
+
+1. Write the recipe:
+
+   ```sh
+   name=which
+   version=2.26
+   release=1
+   summary="Show the full path of commands"
+   url="https://www.gnu.org/software/which/"
+   license="GPL-3.0-or-later"
+   sources=("https://ftp.gnu.org/gnu/which/which-$version.tar.gz")
+   sha256=("")
+   depends=(musl)
+
+   build() {
+   	./configure --prefix=/usr
+   	make
+   }
+   package() { make DESTDIR="$PKG" install; }
+   ```
+
+2. `tools/fetch --hash which` downloads the source and prints the `sha256` line.
+   Compare it with the checksum or signature upstream publishes, then paste it.
+3. `tools/lint which`
+4. `tools/mkpkg --check which` builds it (as root). The log is
+   `build/logs/which.log`; heed the warnings.
+5. Look at the result: `tar -I zstd -tvf build/repo/which-*.qpk`, and try it:
+
+   ```sh
+   mkdir /tmp/r
+   build/host/bin/quarry --root /tmp/r --repo build/repo --key keys/andesite.pub install bash which
+   chroot /tmp/r which sh
+   ```
+
+When you change a recipe without a new version, raise `release`; otherwise
+installed systems do not see an upgrade.
+
+## Sources
+
+| Entry in `sources` | Meaning |
+|--------------------|---------|
+| `https://…/foo-1.0.tar.gz` | downloaded to `build/sources`, unpacked in `$SRC` |
+| `foo-1.0.tar.gz::https://…/v1.0.tar.gz` | the same, saved under a clear name |
+| `foo.conf` | a file beside the recipe, copied to `$SRC` |
+| `tree::src/quarry` | a file or directory of this repository, copied to `$SRC` |
+
+`*.patch` files beside the recipe are applied in order with `-p1`. Start each
+with a line on what it does and where it comes from.
+
+## What mkpkg does
+
+* **Root.** An overlay of the installed files of `depends` and `makedepends`,
+  with all they depend on, over the build tools. The tools are the packages of
+  `base-devel` once all of them are in `build/repo`, and the bootstrap seed
+  `build/stage1` until then (`--seed` forces the seed). Nothing from the host is
+  visible.
+* **Isolation.** Its own mount, process, IPC, host name and network namespaces.
+  Only the loopback interface exists, so a build that downloads fails.
+* **Tidying.** `/sbin`, `/usr/sbin`, `/lib64` and the like move to the real
+  directories; `.la` files go; man pages are compressed; programs and libraries
+  are stripped (`options=(nostrip)` prevents it); licence files are added to
+  `/usr/share/licenses`.
+* **Libraries.** The sonames each file needs are looked up. If the package that
+  has one is not among the dependencies, it is added with a warning: declare it.
+  Libraries nobody provides are reported.
+* **Reproducibility.** Fixed build paths, `SOURCE_DATE_EPOCH`, sorted members,
+  clamped times and root as owner. Building twice gives the same file, as long as
+  upstream's build system plays along.
+
+Several `mkpkg` can run at the same time.
+
+| Option | |
+|--------|--|
+| `-v` | show the output |
+| `--check` | run `check()` |
+| `--keep` | keep the work directory in `build/work` |
+| `--shell` | a shell in the build root; `bash /build/meta/driver.sh` runs the build |
+| `--ignore-missing` | go on without dependencies that are not built yet |
+
+## Building many
+
+`tools/buildall` builds everything that is not up to date, in dependency order
+and several at once; `tools/buildall sway` builds that and all it needs; `-n`
+only shows the plan. A package is up to date when its recipe directory has not
+changed since. Dependents of a changed library are not rebuilt by themselves:
+raise their `release` when a soname changes. `tools/mkrepo --check` lists
+packages with missing dependencies or libraries, and files that two packages
+both ship.
+
+## Install scripts
+
+`install.sh` (or `install-<subpackage>.sh`) may define `post_install`,
+`post_upgrade <old version>`, `pre_remove` and `post_remove`. They are POSIX sh,
+run after all packages of the operation are in place, and often run while an image
+is being built: no service is running then, and `QUARRY_OFFLINE` is set. They must
+be safe to run twice. Do not use them for what a file in the package can do.
+
+Services are files in `/usr/lib/dinit.d`; see [services.md](services.md).
+
+## Signing
+
+`make host` builds quarry, and the first index update generates
+`keys/andesite.sec`, which git ignores, and `keys/andesite.pub`, which is
+committed and shipped in the `quarry` package. Keep a copy of the secret key: with
+a new one, installed systems reject updates until they get the new public key.
+In your own fork, `ANDESITE_NEW_KEY=1 tools/mkrepo` makes your own pair.

@@ -9,6 +9,25 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "li
 import andesite  # noqa: E402
 
 
+def file_conflicts(repo, index):
+    """Files that two packages ship although they do not declare a conflict."""
+    owner, problems = {}, []
+    for n, i in sorted(index.pkgs.items()):
+        for line in andesite.read_meta(repo / i["file"][0], ".FILES").splitlines():
+            f = line.split("\t")
+            if f[0] == "d":
+                if owner.setdefault(f[4], (None, "d"))[1] != "d":
+                    problems.append(f"{n}: directory /{f[4]} is a file in {owner[f[4]][0]}")
+                continue
+            other, _ = owner.setdefault(f[4], (n, "f"))
+            if other == n:
+                continue
+            names = {andesite.DEP_RE.match(x)[1] for m in (i, index.pkgs.get(other, {})) for x in m.get("conflict", [])}
+            if other is None or not names & {n, other}:
+                problems.append(f"{n}: /{f[4]} is also in {other or 'another package, as a directory'}")
+    return problems
+
+
 def check(index):
     """Report dependencies and libraries that nothing in the repository provides."""
     problems = []
@@ -26,7 +45,7 @@ def check(index):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dir", nargs="?", type=Path, default=andesite.REPO)
-    ap.add_argument("--check", action="store_true", help="also check that the repository is complete")
+    ap.add_argument("--check", action="store_true", help="also check that the repository is complete and free of file conflicts")
     ap.add_argument("--require-signature", action="store_true", help="fail instead of leaving the index unsigned")
     a = ap.parse_args()
     andesite.make_dirs()
@@ -36,7 +55,8 @@ def main():
     if a.require_signature and not signed:
         return 1
     if a.check:
-        problems = check(andesite.Index(a.dir.resolve() / andesite.DB))
+        index = andesite.Index(a.dir.resolve() / andesite.DB)
+        problems = check(index) + file_conflicts(a.dir.resolve(), index)
         for p in problems:
             print(p)
         return bool(problems)

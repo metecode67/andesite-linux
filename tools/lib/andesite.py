@@ -353,20 +353,26 @@ def parse_info(text):
     return info
 
 
-def read_pkginfo(qpk):
-    """Parse the .PKGINFO of a package without unpacking the rest."""
+def read_meta(qpk, member):
+    """The text of .PKGINFO or .FILES, without unpacking the rest of the package."""
     p = subprocess.Popen(["zstd", "-dcq", "--", str(qpk)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         with tarfile.open(fileobj=p.stdout, mode="r|") as t:
-            m = t.next()
-            if m is None or m.name != ".PKGINFO":
-                raise Error(f"{qpk}: .PKGINFO is not the first member")
-            return t.extractfile(m).read().decode()
+            for want in (".PKGINFO", ".FILES"):
+                m = t.next()
+                if m is None or m.name != want:
+                    raise Error(f"{qpk}: {want} is not where it belongs")
+                if want == member:
+                    return t.extractfile(m).read().decode()
     except tarfile.TarError as e:
         raise Error(f"{qpk}: {e}") from None
     finally:
         p.stdout.close()
         p.wait()
+
+
+def read_pkginfo(qpk):
+    return read_meta(qpk, ".PKGINFO")
 
 
 class Index:
