@@ -1,0 +1,13 @@
+name=libogg
+version=1.3.6
+release=1
+summary="Ogg container"
+url="https://www.xiph.org/ogg/"
+license="BSD-3-Clause"
+sources=("https://downloads.xiph.org/releases/ogg/libogg-$version.tar.xz")
+sha256=("5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061")
+depends=(musl)
+
+build() { ./configure --prefix=/usr --libdir=/usr/lib --disable-static && make -j"$JOBS"; }
+
+package() { make DESTDIR="$PKG" install; }

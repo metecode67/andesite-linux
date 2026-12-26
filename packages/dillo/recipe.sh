@@ -6,6 +6,7 @@ url="https://dillo-browser.org/"
 license="GPL-3.0-or-later"
 sources=("dillo-$version.tar.gz::https://ftp.debian.org/debian/pool/main/d/dillo/dillo_$version.orig.tar.gz")
 sha256=("db1863261d5efbd27b090e430c88064082b891cea1edf7a14e234cca51754f60")
+provides=(web-browser)
 depends=(fltk openssl libpng libjpeg-turbo libwebp zlib ca-certificates)
 
 build() {
@@ -16,5 +17,7 @@ build() {
 
 package() {
 	make DESTDIR="$PKG" install
-	sed -i '/^Type=/a NotShowIn=Andesite;' "$PKG/usr/share/applications/dillo.desktop"
+	# It has to be a handler for links to be their default.
+	grep -q '^MimeType=' "$PKG/usr/share/applications/dillo.desktop" ||
+		echo 'MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;' >> "$PKG/usr/share/applications/dillo.desktop"
 }
