@@ -6,8 +6,10 @@
  * (4) files are renamed into place, files of the old version removed, and the
  * record moves to installed/. Before (3) recovery throws the work away; after
  * it, recovery repeats step 4. Install scripts run at the end from a list in
- * `pending`, so they too survive an interruption. */
+ * `pending`, and triggers after them from the directories in `changed`, so they
+ * too survive an interruption. */
 #include "quarry.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
@@ -44,22 +46,10 @@ static void on_signal(int sig)
 
 /* --- scripts --- */
 
-static bool run_script(const char *name, const char *script, const char *fn, const char *arg)
+/* Run a program inside the root. False if it could not run or failed. */
+static bool run_in_root(char *const *argv, const char *name, const char *what)
 {
-	if (opt.no_scripts || !strstr(script, fn))
-		return true;
 	bool chrooted = strcmp(root_path, "/") != 0;
-	if (chrooted && geteuid() != 0) {
-		warn("%s: skipping its install script (needs root to change into %s)", name, root_path);
-		return true;
-	}
-	int sh = fs_open("bin/sh", O_PATH, 0);
-	if (sh < 0) {
-		warn("%s: skipping %s, there is no /bin/sh", name, fn);
-		return true;
-	}
-	close(sh);
-	char *cmd = xasprintf("%s\nif command -v %s >/dev/null 2>&1; then %s \"$@\"; fi\n", script, fn, fn);
 	fflush(NULL);
 	pid_t pid = fork();
 	if (pid < 0)
@@ -67,10 +57,11 @@ static bool run_script(const char *name, const char *script, const char *fn, con
 	if (!pid) {
 		signal(SIGINT, SIG_DFL);
 		signal(SIGTERM, SIG_DFL);
+		signal(SIGHUP, SIG_DFL);
 		if (fchdir(root_fd))
 			_exit(126);
 		if (chrooted) {
-			/* A private view with /proc and /dev, gone when the script ends. */
+			/* A private view with /proc and /dev, gone when the program ends. */
 			if (!unshare(CLONE_NEWNS) && !mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) {
 				if (mount("proc", "proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) {}
 				if (mount("/dev", "dev", NULL, MS_BIND | MS_REC, NULL)) {}
@@ -83,22 +74,173 @@ static bool run_script(const char *name, const char *script, const char *fn, con
 		int null = open("/dev/null", O_RDONLY);
 		if (null >= 0)
 			dup2(null, 0);
+		if (opt.porcelain) /* only progress belongs on standard output */
+			dup2(2, 1);
 		umask(022);
 		char *env[] = { "PATH=/usr/bin:/bin", "HOME=/root", "LC_ALL=C", "TERM=dumb",
 				chrooted ? "QUARRY_OFFLINE=1" : NULL, NULL };
-		execle("/bin/sh", "sh", "-c", cmd, name, arg ? arg : "", (char *)NULL, env);
-		fprintf(stderr, "cannot run /bin/sh: %s\n", strerror(errno));
+		execve(argv[0], argv, env);
+		fprintf(stderr, "cannot run %s: %s\n", argv[0], strerror(errno));
 		_exit(127);
 	}
 	int st;
 	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
 		;
-	free(cmd);
 	if (WIFEXITED(st) && WEXITSTATUS(st) == 0)
 		return true;
-	warn("%s: %s failed (%s %d)", name, fn, WIFEXITED(st) ? "status" : "signal",
+	warn("%s: %s failed (%s %d)", name, what, WIFEXITED(st) ? "status" : "signal",
 	     WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st));
 	return false;
+}
+
+static bool can_run(const char *name, const char *what)
+{
+	if (strcmp(root_path, "/") && geteuid() != 0) {
+		warn("%s: skipping %s (needs root to change into %s)", name, what, root_path);
+		return false;
+	}
+	return true;
+}
+
+static bool run_script(const char *name, const char *script, const char *fn, const char *arg)
+{
+	if (opt.no_scripts || !strstr(script, fn))
+		return true;
+	if (!can_run(name, "its install script"))
+		return true;
+	int sh = fs_open("bin/sh", O_PATH, 0);
+	if (sh < 0) {
+		warn("%s: skipping %s, there is no /bin/sh", name, fn);
+		return true;
+	}
+	close(sh);
+	char *cmd = xasprintf("%s\nif command -v %s >/dev/null 2>&1; then %s \"$@\"; fi\n", script, fn, fn);
+	char *argv[] = { "/bin/sh", "-c", cmd, (char *)name, (char *)(arg ? arg : ""), NULL };
+	bool ok = run_in_root(argv, name, fn);
+	free(cmd);
+	return ok;
+}
+
+/* --- triggers ---
+ * /usr/lib/quarry/triggers/<name> of any package:
+ *   path = usr/share/glib-2.0/schemas/     (one or more)
+ *   run = /usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas
+ * runs once after an operation that changed files below a path, or the trigger itself. */
+
+#define TRIGGERS "usr/lib/quarry/triggers"
+
+/* Append the directories of the files that differ between two versions (either may be NULL). */
+static void note_changes(const manifest *old, const manifest *new)
+{
+	buf b = { 0 };
+	const char *last = "";
+	size_t lastlen = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		const manifest *m = pass ? old : new, *o = pass ? new : old;
+		for (size_t i = 0; m && i < m->n; i++) {
+			const entry *e = &m->e[i], *x = o ? map_get(&o->index, e->path) : NULL;
+			const char *slash = strrchr(e->path, '/');
+			if (e->type == 'd' || !slash)
+				continue;
+			if (x && (pass || (x->type == e->type && x->mode == e->mode && !strcmp(x->sha256, e->sha256) &&
+					   !strcmp(x->target ? x->target : "", e->target ? e->target : ""))))
+				continue;
+			size_t n = (size_t)(slash - e->path);
+			if (n == strlen(TRIGGERS) && !strncmp(e->path, TRIGGERS, n))
+				buf_printf(&b, "%s\n", e->path);
+			else if (n != lastlen || memcmp(last, e->path, n))
+				buf_printf(&b, "%.*s/\n", (int)n, e->path);
+			last = e->path;
+			lastlen = n;
+		}
+	}
+	if (!b.n)
+		return;
+	int fd = openat(state_fd, "changed", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0644);
+	if (fd < 0 || write(fd, b.p, b.n) != (ssize_t)b.n || close(fd))
+		die("cannot write /" STATE_DIR "/changed: %s", strerror(errno));
+	free(b.p);
+}
+
+static int by_text(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static int run_trigger(int dir, const char *name, const list *changed)
+{
+	char *text = read_at(dir, name, NULL), *argv[64], *run = NULL;
+	char *self = xasprintf(TRIGGERS "/%s", name);
+	bool due = list_has(changed, self);
+	for (char *line = text, *next; line && *line; line = next) {
+		next = line + strcspn(line, "\n");
+		if (*next)
+			*next++ = 0;
+		char *v = strstr(line, " = ");
+		if (*line == '#' || !v)
+			continue;
+		*v = 0;
+		v += 3;
+		while (*v == '/' && !strcmp(line, "path"))
+			v++;
+		if (!strcmp(line, "run"))
+			run = v;
+		else if (!strcmp(line, "path"))
+			for (size_t i = 0; *v && !due && i < changed->n; i++)
+				due = starts(changed->v[i], v);
+	}
+	if (!due)
+		return 0;
+	int n = 0;
+	for (char *w = run ? strtok(run, " \t") : NULL; w && n < 63; w = strtok(NULL, " \t"))
+		argv[n++] = w;
+	argv[n] = NULL;
+	if (!n || *argv[0] != '/') {
+		warn("trigger %s: 'run' must name a program with its full path", name);
+		return 1;
+	}
+	int fd = fs_open(argv[0] + 1, O_PATH, 0);
+	if (fd < 0) {
+		warn("trigger %s: there is no %s", name, argv[0]);
+		return 1;
+	}
+	close(fd);
+	note("updating %s", name);
+	return !run_in_root(argv, name, "trigger");
+}
+
+static int triggers_run(void)
+{
+	char *text = read_at(state_fd, "changed", NULL);
+	list changed = { 0 }, names = { 0 };
+	int failed = 0, fd = -1;
+	map seen = { 0 };
+	for (char *l = text; l && *l; l += strcspn(l, "\n") + 1) {
+		char *line = xstrndup(l, strcspn(l, "\n"));
+		if (!map_get(&seen, line)) {
+			map_set(&seen, line, line);
+			list_add(&changed, line);
+		}
+		if (!l[strcspn(l, "\n")])
+			break;
+	}
+	if (changed.n && !opt.no_scripts)
+		fd = fs_dir(TRIGGERS, false);
+	DIR *d = fd < 0 ? NULL : fdopendir(fd);
+	for (struct dirent *e; d && (e = readdir(d));)
+		if (*e->d_name != '.' && !ends(e->d_name, ".new"))
+			list_add(&names, e->d_name);
+	if (names.n && can_run("triggers", "them")) {
+		qsort(names.v, names.n, sizeof *names.v, by_text);
+		for (size_t i = 0; i < names.n; i++) {
+			failed += run_trigger(fd, names.v[i], &changed);
+			crash_point("trigger");
+		}
+	}
+	if (d)
+		closedir(d);
+	unlinkat(state_fd, "changed", 0);
+	return failed;
 }
 
 /* `pending` has lines "name function argument". */
@@ -137,7 +279,7 @@ static int pending_run(void)
 		crash_point("script");
 	}
 	unlinkat(state_fd, "pending", 0);
-	return failed;
+	return failed + triggers_run();
 }
 
 /* --- who owns a path --- */
@@ -353,6 +495,8 @@ static void commit(const char *name)
 	manifest *m = manifest_parse(read_at(state_fd, "journal/files", NULL), name);
 	if (len != m->n)
 		die("the journal in /" STATE_DIR "/journal is damaged");
+	pkg *old = db_find(name);
+	note_changes(old ? db_files(old) : NULL, m);
 	for (size_t i = 0; i < m->n; i++) {
 		entry *e = &m->e[i];
 		if (ops[i] == '-')
@@ -378,7 +522,6 @@ static void commit(const char *name)
 			crash_point("renaming");
 	}
 	crash_point("renamed");
-	pkg *old = db_find(name);
 	if (old)
 		remove_old_files(name, db_files(old), m, &old->conffile);
 	if (!faccessat(state_fd, "journal/install", F_OK, 0))
@@ -452,6 +595,7 @@ static void remove_one(pkg *p)
 	char *script = read_at(state_fd, xasprintf("installed/%s/install", p->name), NULL);
 	if (script)
 		run_script(p->name, script, "pre_remove", p->version);
+	note_changes(db_files(p), NULL);
 	remove_old_files(p->name, db_files(p), NULL, &p->conffile);
 	crash_point("removing");
 	/* The info file goes first: without it the package does not exist. */
@@ -497,7 +641,7 @@ void transaction_recover(void)
 	/* The record moved but its plan file was not yet deleted. */
 	for (size_t i = 0; i < ninstalled; i++)
 		unlinkat(state_fd, xasprintf("installed/%s/plan", installed[i]->name), 0);
-	if (!faccessat(state_fd, "pending", F_OK, 0)) {
+	if (!faccessat(state_fd, "pending", F_OK, 0) || !faccessat(state_fd, "changed", F_OK, 0)) {
 		note("running the install scripts of an interrupted operation");
 		pending_run();
 	}
@@ -611,6 +755,6 @@ int transaction_run(plan *t)
 	if (interrupted)
 		die("interrupted after %zu of %zu packages; the packages handled so far are complete", k, total);
 	if (failed)
-		warn("%d install script(s) failed; the packages themselves are installed", failed);
+		warn("%d install script(s) or trigger(s) failed; the packages themselves are installed", failed);
 	return 0;
 }

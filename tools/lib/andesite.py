@@ -1219,6 +1219,10 @@ install_script() {{
         || echo "warning: install script of $1 failed in the build root"
 }}
 {runs}
+for t in /usr/lib/quarry/triggers/*; do
+    [ -f "$t" ] || continue
+    $(sed -n 's/^run = //p' "$t") >/dev/null 2>&1 || echo "warning: trigger ${{t##*/}} failed in the build root"
+done
 phase() {{
     echo "==> $1"
     ( set -e; cd /build/src/{srcdir}; "$1" )

@@ -171,6 +171,12 @@ or
 Configuration.
 .It Pa /usr/share/quarry/keys/*.pub
 Trusted keys.
+.It Pa /usr/lib/quarry/triggers
+Programs to run when files below certain paths change, one
+.Ql run =
+and one or more
+.Ql path =
+lines each.
 .It Pa /var/lib/quarry
 Installed packages, indexes, and the journal of an operation in progress.
 .It Pa /var/cache/quarry

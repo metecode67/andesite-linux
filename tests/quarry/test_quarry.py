@@ -764,6 +764,40 @@ class Scripts(Base):
         self.r("--no-scripts", "install", "b")
         self.assertFalse(self.log.exists())
 
+    def test_triggers(self):
+        def runs():
+            t = self.log.read_text().split() if self.log.exists() else []
+            self.log.write_text("")
+            return t
+        logger = {"usr/bin/note": F('#!/bin/sh\necho "$@" >>/log\n', 0o755)}
+        T = "usr/lib/quarry/triggers/"
+        self.pkg("mime", files={**logger, T + "mime": F("# c\npath = usr/share/mime/packages/\npath = /usr/share/more/\nrun = /usr/bin/note mime\n"),
+                                T + "icons": F("path = usr/share/icons/\nrun = /usr/bin/note icons\n")})
+        self.install("mime", "sh")
+        self.assertEqual(runs(), ["icons", "mime"])           # new triggers run
+        self.pkg("a", files={"usr/share/mime/packages/a.xml": F("1"), "usr/share/mime/packages/b.xml": F("1"), "usr/share/iconsnot/x": F("1")},
+                 install='post_install() { echo script >>/log; }')
+        self.install("a")
+        self.assertEqual(runs(), ["script", "mime"])          # once, after the scripts
+        self.pkg("a", "2-1", files={"usr/share/mime/packages/a.xml": F("1"), "usr/share/mime/packages/b.xml": F("1"), "usr/share/doc/a": F("2")})
+        self.index()
+        self.r("upgrade")
+        self.assertEqual(runs(), [])                           # nothing changed there
+        self.pkg("a", "3-1", files={"usr/share/more/deep/a": F("1")})
+        self.index()
+        self.r("upgrade", ok=None, env={"QUARRY_CRASH": "recorded"})
+        self.assertEqual(runs(), [])
+        self.q("clean")                                        # caught up after the crash
+        self.assertEqual(runs(), ["mime"])
+        self.q("remove", "a")
+        self.assertEqual(runs(), ["mime"])
+        self.pkg("bad", files={T + "bad": F("path = usr/\nrun = note x\n"), T + "gone": F("path = usr/\nrun = /usr/bin/gone\n"),
+                               T + "fails": F("path = usr/\nrun = /bin/sh -c false\n")})
+        out = self.install("bad")
+        for text in ("full path", "there is no /usr/bin/gone", "fails: trigger failed (status 1)"):
+            self.assertIn(text, out)
+        self.assertFalse((self.root / "var/lib/quarry/changed").exists())
+
     def test_script_survives_crash(self):
         self.pkg("a", install=self.script("a"))
         self.install("a", "sh", ok=None, env={"QUARRY_CRASH": "script"})

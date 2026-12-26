@@ -101,6 +101,22 @@ run after all packages of the operation are in place, and often run while an ima
 is being built: no service is running then, and `QUARRY_OFFLINE` is set. They must
 be safe to run twice. Do not use them for what a file in the package can do.
 
+## Triggers
+
+Caches that depend on files of many packages (schemas, icons, MIME types, fonts)
+are not a matter for each package's script. The package with the tool ships
+`/usr/lib/quarry/triggers/<name>`:
+
+```
+path = usr/share/glib-2.0/schemas/
+run = /usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas
+```
+
+After an operation, and after all install scripts, quarry runs each trigger once if
+a file below one of its paths was added, changed or removed, or if the trigger
+itself is new. `path` may be repeated; `run` is a program with arguments, not a
+shell line. A failure is a warning.
+
 Services are files in `/usr/lib/dinit.d`; see [services.md](services.md).
 
 ## Signing
