@@ -161,24 +161,41 @@ check() {
 	rm -rf "$STAGE1/build/check"
 }
 
+# GNU make still has declarations which C23, the default of GCC 15 and later, rejects
+gnu_make() { CFLAGS="$CFLAGS -std=gnu17" cross make --without-guile; }
+
+small_tools() {
+	step make gnu_make
+	step bash bash_shell
+	step coreutils cross coreutils --enable-no-install-program=kill,uptime --without-selinux
+	step findutils cross findutils
+	step grep cross grep --disable-perl-regexp
+	step sed cross sed
+	step gawk gawk
+	step diffutils cross diffutils
+	step tar cross tar
+	step gzip cross gzip
+	step xz cross xz --disable-static --disable-doc
+	step patch cross patch
+	step m4 cross m4
+	step bzip2 bzip2
+	step zstd zstd
+}
+
+compiler() {
+	step binutils binutils
+	step gcc gcc
+}
+
 step skeleton skeleton
-step make cross make --without-guile
-step bash bash_shell
-step coreutils cross coreutils --enable-no-install-program=kill,uptime --without-selinux
-step findutils cross findutils
-step grep cross grep --disable-perl-regexp
-step sed cross sed
-step gawk gawk
-step diffutils cross diffutils
-step tar cross tar
-step gzip cross gzip
-step xz cross xz --disable-static --disable-doc
-step patch cross patch
-step m4 cross m4
-step bzip2 bzip2
-step zstd zstd
-step binutils binutils
-step gcc gcc
+# The small ones are mostly single-threaded configure scripts: build the
+# compiler, which is not, at the same time.
+(small_tools) & small=$!
+(compiler) & big=$!
+rc=0
+wait $small || rc=1
+wait $big || rc=1
+[ $rc -eq 0 ] || die "stage1 is incomplete, see above"
 step perl perl
 step flex native flex "$plain; ln -sf flex /usr/bin/lex"
 step bison native bison "$plain"
