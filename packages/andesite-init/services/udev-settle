@@ -1,0 +1,7 @@
+description = Wait for devices
+type = scripted
+command = /usr/lib/andesite/boot/udev-settle start
+restart = false
+depends-on: udev-coldplug
+log-type = buffer
+# part of the boot sequence

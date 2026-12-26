@@ -1,0 +1,9 @@
+# The top service: everything that runs on a booted system.
+description = Booted system
+type = internal
+restart = false
+depends-on: sysinit
+waits-for: network
+waits-for: services
+waits-for: login
+# part of the boot sequence

@@ -1,0 +1,8 @@
+# Services enabled with "service enable NAME".
+description = Enabled services
+type = internal
+restart = false
+depends-ms: sysinit
+after: network
+waits-for.d: /etc/dinit.d/boot.d
+# part of the boot sequence

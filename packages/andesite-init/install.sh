@@ -1,0 +1,3 @@
+post_install() {
+	service enable getty@tty1 getty@tty2 getty@tty3 getty@tty4 getty@tty5 getty@tty6 serial-getty
+}

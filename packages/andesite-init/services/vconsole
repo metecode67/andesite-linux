@@ -1,0 +1,7 @@
+description = Console font and keymap
+type = scripted
+command = /usr/lib/andesite/boot/vconsole start
+restart = false
+depends-on: udev-settle
+log-type = buffer
+# part of the boot sequence

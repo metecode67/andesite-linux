@@ -1,0 +1,15 @@
+#!/bin/sh
+# The kernel has already set the time from the hardware clock, taking it to be
+# in UTC. Correct that if /etc/adjtime says it keeps local time.
+[ -e /dev/rtc0 ] || [ -e /dev/rtc ] || exit 0
+case $1 in
+start)	if grep -qs '^LOCAL' /etc/adjtime; then hwclock --hctosys --localtime
+	else hwclock --systz --utc; fi
+	# No clock battery: at least do not go back before the last shutdown.
+	if [ -e /var/lib/andesite/clock ] && [ /var/lib/andesite/clock -nt /proc/self ]; then
+		date -s "@$(stat -c %Y /var/lib/andesite/clock)" >/dev/null
+	fi ;;
+stop)	hwclock --systohc
+	mkdir -p /var/lib/andesite && : >/var/lib/andesite/clock ;;
+esac
+exit 0

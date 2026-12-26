@@ -1,0 +1,21 @@
+#!/bin/sh
+# Apply sysctl.d: "a.b.c = value"; a leading "-" means failures do not matter.
+. /usr/lib/andesite/boot/lib
+apply() {
+	while read -r line || [ -n "$line" ]; do
+		case $line in ''|'#'*|';'*) continue ;; *=*) ;; *) continue ;; esac
+		k=${line%%=*} v=${line#*=} k=${k%"${k##*[! 	]}"} v=${v#"${v%%[! 	]*}"}
+		q=; case $k in -*) q=1 k=${k#-} ;; esac
+		case $k in
+		*/*) p=/proc/sys/$k ;;
+		*) p=/proc/sys/; IFS=.; for x in $k; do p=$p$x/; done; unset IFS; p=${p%/} ;;
+		esac
+		[ -e "$p" ] || continue
+		(echo "$v" >"$p") 2>/dev/null || [ $q ] || echo "cannot set $k to $v" >&2
+	done <"$1"
+}
+config_files sysctl.d >/run/sysctl.list
+while read -r f; do apply "$f"; done </run/sysctl.list
+rm -f /run/sysctl.list
+[ -r /etc/sysctl.conf ] && apply /etc/sysctl.conf
+exit 0

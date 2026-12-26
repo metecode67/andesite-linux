@@ -1,0 +1,12 @@
+description = Login prompts on serial consoles named by console=
+type = process
+command = /usr/lib/andesite/boot/serial-getty
+depends-ms: sysinit
+after: services
+after: network
+term-signal = HUP
+restart = on-failure
+restart-delay = 1
+restart-limit-count = 0
+smooth-recovery = false
+@meta enable-via login

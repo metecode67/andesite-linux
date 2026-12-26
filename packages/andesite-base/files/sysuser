@@ -1,0 +1,40 @@
+#!/bin/sh
+# Create a system user and its group. Called by package install scripts, works
+# in a chroot and does nothing when the user is already there.
+#   sysuser <name> <uid> <home> "<comment>" [extra group]...
+#   sysuser -g <group> <gid>        create only a group
+set -eu
+etc=${SYSUSER_ETC:-/etc}
+die() { echo "sysuser: $*" >&2; exit 1; }
+has() { grep -q "^$1:" "$etc/$2"; }
+used() { cut -d: -f3 "$etc/$2" | grep -qx "$1"; }
+free_id() { # id file: the wanted id, or the first free one below it
+	id=$1
+	while used "$id" passwd || used "$id" group; do id=$((id - 1)); [ "$id" -gt 0 ] || die "no free id"; done
+	echo "$id"
+}
+add_group() {
+	has "$1" group && return
+	echo "$1:x:$2:" >>"$etc/group"
+	has "$1" gshadow || echo "$1:!::" >>"$etc/gshadow"
+}
+if [ "${1-}" = -g ]; then
+	[ $# = 3 ] || die "usage: sysuser -g <group> <gid>"
+	has "$2" group || { gid=$3; used "$gid" group && gid=$(free_id "$gid"); add_group "$2" "$gid"; }
+	exit 0
+fi
+[ $# -ge 4 ] || die "usage: sysuser <name> <uid> <home> <comment> [group]..."
+name=$1 uid=$2 home=$3 comment=$4; shift 4
+if ! has "$name" passwd; then
+	used "$uid" passwd && uid=$(free_id "$uid")
+	gid=$uid; used "$gid" group && ! has "$name" group && gid=$(free_id "$gid")
+	add_group "$name" "$gid"
+	gid=$(sed -n "s/^$name:[^:]*:\([0-9]*\):.*/\1/p" "$etc/group")
+	echo "$name:x:$uid:$gid:$comment:$home:/usr/bin/nologin" >>"$etc/passwd"
+	has "$name" shadow || echo "$name:!:20000::::::" >>"$etc/shadow"
+fi
+for g; do
+	has "$g" group || die "no group $g"
+	grep -Eq "^$g:[^:]*:[0-9]*:(.*,)?$name(,|\$)" "$etc/group" ||
+		sed -i -e "/^$g:/{/:\$/s/\$/$name/;t" -e "s/\$/,$name/}" "$etc/group"
+done

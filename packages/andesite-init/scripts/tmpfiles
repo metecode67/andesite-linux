@@ -1,0 +1,5 @@
+#!/bin/sh
+# Create the files and directories that packages want in /run, /var and /tmp.
+: >/run/utmp; chgrp utmp /run/utmp; chmod 664 /run/utmp
+/usr/lib/andesite/tmpfiles
+exit 0

@@ -1,0 +1,9 @@
+description = File systems and swap from fstab
+type = scripted
+command = /usr/lib/andesite/boot/local-fs start
+restart = false
+depends-on: root-fs
+depends-on: udev-settle
+start-timeout = 0
+options: shares-console
+# part of the boot sequence

@@ -1,0 +1,14 @@
+description = Login prompt on $1
+type = process
+command = /usr/lib/andesite/boot/getty $1
+depends-ms: sysinit
+after: services
+after: network
+term-signal = HUP
+restart = true
+restart-delay = 1
+restart-limit-count = 0
+smooth-recovery = true
+inittab-id = $1
+inittab-line = $1
+@meta enable-via login

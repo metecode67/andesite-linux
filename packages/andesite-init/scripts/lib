@@ -1,0 +1,18 @@
+# Shared by the boot scripts.
+cmdline_has() { case " $(cat /proc/cmdline) " in *" $1 "*) return 0 ;; esac; return 1; }
+cmdline_get() {
+	for W in $(cat /proc/cmdline); do
+		case $W in "$1"=*) echo "${W#*=}"; return ;; esac
+	done
+}
+# config_files NAME.d: files from /etc, /run and /usr/lib by file name; one in
+# /etc replaces one of the same name in /usr/lib.
+config_files() {
+	for F in /usr/lib/"$1"/*.conf /run/"$1"/*.conf /etc/"$1"/*.conf; do
+		[ -e "$F" ] && echo "${F##*/}"
+	done | sort -u | while read -r N; do
+		for D in /etc /run /usr/lib; do
+			[ -e "$D/$1/$N" ] && { echo "$D/$1/$N"; break; }
+		done
+	done
+}

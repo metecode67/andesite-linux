@@ -1,0 +1,3 @@
+#!/bin/sh
+read -r h </etc/hostname || h=
+echo "${h:-localhost}" >/proc/sys/kernel/hostname

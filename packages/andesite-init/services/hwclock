@@ -1,0 +1,8 @@
+description = Hardware clock
+type = scripted
+command = /usr/lib/andesite/boot/hwclock start
+stop-command = /usr/lib/andesite/boot/hwclock stop
+restart = false
+depends-on: local-fs
+log-type = buffer
+# part of the boot sequence

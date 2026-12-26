@@ -1,0 +1,86 @@
+#!/bin/sh
+# tmpfiles: create, empty and remove files as tmpfiles.d(5) of systemd describes.
+# Types: d D e v q Q (directory), f F f+ (file), w w+ (write), L L+ (symlink),
+# p p+ (fifo), c b (device node), C (copy), z Z (mode and owner), r R (remove), x X (ignored).
+# A "!" is accepted; ages are ignored.
+#   tmpfiles [--only-dev] [file]...     default: every tmpfiles.d
+. /usr/lib/andesite/boot/lib
+only=
+[ "${1-}" = --only-dev ] && { only=1; shift; }
+rc=0
+perm() { # path mode user group: "-" keeps what is there
+	case $3$4 in --) ;; *)
+		o=$3; g=$4; [ "$o" = - ] && o=; [ "$g" = - ] && g=
+		chown -h "$o${g:+:$g}" "$1" || rc=1 ;;
+	esac
+	case $2 in -) ;; *) [ -L "$1" ] || chmod "${2#\~}" "$1" || rc=1 ;; esac
+}
+expand() { # replace the specifiers that make sense here
+	case $1 in *%*) printf %s "$1" | sed "s/%v/$(uname -r)/g;s/%H/$(cat /proc/sys/kernel/hostname)/g;s/%m/$(cat /etc/machine-id 2>/dev/null)/g;s/%%/%/g" ;;
+	*) printf %s "$1" ;; esac
+}
+line() {
+	type=$1 path=$2 mode=${3:--} user=${4:--} group=${5:--}
+	arg=${7-}
+	case $path in /*) ;; *) return ;; esac
+	path=$(expand "$path")
+	case $path in /var/run/*) path=/run/${path#/var/run/} ;; esac
+	[ -z "$only" ] || case $path in /dev/*) ;; *) return ;; esac
+	case $type in *!*) type=$(printf %s "$type" | tr -d '!') ;; esac
+	type=$(printf %s "$type" | tr -d '=^~$-')
+	case $mode in :*) mode=${mode#:} ;; esac
+	case $user in :*) user=${user#:} ;; esac
+	case $group in :*) group=${group#:} ;; esac
+	new=; [ -e "$path" ] || [ -L "$path" ] || new=1
+	case $type in
+	d|D|v|q|Q)
+		mkdir -p "$path" || rc=1
+		[ "$mode" = - ] && [ -n "$new" ] && mode=0755
+		perm "$path" "$mode" "$user" "$group" ;;
+	e)	for p in $path; do [ -d "$p" ] && perm "$p" "$mode" "$user" "$group"; done ;;
+	f|F|f+)
+		mkdir -p "${path%/*}"
+		if [ -n "$new" ] || [ "$type" != f ]; then
+			printf %b "$arg" >"$path" || rc=1
+			[ "$mode" = - ] && [ -n "$new" ] && mode=0644
+		fi
+		perm "$path" "$mode" "$user" "$group" ;;
+	w)	for p in $path; do [ -e "$p" ] && printf %b "$arg" >"$p"; done ;;
+	w+)	for p in $path; do [ -e "$p" ] && printf %b "$arg" >>"$p"; done ;;
+	L|L+|L?)
+		[ -n "$arg" ] || arg=/usr/share/factory$path
+		mkdir -p "${path%/*}"
+		if [ "$type" = L+ ]; then rm -rf "$path"; ln -s "$arg" "$path"
+		elif [ -n "$new" ]; then ln -s "$arg" "$path"; fi ;;
+	p|p+)	[ "$type" = p+ ] && rm -f "$path" && new=1
+		[ -n "$new" ] && mkfifo "$path"
+		perm "$path" "$mode" "$user" "$group" ;;
+	c|b|c+|b+)
+		if [ -n "$new" ]; then mkdir -p "${path%/*}"; mknod "$path" "${type%+}" "${arg%%:*}" "${arg#*:}" || rc=1; fi
+		perm "$path" "$mode" "$user" "$group" ;;
+	C|C+)	if [ -n "$new" ] && [ -e "${arg:-/usr/share/factory$path}" ]; then
+			mkdir -p "${path%/*}"; cp -a "${arg:-/usr/share/factory$path}" "$path"
+			perm "$path" "$mode" "$user" "$group"
+		fi ;;
+	z)	for p in $path; do [ -e "$p" ] && perm "$p" "$mode" "$user" "$group"; done ;;
+	Z)	for p in $path; do
+			[ -e "$p" ] || continue
+			o=$user; g=$group; [ "$o" = - ] && o=; [ "$g" = - ] && g=
+			[ -z "$o$g" ] || chown -hR "$o${g:+:$g}" "$p"
+			[ "$mode" = - ] || chmod -R "$mode" "$p"
+		done ;;
+	r)	for p in $path; do [ -d "$p" ] || rm -f "$p"; done ;;
+	R)	for p in $path; do case $p in /|/usr*|/etc|/var|/home*|/boot*) ;; *) rm -rf "$p" ;; esac; done ;;
+	x|X|h|H|t|T|a|A|a+|A+|m) ;;
+	*) echo "tmpfiles: unknown type $1 for $path" >&2; rc=1 ;;
+	esac
+}
+if [ $# = 0 ]; then set -- $(config_files tmpfiles.d); fi
+for file; do
+	while read -r t p m u g a arg || [ -n "$t" ]; do
+		case $t in ''|'#'*) continue ;; esac
+		p=${p#\"}; p=${p%\"}
+		line "$t" "$p" "$m" "$u" "$g" "$a" "$arg"
+	done <"$file"
+done
+exit $rc

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Carry some entropy over from the last run.
+seed=/var/lib/andesite/random-seed
+save() {
+	mkdir -p /var/lib/andesite || return
+	(umask 077; dd if=/dev/urandom of=$seed.new bs=512 count=1 2>/dev/null && mv $seed.new $seed)
+}
+case $1 in
+start)	[ -s $seed ] && cat $seed >/dev/urandom; save ;;
+stop)	save ;;
+esac
+exit 0

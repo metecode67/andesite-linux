@@ -1,0 +1,16 @@
+# Early boot is finished. Ordinary services depend on this one.
+description = Early boot
+type = internal
+restart = false
+depends-on: local-fs
+depends-on: tmpfiles
+waits-for: modules
+waits-for: udev-settle
+waits-for: sysctl
+waits-for: hostname
+waits-for: hwclock
+waits-for: random-seed
+waits-for: loopback
+waits-for: vconsole
+waits-for: syslogd
+# part of the boot sequence

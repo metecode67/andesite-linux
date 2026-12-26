@@ -1,0 +1,28 @@
+#!/bin/sh
+# Mount the kernel's file systems. The initramfs has usually done most of it.
+m() { # target type source options
+	mountpoint -q "$1" && return
+	[ -d "$1" ] || mkdir -p "$1" 2>/dev/null || return
+	mount -n -t "$2" -o "$4" "$3" "$1"
+}
+m /proc proc proc nosuid,nodev,noexec
+m /sys sysfs sysfs nosuid,nodev,noexec
+m /dev devtmpfs devtmpfs nosuid,mode=0755
+m /run tmpfs tmpfs nosuid,nodev,mode=0755
+mkdir -p /dev/pts /dev/shm /run/lock /run/udev /run/user
+chmod 1777 /run/lock
+m /dev/pts devpts devpts nosuid,noexec,gid=5,mode=0620,ptmxmode=0666
+m /dev/shm tmpfs tmpfs nosuid,nodev,mode=1777
+m /dev/mqueue mqueue mqueue nosuid,nodev,noexec
+[ -d /dev/hugepages ] || m /dev/hugepages hugetlbfs hugetlbfs nosuid,nodev,mode=1770
+[ -d /sys/kernel/security ] && m /sys/kernel/security securityfs securityfs nosuid,nodev,noexec
+[ -d /sys/fs/bpf ] && m /sys/fs/bpf bpf bpf nosuid,nodev,noexec,mode=0700
+[ -d /sys/fs/pstore ] && m /sys/fs/pstore pstore pstore nosuid,nodev,noexec
+[ -d /sys/firmware/efi/efivars ] && m /sys/firmware/efi/efivars efivarfs efivarfs nosuid,nodev,noexec
+m /sys/fs/cgroup cgroup2 cgroup2 nosuid,nodev,noexec,nsdelegate
+for l in fd:/proc/self/fd stdin:fd/0 stdout:fd/1 stderr:fd/2; do
+	[ -e "/dev/${l%%:*}" ] || ln -s "${l#*:}" "/dev/${l%%:*}"
+done
+for d in /proc /sys /dev /run; do
+	mountpoint -q $d || { echo "early-fs: $d is not mounted" >&2; exit 1; }
+done

@@ -1,0 +1,7 @@
+description = Kernel modules from modules-load.d
+type = scripted
+command = /usr/lib/andesite/boot/modules start
+restart = false
+depends-on: early-fs
+log-type = buffer
+# part of the boot sequence

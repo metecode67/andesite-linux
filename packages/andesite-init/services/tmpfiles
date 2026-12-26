@@ -1,0 +1,7 @@
+description = Volatile files and directories
+type = scripted
+command = /usr/lib/andesite/boot/tmpfiles start
+restart = false
+depends-on: local-fs
+log-type = buffer
+# part of the boot sequence

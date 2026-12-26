@@ -1,0 +1,4 @@
+#!/bin/sh
+# A slow device must not stop the boot: warn and go on.
+udevadm settle --timeout=60 || echo "devices are still settling"
+exit 0

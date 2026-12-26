@@ -1,0 +1,7 @@
+# Offered by dinit when the system cannot boot.
+description = Recovery shell
+type = process
+command = /usr/bin/sulogin --force
+options: runs-on-console
+restart = false
+# part of the boot sequence

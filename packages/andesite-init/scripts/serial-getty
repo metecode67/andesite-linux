@@ -1,0 +1,22 @@
+#!/bin/sh
+# Login prompts on the serial lines named by console= on the kernel command line.
+list=
+for w in $(cat /proc/cmdline); do
+	case $w in
+	console=ttyS*|console=ttyAMA*|console=ttyUSB*|console=hvc*)
+		w=${w#console=} t=${w%%,*} s=115200
+		case $w in *,*) s=${w#*,}; s=${s%%[!0-9]*} ;; esac
+		[ -c "/dev/$t" ] && list="$list $t:$s" ;;
+	esac
+done
+[ -n "$list" ] || exit 0
+one() {
+	auto=
+	if [ -s /run/andesite/autologin ]; then read -r u </run/andesite/autologin; auto="--autologin $u"; fi
+	exec agetty $auto -L "${1%%:*}" "${1#*:}" vt220
+}
+set -- $list
+if [ $# = 1 ]; then one "$1"; fi
+trap 'trap - HUP TERM; kill -HUP 0' HUP TERM
+for t; do (while :; do (one "$t"); sleep 1; done) & done
+wait

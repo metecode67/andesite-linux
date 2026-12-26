@@ -1,0 +1,22 @@
+# /etc/profile: set up a login shell.
+PATH=/usr/local/bin:/usr/bin
+[ -d "$HOME/.local/bin" ] && PATH=$HOME/.local/bin:$PATH
+export PATH
+umask 022
+
+if [ -r /etc/locale.conf ]; then
+	while IFS='=' read -r k v; do
+		case $k in LANG|LC_*) export "$k=$v" ;; esac
+	done </etc/locale.conf
+	unset k v
+fi
+export LANG="${LANG:-C.UTF-8}"
+# musl reads its time zone from TZ or /etc/localtime.
+export PAGER="${PAGER:-less}" EDITOR="${EDITOR:-vi}" LESS="${LESS:--R}"
+
+for f in /etc/profile.d/*.sh; do
+	[ -r "$f" ] && . "$f"
+done
+unset f
+[ -n "$BASH_VERSION" ] && [ -n "$PS1" ] && [ -r /etc/bash.bashrc ] && . /etc/bash.bashrc
+:

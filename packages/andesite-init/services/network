@@ -1,0 +1,7 @@
+# Reached when the enabled network managers run. An address may come later.
+description = Network
+type = internal
+restart = false
+depends-ms: sysinit
+waits-for.d: /etc/dinit.d/network.d
+# part of the boot sequence

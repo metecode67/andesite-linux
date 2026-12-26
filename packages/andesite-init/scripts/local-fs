@@ -1,0 +1,28 @@
+#!/bin/sh
+# Check and mount what fstab lists, and turn on swap.
+. /usr/lib/andesite/boot/lib
+rc=0
+if ! cmdline_has fastboot; then
+	fsck -A -R -T -a >/run/fsck.log 2>&1
+	n=$?
+	if [ $n -ge 4 ]; then cat /run/fsck.log >&2; rc=1; fi
+fi
+# Unlock the volumes in crypttab: name device keyfile options
+if [ -r /etc/crypttab ] && command -v cryptsetup >/dev/null; then
+	while read -r name dev key opts; do
+		case $name in ''|'#'*) continue ;; esac
+		[ -e "/dev/mapper/$name" ] && continue
+		case $dev in UUID=*|LABEL=*|PARTUUID=*) dev=$(findfs "$dev") || continue ;; esac
+		set --
+		case ,$opts, in *,discard,*) set -- "$@" --allow-discards ;; esac
+		case $key in ''|-|none) ;; *) set -- "$@" --key-file "$key" ;; esac
+		cryptsetup open "$@" "$dev" "$name" </dev/console || echo "cannot unlock $name" >&2
+	done </etc/crypttab
+fi
+mount -a -O no_netdev || rc=1
+swapon -a || echo "some swap could not be turned on" >&2
+# A device that is missing should not lock you out: "nofail" file systems are
+# skipped by mount, the others stop the boot and offer the recovery shell.
+[ $rc = 0 ] || echo "Some file systems in /etc/fstab could not be checked or mounted." >&2
+mountpoint -q /tmp || findmnt -s /tmp >/dev/null || mount -t tmpfs -o nosuid,nodev,mode=1777,size=50% tmpfs /tmp
+exit $rc

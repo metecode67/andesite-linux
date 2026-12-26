@@ -1,0 +1,8 @@
+description = Random seed
+type = scripted
+command = /usr/lib/andesite/boot/random-seed start
+stop-command = /usr/lib/andesite/boot/random-seed stop
+restart = false
+depends-on: local-fs
+log-type = buffer
+# part of the boot sequence

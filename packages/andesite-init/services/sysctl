@@ -1,0 +1,8 @@
+description = Kernel settings from sysctl.d
+type = scripted
+command = /usr/lib/andesite/boot/sysctl start
+restart = false
+depends-on: early-fs
+log-type = buffer
+# part of the boot sequence
+after: modules

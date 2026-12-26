@@ -1,0 +1,6 @@
+
+  Welcome to @NAME@ @VERSION@ "@CODENAME@".
+
+    quarry search <word>     find software      quarry install <name>   install it
+    service list             services           man <command>           manual pages
+

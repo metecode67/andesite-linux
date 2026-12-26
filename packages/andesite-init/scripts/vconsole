@@ -1,0 +1,11 @@
+#!/bin/sh
+# Console font and keymap from /etc/vconsole.conf.
+[ -c /dev/tty1 ] || exit 0
+KEYMAP= FONT=
+. /etc/vconsole.conf
+kbd_mode -u -C /dev/tty1 2>/dev/null
+if [ -n "$KEYMAP" ]; then loadkeys -q -u -C /dev/tty1 "$KEYMAP" || echo "no keymap $KEYMAP" >&2; fi
+if [ -n "$FONT" ]; then
+	for t in 1 2 3 4 5 6; do setfont -C /dev/tty$t "$FONT" || break; done
+fi
+exit 0

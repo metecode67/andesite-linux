@@ -1,0 +1,7 @@
+description = Loopback network interface
+type = scripted
+command = /usr/lib/andesite/boot/loopback start
+restart = false
+depends-on: early-fs
+log-type = buffer
+# part of the boot sequence

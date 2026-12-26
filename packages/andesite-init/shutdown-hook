@@ -1,0 +1,34 @@
+#!/bin/sh
+# Run by shutdown(8) after every process is gone: leave the disks clean.
+# $1 is poweroff, reboot, halt or soft.
+PATH=/usr/bin
+echo "Unmounting file systems..."
+swapoff -a 2>/dev/null
+sync
+# Deepest mount points first; the kernel's own file systems can stay.
+i=0
+while [ $i -lt 5 ]; do
+	left=
+	for m in $(sed 's/^[^ ]* \([^ ]*\) \([^ ]*\) .*/\2 \1/' /proc/self/mounts |
+		sed -n '/^\(proc\|sysfs\|devtmpfs\|devpts\|cgroup2\|efivarfs\|securityfs\|bpf\|pstore\|mqueue\|hugetlbfs\|rootfs\) /!s/^[^ ]* //p' |
+		sort -r); do
+		m=$(printf %b "$m")
+		case $m in /|/run|/dev/*|/run/live|/run/live/*) continue ;; esac
+		umount "$m" 2>/dev/null || left="$left $m"
+	done
+	[ -n "$left" ] || break
+	i=$((i + 1)); sleep 0.3
+done
+for m in $left; do
+	umount -l "$m" 2>/dev/null; mount -n -o remount,ro "$m" 2>/dev/null
+	echo "still busy: $m"
+done
+mount -n -o remount,ro / 2>/dev/null || case $(findmnt -no FSTYPE / 2>/dev/null) in
+overlay|tmpfs) ;; *) echo "could not remount / read-only"; sync ;; esac
+sync
+case $1 in
+poweroff) echo "Powering off." ;;
+reboot) echo "Restarting." ;;
+halt) echo "System halted." ;;
+esac
+exit 0

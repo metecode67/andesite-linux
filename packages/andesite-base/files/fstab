@@ -1,0 +1,2 @@
+# /etc/fstab: file systems mounted at boot.
+# <device>  <mount point>  <type>  <options>  <dump>  <fsck order>

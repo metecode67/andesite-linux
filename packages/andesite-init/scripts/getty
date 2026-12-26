@@ -1,0 +1,10 @@
+#!/bin/sh
+# agetty on a virtual terminal. /run/andesite/autologin names a user who is
+# logged in on tty1 without a password (the live system uses it).
+tty=$1
+if [ "$tty" = tty1 ] && [ -s /run/andesite/autologin ]; then
+	read -r user </run/andesite/autologin
+	exec agetty --noclear --autologin "$user" "$tty" 38400 linux
+fi
+[ -c "/dev/$tty" ] || { sleep 5; exit 1; }
+exec agetty "$tty" 38400 linux

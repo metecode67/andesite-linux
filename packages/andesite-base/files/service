@@ -1,0 +1,126 @@
+#!/bin/sh
+# service: manage system services (a friendly front end to dinitctl).
+set -u
+etc=${SERVICE_ETC:-/etc/dinit.d}
+dirs="$etc /run/dinit.d /usr/local/lib/dinit.d /usr/lib/dinit.d"
+if [ -t 1 ]; then g='\033[32m' r='\033[31m' d='\033[2m' n='\033[0m'; else g='' r='' d='' n=''; fi
+
+usage() {
+	cat <<'U'
+Usage: service <command> [name...]
+
+  list                 services, whether they run and start at boot
+  status [name]        state of a service, or of the whole system
+  start, stop, restart, reload <name>...
+  enable [--now] <name>...    start at boot (--now: start it too)
+  disable [--now] <name>...   do not start at boot (--now: stop it too)
+  logs [-f] [name]     messages of a service, or the system log
+
+"service <name> <command>" works as well.
+U
+}
+die() { echo "service: $*" >&2; exit 1; }
+find_file() { # name: path of the description; a template "getty" serves "getty@tty1"
+	for D in $dirs; do
+		[ -f "$D/$1" ] && { echo "$D/$1"; return; }
+		[ -f "$D/${1%%@*}" ] && { echo "$D/${1%%@*}"; return; }
+	done
+	return 1
+}
+online() { [ -S /run/dinitctl ] && [ "$etc" = /etc/dinit.d ]; }
+need_online() { online || die "the service manager is not running"; }
+need_root() { [ "$(id -u)" = 0 ] || die "this needs root; try: sudo service ..."; }
+target() { t=$(sed -n 's/^@meta enable-via[ =:]*//p' "$1" | head -n1); echo "${t:-boot}"; }
+is_enabled() { for L in "$etc"/*.d/"$1"; do [ -L "$L" ] && return 0; done; return 1; }
+
+do_list() {
+	running=
+	online && running=$(dinitctl list 2>/dev/null)
+	printf '%-18s %-9s %-9s %s\n' SERVICE STATE "AT BOOT" DESCRIPTION
+	{
+		for D in $dirs; do
+			for F in "$D"/*; do [ -f "$F" ] && echo "${F##*/}"; done
+		done
+		for L in "$etc"/*.d/*@*; do [ -L "$L" ] && echo "${L##*/}"; done
+	} | sort -u | while read -r s; do
+		f=$(find_file "$s") || continue
+		desc=$(sed -n 's/^description *[=:] *//p' "$f" | head -n1)
+		desc=$(printf %s "$desc" | sed "s/[$]1/${s#*@}/")
+		type=$(sed -n 's/^type *[=:] *//p' "$f" | head -n1)
+		case $s in *@*) ;; *) grep -q '\$1' "$f" && continue ;; esac
+		on='' b=-
+		is_enabled "$s" && b=yes
+		# Parts of the boot sequence are only listed with -a.
+		[ "$b" = - ] && grep -q '^# *part of the boot sequence' "$f" && [ -z "${all-}" ] && continue
+		st=stopped c=$d
+		case $(printf '%s\n' "$running" | grep -E "\] $(printf %s "$s" | sed 's/[.]/\\./g')( |\$)") in
+		'[{+}'*|'[ {+}'*|'[+'*) st=running c=$g; [ "$type" = process ] || [ "$type" = bgprocess ] || st=done ;;
+		*X*) st=failed c=$r ;;
+		*'<<'*|*'>>'*) st=changing c= ;;
+		esac
+		online || st='?' c=
+		printf "%-18s $c%-9s$n %-9s %s\n" "$s" "$st" "$b" "$desc"
+	done
+}
+do_enable() {
+	f=$(find_file "$1") || die "no such service: $1"
+	t=$(target "$f")
+	mkdir -p "$etc/$t.d"
+	if ! is_enabled "$1"; then ln -s "$f" "$etc/$t.d/$1" || exit 1; [ -t 1 ] && echo "$1 will start at boot"; fi
+	:
+}
+do_disable() {
+	for L in "$etc"/*.d/"$1"; do [ -L "$L" ] && rm -f "$L" && [ -t 1 ] && echo "$1 will not start at boot"; done
+	:
+}
+do_logs() {
+	f=; [ "${1-}" = -f ] && { f=1; shift; }
+	log=/var/log/messages
+	if [ $# = 0 ]; then
+		if [ $f ]; then exec tail -n 40 -F $log; fi
+		[ -t 1 ] && exec ${PAGER:-less} +G $log
+		exec cat $log
+	fi
+	s=$(find_file "$1") || die "no such service: $1"
+	cmd=$(sed -n 's/^command *[=:] *//p' "$s" | head -n1); cmd=${cmd%% *}; cmd=${cmd##*/}
+	if online && grep -q '^log-type *[=:] *buffer' "$s"; then dinitctl catlog "$1" 2>/dev/null; fi
+	lf=$(sed -n 's/^logfile *[=:] *//p' "$s"); [ -n "$lf" ] && [ -r "$lf" ] && cat "$lf"
+	pat=" ($1|${cmd:-$1})(\\[[0-9]+\\])?: "
+	[ -r $log ] && grep -aE "$pat" $log
+	[ $f ] && [ -r $log ] && exec sh -c 'tail -n 0 -F "$1" | grep --line-buffered -aE "$2"' sh $log "$pat"
+	:
+}
+
+[ $# -ge 1 ] || { usage; exit 2; }
+case $1 in
+list|status|start|stop|restart|reload|enable|disable|logs|log|help|-h|--help) cmd=$1; shift ;;
+*)	[ $# -ge 2 ] || { usage >&2; exit 2; }
+	name=$1 cmd=$2; shift 2; set -- "$name" "$@" ;;
+esac
+now=
+case $cmd in enable|disable) case ${1-} in --now|-n) now=1; shift ;; esac ;; esac
+case $cmd in
+help|-h|--help) usage ;;
+list)	case ${1-} in -a|--all) all=1 ;; esac; do_list ;;
+status)	need_online
+	if [ $# = 0 ]; then exec dinitctl list; fi
+	for s; do dinitctl status "$s"; done ;;
+logs|log) do_logs "$@" ;;
+start|stop|restart|reload|enable|disable)
+	[ $# -ge 1 ] || die "$cmd: which service?"
+	[ "$etc" = /etc/dinit.d ] && need_root
+	rc=0
+	for s; do
+		case $cmd in
+		start)	need_online; dinitctl start "$s" || rc=1 ;;
+		stop)	need_online; dinitctl stop "$s" || rc=1 ;;
+		restart) need_online
+			if dinitctl is-started "$s" >/dev/null 2>&1; then dinitctl restart "$s"; else dinitctl start "$s"; fi || rc=1 ;;
+		reload)	need_online; dinitctl signal HUP "$s" || rc=1 ;;
+		enable)	do_enable "$s"; [ -z "$now" ] || { need_online; dinitctl start "$s" || rc=1; } ;;
+		disable) do_disable "$s"; [ -z "$now" ] || { need_online; dinitctl stop "$s" || rc=1; } ;;
+		esac
+	done
+	exit $rc ;;
+*)	usage >&2; exit 2 ;;
+esac

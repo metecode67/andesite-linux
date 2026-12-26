@@ -1,0 +1,6 @@
+description = Kernel file systems
+type = scripted
+command = /usr/lib/andesite/boot/early-fs start
+restart = false
+options: shares-console
+# part of the boot sequence

@@ -1,0 +1,10 @@
+# Boot with the word "single" on the kernel command line. Leaving the shell
+# continues the normal boot.
+description = Single-user mode
+type = process
+command = /usr/bin/sulogin --force
+options: runs-on-console
+depends-on: root-fs
+restart = false
+chain-to = boot
+# part of the boot sequence

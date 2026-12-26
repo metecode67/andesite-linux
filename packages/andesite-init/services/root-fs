@@ -1,0 +1,8 @@
+description = Check the root file system and make it writable
+type = scripted
+command = /usr/lib/andesite/boot/root-fs start
+restart = false
+depends-on: early-fs
+start-timeout = 0
+options: shares-console
+# part of the boot sequence
