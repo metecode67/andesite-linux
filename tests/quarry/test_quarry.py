@@ -356,6 +356,40 @@ class Basics(Base):
         self.assertIn("main.repo:1", self.q("list", ok=False))
 
 
+class Porcelain(Base):
+    def records(self, *args):
+        return [andesite.parse_info(x) for x in self.r("--porcelain", *args).split("\n\n") if "name = " in x]
+
+    def test_records_and_provides(self):
+        self.pkg("a", command=["a", "a2"], app="a.desktop\tApp A\tDoes things\tUtility;GTK\ticon-a")
+        self.pkg("b", "1-1")
+        self.install("a", "b")
+        self.pkg("b", "2-1")
+        self.pkg("c", command="cc")
+        self.index()
+        self.r("sync")
+        r = {x["name"][0]: x for x in self.records("list")}
+        self.assertEqual(r["a"]["app"], ["a.desktop\tApp A\tDoes things\tUtility;GTK\ticon-a"])
+        self.assertEqual((r["b"]["installed"], r["b"]["update"]), (["1-1"], ["2-1"]))
+        self.assertNotIn("installed", r["c"])
+        self.assertEqual(self.r("--porcelain", "provides", "cc"), "c\n")
+        self.assertIn("a [installed]", self.r("provides", "a2"))
+        self.r("provides", "nothing", ok=False)
+        f = make_qpk(self.t / "l.qpk", "loc", "1-1", {"usr/bin/loc": F("x")})
+        self.assertEqual(self.records("info", f)[0]["name"], ["loc"])
+        self.assertIn("Installed     no", self.r("info", f))
+
+    def test_progress(self):
+        for n in "abc":
+            self.pkg(n)
+        self.index()
+        lines = [x.split("\t") for x in self.r("--porcelain", "install", "a", "b", "c").splitlines()]
+        self.assertTrue(all(x[0] == "progress" and len(x) == 4 for x in lines), lines)
+        pct = [float(x[1]) for x in lines]
+        self.assertEqual(pct, sorted(pct))
+        self.assertEqual([x[2] for x in lines], sorted((x[2] for x in lines), reverse=True))  # cancellable, then not
+
+
 class Upgrades(Base):
     def test_upgrade_removes_old_files(self):
         self.pkg("a", "1.0-1", files={"usr/lib/a/old": F("1"), "usr/lib/a/both": F("1"), "usr/lib/gone/x": F("1")})

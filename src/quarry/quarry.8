@@ -57,6 +57,8 @@ lists the repositories instead.
 List the files of installed packages.
 .It Cm owner Ar path ...
 Show which package a file belongs to.
+.It Cm provides Ar command ...
+Show which packages in the repositories have a command.
 .It Cm verify Op Ar name ...
 Compare installed files with the manifests: contents, type, mode and links.
 Exits 1 if anything but a configuration file differs.
@@ -67,6 +69,19 @@ Exits 1 if anything but a configuration file differs.
 Do not ask for confirmation.
 .It Fl q , -quiet
 Print less.
+.It Fl -porcelain
+Output for programs.
+.Cm list
+and
+.Cm info
+print records of
+.Ql key = value
+lines separated by blank lines.
+Commands that change the system print lines with four fields separated by tabs: the word
+.Ql progress ,
+the percentage, 1 while the operation can still be cancelled with
+.Dv SIGINT ,
+and a text.
 .It Fl -root Ar dir
 Work on the system in
 .Ar dir .

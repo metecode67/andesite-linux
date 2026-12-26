@@ -41,8 +41,8 @@ pkg *pkg_parse(const char *text, size_t len, const char *what)
 			continue;
 		*v = 0;
 		v += 3;
-		for (char *c = v; *c; c++) /* no terminal escapes from package data */
-			if ((unsigned char)*c < 0x20 || *c == 0x7f)
+		for (char *c = v; *c; c++) /* no terminal escapes from package data; tabs separate the fields of app */
+			if (((unsigned char)*c < 0x20 && *c != '\t') || *c == 0x7f)
 				*c = '?';
 		static const struct { const char *key; size_t off; } strs[] = {
 			{ "name", offsetof(pkg, name) }, { "version", offsetof(pkg, version) },
@@ -54,7 +54,8 @@ pkg *pkg_parse(const char *text, size_t len, const char *what)
 			{ "depend", offsetof(pkg, depend) }, { "provide", offsetof(pkg, provide) },
 			{ "conflict", offsetof(pkg, conflict) }, { "replace", offsetof(pkg, replace) },
 			{ "conffile", offsetof(pkg, conffile) }, { "soname", offsetof(pkg, soname) },
-			{ "needs", offsetof(pkg, needs) },
+			{ "needs", offsetof(pkg, needs) }, { "command", offsetof(pkg, command) },
+			{ "app", offsetof(pkg, app) },
 		};
 		for (size_t i = 0; i < sizeof strs / sizeof *strs; i++)
 			if (!strcmp(line, strs[i].key))

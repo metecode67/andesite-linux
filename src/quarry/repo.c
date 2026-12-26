@@ -147,7 +147,7 @@ static char *url_join(const char *base, const char *file)
 }
 
 /* Run curl with its output going to fd. */
-static bool curl(const char *url, int fd, bool progress)
+static bool curl(const char *url, int fd, const pkg *p, uint64_t done, uint64_t total)
 {
 	for (int attempt = 0; attempt < 3; attempt++) {
 		if (ftruncate(fd, 0) || lseek(fd, 0, SEEK_SET))
@@ -162,15 +162,24 @@ static bool curl(const char *url, int fd, bool progress)
 			die("fork: %s", strerror(errno));
 		if (!pid) {
 			dup2(fd, 1);
-			execlp("curl", "curl", "-fL", progress && isatty(2) ? "-#" : "-sS", "--proto", "=https,http",
+			execlp("curl", "curl", "-fL", p && isatty(2) && !opt.porcelain ? "-#" : "-sS", "--proto", "=https,http",
 			       "--connect-timeout", "20", "--speed-limit", "100", "--speed-time", "60",
 			       "--", url, (char *)NULL);
 			fprintf(stderr, "cannot run curl: %s\n", strerror(errno));
 			_exit(127);
 		}
 		int st;
-		while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
-			;
+		pid_t w;
+		struct stat now;
+		while ((w = waitpid(pid, &st, p && opt.porcelain ? WNOHANG : 0)) <= 0) {
+			if (w < 0 && errno != EINTR)
+				die("waitpid: %s", strerror(errno));
+			if (w == 0) {
+				usleep(200000);
+				if (total && !fstat(fd, &now))
+					progress(DOWNLOAD_SHARE * (double)(done + (uint64_t)now.st_size) / (double)total, true, "Downloading %s", p->name);
+			}
+		}
 		if (WIFEXITED(st) && WEXITSTATUS(st) == 0)
 			return true;
 		int rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
@@ -187,7 +196,7 @@ static char *fetch_text(const repo *r, const char *file, size_t *len, int cache)
 	int fd = openat(cache, "index.part", O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (fd < 0)
 		die("cannot write to /" CACHE_DIR ": %s", strerror(errno));
-	bool ok = curl(url_join(r->url, file), fd, false);
+	bool ok = curl(url_join(r->url, file), fd, NULL, 0, 0);
 	close(fd);
 	char *t = ok ? read_at(cache, "index.part", len) : NULL;
 	unlinkat(cache, "index.part", 0);
@@ -304,7 +313,7 @@ static bool good(int fd, const pkg *p)
 	return lseek(fd, 0, SEEK_SET) == 0 && !sha256_fd(fd, hex, &size) && size == p->csize && !strcmp(hex, p->sha256);
 }
 
-char *repo_fetch_package(pkg *p)
+char *repo_fetch_package(pkg *p, uint64_t done, uint64_t total)
 {
 	if (starts(p->repo->url, "file://")) {
 		char *path = xasprintf("%s/%s", p->repo->url + 7, p->file);
@@ -334,7 +343,7 @@ char *repo_fetch_package(pkg *p)
 	if (fd < 0)
 		die("cannot write to /" CACHE_DIR ": %s", strerror(errno));
 	note("downloading %s %s (%s)", p->name, p->version, human(p->csize));
-	if (!curl(url_join(p->repo->url, p->file), fd, true)) {
+	if (!curl(url_join(p->repo->url, p->file), fd, p, done, total)) {
 		unlinkat(cache, part, 0);
 		die("cannot download %s from %s", p->file, p->repo->url);
 	}

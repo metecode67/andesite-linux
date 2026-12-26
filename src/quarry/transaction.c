@@ -565,11 +565,15 @@ int transaction_run(plan *t)
 		note("cancelled");
 		return 1;
 	}
+	uint64_t done = 0;
+	double start = download ? DOWNLOAD_SHARE : 0;
 	for (size_t i = 0; i < t->nadd; i++) {
 		pkg *p = t->add[i];
 		if (p->archive)
 			continue;
-		p->archive = repo_fetch_package(p);
+		progress(download ? DOWNLOAD_SHARE * (double)done / (double)download : 0, true, "Downloading %s", p->name);
+		p->archive = repo_fetch_package(p, done, download);
+		done += p->csize;
 		archive_load_meta(p);
 	}
 	if (opt.download_only)
@@ -580,21 +584,28 @@ int transaction_run(plan *t)
 	if (check_files(t))
 		die("file conflicts; nothing was changed%s", opt.overwrite ? "" : " (--overwrite takes over files that belong to no package)");
 
+	progress(start, false, "Installing");
 	/* From here on, stop only between packages. */
 	struct sigaction sa = { .sa_handler = on_signal };
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGHUP, &sa, NULL);
 	size_t total = t->nadd + t->ndel, k = 0;
+	double all = (double)new_size + (double)total * 100000, sofar = 0; /* small packages take time too */
 	for (size_t i = 0; i < t->nadd && !interrupted; i++) {
 		pkg *p = t->add[i];
 		note("(%zu/%zu) %s %s %s", ++k, total, db_find(p->name) ? "upgrading" : "installing", p->name, p->version);
+		progress(start + (99 - start) * sofar / all, false, "%s %s", db_find(p->name) ? "Upgrading" : "Installing", p->name);
+		sofar += (double)p->size + 100000;
 		install_one(p);
 	}
 	for (size_t i = 0; i < t->ndel && !interrupted; i++) {
 		note("(%zu/%zu) removing %s %s", ++k, total, t->del[i]->name, t->del[i]->version);
+		progress(start + (99 - start) * sofar / all, false, "Removing %s", t->del[i]->name);
+		sofar += 100000;
 		remove_one(t->del[i]);
 	}
+	progress(99, false, "Finishing");
 	int failed = pending_run();
 	flush_disk();
 	if (interrupted)

@@ -27,10 +27,12 @@ static const char usage_text[] =
 "  owner <path>...             the package a file belongs to\n"
 "  verify [name]...            compare installed files with the package manifests\n"
 "  mark <explicit|dependency> <name>...\n"
+"  provides <command>...       packages that have a command\n"
 "  clean                       delete downloaded packages\n"
 "\n"
 "  -y, --yes           do not ask\n"
 "  -q, --quiet         print less\n"
+"      --porcelain     list, info: records for programs; changes: progress lines\n"
 "      --root DIR      work on the system in DIR\n"
 "      --repo URL|DIR  use only this repository\n"
 "      --key FILE      trust only this public key (repeatable)\n"
@@ -57,14 +59,61 @@ static void words(const char *label, const list *l)
 	printf("\n");
 }
 
+/* Records of "key = value" lines, separated by blank lines. Stable, for andesited and scripts. */
+static void record(pkg *p, pkg *in, pkg *av)
+{
+	printf("name = %s\nversion = %s\nsize = %llu\n", p->name, p->version, (unsigned long long)p->size);
+	if (p->summary)
+		printf("summary = %s\n", p->summary);
+	if (p->url)
+		printf("url = %s\n", p->url);
+	if (p->license)
+		printf("license = %s\n", p->license);
+	if (in)
+		printf("installed = %s\nreason = %s\n", in->version, in->explicit_ ? "explicit" : "dependency");
+	if (av) {
+		printf("available = %s\nrepository = %s\ncsize = %llu\n", av->version, av->repo->name, (unsigned long long)av->csize);
+		if (in && vercmp(av->version, in->version) > 0)
+			printf("update = %s\n", av->version);
+	}
+	const struct { const char *key; const list *l; } lists[] = {
+		{ "depend", &p->depend }, { "provide", &p->provide }, { "command", &p->command }, { "app", &p->app },
+	};
+	for (size_t i = 0; i < sizeof lists / sizeof *lists; i++)
+		for (size_t j = 0; j < lists[i].l->n; j++)
+			printf("%s = %s\n", lists[i].key, lists[i].l->v[j]);
+	printf("\n");
+}
+
+static int cmd_provides(const list *a)
+{
+	int found = 0;
+	for (size_t i = 0; i < a->n; i++)
+		for (size_t r = 0; r < nrepos; r++)
+			for (size_t j = 0; j < repos[r].npkgs; j++) {
+				pkg *p = repos[r].pkgs[j];
+				if (list_has(&p->command, a->v[i]) && repo_find(p->name) == p) {
+					printf("%s%s\n", p->name, db_find(p->name) && !opt.porcelain ? " [installed]" : "");
+					found++;
+				}
+			}
+	return !found;
+}
+
 static int cmd_info(const list *a)
 {
 	int rc = 0;
 	for (size_t i = 0; i < a->n; i++) {
-		pkg *in = db_find(a->v[i]), *av = repo_find(a->v[i]), *p = in ? in : av;
+		pkg *local = ends(a->v[i], ".qpk") ? archive_open_local(a->v[i]) : NULL;
+		const char *name = local ? local->name : a->v[i];
+		pkg *in = db_find(name), *av = local ? NULL : repo_find(name), *p = local ? local : in ? in : av;
 		if (!p) {
 			warn("no package named '%s'", a->v[i]);
 			rc = 1;
+			continue;
+		}
+		if (opt.porcelain) {
+			record(p, in, av);
 			continue;
 		}
 		if (i)
@@ -92,7 +141,9 @@ static int cmd_info(const list *a)
 			printf("Installed     %s\n", in->explicit_ ? "on request" : "as a dependency");
 			if (av && strcmp(av->version, in->version))
 				printf("Available     %s (%s)\n", av->version, av->repo->name);
-		} else
+		} else if (!av)
+			printf("Installed     no\n");
+		else
 			printf("Installed     no\nRepository    %s\nDownload      %s\n", av->repo->name, human(av->csize));
 	}
 	return rc;
@@ -124,6 +175,17 @@ static int cmd_search(const list *a)
 
 static int cmd_list(bool explicit_, bool upgradable, bool available)
 {
+	if (opt.porcelain) { /* everything, installed or available */
+		for (size_t i = 0; i < ninstalled; i++)
+			record(installed[i], installed[i], repo_find(installed[i]->name));
+		for (size_t r = 0; r < nrepos; r++)
+			for (size_t i = 0; i < repos[r].npkgs; i++) {
+				pkg *p = repos[r].pkgs[i];
+				if (!db_find(p->name) && repo_find(p->name) == p)
+					record(p, NULL, p);
+			}
+		return 0;
+	}
 	if (available) {
 		for (size_t r = 0; r < nrepos; r++)
 			for (size_t i = 0; i < repos[r].npkgs; i++)
@@ -241,7 +303,7 @@ static int cmd_verify(const list *a)
 	return bad != 0;
 }
 
-enum { O_ROOT = 256, O_REPO, O_KEY, O_UNSIGNED, O_NOSCRIPTS, O_NOREFRESH, O_NOSYNC, O_REINSTALL, O_OVERWRITE, O_CASCADE, O_DOWNLOAD };
+enum { O_ROOT = 256, O_REPO, O_KEY, O_UNSIGNED, O_NOSCRIPTS, O_NOREFRESH, O_NOSYNC, O_REINSTALL, O_OVERWRITE, O_CASCADE, O_DOWNLOAD, O_PORCELAIN };
 
 int main(int argc, char **argv)
 {
@@ -251,7 +313,8 @@ int main(int argc, char **argv)
 		{ "root", 1, 0, O_ROOT }, { "repo", 1, 0, O_REPO }, { "key", 1, 0, O_KEY },
 		{ "allow-unsigned", 0, 0, O_UNSIGNED }, { "no-scripts", 0, 0, O_NOSCRIPTS },
 		{ "no-refresh", 0, 0, O_NOREFRESH }, { "no-sync", 0, 0, O_NOSYNC }, { "reinstall", 0, 0, O_REINSTALL },
-		{ "overwrite", 0, 0, O_OVERWRITE }, { "cascade", 0, 0, O_CASCADE }, { "download-only", 0, 0, O_DOWNLOAD }, { 0 }
+		{ "overwrite", 0, 0, O_OVERWRITE }, { "cascade", 0, 0, O_CASCADE }, { "download-only", 0, 0, O_DOWNLOAD },
+		{ "porcelain", 0, 0, O_PORCELAIN }, { 0 }
 	};
 	const char *root = "/";
 	bool e = false, u = false, r = false;
@@ -276,6 +339,7 @@ int main(int argc, char **argv)
 		case O_OVERWRITE: opt.overwrite = true; break;
 		case O_CASCADE: opt.cascade = true; break;
 		case O_DOWNLOAD: opt.download_only = true; break;
+		case O_PORCELAIN: opt.porcelain = opt.quiet = true; break;
 		default: fputs("try 'quarry --help'\n", stderr); return 2;
 		}
 	if (optind == argc) {
@@ -290,7 +354,7 @@ int main(int argc, char **argv)
 	static const struct { const char *name; size_t min, max; bool changes; } cmds[] = {
 		{ "install", 1, 9999, true }, { "remove", 1, 9999, true }, { "upgrade", 0, 9999, true },
 		{ "autoremove", 0, 0, true }, { "sync", 0, 0, true }, { "clean", 0, 0, true }, { "mark", 2, 9999, true },
-		{ "search", 1, 99, false }, { "info", 1, 999, false }, { "list", 0, 0, false }, { "files", 1, 999, false },
+		{ "search", 1, 99, false }, { "provides", 1, 99, false }, { "info", 1, 999, false }, { "list", 0, 0, false }, { "files", 1, 999, false },
 		{ "owner", 1, 999, false }, { "verify", 0, 9999, false }, { "keygen", 2, 2, false }, { "sign", 3, 3, false },
 		{ "check-signature", 2, 2, false }, { "vercmp", 2, 2, false },
 	};
@@ -378,6 +442,8 @@ int main(int argc, char **argv)
 		return failed != 0;
 	if (!strcmp(cmd, "search"))
 		return cmd_search(&args);
+	if (!strcmp(cmd, "provides"))
+		return cmd_provides(&args);
 	if (!strcmp(cmd, "info"))
 		return cmd_info(&args);
 	if (!strcmp(cmd, "list"))

@@ -14,7 +14,7 @@ _quarry() {
 		return
 	fi
 	case $cmd in
-	'') mapfile -t COMPREPLY < <(compgen -W "install remove upgrade autoremove sync search info list files owner verify mark clean" -- "$cur") ;;
+	'') mapfile -t COMPREPLY < <(compgen -W "install remove upgrade autoremove sync search provides info list files owner verify mark clean" -- "$cur") ;;
 	install) mapfile -t COMPREPLY < <(compgen -W "$(quarry list -r 2>/dev/null | cut -d' ' -f1)" -- "$cur"; compgen -f -X '!*.qpk' -- "$cur") ;;
 	info) mapfile -t COMPREPLY < <(compgen -W "$({ quarry list; quarry list -r; } 2>/dev/null | cut -d' ' -f1)" -- "$cur") ;;
 	remove | upgrade | files | verify) mapfile -t COMPREPLY < <(compgen -W "$(quarry list 2>/dev/null | cut -d' ' -f1)" -- "$cur") ;;

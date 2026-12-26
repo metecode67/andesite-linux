@@ -730,6 +730,23 @@ def collect_layers():
 
 # --- building -----------------------------------------------------------------------
 
+def desktop_apps(tree):
+    """Graphical applications of a package: id, name, summary, categories and icon, separated by tabs."""
+    out = []
+    for f in sorted((tree / "usr/share/applications").glob("*.desktop")):
+        keys, section = {}, ""
+        for line in f.read_text(errors="replace").splitlines():
+            if line.startswith("["):
+                section = line.strip()
+            elif section == "[Desktop Entry]" and "=" in line and not line.startswith("#"):
+                k, _, v = line.partition("=")
+                keys.setdefault(k.strip(), v.strip().replace("\t", " "))
+        if keys.get("Type") != "Application" or "true" in (keys.get("NoDisplay"), keys.get("Hidden")) or not keys.get("Name"):
+            continue
+        out.append("\t".join([f.name, keys["Name"], keys.get("Comment", ""), keys.get("Categories", "").strip(";"), keys.get("Icon", "")]))
+    return out
+
+
 class Builder:
     def __init__(self, recipe, keep=False, shell=False, check=False, seed=False, verbose=False,
                  ignore_missing=False, jobs=4, load=6):
@@ -1130,6 +1147,8 @@ class Builder:
         for key, field in (("depend", "depends"), ("provide", "provides"), ("conflict", "conflicts"),
                            ("replace", "replaces"), ("conffile", "conffiles")):
             info += [(key, x) for x in v[field]]
+        info += [("command", p[8:]) for p in sorted(paths) if re.fullmatch(r"usr/bin/[^/]+", p)]
+        info += [("app", a) for a in desktop_apps(t)]
         info += [("soname", x) for x in sorted(made[name]["provides"])]
         info += [("needs", x) for x in sorted(needs)]
         meta = [(".PKGINFO", "".join(f"{k} = {x}\n" for k, x in info)), (".FILES", "".join(manifest))]

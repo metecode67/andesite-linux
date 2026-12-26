@@ -52,6 +52,19 @@ void note(const char *fmt, ...)
 	va_end(ap);
 }
 
+void progress(double percent, bool cancellable, const char *fmt, ...)
+{
+	va_list ap;
+	if (!opt.porcelain)
+		return;
+	va_start(ap, fmt);
+	printf("progress\t%.1f\t%d\t", percent, cancellable);
+	vprintf(fmt, ap);
+	putchar('\n');
+	fflush(stdout);
+	va_end(ap);
+}
+
 void *xrealloc(void *p, size_t n, size_t size)
 {
 	size_t total;

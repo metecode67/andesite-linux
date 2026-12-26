@@ -30,6 +30,8 @@ char *xstrndup(const char *s, size_t n);
 char *xasprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 bool starts(const char *s, const char *prefix);
 bool ends(const char *s, const char *suffix);
+/* A line for programs, only with --porcelain; percent of the whole operation. */
+void progress(double percent, bool cancellable, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 const char *human(uint64_t bytes); /* one of a few static buffers */
 
 typedef struct { char **v; size_t n, cap; } list;
@@ -94,7 +96,7 @@ typedef struct pkg {
 	char *name, *version, *arch, *base, *summary, *url, *license;
 	char *file, *sha256; /* from the repository index */
 	uint64_t size, csize;
-	list depend, provide, conflict, replace, conffile, soname, needs;
+	list depend, provide, conflict, replace, conffile, soname, needs, command, app;
 	bool explicit_, installed;
 	repo *repo;
 	char *archive;      /* path of the .qpk on the running system */
@@ -124,7 +126,7 @@ bool sig_verify(const void *data, size_t len, const char *sig_text, const char *
 
 /* --- repo.c --- */
 typedef struct {
-	bool yes, no_scripts, no_sync, allow_unsigned, reinstall, cascade, download_only, no_refresh, overwrite, quiet;
+	bool yes, no_scripts, no_sync, allow_unsigned, reinstall, cascade, download_only, no_refresh, overwrite, quiet, porcelain;
 	const char *repo_url;
 	list keys;
 } options;
@@ -134,9 +136,12 @@ extern size_t nrepos;
 void repos_configure(void);
 void repos_load(void);            /* the synced indexes */
 int repos_sync(void);
-char *repo_fetch_package(pkg *p); /* returns the verified archive's path */
+/* Returns the verified archive's path. done and total are the bytes of the whole download. */
+char *repo_fetch_package(pkg *p, uint64_t done, uint64_t total);
 int cache_clean(void);
 pkg *repo_find(const char *name);
+
+#define DOWNLOAD_SHARE 60.0 /* percent of an operation spent downloading */
 
 /* --- db.c --- the installed packages */
 extern pkg **installed;
