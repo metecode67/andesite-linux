@@ -195,7 +195,7 @@ for_window [app_id="files"] floating enable, resize set 960 600, move position c
 bar {
     position top
     status_command desktop-status
-    font pango:Inter Medium, Symbols Nerd Font 10.5
+    font pango:Inter, Symbols Nerd Font Medium 10.5
     height 34
     status_padding 0
     status_edge_padding 14
