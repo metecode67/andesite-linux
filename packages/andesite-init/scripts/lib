@@ -16,3 +16,5 @@ config_files() {
 		done
 	done
 }
+# splash COMMAND...: talk to the boot splash, if there is one.
+splash() { [ -S /run/andesite/splash ] && andesite-splash "$@" 2>/dev/null; }

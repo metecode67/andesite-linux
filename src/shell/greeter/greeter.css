@@ -1,0 +1,20 @@
+.greeter { background: #0f1216; color: #ffffff; }
+.greeter .shade { background: linear-gradient(to bottom, rgba(10,12,16,0.15), rgba(10,12,16,0.55)); }
+.greeter-clock { font-size: 58pt; font-weight: 300; letter-spacing: -1px; }
+.greeter-date { font-size: 15pt; opacity: 0.85; }
+.greeter-name { font-size: 21pt; font-weight: 600; }
+.greeter-hint { font-size: 10.5pt; opacity: 0.8; }
+.greeter-error { color: #ffb4a8; font-weight: 600; }
+.greeter entry.password, .greeter entry.login-name {
+  min-height: 42px; border-radius: 12px; padding: 0 14px;
+  background: rgba(28,32,39,0.82); color: #ffffff; border: 1px solid rgba(255,255,255,0.14);
+  outline-color: @accent_color;
+}
+.greeter button.go { min-width: 42px; min-height: 42px; border-radius: 12px; padding: 0; }
+.greeter .bar button, .greeter .bar menubutton > button {
+  background: rgba(28,32,39,0.62); color: #ffffff; min-width: 44px; min-height: 44px; border-radius: 12px;
+}
+.greeter .bar button:hover, .greeter .bar menubutton > button:hover { background: rgba(60,68,82,0.8); }
+.greeter button.person { background: transparent; color: #ffffff; border-radius: 14px; padding: 8px 14px; font-weight: 500; }
+.greeter button.person:hover { background: rgba(255,255,255,0.10); }
+.greeter button.person.selected { background: rgba(28,32,39,0.72); }

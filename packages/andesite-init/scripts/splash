@@ -1,0 +1,9 @@
+#!/bin/sh
+. /usr/lib/andesite/boot/lib
+[ -x /usr/bin/andesite-splash ] || exit 0
+case $1 in
+stop)	cmdline_has splash && ! cmdline_has nosplash || exit 0
+	: >/run/andesite/splash-shutdown
+	andesite-splash daemon && andesite-splash message "" ;;
+esac
+exit 0

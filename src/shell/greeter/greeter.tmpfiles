@@ -1,0 +1,5 @@
+d /var/lib/greeter 0700 greeter greeter -
+d /var/lib/greeter/config 0700 greeter greeter -
+d /var/lib/greeter/cache 0700 greeter greeter -
+d /var/log/andesite 0755 root root -
+d /var/lib/andesite/icons 0755 root root -

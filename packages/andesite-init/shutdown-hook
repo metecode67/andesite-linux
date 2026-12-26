@@ -2,7 +2,14 @@
 # Run by shutdown(8) after every process is gone: leave the disks clean.
 # $1 is poweroff, reboot, halt or soft.
 PATH=/usr/bin
-echo "Unmounting file systems..."
+# The splash was ended with everything else; bring it back at once.
+splash=
+if [ -e /run/andesite/splash-shutdown ] && [ -x /usr/bin/andesite-splash ]; then
+	splash=1
+	andesite-splash daemon >/dev/null 2>&1
+fi
+say() { if [ $splash ]; then andesite-splash message "$*" >/dev/null 2>&1; else echo "$*"; fi; }
+[ $splash ] || echo "Unmounting file systems..."
 swapoff -a 2>/dev/null
 sync
 # Deepest mount points first; the kernel's own file systems can stay.
@@ -27,8 +34,8 @@ mount -n -o remount,ro / 2>/dev/null || case $(findmnt -no FSTYPE / 2>/dev/null)
 overlay|tmpfs) ;; *) echo "could not remount / read-only"; sync ;; esac
 sync
 case $1 in
-poweroff) echo "Powering off." ;;
-reboot) echo "Restarting." ;;
-halt) echo "System halted." ;;
+poweroff) say "Powering off" ;;
+reboot) say "Restarting" ;;
+halt) say "It is now safe to turn off the computer" ;;
 esac
 exit 0

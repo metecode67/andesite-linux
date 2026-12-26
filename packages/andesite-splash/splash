@@ -1,0 +1,10 @@
+# The initramfs starts the splash; it ends when a login appears. While the system
+# shuts down it comes back.
+description = Boot and shutdown splash
+type = scripted
+command = /usr/lib/andesite/boot/splash start
+stop-command = /usr/lib/andesite/boot/splash stop
+depends-on: local-fs
+restart = false
+log-type = buffer
+# part of the boot sequence

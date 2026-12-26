@@ -1,0 +1,12 @@
+description = Graphical login
+type = process
+command = /usr/bin/andesite-sessiond tty1
+depends-on: sysinit
+depends-on: splash
+waits-for: dbus
+waits-for: seatd
+waits-for: andesited
+after: services
+log-type = buffer
+restart = false
+@meta enable-via login

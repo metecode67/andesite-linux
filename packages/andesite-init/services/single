@@ -2,7 +2,7 @@
 # continues the normal boot.
 description = Single-user mode
 type = process
-command = /usr/bin/sulogin --force
+command = /usr/lib/andesite/boot/rescue-shell
 options: runs-on-console
 depends-on: root-fs
 restart = false

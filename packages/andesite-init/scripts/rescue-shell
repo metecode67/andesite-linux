@@ -1,0 +1,5 @@
+#!/bin/sh
+# A root shell on the console, with the splash out of the way.
+. /usr/lib/andesite/boot/lib
+splash quit
+exec sulogin --force

@@ -1,7 +1,17 @@
 #!/bin/sh
 # agetty on a virtual terminal. /run/andesite/autologin names a user who is
 # logged in on tty1 without a password (the live system uses it).
+. /usr/lib/andesite/boot/lib
 tty=$1
+if [ "$tty" = tty1 ]; then
+	# The graphical login has this terminal while it runs. "text" on the kernel
+	# command line or a greeter that does not start bring the prompt back.
+	if [ -L /etc/dinit.d/login.d/greeter ] && ! cmdline_has text; then
+		sleep 5
+		while dinitctl is-started greeter >/dev/null 2>&1; do sleep 3; done
+	fi
+	splash quit
+fi
 if [ "$tty" = tty1 ] && [ -s /run/andesite/autologin ]; then
 	read -r user </run/andesite/autologin
 	exec agetty --noclear --autologin "$user" "$tty" 38400 linux

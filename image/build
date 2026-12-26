@@ -116,9 +116,9 @@ class Image:
                     shutil.copy(f, d / f.name)
         cfg = (HERE / "grub/grub.cfg").read_text()
         name = f"{self.conf['DISTRO_NAME']} {self.version}"
-        entry = f'menuentry "{name}" --hotkey=d --class andesite {{\n\tstart desktop quiet loglevel=3\n}}' if self.desktop else ""
+        entry = f'menuentry "{name}" --hotkey=d --class andesite {{\n\tstart quiet splash loglevel=3\n}}' if self.desktop else ""
         for k, v in {"LABEL": self.label, "NAME": name, "DESKTOP": entry,
-                     "DESKTOPARG": "desktop" if self.desktop else ""}.items():
+                     "DESKTOPARG": "" if self.desktop else "text"}.items():
             cfg = cfg.replace(f"@{k}@", v)
         (boot / "grub/grub.cfg").write_text(cfg)
 

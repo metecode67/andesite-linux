@@ -1,0 +1,12 @@
+#!/bin/sh
+# Started by andesite-sessiond as the user "greeter": a small compositor with one
+# program in it, the greeter or the first-start assistant.
+program=/usr/bin/andesite-greeter
+[ "${1-}" = setup ] && program="/usr/bin/andesite-setup"
+export XDG_CONFIG_HOME=/var/lib/greeter/config XDG_CACHE_HOME=/var/lib/greeter/cache
+export XCURSOR_THEME=Andesite XCURSOR_SIZE=24
+# Without a graphics processor, draw in software.
+gpu=
+for d in /dev/dri/renderD*; do [ -e "$d" ] && gpu=1; done
+if [ -z "$gpu" ]; then export WLR_RENDERER=pixman GSK_RENDERER=cairo WLR_NO_HARDWARE_CURSORS=1; fi
+exec labwc -C /usr/share/andesite/greeter/labwc -s "/usr/lib/andesite/greeter-session-run $program"
