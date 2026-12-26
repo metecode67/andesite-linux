@@ -1,0 +1,312 @@
+#include "settings.h"
+#include <math.h>
+
+AdwPreferencesPage *page_new(void) { return ADW_PREFERENCES_PAGE(adw_preferences_page_new()); }
+
+AdwPreferencesGroup *group_new(AdwPreferencesPage *page, const char *title, const char *description)
+{
+    AdwPreferencesGroup *group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    adw_preferences_group_set_title(group, title ? title : "");
+    adw_preferences_group_set_description(group, description);
+    adw_preferences_page_add(page, group);
+    return group;
+}
+
+static void row_text(gpointer row, const char *title, const char *subtitle)
+{
+    adw_preferences_row_set_use_markup(row, FALSE);
+    adw_preferences_row_set_title(row, title);
+    if (subtitle)
+        adw_action_row_set_subtitle(row, subtitle);
+}
+
+/* --- Bound to settings ---------------------------------------------------- */
+
+GtkWidget *row_switch(AdwPreferencesGroup *group, const char *title, const char *subtitle, const char *key)
+{
+    GtkWidget *row = adw_switch_row_new();
+    row_text(row, title, subtitle);
+    g_settings_bind(andesite_settings(), key, row, "active", G_SETTINGS_BIND_DEFAULT);
+    adw_preferences_group_add(group, row);
+    return row;
+}
+
+typedef struct { char *key; char **values; gboolean is_int; } Choice;
+
+static void choice_free(gpointer p)
+{
+    Choice *c = p;
+    g_free(c->key);
+    g_strfreev(c->values);
+    g_free(c);
+}
+
+static gboolean choice_get(GValue *value, GVariant *variant, gpointer data)
+{
+    Choice *c = data;
+    g_autofree char *text = c->is_int ? g_strdup_printf("%d", g_variant_get_int32(variant)) : g_variant_dup_string(variant, NULL);
+    for (guint i = 0; c->values[i]; i++)
+        if (g_str_equal(c->values[i], text)) {
+            g_value_set_uint(value, i);
+            return TRUE;
+        }
+    g_value_set_uint(value, GTK_INVALID_LIST_POSITION); /* set by hand to something else: show nothing */
+    return TRUE;
+}
+
+static GVariant *choice_set(const GValue *value, const GVariantType *type, gpointer data)
+{
+    Choice *c = data;
+    guint i = g_value_get_uint(value);
+    if (i >= g_strv_length(c->values))
+        return NULL;
+    return c->is_int ? g_variant_new_int32(atoi(c->values[i])) : g_variant_new_string(c->values[i]);
+}
+
+GtkWidget *row_choice(AdwPreferencesGroup *group, const char *title, const char *subtitle, const char *key,
+                      const char *const *values, const char *const *labels)
+{
+    GtkWidget *row = adw_combo_row_new();
+    g_autoptr(GtkStringList) model = gtk_string_list_new(labels);
+    g_autoptr(GVariant) now = g_settings_get_value(andesite_settings(), key);
+    Choice *c = g_new0(Choice, 1);
+    c->key = g_strdup(key);
+    c->values = g_strdupv((char **)values);
+    c->is_int = g_variant_is_of_type(now, G_VARIANT_TYPE_INT32);
+    row_text(row, title, subtitle);
+    adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(model));
+    g_settings_bind_with_mapping(andesite_settings(), key, row, "selected", G_SETTINGS_BIND_DEFAULT,
+                                 choice_get, choice_set, c, choice_free);
+    adw_preferences_group_add(group, row);
+    return row;
+}
+
+static gboolean int_get(GValue *value, GVariant *v, gpointer data) { g_value_set_double(value, g_variant_get_int32(v)); return TRUE; }
+static GVariant *int_set(const GValue *value, const GVariantType *t, gpointer data) { return g_variant_new_int32((int)lround(g_value_get_double(value))); }
+
+GtkWidget *row_slider(AdwPreferencesGroup *group, const char *title, const char *subtitle, const char *key,
+                      double min, double max, double step, const char *low_icon, const char *high_icon)
+{
+    GtkWidget *row = adw_action_row_new();
+    GtkAdjustment *adjustment = gtk_adjustment_new(min, min, max, step, step * 5, 0);
+    GtkWidget *scale = gtk_scale_new(GTK_ORIENTATION_HORIZONTAL, adjustment);
+    g_autoptr(GVariant) now = g_settings_get_value(andesite_settings(), key);
+
+    row_text(row, title, subtitle);
+    gtk_widget_set_size_request(scale, 240, -1);
+    gtk_widget_set_valign(scale, GTK_ALIGN_CENTER);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(scale), GTK_ACCESSIBLE_PROPERTY_LABEL, title, -1);
+    if (low_icon)
+        adw_action_row_add_suffix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name(low_icon));
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), scale);
+    if (high_icon)
+        adw_action_row_add_suffix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name(high_icon));
+    if (g_variant_is_of_type(now, G_VARIANT_TYPE_INT32))
+        g_settings_bind_with_mapping(andesite_settings(), key, adjustment, "value", G_SETTINGS_BIND_DEFAULT, int_get, int_set, NULL, NULL);
+    else
+        g_settings_bind(andesite_settings(), key, adjustment, "value", G_SETTINGS_BIND_DEFAULT);
+    adw_preferences_group_add(group, row);
+    return row;
+}
+
+/* --- Bound to andesited --------------------------------------------------- */
+
+GtkWidget *row_info(AdwPreferencesGroup *group, const char *title, const char *value)
+{
+    GtkWidget *row = adw_action_row_new(), *label = gtk_label_new(value);
+    row_text(row, title, NULL);
+    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+    gtk_label_set_xalign(GTK_LABEL(label), 1);
+    gtk_widget_set_can_focus(label, FALSE);
+    gtk_widget_add_css_class(label, "dim-label");
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), label);
+    g_object_set_data(G_OBJECT(row), "value-label", label);
+    adw_preferences_group_add(group, row);
+    return row;
+}
+
+void row_info_set(GtkWidget *row, const char *value)
+{
+    gtk_label_set_label(g_object_get_data(G_OBJECT(row), "value-label"), value && *value ? value : "Unknown");
+}
+
+typedef struct { GtkWidget *row; char *iface, *prop, *method, *reason; gboolean updating; } SystemRow;
+
+static void system_row_free(gpointer p)
+{
+    SystemRow *s = p;
+    g_free(s->iface);
+    g_free(s->prop);
+    g_free(s->method);
+    g_free(s->reason);
+    g_free(s);
+}
+
+static SystemRow *system_row(GtkWidget *row, const char *iface, const char *prop, const char *method, const char *reason)
+{
+    SystemRow *s = g_new0(SystemRow, 1);
+    *s = (SystemRow){ row, g_strdup(iface), g_strdup(prop), g_strdup(method), g_strdup(reason), FALSE };
+    g_object_set_data_full(G_OBJECT(row), "system-row", s, system_row_free);
+    return s;
+}
+
+static void update_info(gpointer data)
+{
+    SystemRow *s = data;
+    g_autofree char *value = andesite_get_string(s->iface, s->prop, "");
+    row_info_set(s->row, value);
+}
+
+GtkWidget *row_system_info(AdwPreferencesGroup *group, const char *title, const char *iface, const char *prop)
+{
+    GtkWidget *row = row_info(group, title, "");
+    andesite_watch(iface, row, update_info, system_row(row, iface, prop, NULL, NULL));
+    return row;
+}
+
+static void update_switch(gpointer data)
+{
+    SystemRow *s = data;
+    s->updating = TRUE;
+    adw_switch_row_set_active(ADW_SWITCH_ROW(s->row), andesite_get_bool(s->iface, s->prop, FALSE));
+    gtk_widget_set_sensitive(s->row, andesite_system_available());
+    s->updating = FALSE;
+}
+
+static void on_switch_called(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GtkWidget) row = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!reply) {
+        g_autofree char *text = andesite_error_text(error);
+        if (text)
+            andesite_toast(row, "%s", text);
+        update_switch(g_object_get_data(G_OBJECT(row), "system-row"));
+    }
+}
+
+static void on_switch(GtkWidget *row, GParamSpec *pspec, SystemRow *s)
+{
+    if (!s->updating)
+        andesite_call(s->iface, s->method, g_variant_new("(b)", adw_switch_row_get_active(ADW_SWITCH_ROW(row))),
+                      s->reason, NULL, on_switch_called, g_object_ref(row));
+}
+
+GtkWidget *row_system_switch(AdwPreferencesGroup *group, const char *title, const char *subtitle,
+                             const char *iface, const char *prop, const char *method, const char *reason)
+{
+    GtkWidget *row = adw_switch_row_new();
+    SystemRow *s = system_row(row, iface, prop, method, reason);
+    row_text(row, title, subtitle);
+    g_signal_connect(row, "notify::active", G_CALLBACK(on_switch), s);
+    andesite_watch(iface, row, update_switch, s);
+    adw_preferences_group_add(group, row);
+    return row;
+}
+
+/* --- Buttons and lists ---------------------------------------------------- */
+
+GtkWidget *row_button(AdwPreferencesGroup *group, const char *title, const char *subtitle, GCallback clicked, gpointer data)
+{
+    GtkWidget *row = adw_action_row_new();
+    row_text(row, title, subtitle);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name("go-next-symbolic"));
+    g_signal_connect(row, "activated", clicked, data);
+    if (group)
+        adw_preferences_group_add(group, row);
+    return row;
+}
+
+GtkWidget *flat_button(const char *what, const char *tooltip, gboolean is_icon)
+{
+    GtkWidget *button = is_icon ? gtk_button_new_from_icon_name(what) : gtk_button_new_with_label(what);
+    gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+    if (is_icon)
+        gtk_widget_add_css_class(button, "flat");
+    gtk_widget_set_tooltip_text(button, tooltip);
+    return button;
+}
+
+void group_track(AdwPreferencesGroup *group, GtkWidget *row)
+{
+    GPtrArray *rows = g_object_get_data(G_OBJECT(group), "rows");
+    if (!rows) {
+        rows = g_ptr_array_new();
+        g_object_set_data_full(G_OBJECT(group), "rows", rows, (GDestroyNotify)g_ptr_array_unref);
+    }
+    g_ptr_array_add(rows, row);
+    if (!gtk_widget_get_parent(row))
+        adw_preferences_group_add(group, row);
+}
+
+void group_clear(AdwPreferencesGroup *group)
+{
+    GPtrArray *rows = g_object_get_data(G_OBJECT(group), "rows");
+    for (guint i = 0; rows && i < rows->len; i++)
+        adw_preferences_group_remove(group, rows->pdata[i]);
+    if (rows)
+        g_ptr_array_set_size(rows, 0);
+}
+
+typedef struct { GtkWidget *owner; FillFunc fill; } Load;
+
+static void on_list(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autofree Load *load = data;
+    g_autoptr(GtkWidget) owner = load->owner;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!gtk_widget_get_root(owner) && G_OBJECT(owner)->ref_count == 1)
+        return; /* the page is gone */
+    if (reply) {
+        g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
+        load->fill(owner, list);
+    } else {
+        g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_array(G_VARIANT_TYPE_VARDICT, NULL, 0));
+        g_autofree char *text = andesite_error_text(error);
+        if (text)
+            g_message("%s", text);
+        load->fill(owner, none);
+    }
+}
+
+void load_list(GtkWidget *owner, const char *iface, const char *method, FillFunc fill)
+{
+    Load *load = g_new0(Load, 1);
+    load->owner = g_object_ref(owner);
+    load->fill = fill;
+    andesite_call(iface, method, NULL, NULL, NULL, on_list, load);
+}
+
+char *format_size(guint64 bytes) { return g_format_size_full(bytes, G_FORMAT_SIZE_IEC_UNITS); }
+
+/* --- Forms ---------------------------------------------------------------- */
+
+AdwDialog *form_dialog(const char *title, const char *confirm, GtkWidget *page, GCallback apply, gpointer data)
+{
+    AdwDialog *dialog = adw_dialog_new();
+    GtkWidget *view = adw_toolbar_view_new(), *header = adw_header_bar_new(), *toasts = adw_toast_overlay_new();
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel"), *ok = gtk_button_new_with_label(confirm);
+
+    adw_header_bar_set_show_start_title_buttons(ADW_HEADER_BAR(header), FALSE);
+    adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(header), FALSE);
+    adw_header_bar_pack_start(ADW_HEADER_BAR(header), cancel);
+    adw_header_bar_pack_end(ADW_HEADER_BAR(header), ok);
+    gtk_widget_add_css_class(ok, "suggested-action");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(adw_dialog_close), dialog);
+    g_signal_connect(ok, "clicked", apply, data);
+    g_object_set_data(G_OBJECT(dialog), "ok", ok);
+    g_object_set_data(G_OBJECT(ok), "dialog", dialog);
+
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), page);
+    adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(toasts), view);
+    adw_dialog_set_title(dialog, title);
+    adw_dialog_set_content_width(dialog, 460);
+    adw_dialog_set_child(dialog, toasts);
+    adw_dialog_set_default_widget(dialog, ok);
+    return dialog;
+}

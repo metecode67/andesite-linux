@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Change how Andesite looks and works
+Exec=andesite-settings %U
+Icon=org.andesite.Settings
+Categories=Settings;System;GTK;
+Keywords=preferences;options;control panel;configuration;
+MimeType=x-scheme-handler/andesite-settings;
+StartupNotify=true
+DBusActivatable=false

@@ -28,7 +28,7 @@ if get_option('desktop')
   gtk = dependency('gtk4', version: '>= 4.14')
   adw = dependency('libadwaita-1', version: '>= 1.5')
   subdir('lib')
-  foreach d : ['settings', 'shell', 'software', 'files', 'apps', 'greeter', 'setup']
+  foreach d : get_option('parts')
     if fs.exists(d / 'meson.build')
       subdir(d)
     endif

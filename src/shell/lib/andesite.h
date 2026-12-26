@@ -93,6 +93,12 @@ void andesite_shell_call(const char *method, GVariant *params);
 void andesite_open_settings(const char *page);
 gboolean andesite_launch(const char *desktop_id, const char *uri);
 
+/* What can be found in Settings; ends with an entry whose page is NULL. Only the first entry
+ * of a page has an icon. A match is every word of the text starting a word of the entry. */
+typedef struct { const char *page, *title, *keywords, *icon; } AndesiteSettingsEntry;
+const AndesiteSettingsEntry *andesite_settings_index(void);
+gboolean andesite_settings_matches(const AndesiteSettingsEntry *entry, const char *text);
+
 /* --- Widgets and text ----------------------------------------------------- */
 
 /* A toast in the nearest AdwToastOverlay above `widget`. */

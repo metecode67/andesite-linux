@@ -1,2 +1,4 @@
 option('desktop', type: 'boolean', value: true, description: 'Build the graphical parts')
 option('daemon', type: 'boolean', value: true, description: 'Build andesited')
+option('parts', type: 'array', description: 'Which programs to build, such as -Dparts=settings while working on one',
+  value: ['settings', 'shell', 'software', 'files', 'apps', 'greeter', 'setup'])

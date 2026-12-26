@@ -1,0 +1,275 @@
+#include "settings.h"
+#include <math.h>
+
+/* wlr-randr reports what the compositor knows; andesite-session applies the settings. */
+
+typedef struct { int w, h; double hz; gboolean current, preferred; } Mode;
+typedef struct { char *name, *title; double scale; GArray *modes; } Output;
+
+static void output_free(gpointer p)
+{
+    Output *o = p;
+    g_free(o->name);
+    g_free(o->title);
+    g_array_unref(o->modes);
+    g_free(o);
+}
+
+static GPtrArray *parse_outputs(const char *text)
+{
+    GPtrArray *outputs = g_ptr_array_new_with_free_func(output_free);
+    g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+    Output *o = NULL;
+    for (int i = 0; lines[i]; i++) {
+        Mode m = { 0 };
+        if (*lines[i] && !g_ascii_isspace(*lines[i])) {
+            const char *space = strchr(lines[i], ' ');
+            o = g_new0(Output, 1);
+            o->name = space ? g_strndup(lines[i], space - lines[i]) : g_strdup(lines[i]);
+            o->title = g_strdup(space ? space + 1 : lines[i]);
+            g_strdelimit(o->title, "\"", ' ');
+            char *paren = strrchr(o->title, '(');       /* "(eDP-1)" at the end */
+            if (paren && paren != o->title)
+                *paren = 0;
+            g_strstrip(o->title);
+            o->scale = 1;
+            o->modes = g_array_new(FALSE, FALSE, sizeof(Mode));
+            g_ptr_array_add(outputs, o);
+        } else if (o && sscanf(lines[i], " %dx%d px, %lf Hz", &m.w, &m.h, &m.hz) == 3) {
+            m.current = strstr(lines[i], "current") != NULL;
+            m.preferred = strstr(lines[i], "preferred") != NULL;
+            g_array_append_val(o->modes, m);
+        } else if (o && strstr(lines[i], "Scale:")) {
+            o->scale = g_ascii_strtod(strstr(lines[i], "Scale:") + 6, NULL);
+        }
+    }
+    return outputs;
+}
+
+static void put_string(const char *key, const char *output, const char *value)
+{
+    g_autoptr(GVariant) old = g_settings_get_value(andesite_settings(), key);
+    GVariantBuilder b;
+    GVariantIter iter;
+    const char *k, *v;
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{ss}"));
+    g_variant_iter_init(&iter, old);
+    while (g_variant_iter_next(&iter, "{&s&s}", &k, &v))
+        if (!g_str_equal(k, output))
+            g_variant_builder_add(&b, "{ss}", k, v);
+    if (value)
+        g_variant_builder_add(&b, "{ss}", output, value);
+    g_settings_set_value(andesite_settings(), key, g_variant_builder_end(&b));
+}
+
+static void put_scale(const char *output, double value)
+{
+    g_autoptr(GVariant) old = g_settings_get_value(andesite_settings(), "display-scale");
+    GVariantBuilder b;
+    GVariantIter iter;
+    const char *k;
+    double v;
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sd}"));
+    g_variant_iter_init(&iter, old);
+    while (g_variant_iter_next(&iter, "{&sd}", &k, &v))
+        if (!g_str_equal(k, output))
+            g_variant_builder_add(&b, "{sd}", k, v);
+    g_variant_builder_add(&b, "{sd}", output, value);
+    g_settings_set_value(andesite_settings(), "display-scale", g_variant_builder_end(&b));
+}
+
+/* A mode the screen cannot show must not lock anybody out: go back unless confirmed. */
+typedef struct { AdwDialog *dialog; char *output, *old; int left; guint timer; } Confirm;
+
+static void on_confirm(AdwAlertDialog *dialog, const char *response, Confirm *c)
+{
+    if (c->timer)
+        g_source_remove(c->timer);
+    if (!g_str_equal(response, "keep"))
+        put_string("display-mode", c->output, *c->old ? c->old : NULL);
+    g_free(c->output);
+    g_free(c->old);
+    g_free(c);
+}
+
+static gboolean confirm_tick(gpointer data)
+{
+    Confirm *c = data;
+    g_autofree char *body = g_strdup_printf("The old resolution comes back in %d seconds.", c->left);
+    if (c->left-- > 0) {
+        adw_alert_dialog_set_body(ADW_ALERT_DIALOG(c->dialog), body);
+        return G_SOURCE_CONTINUE;
+    }
+    c->timer = 0;
+    adw_dialog_close(c->dialog); /* gives the close response, "back" */
+    return G_SOURCE_REMOVE;
+}
+
+static void on_mode(AdwComboRow *row, GParamSpec *pspec, gpointer data)
+{
+    GStrv values = g_object_get_data(G_OBJECT(row), "values");
+    guint i = adw_combo_row_get_selected(row), old = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "old"));
+    if (i == old || i >= g_strv_length(values))
+        return;
+    const char *output = g_object_get_data(G_OBJECT(row), "output");
+    Confirm *c = g_new0(Confirm, 1);
+    c->output = g_strdup(output);
+    c->old = g_strdup(values[old]);
+    c->left = 15;
+    put_string("display-mode", output, values[i]);
+    g_object_set_data(G_OBJECT(row), "old", GUINT_TO_POINTER(i));
+    c->dialog = adw_alert_dialog_new("Keep this resolution?", "");
+    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(c->dialog), "back", "Go back", "keep", "Keep", NULL);
+    adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(c->dialog), "keep", ADW_RESPONSE_SUGGESTED);
+    adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(c->dialog), "back");
+    g_signal_connect(c->dialog, "response", G_CALLBACK(on_confirm), c);
+    confirm_tick(c);
+    c->timer = g_timeout_add_seconds(1, confirm_tick, c);
+    adw_dialog_present(c->dialog, GTK_WIDGET(row));
+}
+
+static const double scales[] = { 1, 1.25, 1.5, 1.75, 2, 2.5, 3 };
+
+static void on_scale(AdwComboRow *row, GParamSpec *pspec, gpointer data)
+{
+    guint i = adw_combo_row_get_selected(row);
+    if (i < G_N_ELEMENTS(scales))
+        put_scale(g_object_get_data(G_OBJECT(row), "output"), scales[i]);
+}
+
+static GtkWidget *combo(AdwPreferencesGroup *group, const char *title, const char *subtitle, char **labels, guint selected, const char *output)
+{
+    GtkWidget *row = adw_combo_row_new();
+    g_autoptr(GtkStringList) model = gtk_string_list_new((const char *const *)labels);
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+    if (subtitle)
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
+    adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(model));
+    adw_combo_row_set_selected(ADW_COMBO_ROW(row), selected);
+    g_object_set_data_full(G_OBJECT(row), "output", g_strdup(output), g_free);
+    adw_preferences_group_add(group, row);
+    return row;
+}
+
+static void show_outputs(AdwPreferencesPage *page, GPtrArray *outputs)
+{
+    GPtrArray *groups = g_object_get_data(G_OBJECT(page), "groups");
+    for (guint i = 0; i < groups->len; i++)
+        adw_preferences_page_remove(page, groups->pdata[i]);
+    g_ptr_array_set_size(groups, 0);
+    for (guint i = 0; i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        AdwPreferencesGroup *group = group_new(page, g_str_has_prefix(o->name, "eDP") || g_str_has_prefix(o->name, "LVDS") ? "Built-in screen" : o->title, NULL);
+        g_autoptr(GStrvBuilder) labels = g_strv_builder_new(), values = g_strv_builder_new();
+        guint selected = 0, n = 0;
+        for (guint j = 0; j < o->modes->len; j++) {
+            Mode *m = &g_array_index(o->modes, Mode, j);
+            g_strv_builder_take(labels, g_strdup_printf("%d × %d, %.0f Hz%s", m->w, m->h, m->hz, m->preferred ? " (best)" : ""));
+            char hz[G_ASCII_DTOSTR_BUF_SIZE];
+            g_ascii_formatd(hz, sizeof hz, "%.3f", m->hz);
+            g_strv_builder_take(values, g_strdup_printf("%dx%d@%s", m->w, m->h, hz));
+            selected = m->current ? n : selected;
+            n++;
+        }
+        g_auto(GStrv) l = g_strv_builder_end(labels);
+        char **v = g_strv_builder_end(values);
+        if (n) {
+            GtkWidget *row = combo(group, "Resolution", NULL, l, selected, o->name);
+            g_object_set_data_full(G_OBJECT(row), "values", v, (GDestroyNotify)g_strfreev);
+            g_object_set_data(G_OBJECT(row), "old", GUINT_TO_POINTER(selected));
+            g_signal_connect(row, "notify::selected", G_CALLBACK(on_mode), NULL);
+        } else {
+            g_strfreev(v);
+        }
+        guint s = 0;
+        for (guint j = 0; j < G_N_ELEMENTS(scales); j++)
+            s = fabs(scales[j] - o->scale) < fabs(scales[s] - o->scale) ? j : s;
+        char *names[] = { "100 %", "125 %", "150 %", "175 %", "200 %", "250 %", "300 %", NULL };
+        GtkWidget *row = combo(group, "Scale", "How large everything is on this screen", names, s, o->name);
+        g_signal_connect(row, "notify::selected", G_CALLBACK(on_scale), NULL);
+        g_ptr_array_add(groups, group);
+    }
+}
+
+static void on_randr(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GtkWidget) page = data;
+    g_autofree char *text = NULL;
+    g_autoptr(GError) error = NULL;
+    if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &text, NULL, &error) || !text) {
+        g_message("wlr-randr: %s", error ? error->message : "no output");
+        return;
+    }
+    g_autoptr(GPtrArray) outputs = parse_outputs(text);
+    show_outputs(ADW_PREFERENCES_PAGE(page), outputs);
+}
+
+static void reload(GtkWidget *page)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GSubprocess) p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &error, "wlr-randr", NULL);
+    if (p)
+        g_subprocess_communicate_utf8_async(p, NULL, NULL, on_randr, g_object_ref(page));
+    else
+        g_message("%s", error->message);
+}
+
+static void on_monitors(GListModel *monitors, guint pos, guint removed, guint added, gpointer page) { reload(page); }
+
+/* --- Brightness and night light ------------------------------------------- */
+
+static void update_brightness(gpointer scale)
+{
+    gtk_widget_set_visible(g_object_get_data(scale, "row"), andesite_get_bool("Backlight", "Available", FALSE));
+    g_object_set_data(scale, "updating", GINT_TO_POINTER(1));
+    if (!(gtk_widget_get_state_flags(scale) & GTK_STATE_FLAG_ACTIVE))
+        gtk_range_set_value(scale, andesite_get_double("Backlight", "Brightness", 1));
+    g_object_set_data(scale, "updating", NULL);
+}
+
+static void on_brightness(GtkRange *range, gpointer data)
+{
+    if (!g_object_get_data(G_OBJECT(range), "updating"))
+        andesite_run(GTK_WIDGET(range), "Backlight", "SetBrightness", g_variant_new("(d)", gtk_range_get_value(range)), NULL);
+}
+
+static void on_schedule(GSettings *s, const char *key, gpointer row) { gtk_widget_set_visible(row, g_settings_get_boolean(s, "night-light-schedule")); }
+
+static const char *const hours[] = { "1080", "1140", "1200", "1260", "1320", "1380", "0", NULL };
+static const char *const hour_names[] = { "18:00", "19:00", "20:00", "21:00", "22:00", "23:00", "Midnight", NULL };
+static const char *const mornings[] = { "300", "360", "420", "480", "540", NULL };
+static const char *const morning_names[] = { "5:00", "6:00", "7:00", "8:00", "9:00", NULL };
+
+GtkWidget *page_display_new(void)
+{
+    AdwPreferencesPage *page = page_new();
+    AdwPreferencesGroup *light = group_new(page, NULL, NULL);
+    GtkWidget *row = adw_action_row_new(), *scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.02, 1, 0.05);
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Brightness");
+    gtk_widget_set_size_request(scale, 260, -1);
+    gtk_widget_set_valign(scale, GTK_ALIGN_CENTER);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(scale), GTK_ACCESSIBLE_PROPERTY_LABEL, "Brightness", -1);
+    adw_action_row_add_prefix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name("display-brightness-symbolic"));
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), scale);
+    adw_preferences_group_add(light, row);
+    g_object_set_data(G_OBJECT(scale), "row", row);
+    g_signal_connect(scale, "value-changed", G_CALLBACK(on_brightness), NULL);
+    andesite_watch("Backlight", scale, update_brightness, scale);
+
+    AdwPreferencesGroup *night = group_new(page, "Night light", "Warmer colors in the evening are easier on the eyes.");
+    row_switch(night, "On now", NULL, "night-light");
+    row_switch(night, "Turn on every evening", NULL, "night-light-schedule");
+    GtkWidget *from = row_choice(night, "From", NULL, "night-light-from", hours, hour_names);
+    GtkWidget *to = row_choice(night, "To", NULL, "night-light-to", mornings, morning_names);
+    row_slider(night, "Color", "Left is warmer", "night-light-temperature", 1700, 6500, 100, NULL, NULL);
+    GtkWidget *times[] = { from, to };
+    for (int i = 0; i < 2; i++) {
+        g_signal_connect_object(andesite_settings(), "changed::night-light-schedule", G_CALLBACK(on_schedule), times[i], 0);
+        on_schedule(andesite_settings(), NULL, times[i]);
+    }
+
+    g_object_set_data_full(G_OBJECT(page), "groups", g_ptr_array_new(), (GDestroyNotify)g_ptr_array_unref);
+    g_signal_connect_object(gdk_display_get_monitors(gdk_display_get_default()), "items-changed", G_CALLBACK(on_monitors), page, 0);
+    reload(GTK_WIDGET(page));
+    return GTK_WIDGET(page);
+}

@@ -1,7 +1,5 @@
 /* Shared by every Andesite program, on top of libadwaita. Colours come from style.c. */
 
-window, popover, tooltip { -gtk-icon-style: regular; }
-
 /* Large round picture of a person or an app */
 .andesite-tile { padding: 12px; border-radius: 14px; }
 

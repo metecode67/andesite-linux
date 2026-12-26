@@ -1,0 +1,78 @@
+#include "settings.h"
+#include <sys/statvfs.h>
+
+static void set_memory(gpointer row)
+{
+    g_autofree char *text = format_size(andesite_get_int("Host", "MemoryTotal", 0));
+    row_info_set(row, text);
+}
+
+static void set_title(gpointer label)
+{
+    g_autofree char *name = andesite_get_string("Host", "OsName", "Andesite Linux");
+    g_autofree char *version = andesite_get_string("Host", "OsVersion", "");
+    g_autofree char *text = g_strdup_printf("%s %s", name, version);
+    gtk_label_set_label(label, text);
+}
+
+static void set_name(gpointer row)
+{
+    g_autofree char *name = andesite_get_string("Host", "Hostname", "");
+    if (!gtk_widget_has_focus(row))
+        gtk_editable_set_text(row, name);
+}
+
+static void on_name(AdwEntryRow *row, gpointer data)
+{
+    andesite_run(GTK_WIDGET(row), "Host", "SetHostname", g_variant_new("(s)", gtk_editable_get_text(GTK_EDITABLE(row))),
+                 "Rename this device");
+}
+
+static void on_copy(GtkButton *button, gpointer page)
+{
+    static const char *const facts[][2] = { { "OsName", "System" }, { "OsVersion", "Version" }, { "Kernel", "Kernel" },
+        { "Model", "Model" }, { "Cpu", "Processor" }, { "Gpu", "Graphics" }, { "Firmware", "Firmware" } };
+    g_autoptr(GString) text = g_string_new(NULL);
+    for (guint i = 0; i < G_N_ELEMENTS(facts); i++) {
+        g_autofree char *value = andesite_get_string("Host", facts[i][0], "Unknown");
+        g_string_append_printf(text, "%s: %s\n", facts[i][1], value);
+    }
+    g_autofree char *memory = format_size(andesite_get_int("Host", "MemoryTotal", 0));
+    g_string_append_printf(text, "Memory: %s\n", memory);
+    gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(button)), text->str);
+    andesite_toast(GTK_WIDGET(button), "Copied");
+}
+
+GtkWidget *page_about_new(void)
+{
+    AdwPreferencesPage *page = page_new();
+    AdwPreferencesGroup *top = group_new(page, NULL, NULL);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    GtkWidget *logo = gtk_image_new_from_icon_name("andesite-logo"), *title = gtk_label_new("");
+    gtk_image_set_pixel_size(GTK_IMAGE(logo), 112);
+    gtk_widget_add_css_class(title, "andesite-hero");
+    gtk_box_append(GTK_BOX(box), logo);
+    gtk_box_append(GTK_BOX(box), title);
+    andesite_watch("Host", title, set_title, title);
+    adw_preferences_group_add(top, box);
+
+    AdwPreferencesGroup *device = group_new(page, "Device", NULL);
+    GtkWidget *name = adw_entry_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(name), "Device name");
+    adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(name), TRUE);
+    g_signal_connect(name, "apply", G_CALLBACK(on_name), NULL);
+    adw_preferences_group_add(device, name);
+    andesite_watch("Host", name, set_name, name);
+    row_system_info(device, "Model", "Host", "Model");
+    row_system_info(device, "Processor", "Host", "Cpu");
+    row_system_info(device, "Graphics", "Host", "Gpu");
+    andesite_watch("Host", device, set_memory, row_info(device, "Memory", ""));
+
+    AdwPreferencesGroup *system = group_new(page, "System", NULL);
+    row_system_info(system, "Kernel", "Host", "Kernel");
+    row_system_info(system, "Firmware", "Host", "Firmware");
+    GtkWidget *copy = flat_button("Copy all", "Copy these details, for a bug report", FALSE);
+    g_signal_connect(copy, "clicked", G_CALLBACK(on_copy), page);
+    adw_preferences_group_set_header_suffix(device, copy);
+    return GTK_WIDGET(page);
+}
