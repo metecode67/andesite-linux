@@ -1,82 +1,65 @@
 # The desktop
 
-The package `desktop` installs a complete graphical session: the sway
-compositor, the foot terminal, a launcher, notifications, a bar, a lock screen,
-sound, fonts, a file manager, an image viewer and a small web browser. It is
-Wayland only; there is no X server.
+The package `desktop` installs the Andesite desktop: floating windows (the
+compositor labwc), one shell for everything around them, and apps that share its
+look, settings and permissions. It is Wayland only; there is no X server.
+How the parts work together is described in [shell.md](shell.md).
 
     quarry install desktop
 
-## Starting it
-
-Log in on a text console as a normal user and run
-
-    start-desktop
-
-The live image does this by itself. To have an installed system start the
-desktop after a login on the first console, create the marker file:
-
-    touch /etc/andesite/desktop-autostart
-
-The user must be a member of the groups `seat`, `video`, `input` and `audio`,
-and the service `seatd` must run (it is enabled when the package is installed).
-
-If something goes wrong, `start-desktop` prints the end of its log. The whole
-log is in `~/.local/state/andesite/desktop.log`.
+The login screen starts it. From a text console, `andesite-session` does; its log
+is `~/.local/state/andesite/session.log`.
 
 ## Keys
 
-Super is the key with the Windows or Command logo. `Super+/` shows every
-binding in a searchable list. The ones to know first:
+Super is the key with the Windows or Command logo.
 
 | Keys | Action |
 |------|--------|
-| Super+Enter | Terminal |
-| Super+D or Super+Space | Application launcher |
-| Super+E, Super+B | File manager, web browser |
-| Super+Q | Close window |
-| Super+arrows, or H J K L | Move focus; with Shift, move the window; with Ctrl, resize it |
+| Super | Start: type to find apps, settings, files, software, or to calculate |
+| Super+A, Super+N | Quick settings, notifications and calendar |
+| Super+E, Super+I, Super+B, Super+T | Files, Settings, browser, terminal |
+| Super+R | Run a command |
+| Alt+Tab | Switch windows |
+| Super+Left, Right | Snap to half the screen; with Shift, move to the next display |
+| Super+Up, Down | Maximize, minimize |
+| Super+D | Show the desktop |
 | Super+1 ... 9 | Workspace; with Shift, move the window there |
-| Super+F, Super+Shift+Space | Full screen, float |
+| Super+F, Alt+F4 | Full screen, close |
 | Super+left button, right button | Move or resize a window with the mouse |
-| Print, Shift+Print, Super+Print | Screenshot of the screen, a region, the window |
-| Super+Esc | Lock |
-| Super+Shift+E | Log out, restart, power off |
+| Print, Super+Shift+S, Alt+Print | Screenshot of the screen, an area, the window |
+| Ctrl+Shift+Esc | System monitor |
+| Super+L, Ctrl+Alt+Delete | Lock, power menu |
 
-Screenshots go to `~/Pictures` and to the clipboard.
+Screenshots go to `~/Pictures/Screenshots` and to the clipboard.
 
-The bar reacts to the mouse: click the volume to mute it and scroll on it to
-change it, click the processor or memory load for a system monitor, the date for
-a calendar, the network for addresses and the power symbol for the session menu.
+## Settings
 
-## Changing it
+The Settings app changes everything at once: shell, apps, title bars, terminal.
+The values are in `~/.config/glib-2.0/settings/keyfile`. The configuration of
+labwc and foot is generated from them in `$XDG_RUNTIME_DIR/andesite`; your own
+`~/.config/foot/foot.ini` is used instead when it exists.
 
-System-wide defaults are ordinary configuration files that `quarry` leaves alone
-once you have edited them. Copies in your home directory take precedence:
+## Web browser
 
-| Program | System | Yours |
-|---------|--------|-------|
-| sway and the bar | `/etc/sway/config` | `~/.config/sway/config` |
-| foot | `/etc/xdg/foot/foot.ini` | `~/.config/foot/foot.ini` |
-| launcher | `/etc/xdg/fuzzel/fuzzel.ini` | `~/.config/fuzzel/fuzzel.ini` |
-| notifications | `/etc/andesite/mako.conf` | `~/.config/mako/config` |
-| lock screen | `/etc/swaylock/config` | `~/.config/swaylock/config` |
+Web Browser (`andesite-browser`) is built on WebKitGTK. Web pages run in
+separate processes inside a bubblewrap sandbox. It blocks known advertising and
+tracking hosts (the list is `src/shell/browser/filters.json`); the lock in the
+address bar shows the certificate and has the choices for a single site. WebRTC
+calls and protected (DRM) video do not work. Dillo is a much smaller browser
+without scripts.
 
-For small additions there is no need to copy the sway configuration. Files in
-`~/.config/sway/config.d/` ending in `.conf` are read after it:
+## The tiling session
 
-    # ~/.config/sway/config.d/local.conf
-    input type:keyboard xkb_layout de
-    output eDP-1 scale 1.5
-    output * bg ~/Pictures/photo.png fill
-
-Reload with Super+Shift+C.
+`quarry install desktop-tiling` adds a second session, "Andesite Tiling", with
+the compositor sway. `Super+/` lists its keys. It has its own configuration in
+`/etc/sway/config`.
 
 ## Graphics cards
 
-sway draws with the processor (the `pixman` renderer) when there is no usable
+The desktop draws with the processor (the `pixman` renderer) when there is no usable
 GPU, for example in a virtual machine or with the boot-time frame buffer. This
-is what `start-desktop` picks when `/dev/dri/renderD128` does not exist. To force
+is what `andesite-session` picks when `/dev/dri/renderD128` does not exist. To force
 it, set `WLR_RENDERER=pixman` before starting. In virtual machines the mouse
 cursor is drawn by software too; `WLR_NO_HARDWARE_CURSORS=0` turns that off.
 
@@ -96,8 +79,9 @@ your own fonts in `~/.local/share/fonts`.
 ## Artwork
 
 The wallpaper, the dimmed picture of the lock screen and boot menu, and the
-cursor theme are drawn by two small programs in `packages/andesite-artwork`:
-`columns.c` and `cursors.c`. The logo is `docs/logo/andesite.svg`.
+cursor theme are drawn by small programs in `packages/andesite-artwork`:
+`columns.c`, `cursors.c` and `buttons.c`. App icons come from
+`src/shell/data/icons/generate.py`. The logo is `docs/logo/andesite.svg`.
 
 | Colour | Value |   | Colour | Value |
 |--------|-------|---|--------|-------|
