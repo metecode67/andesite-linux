@@ -1,0 +1,171 @@
+/* quarry - the Andesite Linux package manager */
+#ifndef QUARRY_H
+#define QUARRY_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
+
+#ifndef QUARRY_VERSION
+#define QUARRY_VERSION "1.0"
+#endif
+
+#define STATE_DIR "var/lib/quarry"
+#define CACHE_DIR "var/cache/quarry"
+#define KEY_DIR "usr/share/quarry/keys"
+#define CONF_FILE "etc/quarry.conf"
+#define REPO_DIR "etc/quarry.d"
+#define INDEX "andesite.db"
+
+/* --- util.c --- memory is never freed: quarry is a short-lived process. */
+_Noreturn void die(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void warn(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void *xcalloc(size_t n, size_t size);
+void *xrealloc(void *p, size_t n, size_t size);
+char *xstrdup(const char *s);
+char *xstrndup(const char *s, size_t n);
+char *xasprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+bool starts(const char *s, const char *prefix);
+bool ends(const char *s, const char *suffix);
+const char *human(uint64_t bytes); /* one of a few static buffers */
+
+typedef struct { char **v; size_t n, cap; } list;
+void list_add(list *l, const char *s);
+bool list_has(const list *l, const char *s);
+
+typedef struct { char *p; size_t n, cap; } buf;
+void buf_add(buf *b, const void *data, size_t n);
+void buf_printf(buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+
+typedef struct { struct mapent { const char *key; void *val; } *e; size_t n, cap; } map;
+void *map_get(const map *m, const char *key);
+void map_set(map *m, const char *key, void *val); /* key is not copied */
+
+typedef struct { uint32_t h[8]; uint64_t len; uint8_t block[64]; size_t fill; } sha256_ctx;
+void sha256_init(sha256_ctx *c);
+void sha256_update(sha256_ctx *c, const void *data, size_t n);
+void sha256_final(sha256_ctx *c, char hex[65]);
+int sha256_fd(int fd, char hex[65], uint64_t *size);
+
+/* --- fs.c --- every path is relative to the target root and cannot leave it. */
+extern int root_fd;
+extern const char *root_path;
+void fs_open_root(const char *path);
+bool path_ok(const char *path);
+int fs_open(const char *path, int flags, mode_t mode); /* symlinks resolve inside the root */
+int fs_dir(const char *path, bool create);
+/* Open the parent directory of path (cached; do not close). -1 with errno when absent. */
+int fs_parent(const char *path, bool create, const char **base);
+void fs_forget(void); /* drop the cached parent directory */
+char *fs_real(const char *path); /* canonical path of the parent directory + base name */
+char *read_at(int dir, const char *name, size_t *len); /* NULL when absent; dies on other errors */
+void write_at(int dir, const char *name, const void *data, size_t len, bool atomic);
+void remove_tree_at(int dir, const char *name);
+
+/* --- version.c --- */
+int vercmp(const char *a, const char *b);
+enum { OP_ANY, OP_EQ, OP_GE, OP_LE, OP_GT, OP_LT };
+typedef struct { char name[128]; int op; char ver[128]; } dep;
+bool dep_parse(const char *s, dep *d);
+bool ver_ok(const char *have, int op, const char *want);
+
+/* --- package.c --- */
+typedef struct {
+	char type; /* f d l */
+	mode_t mode;
+	uint64_t size;
+	const char *sha256, *path, *target;
+} entry;
+typedef struct { entry *e; size_t n; map index; } manifest; /* index: path -> &e[i] */
+
+typedef struct repo {
+	char *name, *url;
+	bool signature_required;
+	struct pkg **pkgs;
+	size_t npkgs;
+	map by_name;
+	uint64_t serial;
+} repo;
+
+typedef struct pkg {
+	char *name, *version, *arch, *base, *summary, *url, *license;
+	char *file, *sha256; /* from the repository index */
+	uint64_t size, csize;
+	list depend, provide, conflict, replace, conffile, soname, needs;
+	bool explicit_, installed;
+	repo *repo;
+	char *archive;      /* path of the .qpk on the running system */
+	manifest *files;
+	char *info, *files_text, *install;
+	int mark;
+} pkg;
+
+pkg *pkg_parse(const char *text, size_t len, const char *what);
+bool name_ok(const char *s);
+bool pkg_satisfies(const pkg *p, const dep *d);
+manifest *manifest_parse(char *text, const char *what); /* text is kept and modified */
+
+/* --- archive.c --- */
+void archive_load_meta(pkg *p); /* fills info, files, install from p->archive */
+pkg *archive_open_local(const char *path);
+/* Write every file of the package under temporary names beside its destination. */
+void archive_stage(pkg *p);
+const char *stage_name(size_t i);
+
+/* --- sig.c --- */
+int cmd_keygen(const char *sec, const char *pub);
+int cmd_sign(const char *sec, const char *file, const char *sig);
+void keys_load(const list *extra);
+size_t keys_count(void);
+bool sig_verify(const void *data, size_t len, const char *sig_text, const char **key_name);
+
+/* --- repo.c --- */
+typedef struct {
+	bool yes, no_scripts, no_sync, allow_unsigned, reinstall, cascade, download_only, no_refresh, overwrite, quiet;
+	const char *repo_url;
+	list keys;
+} options;
+extern options opt;
+extern repo *repos;
+extern size_t nrepos;
+void repos_configure(void);
+void repos_load(void);            /* the synced indexes */
+int repos_sync(void);
+char *repo_fetch_package(pkg *p); /* returns the verified archive's path */
+int cache_clean(void);
+pkg *repo_find(const char *name);
+
+/* --- db.c --- the installed packages */
+extern pkg **installed;
+extern size_t ninstalled;
+extern int state_fd;
+void db_open(bool lock);
+pkg *db_find(const char *name);
+manifest *db_files(pkg *p);
+void db_set_reason(pkg *p, bool explicit_);
+void db_reload(void);
+
+/* --- resolve.c --- */
+typedef struct {
+	pkg **add; size_t nadd;    /* in dependency-first order */
+	pkg **del; size_t ndel;    /* dependents first */
+} plan;
+plan resolve_install(const list *targets);
+plan resolve_upgrade(const list *names);
+plan resolve_remove(const list *names);
+plan resolve_autoremove(void);
+
+/* --- transaction.c --- */
+int transaction_run(plan *t);
+void transaction_recover(void);
+
+#ifdef QUARRY_TEST
+void crash_point(const char *name);
+#else
+#define crash_point(name) ((void)0)
+#endif
+
+#endif

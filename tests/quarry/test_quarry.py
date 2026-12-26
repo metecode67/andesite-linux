@@ -1,0 +1,773 @@
+#!/usr/bin/env python3
+"""Tests of quarry against real roots in a temporary directory.
+
+usage: test_quarry.py [unittest arguments]
+QUARRY   the program under test, built with -DQUARRY_TEST for the crash tests
+Install script tests need root and are skipped otherwise.
+"""
+import hashlib
+import http.server
+import io
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+TOP = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(TOP / "tools/lib"))
+import andesite  # noqa: E402
+
+QUARRY = os.environ.get("QUARRY", str(TOP / "build/test/quarry"))
+sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
+
+
+def F(data="", mode=0o644):
+    return ("f", mode, data.encode() if isinstance(data, str) else data)
+
+
+def D(mode=0o755):
+    return ("d", mode, None)
+
+
+def L(target):
+    return ("l", 0o777, target)
+
+
+def H(target):
+    return ("h", 0o644, target)
+
+
+def tar_member(name, kind=tarfile.REGTYPE, data=b"", mode=0o644, link=""):
+    t = tarfile.TarInfo(name)
+    t.type, t.mode, t.linkname, t.size = kind, mode, link, len(data)
+    return t, data
+
+
+def write_qpk(path, members, compress=True, cut=0):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as t:
+        for ti, data in members:
+            t.addfile(ti, io.BytesIO(data) if ti.isreg() else None)
+    out = raw.getvalue()
+    if compress:
+        out = subprocess.run(["zstd", "-qc"], input=out, stdout=subprocess.PIPE, check=True).stdout
+    path.write_bytes(out[:-cut] if cut else out)
+
+
+def make_qpk(path, name, version, files, install=None, tamper=None, info=None, **fields):
+    """files: {path: F()/D()/L()/H()}; parents are added. tamper(members, manifest) may damage the result."""
+    files = dict(files)
+    for p in list(files):
+        for up in Path(p).parents:
+            if str(up) != ".":
+                files.setdefault(str(up), D())
+    manifest, members, size = [], [], 0
+    for p in sorted(files):
+        kind, mode, data = files[p]
+        if kind == "f":
+            manifest.append(f"f\t{mode:04o}\t{len(data)}\t{sha(data)}\t{p}")
+            members.append(tar_member(p, data=data, mode=mode))
+            size += len(data)
+        elif kind == "d":
+            manifest.append(f"d\t{mode:04o}\t0\t-\t{p}")
+            members.append(tar_member(p, tarfile.DIRTYPE, mode=mode))
+        elif kind == "l":
+            manifest.append(f"l\t0777\t0\t-\t{p}\t{data}")
+            members.append(tar_member(p, tarfile.SYMTYPE, link=data, mode=0o777))
+        else:
+            d = files[data][2]
+            manifest.append(f"f\t{files[data][1]:04o}\t{len(d)}\t{sha(d)}\t{p}")
+            members.append(tar_member(p, tarfile.LNKTYPE, link=data, mode=files[data][1]))
+    if tamper:
+        members, manifest = tamper(members, manifest) or (members, manifest)
+    text = info or f"name = {name}\nversion = {version}\narch = x86_64\nsummary = test {name}\nsize = {size}\n"
+    for k, v in fields.items():
+        for x in [v] if isinstance(v, str) else v:
+            text += f"{k} = {x}\n"
+    head = [tar_member(".PKGINFO", data=text.encode()),
+            tar_member(".FILES", data="".join(x + "\n" for x in manifest).encode())]
+    if install:
+        head.append(tar_member(".INSTALL", data=install.encode()))
+    write_qpk(path, head + members)
+    return path
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp(prefix="quarry-test."))
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.root, self.repo = self.t / "root", self.t / "repo"
+        self.root.mkdir()
+        self.repo.mkdir()
+        self.q("keygen", self.t / "k.sec", self.t / "k.pub", root=False)
+
+    def q(self, *args, ok=True, root=True, env=None, stdin=""):
+        cmd = [QUARRY] + (["--root", str(self.root), "--yes", "--no-sync"] if root else []) + [str(a) for a in args]
+        e = dict(os.environ, NO_COLOR="1", ASAN_OPTIONS="detect_leaks=0:exitcode=77", UBSAN_OPTIONS="halt_on_error=1:exitcode=77",
+                 **(env or {}))
+        r = subprocess.run(cmd, capture_output=True, text=True, env=e, input=stdin)
+        self.out = r.stdout + r.stderr
+        self.assertNotIn(r.returncode, (77, -11, -6), self.out)
+        self.assertNotIn("runtime error", self.out)
+        if ok is not None:
+            self.assertEqual(r.returncode == 0, ok, f"{cmd}\n{self.out}")
+        return self.out
+
+    def pkg(self, name, version="1.0-1", files=None, **kw):
+        for old in self.repo.glob(f"{name}-[0-9]*.qpk"):
+            old.unlink()
+        return make_qpk(self.repo / f"{name}-{version}.x86_64.qpk", name, version,
+                        {f"usr/bin/{name}": F(f"{name} {version}", 0o755)} if files is None else files, **kw)
+
+    serial = 1
+
+    def index(self, sign=True, repo=None):
+        repo = repo or self.repo
+        type(self).serial += 1
+        text = f"serial = {self.serial}\n"
+        for q in sorted(repo.glob("*.qpk")):
+            text += "\n" + andesite.read_pkginfo(q) + \
+                f"file = {q.name}\ncsize = {q.stat().st_size}\nsha256 = {sha(q.read_bytes())}\n"
+        (repo / "andesite.db").write_text(text)
+        if sign:
+            self.q("sign", self.t / "k.sec", repo / "andesite.db", repo / "andesite.db.sig", root=False)
+
+    def r(self, *args, **kw):
+        """Run with the test repository."""
+        return self.q("--repo", self.repo, "--key", self.t / "k.pub", *args, **kw)
+
+    def install(self, *names, **kw):
+        self.index()
+        return self.r("install", *names, **kw)
+
+    def read(self, p):
+        return (self.root / p).read_text()
+
+    def installed(self):
+        return {x.split()[0]: x.split()[1] for x in self.q("list").splitlines() if x and not x.startswith("warning")}
+
+    def assert_clean(self):
+        left = [p for p in self.root.rglob("*") if ".quarry~" in p.name or p.name == "journal" or p.name.endswith(".tmp~")]
+        self.assertEqual(left, [])
+        self.q("verify")
+
+
+class Versions(Base):
+    TABLE = [("1.0", "1.0", 0), ("1.0", "1.1", -1), ("1.9", "1.10", -1), ("1.0.1", "1.0", 1), ("1.0rc1", "1.0", -1),
+             ("1.0rc1", "1.0rc2", -1), ("1.0-1", "1.0-2", -1), ("1.0", "1.0-7", 0), ("2.0-1", "10.0-1", -1),
+             ("9.9p1", "9.9", 1), ("9.9p1", "9.9p2", -1), ("1.1.1w", "1.1.1a", 1), ("1.0~beta", "1.0", -1),
+             ("1.0beta2", "1.0", -1), ("007", "7", 0), ("20240101", "1.0", 1), ("1.0.0", "1.0", 1), ("1.0a", "1.0.1", -1),
+             ("6.18.2", "6.18.10", -1), ("1_2", "1.2", 0), ("1.0pre1-3", "1.0-1", -1), ("3.0.0.r5", "3.0.0", 1)]
+
+    def test_table(self):
+        for a, b, want in self.TABLE:
+            with self.subTest(a=a, b=b):
+                self.assertEqual(int(self.q("vercmp", a, b, root=False)), want)
+                self.assertEqual(int(self.q("vercmp", b, a, root=False)), -want)
+                self.assertEqual(andesite.vercmp(a, b), want)
+                self.assertEqual(andesite.vercmp(b, a), -want)
+
+
+class Basics(Base):
+    def test_install_query_remove(self):
+        self.pkg("lib", files={"usr/lib/lib.so.1": F("elf", 0o755), "usr/lib/lib.so": L("lib.so.1")})
+        self.pkg("app", files={"usr/bin/app": F("app", 0o4755), "usr/bin/app2": H("usr/bin/app"), "etc/app/x": F("x"),
+                               "var/lib/app": D(0o700)}, depend=["lib>=1.0"])
+        self.install("app")
+        self.assertEqual(self.installed(), {"app": "1.0-1", "lib": "1.0-1"})
+        st = (self.root / "usr/bin/app").stat()
+        self.assertEqual((stat.S_IMODE(st.st_mode), st.st_nlink), (0o4755, 2))
+        self.assertEqual(stat.S_IMODE((self.root / "var/lib/app").stat().st_mode), 0o700)
+        self.assertEqual(os.readlink(self.root / "usr/lib/lib.so"), "lib.so.1")
+        self.assert_clean()
+        self.assertIn("app 1.0-1", self.q("owner", "/usr/bin/app"))
+        self.q("owner", "/nonexistent", ok=False)
+        self.assertIn("/usr/lib/lib.so.1", self.q("files", "lib"))
+        self.assertEqual(self.q("list", "-e").split(), ["app", "1.0-1"])
+        self.assertIn("as a dependency", self.r("info", "lib"))
+        self.assertIn("Needed by     app", self.out)
+        self.assertIn("app 1.0-1 [installed]", self.r("search", "TEST app"))
+        self.assertIn("app needs lib>=1.0", self.q("remove", "lib", ok=False))
+        self.q("remove", "app")
+        self.assertFalse((self.root / "usr/bin/app").exists())
+        self.assertFalse((self.root / "etc/app").exists())
+        self.q("autoremove")
+        self.assertEqual(self.installed(), {})
+        self.assertFalse((self.root / "usr").exists())
+
+    def test_cascade(self):
+        self.pkg("a")
+        self.pkg("b", depend="a")
+        self.pkg("c", depend="b")
+        self.install("c")
+        self.q("remove", "--cascade", "a")
+        self.assertEqual(self.installed(), {})
+
+    def test_dependency_cycle_and_missing(self):
+        self.pkg("a", depend="b")
+        self.pkg("b", depend="a")
+        self.pkg("c", depend="nope")
+        self.install("a")
+        self.assertEqual(len(self.installed()), 2)
+        self.assertIn("nope", self.r("install", "c", ok=False))
+        self.assertIn("no package named", self.r("install", "zzz", ok=False))
+        self.assertEqual(len(self.installed()), 2)
+
+    def test_version_constraints(self):
+        self.pkg("lib", "1.5-1")
+        self.pkg("new", depend="lib>=2")
+        self.pkg("ok", depend="lib<2")
+        self.install("new", ok=False)
+        self.assertIn("lib>=2", self.out)
+        self.r("install", "ok")
+        self.assertIn("only version 1.5-1", self.r("install", "lib>=1.6", ok=False))
+
+    def test_dependency_pulls_upgrade(self):
+        self.pkg("lib", "1.0-1")
+        self.install("lib")
+        self.pkg("lib", "2.0-1")
+        self.pkg("app", depend="lib>=2")
+        self.install("app")
+        self.assertEqual(self.installed()["lib"], "2.0-1")
+        self.assertIn("lib", self.q("list", "-e"))  # the reason survives
+
+    def test_provides(self):
+        self.pkg("mta-a", provide=["mta=2.0"])
+        self.pkg("mta-b", provide=["mta"])
+        self.pkg("x", depend="mta")
+        self.pkg("y", depend="mta>=2")
+        self.install("mta-b")
+        self.r("install", "x")
+        self.assertNotIn("mta-a", self.installed())
+        self.r("install", "y")
+        self.assertIn("mta-a", self.installed())
+
+    def test_conflicts_and_replaces(self):
+        self.pkg("a", conflict="b")
+        self.pkg("b")
+        self.install("a", "b", ok=False)
+        self.r("install", "b")
+        self.assertIn("quarry remove b", self.r("install", "a", ok=False))
+        shared = {"usr/bin/tool": F("old"), "etc/tool.conf": F("default")}
+        self.pkg("old", files=shared, conffile="/etc/tool.conf")
+        self.install("old")
+        (self.root / "etc/tool.conf").write_text("mine")
+        self.pkg("new", "2.0-1", files=dict(shared, **{"usr/bin/tool": F("new")}), replace="old", conflict="old", provide="old",
+                 conffile="/etc/tool.conf")
+        self.pkg("user", depend="old")
+        self.index()
+        self.r("upgrade")
+        self.assertEqual((self.read("usr/bin/tool"), self.read("etc/tool.conf")), ("new", "mine"))
+        self.assertNotIn("old", self.installed())
+        self.assertIn("new", self.q("list", "-e"))
+        self.assert_clean()
+
+    def test_replaced_dependency_without_provides_is_an_error(self):
+        self.pkg("old")
+        self.pkg("user", depend="old")
+        self.install("user")
+        self.pkg("new", replace="old")
+        self.install("new", ok=False)
+        self.assertEqual(set(self.installed()), {"old", "user"})
+
+    def test_soname_protection(self):
+        self.pkg("ssl", "1.0-1", files={"usr/lib/libssl.so.1": F("1")}, soname="libssl.so.1")
+        self.pkg("app", depend="ssl", needs="libssl.so.1")
+        self.install("app")
+        self.pkg("ssl", "3.0-1", files={"usr/lib/libssl.so.3": F("3")}, soname="libssl.so.3")
+        self.index()
+        self.assertIn("libssl.so.1", self.r("upgrade", ok=False))
+        self.assertEqual(self.installed()["ssl"], "1.0-1")
+        self.pkg("app", "1.0-2", depend="ssl", needs="libssl.so.3")
+        self.index()
+        self.r("upgrade", "ssl")  # pulls the rebuilt app along
+        self.assertEqual(self.installed(), {"ssl": "3.0-1", "app": "1.0-2"})
+        self.assertFalse((self.root / "usr/lib/libssl.so.1").exists())
+
+    def test_local_file(self):
+        self.pkg("lib")
+        p = make_qpk(self.t / "l.qpk", "loc", "1-1", {"usr/bin/loc": F("x")}, depend="lib")
+        self.index()
+        self.r("install", p)
+        self.assertEqual(set(self.installed()), {"loc", "lib"})
+        q = make_qpk(self.t / "s.qpk", "solo", "1-1", {"usr/bin/solo": F("x")})
+        self.q("install", q)  # no repository at all
+        self.q("verify")
+
+    def test_question(self):
+        self.pkg("a")
+        self.index()
+        e = dict(os.environ, NO_COLOR="1", ASAN_OPTIONS="detect_leaks=0")
+        for answer, there in (("n\n", False), ("", False), ("y\n", True)):
+            subprocess.run([QUARRY, "--root", self.root, "--repo", self.repo, "--key", self.t / "k.pub", "install", "a"],
+                           input=answer, text=True, capture_output=True, env=e)
+            self.assertEqual((self.root / "usr/bin/a").exists(), there)
+
+    def test_mark_and_reinstall(self):
+        self.pkg("a")
+        self.install("a")
+        self.q("mark", "dependency", "a")
+        self.assertEqual(self.q("list", "-e"), "")
+        (self.root / "usr/bin/a").write_text("broken")
+        self.assertIn("contents differ", self.q("verify", ok=False))
+        self.r("--reinstall", "install", "a")
+        self.q("verify")
+
+    def test_verify(self):
+        self.pkg("a", files={"usr/bin/a": F("a", 0o755), "usr/bin/b": L("a"), "etc/a": F("a")}, conffile="/etc/a")
+        self.install("a")
+        (self.root / "etc/a").write_text("changed")
+        self.assertIn("configuration file", self.q("verify"))
+        (self.root / "usr/bin/a").chmod(0o777)
+        self.assertIn("mode differs", self.q("verify", "a", ok=False))
+        (self.root / "usr/bin/a").unlink()
+        (self.root / "usr/bin/b").unlink()
+        (self.root / "usr/bin/b").symlink_to("c")
+        self.q("verify", ok=False)
+        self.assertIn("missing", self.out)
+        self.assertIn("points elsewhere", self.out)
+
+    def test_long_names(self):
+        long = "usr/share/" + "d" * 120 + "/" + "f" * 200
+        self.pkg("a", files={long: F("x"), "usr/l": L("t" * 300)})
+        self.install("a")
+        self.assertEqual(self.read(long), "x")
+        self.assert_clean()
+
+    def test_config_files(self):
+        self.pkg("a")
+        self.index()
+        (self.root / "etc/quarry.d").mkdir(parents=True)
+        (self.root / "usr/share/quarry/keys").mkdir(parents=True)
+        shutil.copy(self.t / "k.pub", self.root / "usr/share/quarry/keys/test.pub")
+        (self.root / "etc/quarry.d/main.repo").write_text(f"# main\nurl = file://{self.repo}/\n")
+        (self.root / "etc/quarry.d/off.repo").write_text("url = file:///nonexistent\nenabled = no\n")
+        self.q("sync")
+        self.q("install", "a")
+        self.assertIn("a 1.0-1 [installed]", self.q("list", "-r"))
+        (self.root / "etc/quarry.d/main.repo").write_text("nonsense\n")
+        self.assertIn("main.repo:1", self.q("list", ok=False))
+
+
+class Upgrades(Base):
+    def test_upgrade_removes_old_files(self):
+        self.pkg("a", "1.0-1", files={"usr/lib/a/old": F("1"), "usr/lib/a/both": F("1"), "usr/lib/gone/x": F("1")})
+        self.install("a")
+        self.pkg("a", "1.1-1", files={"usr/lib/a/new": F("2"), "usr/lib/a/both": F("2")})
+        self.index()
+        self.assertIn("1.0-1 -> 1.1-1", self.r("upgrade"))
+        self.assertEqual(sorted(p.name for p in (self.root / "usr/lib/a").iterdir()), ["both", "new"])
+        self.assertFalse((self.root / "usr/lib/gone").exists())
+        self.assertEqual(self.read("usr/lib/a/both"), "2")
+        self.assert_clean()
+        self.assertIn("nothing to do", self.r("upgrade"))
+
+    def test_file_moves_between_packages(self):
+        for first, second in (("a", "b"), ("b", "a")):
+            with self.subTest(first=first):
+                self.pkg(first, "1.0-1", files={"usr/bin/tool": F("1"), f"usr/bin/{first}": F("")})
+                self.pkg(second, "1.0-1", files={f"usr/bin/{second}": F("")})
+                self.install("a", "b")
+                self.pkg(first, "2.0-1", files={f"usr/bin/{first}": F("")})
+                self.pkg(second, "2.0-1", files={"usr/bin/tool": F("2"), f"usr/bin/{second}": F("")})
+                self.index()
+                self.r("upgrade")
+                self.assertEqual(self.read("usr/bin/tool"), "2")
+                self.assert_clean()
+                self.q("remove", "a", "b")
+
+    def test_hardlinks_upgrade(self):
+        for v in ("1-1", "2-1", "3-1"):
+            self.pkg("a", v, files={"usr/bin/a": F(v), "usr/bin/b": H("usr/bin/a"), "usr/bin/c": H("usr/bin/a")})
+            self.install("a") if v == "1-1" else (self.index(), self.r("upgrade"))
+            self.assertEqual((self.root / "usr/bin/c").stat().st_nlink, 3)
+            self.assert_clean()
+
+    def test_conffiles(self):
+        def step(version, content):
+            self.pkg("a", version, files={"etc/a.conf": F(content)}, conffile="/etc/a.conf")
+            self.index()
+            self.r("upgrade" if self.installed() else "install", *([] if self.installed() else ["a"]))
+            return sorted(p.name for p in (self.root / "etc").glob("a.conf*"))
+        conf = self.root / "etc/a.conf"
+        step("1-1", "one")
+        self.assertEqual(step("2-1", "two"), ["a.conf"])     # untouched: replaced
+        self.assertEqual(conf.read_text(), "two")
+        conf.write_text("mine")
+        self.assertEqual(step("3-1", "two"), ["a.conf"])     # changed here, not upstream: kept
+        self.assertEqual(conf.read_text(), "mine")
+        self.assertEqual(step("4-1", "four"), ["a.conf", "a.conf.new"])
+        self.assertEqual((conf.read_text(), self.read("etc/a.conf.new")), ("mine", "four"))
+        (self.root / "etc/a.conf.new").unlink()
+        conf.write_text("five")
+        self.assertEqual(step("5-1", "five"), ["a.conf"])    # same change on both sides
+        conf.unlink()
+        self.assertEqual(step("6-1", "five"), [])            # deletion respected
+        self.assertEqual(step("7-1", "seven"), ["a.conf.new"])
+        conf.write_text("mine")
+        self.q("remove", "a")
+        self.assertEqual(self.read("etc/a.conf.saved"), "mine")
+
+    def test_conffile_exists_before_install(self):
+        (self.root / "etc").mkdir()
+        (self.root / "etc/a.conf").write_text("admin")
+        self.pkg("a", files={"etc/a.conf": F("default")}, conffile="/etc/a.conf")
+        self.install("a")
+        self.assertEqual((self.read("etc/a.conf"), self.read("etc/a.conf.new")), ("admin", "default"))
+
+    def test_admin_symlinked_directory(self):
+        (self.root / "data").mkdir()
+        (self.root / "opt").symlink_to("/data")  # absolute, inside the root
+        self.pkg("a", files={"opt/a/file": F("x")})
+        self.install("a")
+        self.assertEqual(self.read("data/a/file"), "x")
+        self.q("verify")
+        self.q("remove", "a")
+        self.assertEqual(list((self.root / "data").iterdir()), [])
+        self.assertTrue((self.root / "opt").is_symlink())
+
+
+class FileConflicts(Base):
+    def snapshot(self):
+        return sorted((str(p), p.read_bytes() if p.is_file() else None) for p in self.root.rglob("*")
+                      if "var/lib/quarry" not in str(p))
+
+    def test_between_new_packages(self):
+        self.pkg("a", files={"usr/bin/x": F("a")})
+        self.pkg("b", files={"usr/bin/x": F("b")})
+        before = self.snapshot()
+        self.assertIn("both a and b", self.install("a", "b", ok=False))
+        self.assertEqual([x for x in self.snapshot() if "/var" not in x[0]], before)
+        self.assertEqual(self.installed(), {})
+
+    def test_with_installed_and_unowned(self):
+        self.pkg("a", files={"usr/bin/x": F("a")})
+        self.pkg("b", files={"usr/bin/x": F("b"), "usr/bin/b": F("b")})
+        self.install("a")
+        before = self.snapshot()
+        self.assertIn("belongs to a", self.r("install", "b", ok=False))
+        self.assertEqual(self.snapshot(), before)
+        self.q("remove", "a")
+        (self.root / "usr/bin").mkdir(parents=True)
+        (self.root / "usr/bin/x").write_text("local")
+        self.assertIn("belongs to no package", self.r("install", "b", ok=False))
+        self.assertEqual(self.read("usr/bin/x"), "local")
+        self.r("--overwrite", "install", "b")
+        self.assertEqual(self.read("usr/bin/x"), "b")
+
+    def test_through_symlinked_directory(self):
+        self.pkg("base", files={"bin": L("usr/bin"), "usr/bin/x": F("base")})
+        self.install("base")
+        self.pkg("b", files={"bin/x": F("b")})
+        self.assertIn("belongs to base", self.install("b", ok=False))
+
+    def test_directory_versus_file(self):
+        (self.root / "usr/x").mkdir(parents=True)
+        self.pkg("a", files={"usr/x": F("a")})
+        self.install("a", ok=False)
+        self.pkg("a", files={"usr/x/y": F("a")})
+        shutil.rmtree(self.root / "usr/x")
+        (self.root / "usr/x").write_text("file")
+        self.install("a", ok=False)
+        self.assertEqual(self.read("usr/x"), "file")
+
+
+class Trust(Base):
+    def test_unsigned_and_bad_signatures(self):
+        self.pkg("a")
+        self.index(sign=False)
+        self.assertIn("no signature", self.r("install", "a", ok=False))
+        self.r("--allow-unsigned", "install", "a")
+        self.q("remove", "a")
+        self.index()
+        db = self.repo / "andesite.db"
+        db.write_text(db.read_text().replace("test a", "evil a"))
+        self.assertIn("BAD SIGNATURE", self.r("install", "a", ok=False))
+        self.index()
+        self.q("keygen", self.t / "o.sec", self.t / "o.pub", root=False)
+        self.assertIn("BAD SIGNATURE", self.q("--repo", self.repo, "--key", self.t / "o.pub", "install", "a", ok=False))
+        self.assertIn("no trusted keys", self.q("--repo", self.repo, "install", "a", ok=False)
+                      if not Path("/usr/share/quarry/keys").exists() else "no trusted keys")
+        for junk in ("", "quarry-signature-1 ", "quarry-signature-1 " + "0" * 16 + " " + "zz" * 64, "x" * 5000):
+            (self.repo / "andesite.db.sig").write_text(junk)
+            self.r("install", "a", ok=False)
+        self.assertEqual(self.installed(), {})
+
+    def test_known_signature(self):
+        # RFC 8032, section 7.1, test 3
+        (self.t / "rfc.sec").write_text("quarry-secret-key-1 c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7\n")
+        (self.t / "m").write_bytes(b"\xaf\x82")
+        self.q("sign", self.t / "rfc.sec", self.t / "m", self.t / "m.sig", root=False)
+        self.assertIn("6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+                      (self.t / "m.sig").read_text())
+
+    def test_wrong_package_contents(self):
+        p = self.pkg("a")
+        self.index()
+        p.write_bytes(p.read_bytes() + b"x")
+        self.assertIn("does not match", self.r("install", "a", ok=False))
+        q = self.pkg("a")
+        self.pkg("b")
+        self.index()
+        # A signed index naming a package that is really something else.
+        db = self.repo / "andesite.db"
+        db.write_text(db.read_text().replace("name = a\n", "name = c\n").replace("test a", "test c"))
+        self.q("sign", self.t / "k.sec", db, self.repo / "andesite.db.sig", root=False)
+        self.assertIn("expected c", self.r("install", "c", ok=False))
+        self.assertTrue(q.exists())
+
+    def test_index_path_escape(self):
+        self.pkg("a")
+        self.index()
+        db = self.repo / "andesite.db"
+        for bad in ("../a.qpk", "/etc/a.qpk", ".a.qpk", "a.txt"):
+            text = "".join(f"file = {bad}\n" if x.startswith("file = ") else x + "\n" for x in db.read_text().splitlines())
+            (self.repo / "andesite.db").write_text(text)
+            self.q("sign", self.t / "k.sec", db, self.repo / "andesite.db.sig", root=False)
+            self.assertIn("bad entry", self.r("install", "a", ok=False))
+
+    def test_rollback(self):
+        self.pkg("a")
+        self.index()
+        (self.root / "etc/quarry.d").mkdir(parents=True)
+        (self.root / "etc/quarry.d/main.repo").write_text(f"url = file://{self.repo}\n")
+        old = {f: (self.repo / f).read_bytes() for f in ("andesite.db", "andesite.db.sig")}
+        self.pkg("a", "2.0-1")
+        self.index()
+        self.q("--key", self.t / "k.pub", "sync")
+        for f, data in old.items():
+            (self.repo / f).write_bytes(data)
+        self.assertIn("older index", self.q("--key", self.t / "k.pub", "sync", ok=False))
+        self.assertIn("a 2.0-1", self.q("list", "-r"))
+
+
+class Malicious(Base):
+    def attack(self, files=None, expect="", **kw):
+        outside = self.t / "outside"
+        outside.mkdir(exist_ok=True)
+        p = make_qpk(self.t / "evil.qpk", "evil", "1-1", files or {"usr/x": F("x")}, **kw)
+        out = self.q("install", p, ok=False)
+        self.assertIn(expect, out)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual(self.installed(), {})
+        self.assertEqual(sorted(p.name for p in self.t.iterdir()), sorted(["root", "repo", "k.sec", "k.pub", "evil.qpk", "outside"]))
+
+    def test_unsafe_paths(self):
+        for bad in ("../outside/f", "/etc/f", "usr/../../outside/f", "usr//f", "usr/./f", "..", "usr/\x1b[2Jf"):
+            with self.subTest(bad=bad):
+                self.attack(tamper=lambda m, f, bad=bad: (m + [tar_member(bad, data=b"x")],
+                                                          f + [f"f\t0644\t1\t{sha(b'x')}\t{bad}"]), expect="unsafe path")
+
+    def test_member_not_in_manifest(self):
+        self.attack(tamper=lambda m, f: (m + [tar_member("../outside/f", data=b"x")], f), expect="not in the file list")
+        self.attack(tamper=lambda m, f: (m + [m[-1]], f), expect="twice")
+        self.attack(tamper=lambda m, f: (m[:-1], f), expect="missing")
+
+    def test_content_mismatch(self):
+        self.attack(tamper=lambda m, f: (m[:-1] + [tar_member("usr/x", data=b"y")], f), expect="checksum")
+        self.attack(tamper=lambda m, f: (m[:-1] + [tar_member("usr/x", data=b"longer")], f), expect="file list")
+        self.attack(tamper=lambda m, f: (m[:-1] + [tar_member("usr/x", tarfile.SYMTYPE, link="/etc")], f), expect="wrong type")
+        self.attack(tamper=lambda m, f: (m[:-1] + [tar_member("usr/x", tarfile.CHRTYPE)], f), expect="wrong type")
+
+    def test_file_through_own_symlink(self):
+        self.attack(tamper=lambda m, f: (m + [tar_member("usr/l", tarfile.SYMTYPE, link=str(self.t / "outside")),
+                                              tar_member("usr/l/f", data=b"x")],
+                                         f + [f"l\t0777\t0\t-\tusr/l\t{self.t}/outside", f"f\t0644\t1\t{sha(b'x')}\tusr/l/f"]),
+                    expect="not a directory")
+
+    def test_symlink_from_another_package_cannot_escape(self):
+        outside = self.t / "outside"
+        outside.mkdir()
+        for target in (str(outside), "../../../../../../.." + str(outside)):
+            a = make_qpk(self.t / "a.qpk", "a", "1-1", {"usr/l": L(target)})
+            b = make_qpk(self.t / "b.qpk", "b", "1-1", {"usr/l/f": F("x")})
+            self.q("install", a)
+            self.q("install", b, ok=None)
+            self.assertEqual(list(outside.iterdir()), [])
+            self.q("remove", "--cascade", *self.installed())
+
+    def test_hardlink_outside(self):
+        for link in ("../outside/f", "/etc/passwd", "usr/later"):
+            self.attack(tamper=lambda m, f, link=link: (m + [tar_member("usr/h", tarfile.LNKTYPE, link=link)],
+                                                        f + [f"f\t0644\t1\t{sha(b'x')}\tusr/h"]), expect="bad hard link")
+
+    def test_bad_metadata(self):
+        self.attack(info="name = ../evil\nversion = 1-1\n", expect="package name")
+        self.attack(info="name = evil\nversion = 1/2\n", expect="version")
+        self.attack(info="name = evil\n", expect="version")
+        self.attack(info="name = evil\nversion = 1-1\nsize = -4\n", expect="bad number")
+        self.attack(info="name = evil\nversion = 1-1\ndepend = a b;c\n", expect="bad dependency")
+        self.attack(info="name = evil\nversion = 1-1\nconffile = /etc/passwd\n", expect="conffile")
+        for line in ("f\t0644", "x\t0644\t0\t-\tusr/q", "f\t99999\t0\t-\tusr/q", f"f\t0644\t0\tabc\tusr/q", "l\t0777\t0\t-\tusr/q", "junk"):
+            self.attack(tamper=lambda m, f, line=line: (m, f + [line]))
+
+    def test_damaged_archives(self):
+        good = self.pkg("a").read_bytes()
+        raw = subprocess.run(["zstd", "-dqc"], input=good, stdout=subprocess.PIPE, check=True).stdout
+        cases = [b"", b"junk" * 200, good[:-5], good[:len(good) // 2], raw]
+        for cut in (100, 512, 700, 1024, 2000):
+            cases.append(subprocess.run(["zstd", "-qc"], input=raw[:cut], stdout=subprocess.PIPE).stdout)
+        for i in range(0, 2600, 37):  # flip bytes all over the tar stream
+            b = bytearray(raw)
+            b[i] ^= 0xFF
+            cases.append(subprocess.run(["zstd", "-qc"], input=bytes(b), stdout=subprocess.PIPE).stdout)
+        for i, c in enumerate(cases):
+            with self.subTest(case=i):
+                (self.t / "d.qpk").write_bytes(c)
+                self.q("install", self.t / "d.qpk", ok=False if i < 10 else None)
+                if i < 10:
+                    self.assertEqual(self.installed(), {})
+                self.q("remove", *self.installed()) if self.installed() else None
+
+
+class Interruptions(Base):
+    POINTS = ["journal", "staged", "planned", "renaming", "renamed", "removed", "recorded", "script"]
+
+    def test_every_point(self):
+        def files(v):
+            return {**{f"usr/share/a/{i}": F(f"{v}{i}") for i in range(6)}, f"usr/share/a/only{v}": F("x"),
+                    "usr/bin/h1": F(v, 0o755), "usr/bin/h2": H("usr/bin/h1"), "etc/a.conf": F(v)}
+        for upgrade in (False, True):
+            for point in self.POINTS:
+                with self.subTest(point=point, upgrade=upgrade):
+                    shutil.rmtree(self.root)
+                    self.root.mkdir()
+                    if upgrade:
+                        self.pkg("a", "1-1", files=files("1"), conffile="/etc/a.conf", install="post_upgrade() { :; }")
+                        self.install("a")
+                        (self.root / "etc/a.conf").write_text("mine")
+                    self.pkg("a", "2-1", files=files("2"), conffile="/etc/a.conf", install="post_upgrade() { :; }; post_install() { :; }")
+                    self.index()
+                    cmd = ["upgrade"] if upgrade else ["install", "a"]
+                    r = self.r(*cmd, ok=None, env={"QUARRY_CRASH": point})
+                    if point == "script" and "configuring" not in r:
+                        continue
+                    self.q("clean")  # any changing command repairs first
+                    have = self.installed().get("a")
+                    self.assertEqual(have, "2-1" if point not in ("journal", "staged") else "1-1" if upgrade else None)
+                    if have:
+                        self.assert_clean()
+                        self.assertEqual(self.read("usr/share/a/3"), have[0] + "3")
+                        self.assertEqual((self.root / f"usr/share/a/only{3 - int(have[0])}").exists(), False)
+                        if upgrade:
+                            self.assertEqual(self.read("etc/a.conf"), "mine")
+                            self.assertEqual((self.root / "etc/a.conf.new").exists(), have == "2-1")
+                    self.r(*cmd)
+                    self.assertEqual(self.installed(), {"a": "2-1"})
+                    self.assert_clean()
+
+    def test_interrupted_removal(self):
+        self.pkg("a")
+        self.install("a")
+        self.q("remove", "a", ok=False, env={"QUARRY_CRASH": "removing"})
+        self.assertEqual(self.installed(), {"a": "1.0-1"})
+        self.q("remove", "a")
+        self.assertEqual(self.installed(), {})
+
+    def test_concurrent_runs_wait(self):
+        for n in "abcdef":
+            self.pkg(n)
+        self.index()
+        ps = [subprocess.Popen([QUARRY, "--root", self.root, "-y", "--repo", self.repo, "--key", self.t / "k.pub", "install", n],
+                               stdout=subprocess.DEVNULL, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0")) for n in "abcdef"]
+        self.assertEqual([p.wait() for p in ps], [0] * 6)
+        self.assertEqual(sorted(self.installed()), list("abcdef"))
+        self.assert_clean()
+
+
+@unittest.skipUnless(os.geteuid() == 0, "needs root")
+class Scripts(Base):
+    def setUp(self):
+        super().setUp()
+        busybox = shutil.which("busybox")
+        files = {"usr/bin/sh": F(Path(busybox).read_bytes(), 0o755), "bin": L("usr/bin"), "proc": D(), "dev": D()} if busybox else None
+        if not busybox or b"statically linked" not in subprocess.run(["file", busybox], capture_output=True).stdout:
+            self.skipTest("needs a static busybox on the host")
+        self.pkg("sh", files=files)
+        self.log = self.root / "log"
+
+    def script(self, tag):
+        return "".join(f'{f}() {{ echo "{tag} {f} $1" >>/log; }}\n'
+                       for f in ("post_install", "post_upgrade", "pre_remove", "post_remove"))
+
+    def test_order_and_arguments(self):
+        # a is first in the order, yet its script can rely on sh from the same transaction
+        self.pkg("a", "1-1", install=self.script("a1"))
+        self.install("a", "sh")
+        self.pkg("a", "2-1", install=self.script("a2") + '[ -e /proc/self ] && [ -c /dev/null ] && echo mounted >>/log\n')
+        self.index()
+        self.r("upgrade")
+        self.q("remove", "a")
+        self.assertEqual([x for x in self.log.read_text().splitlines() if x != "mounted"],
+                         ["a1 post_install ", "a2 post_upgrade 1-1", "a2 pre_remove 2-1", "a2 post_remove 2-1"])
+        self.assertIn("mounted", self.log.read_text())
+        self.assertEqual(subprocess.run(["findmnt", "-R", self.root / "proc"], stdout=subprocess.DEVNULL).returncode, 1)
+
+    def test_failure_and_no_scripts(self):
+        self.pkg("a", install="post_install() { exit 3; }")
+        self.assertIn("status 3", self.install("a", "sh"))
+        self.assertIn("a", self.installed())
+        self.pkg("b", install=self.script("b"))
+        self.index()
+        self.r("--no-scripts", "install", "b")
+        self.assertFalse(self.log.exists())
+
+    def test_script_survives_crash(self):
+        self.pkg("a", install=self.script("a"))
+        self.install("a", "sh", ok=None, env={"QUARRY_CRASH": "script"})
+        self.log.unlink()
+        self.q("clean")
+        self.assertEqual(self.log.read_text().split()[:2], ["a", "post_install"])
+
+
+class Http(Base):
+    def setUp(self):
+        super().setUp()
+        repo = self.repo
+        self.hits = hits = []
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *a, **k):
+                super().__init__(*a, directory=str(repo), **k)
+
+            def log_message(self, *a):
+                hits.append(self.path)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def h(self, *args, **kw):
+        return self.q("--repo", self.url, "--key", self.t / "k.pub", *args, **kw)
+
+    def test_download_and_cache(self):
+        self.pkg("a++", files={"usr/bin/a": F("x")})
+        self.index()
+        self.h("--download-only", "install", "a++")
+        self.assertEqual(self.installed(), {})
+        self.h("install", "a++")
+        self.assertEqual(sum("qpk" in x for x in self.hits), 1)
+        self.assertIn("removed 1 cached", self.q("clean"))
+        self.assert_clean()
+
+    def test_tampered_mirror(self):
+        p = self.pkg("a")
+        self.index()
+        p.write_bytes(b"evil" + p.read_bytes()[4:])
+        self.assertIn("does not match the signed index", self.h("install", "a", ok=False))
+        self.assertEqual(self.installed(), {})
+        p.unlink()
+        self.assertIn("cannot download", self.h("install", "a", ok=False))
+        self.assertEqual(list((self.root / "var/cache/quarry").iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,371 @@
+/* Configuration, repositories and downloads. */
+#include "quarry.h"
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+repo *repos;
+size_t nrepos;
+
+static bool yes(const char *v, const char *what)
+{
+	if (!strcmp(v, "yes") || !strcmp(v, "true") || !strcmp(v, "1") || !strcmp(v, "required"))
+		return true;
+	if (!strcmp(v, "no") || !strcmp(v, "false") || !strcmp(v, "0") || !strcmp(v, "optional"))
+		return false;
+	die("%s: expected yes or no, not '%s'", what, v);
+}
+
+/* Calls set() for each "key = value" line; # starts a comment line. */
+static void config(char *text, const char *what, void (*set)(void *, const char *, char *, const char *), void *arg)
+{
+	int line = 0;
+	for (char *s = text, *next; s && *s; s = next) {
+		line++;
+		if ((next = strchr(s, '\n')))
+			*next++ = 0;
+		while (isspace((unsigned char)*s))
+			s++;
+		if (!*s || *s == '#')
+			continue;
+		char *eq = strchr(s, '='), *where = xasprintf("%s:%d", what, line);
+		if (!eq)
+			die("%s: expected 'key = value'", where);
+		*eq = 0;
+		char *v = eq + 1 + strspn(eq + 1, " \t"), *e = v + strlen(v), *k = eq;
+		while (k > s && isspace((unsigned char)k[-1]))
+			*--k = 0;
+		while (e > v && isspace((unsigned char)e[-1]))
+			*--e = 0;
+		set(arg, s, v, where);
+	}
+}
+
+static void set_global(void *arg, const char *k, char *v, const char *where)
+{
+	(void)arg;
+	if (!strcmp(k, "scripts"))
+		opt.no_scripts |= !yes(v, where);
+	else if (!strcmp(k, "sync_disk"))
+		opt.no_sync |= !yes(v, where);
+	else
+		die("%s: unknown setting '%s'", where, k);
+}
+
+struct rconf { repo r; bool enabled; };
+
+static void set_repo(void *arg, const char *k, char *v, const char *where)
+{
+	struct rconf *c = arg;
+	if (!strcmp(k, "url"))
+		c->r.url = v;
+	else if (!strcmp(k, "enabled"))
+		c->enabled = yes(v, where);
+	else if (!strcmp(k, "signature"))
+		c->r.signature_required = yes(v, where);
+	else
+		die("%s: unknown setting '%s'", where, k);
+}
+
+static void add_repo(repo r)
+{
+	while (strlen(r.url) > 1 && ends(r.url, "/") && !ends(r.url, "://"))
+		r.url[strlen(r.url) - 1] = 0;
+	if (*r.url == '/')
+		r.url = xasprintf("file://%s", r.url);
+	if (!starts(r.url, "https://") && !starts(r.url, "http://") && !starts(r.url, "file:///"))
+		die("repository %s: url must start with https://, http:// or file:///", r.name);
+	repos = xrealloc(repos, nrepos + 1, sizeof *repos);
+	repos[nrepos++] = r;
+}
+
+static int by_string(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+void repos_configure(void)
+{
+	int etc = fs_dir("etc", false);
+	char *t = etc < 0 ? NULL : read_at(etc, "quarry.conf", NULL);
+	if (t)
+		config(t, "/" CONF_FILE, set_global, NULL);
+	if (etc >= 0)
+		close(etc);
+	if (opt.repo_url) {
+		char *url = xstrdup(opt.repo_url);
+		if (!strstr(url, "://") && !(url = realpath(url, NULL)))
+			die("--repo %s: %s", opt.repo_url, strerror(errno));
+		add_repo((repo){ .name = xstrdup("cmdline"), .url = url, .signature_required = !opt.allow_unsigned });
+		return;
+	}
+	int fd = fs_dir(REPO_DIR, false);
+	DIR *d = fd < 0 ? NULL : fdopendir(fd);
+	list names = { 0 };
+	for (struct dirent *e; d && (e = readdir(d));)
+		if (ends(e->d_name, ".repo"))
+			list_add(&names, e->d_name);
+	if (names.n)
+		qsort(names.v, names.n, sizeof *names.v, by_string); /* earlier names win */
+	for (size_t i = 0; i < names.n; i++) {
+		char *where = xasprintf("/" REPO_DIR "/%s", names.v[i]);
+		struct rconf c = { .enabled = true, .r.signature_required = true };
+		c.r.name = xstrndup(names.v[i], strlen(names.v[i]) - 5);
+		if (!name_ok(c.r.name))
+			die("%s: repository names are lower case letters, digits and -", where);
+		config(read_at(fd, names.v[i], NULL), where, set_repo, &c);
+		if (!c.enabled)
+			continue;
+		if (!c.r.url)
+			die("%s: no url", where);
+		if (opt.allow_unsigned)
+			c.r.signature_required = false;
+		add_repo(c.r);
+	}
+	if (d)
+		closedir(d);
+}
+
+/* --- downloads --- */
+
+static char *url_join(const char *base, const char *file)
+{
+	buf b = { 0 };
+	buf_printf(&b, "%s/", base);
+	for (const char *c = file; *c; c++)
+		if (isalnum((unsigned char)*c) || strchr("-._~", *c))
+			buf_add(&b, c, 1);
+		else
+			buf_printf(&b, "%%%02X", (unsigned char)*c);
+	return b.p;
+}
+
+/* Run curl with its output going to fd. */
+static bool curl(const char *url, int fd, bool progress)
+{
+	for (int attempt = 0; attempt < 3; attempt++) {
+		if (ftruncate(fd, 0) || lseek(fd, 0, SEEK_SET))
+			die("cannot write the download: %s", strerror(errno));
+		if (attempt) {
+			note("retrying %s", url);
+			sleep(2);
+		}
+		fflush(NULL);
+		pid_t pid = fork();
+		if (pid < 0)
+			die("fork: %s", strerror(errno));
+		if (!pid) {
+			dup2(fd, 1);
+			execlp("curl", "curl", "-fL", progress && isatty(2) ? "-#" : "-sS", "--proto", "=https,http",
+			       "--connect-timeout", "20", "--speed-limit", "100", "--speed-time", "60",
+			       "--", url, (char *)NULL);
+			fprintf(stderr, "cannot run curl: %s\n", strerror(errno));
+			_exit(127);
+		}
+		int st;
+		while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+			;
+		if (WIFEXITED(st) && WEXITSTATUS(st) == 0)
+			return true;
+		int rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+		if (rc == 127 || rc == 22 || rc < 0) /* no curl, HTTP error, interrupted: no point in retrying */
+			return false;
+	}
+	return false;
+}
+
+static char *fetch_text(const repo *r, const char *file, size_t *len, int cache)
+{
+	if (starts(r->url, "file://"))
+		return read_at(AT_FDCWD, xasprintf("%s/%s", r->url + 7, file), len);
+	int fd = openat(cache, "index.part", O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (fd < 0)
+		die("cannot write to /" CACHE_DIR ": %s", strerror(errno));
+	bool ok = curl(url_join(r->url, file), fd, false);
+	close(fd);
+	char *t = ok ? read_at(cache, "index.part", len) : NULL;
+	unlinkat(cache, "index.part", 0);
+	return t;
+}
+
+static void repo_parse(repo *r, char *data, size_t len)
+{
+	char *end = data + len, *s = data;
+	r->pkgs = NULL;
+	r->npkgs = 0;
+	r->by_name = (map){ 0 };
+	while (s < end) {
+		char *stop = strstr(s, "\n\n");
+		size_t n = stop ? (size_t)(stop - s) + 1 : (size_t)(end - s);
+		if (starts(s, "serial = ")) {
+			r->serial = strtoull(s + 9, NULL, 10);
+		} else if (n > 1) {
+			char *what = xasprintf("index of %s", r->name);
+			pkg *p = pkg_parse(s, n, what);
+			if (!p->file || strchr(p->file, '/') || *p->file == '.' || !ends(p->file, ".qpk") ||
+			    !p->sha256 || strlen(p->sha256) != 64)
+				die("%s: bad entry for %s", what, p->name);
+			p->repo = r;
+			r->pkgs = xrealloc(r->pkgs, r->npkgs + 1, sizeof *r->pkgs);
+			r->pkgs[r->npkgs++] = p;
+			map_set(&r->by_name, p->name, p);
+		}
+		s += n + 1;
+	}
+}
+
+static int repos_dir(void)
+{
+	int fd = fs_dir(STATE_DIR "/repos", true);
+	if (fd < 0)
+		die("/" STATE_DIR "/repos: %s", strerror(errno));
+	return fd;
+}
+
+int repos_sync(void)
+{
+	if (!nrepos)
+		die("no repositories are configured in /" REPO_DIR);
+	int dir = repos_dir(), cache = fs_dir(CACHE_DIR, true), failed = 0;
+	if (cache < 0)
+		die("/" CACHE_DIR ": %s", strerror(errno));
+	for (size_t i = 0; i < nrepos; i++) {
+		repo *r = &repos[i];
+		size_t len = 0, oldlen;
+		char *db = fetch_text(r, INDEX, &len, cache);
+		if (!db) {
+			warn("cannot fetch the index of %s from %s", r->name, r->url);
+			failed++;
+			continue;
+		}
+		char *sig = r->signature_required || starts(r->url, "file://") ? fetch_text(r, INDEX ".sig", NULL, cache) : NULL;
+		const char *key;
+		if (r->signature_required) {
+			if (!keys_count())
+				die("no trusted keys in /" KEY_DIR " (use --key FILE)");
+			if (!sig)
+				die("repository %s has no signature", r->name);
+			if (!sig_verify(db, len, sig, &key))
+				die("the index of %s has a BAD SIGNATURE; not using it", r->name);
+		}
+		char *name = xasprintf("%s.db", r->name), *old = read_at(dir, name, &oldlen);
+		bool same = old && oldlen == len && !memcmp(old, db, len);
+		repo prev = { .name = r->name };
+		if (old && !opt.repo_url)
+			repo_parse(&prev, old, oldlen);
+		repo_parse(r, db, len);
+		if (prev.serial > r->serial) {
+			warn("%s offers an older index than the one already here (a stale mirror?); keeping the newer one", r->name);
+			failed++;
+			continue;
+		}
+		if (!same)
+			write_at(dir, name, db, len, true);
+		note("%s: %zu packages%s", r->name, r->npkgs, same ? ", unchanged" : "");
+	}
+	close(dir);
+	close(cache);
+	return failed;
+}
+
+void repos_load(void)
+{
+	int dir = fs_dir(STATE_DIR "/repos", false);
+	for (size_t i = 0; i < nrepos; i++) {
+		size_t len;
+		char *db = dir < 0 ? NULL : read_at(dir, xasprintf("%s.db", repos[i].name), &len);
+		if (db)
+			repo_parse(&repos[i], db, len);
+	}
+	if (dir >= 0)
+		close(dir);
+}
+
+pkg *repo_find(const char *name)
+{
+	for (size_t i = 0; i < nrepos; i++) {
+		pkg *p = map_get(&repos[i].by_name, name);
+		if (p)
+			return p;
+	}
+	return NULL;
+}
+
+static bool good(int fd, const pkg *p)
+{
+	char hex[65];
+	uint64_t size;
+	return lseek(fd, 0, SEEK_SET) == 0 && !sha256_fd(fd, hex, &size) && size == p->csize && !strcmp(hex, p->sha256);
+}
+
+char *repo_fetch_package(pkg *p)
+{
+	if (starts(p->repo->url, "file://")) {
+		char *path = xasprintf("%s/%s", p->repo->url + 7, p->file);
+		int fd = open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			die("%s: %s", path, strerror(errno));
+		if (!good(fd, p))
+			die("%s does not match the repository index", path);
+		close(fd);
+		return path;
+	}
+	int cache = fs_dir(CACHE_DIR, true);
+	if (cache < 0)
+		die("/" CACHE_DIR ": %s", strerror(errno));
+	char *path = xasprintf("%s/" CACHE_DIR "/%s", strcmp(root_path, "/") ? root_path : "", p->file);
+	int fd = openat(cache, p->file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd >= 0) {
+		bool ok = good(fd, p);
+		close(fd);
+		if (ok) {
+			close(cache);
+			return path;
+		}
+	}
+	char *part = xasprintf("%s.part", p->file);
+	fd = openat(cache, part, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+	if (fd < 0)
+		die("cannot write to /" CACHE_DIR ": %s", strerror(errno));
+	note("downloading %s %s (%s)", p->name, p->version, human(p->csize));
+	if (!curl(url_join(p->repo->url, p->file), fd, true)) {
+		unlinkat(cache, part, 0);
+		die("cannot download %s from %s", p->file, p->repo->url);
+	}
+	if (!good(fd, p)) {
+		unlinkat(cache, part, 0);
+		die("%s: the download does not match the signed index (try 'quarry sync')", p->file);
+	}
+	close(fd);
+	if (renameat(cache, part, cache, p->file))
+		die("cannot write to /" CACHE_DIR ": %s", strerror(errno));
+	close(cache);
+	return path;
+}
+
+int cache_clean(void)
+{
+	int fd = fs_dir(CACHE_DIR, false);
+	uint64_t total = 0;
+	size_t n = 0;
+	DIR *d = fd < 0 ? NULL : fdopendir(fd);
+	for (struct dirent *e; d && (e = readdir(d));) {
+		struct stat st;
+		if (!ends(e->d_name, ".qpk") && !ends(e->d_name, ".part"))
+			continue;
+		if (!fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) && !unlinkat(fd, e->d_name, 0)) {
+			total += (uint64_t)st.st_size;
+			n++;
+		}
+	}
+	if (d)
+		closedir(d);
+	note("removed %zu cached packages, %s freed", n, human(total));
+	return 0;
+}

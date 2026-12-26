@@ -1,0 +1,605 @@
+/* Carrying out a plan so that a crash at any point can be repaired.
+ *
+ * For each package: (1) its new record goes to journal/, (2) all files are
+ * written under temporary names next to their destinations, (3) journal/plan
+ * says what becomes of each file; writing it is the point of no return,
+ * (4) files are renamed into place, files of the old version removed, and the
+ * record moves to installed/. Before (3) recovery throws the work away; after
+ * it, recovery repeats step 4. Install scripts run at the end from a list in
+ * `pending`, so they too survive an interruption. */
+#include "quarry.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifndef RENAME_EXCHANGE
+#define RENAME_EXCHANGE 2
+#endif
+
+#ifdef QUARRY_TEST
+void crash_point(const char *name)
+{
+	const char *at = getenv("QUARRY_CRASH");
+	if (at && !strcmp(at, name))
+		_exit(99);
+}
+#endif
+
+static volatile sig_atomic_t interrupted;
+
+static void on_signal(int sig)
+{
+	(void)sig;
+	interrupted = 1;
+}
+
+/* --- scripts --- */
+
+static bool run_script(const char *name, const char *script, const char *fn, const char *arg)
+{
+	if (opt.no_scripts || !strstr(script, fn))
+		return true;
+	bool chrooted = strcmp(root_path, "/") != 0;
+	if (chrooted && geteuid() != 0) {
+		warn("%s: skipping its install script (needs root to change into %s)", name, root_path);
+		return true;
+	}
+	int sh = fs_open("bin/sh", O_PATH, 0);
+	if (sh < 0) {
+		warn("%s: skipping %s, there is no /bin/sh", name, fn);
+		return true;
+	}
+	close(sh);
+	char *cmd = xasprintf("%s\nif command -v %s >/dev/null 2>&1; then %s \"$@\"; fi\n", script, fn, fn);
+	fflush(NULL);
+	pid_t pid = fork();
+	if (pid < 0)
+		die("fork: %s", strerror(errno));
+	if (!pid) {
+		signal(SIGINT, SIG_DFL);
+		signal(SIGTERM, SIG_DFL);
+		if (fchdir(root_fd))
+			_exit(126);
+		if (chrooted) {
+			/* A private view with /proc and /dev, gone when the script ends. */
+			if (!unshare(CLONE_NEWNS) && !mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) {
+				if (mount("proc", "proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) {}
+				if (mount("/dev", "dev", NULL, MS_BIND | MS_REC, NULL)) {}
+			}
+			if (chroot(".") || chdir("/")) {
+				fprintf(stderr, "chroot: %s\n", strerror(errno));
+				_exit(126);
+			}
+		}
+		int null = open("/dev/null", O_RDONLY);
+		if (null >= 0)
+			dup2(null, 0);
+		umask(022);
+		char *env[] = { "PATH=/usr/bin:/bin", "HOME=/root", "LC_ALL=C", "TERM=dumb",
+				chrooted ? "QUARRY_OFFLINE=1" : NULL, NULL };
+		execle("/bin/sh", "sh", "-c", cmd, name, arg ? arg : "", (char *)NULL, env);
+		fprintf(stderr, "cannot run /bin/sh: %s\n", strerror(errno));
+		_exit(127);
+	}
+	int st;
+	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+		;
+	free(cmd);
+	if (WIFEXITED(st) && WEXITSTATUS(st) == 0)
+		return true;
+	warn("%s: %s failed (%s %d)", name, fn, WIFEXITED(st) ? "status" : "signal",
+	     WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st));
+	return false;
+}
+
+/* `pending` has lines "name function argument". */
+static void pending_add(const char *name, const char *fn, const char *arg)
+{
+	size_t n = 0;
+	char *old = read_at(state_fd, "pending", &n), *line = xasprintf("%s %s %s\n", name, fn, arg);
+	if (old && strstr(old, line))
+		return;
+	buf b = { 0 };
+	buf_add(&b, old, n);
+	buf_add(&b, line, strlen(line));
+	write_at(state_fd, "pending", b.p, b.n, true);
+}
+
+static int pending_run(void)
+{
+	char *t = read_at(state_fd, "pending", NULL);
+	int failed = 0;
+	for (char *line = t, *next; line && *line; line = next) {
+		if (!(next = strchr(line, '\n')))
+			break;
+		*next++ = 0;
+		char *fn = strchr(line, ' '), *arg = fn ? strchr(fn + 1, ' ') : NULL;
+		if (!arg)
+			continue;
+		*fn++ = 0;
+		*arg++ = 0;
+		if (!name_ok(line))
+			continue;
+		char *script = read_at(state_fd, xasprintf("installed/%s/install", line), NULL);
+		if (script && strstr(script, fn)) {
+			note("configuring %s", line);
+			failed += !run_script(line, script, fn, arg);
+		}
+		crash_point("script");
+	}
+	unlinkat(state_fd, "pending", 0);
+	return failed;
+}
+
+/* --- who owns a path --- */
+
+static map owners;
+static bool owners_ready;
+
+static void owners_load(void)
+{
+	if (owners_ready)
+		return;
+	owners_ready = true;
+	for (size_t i = 0; i < ninstalled; i++) {
+		manifest *m = db_files(installed[i]);
+		for (size_t j = 0; j < m->n; j++)
+			if (m->e[j].type != 'd' || !map_get(&owners, m->e[j].path))
+				map_set(&owners, m->e[j].path, installed[i]);
+	}
+}
+
+static bool owned_by_other(const char *name, const char *path)
+{
+	for (size_t i = 0; i < ninstalled; i++)
+		if (strcmp(installed[i]->name, name) && map_get(&db_files(installed[i])->index, path))
+			return true;
+	return false;
+}
+
+static bool hash_at(int dir, const char *base, char hex[65])
+{
+	int fd = openat(dir, base, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	bool ok = fd >= 0 && !sha256_fd(fd, hex, NULL);
+	if (fd >= 0)
+		close(fd);
+	return ok;
+}
+
+/* --- checks before anything is touched --- */
+
+static size_t check_files(plan *t)
+{
+	map incoming = { 0 }, leaving = { 0 };
+	size_t bad = 0;
+	owners_load();
+	for (size_t i = 0; i < t->ndel; i++)
+		map_set(&leaving, t->del[i]->name, t->del[i]);
+	for (size_t i = 0; i < t->nadd; i++)
+		map_set(&leaving, t->add[i]->name, t->add[i]);
+	for (size_t i = 0; i < t->nadd && bad < 20; i++) {
+		pkg *p = t->add[i];
+		for (size_t j = 0; j < p->files->n && bad < 20; j++) {
+			entry *e = &p->files->e[j];
+			char *real = fs_real(e->path);
+			pkg *other = map_get(&incoming, real);
+			struct stat st;
+			const char *base;
+			if (other && other != p) {
+				entry *o = map_get(&other->files->index, e->path);
+				if (e->type != 'd' || (o && o->type != 'd')) {
+					fprintf(stderr, "  /%s is in both %s and %s\n", e->path, other->name, p->name);
+					bad++;
+				}
+				continue;
+			}
+			map_set(&incoming, real, p);
+			int dir = fs_parent(e->path, false, &base);
+			if (dir < 0 && errno == ENOENT)
+				continue;
+			if (dir < 0) {
+				fprintf(stderr, "  /%s (%s): %s\n", e->path, p->name, strerror(errno));
+				bad++;
+				continue;
+			}
+			if (fstatat(dir, base, &st, AT_SYMLINK_NOFOLLOW))
+				continue; /* nothing there */
+			pkg *own = map_get(&owners, real);
+			if (e->type == 'd') {
+				int fd = fs_open(e->path, O_PATH | O_DIRECTORY, 0);
+				if (fd >= 0)
+					close(fd);
+				else {
+					fprintf(stderr, "  /%s exists and is not a directory (%s wants one)\n", e->path, p->name);
+					bad++;
+				}
+				continue;
+			}
+			if (S_ISDIR(st.st_mode)) {
+				fprintf(stderr, "  /%s is a directory (%s has a file there)\n", e->path, p->name);
+				bad++;
+				continue;
+			}
+			if (own) {
+				/* Fine if its owner is replaced, removed, or no longer has the file. */
+				pkg *next = map_get(&leaving, own->name);
+				if (next && (next->installed || next == p || !map_get(&next->files->index, e->path)))
+					continue;
+				if (!strcmp(own->name, p->name))
+					continue;
+				fprintf(stderr, "  /%s belongs to %s (%s has it too)\n", e->path, own->name, p->name);
+				bad++;
+				continue;
+			}
+			if (opt.overwrite || list_has(&p->conffile, e->path))
+				continue;
+			char hex[65];
+			if (e->type == 'f' && S_ISREG(st.st_mode) && (uint64_t)st.st_size == e->size &&
+			    hash_at(dir, base, hex) && !strcmp(hex, e->sha256))
+				continue; /* identical: adopt it */
+			fprintf(stderr, "  /%s exists but belongs to no package (%s wants to install it)\n", e->path, p->name);
+			bad++;
+		}
+	}
+	return bad;
+}
+
+/* --- one package --- */
+
+/* R: rename into place. N: rename to <name>.new. S: discard the new file. -: directory. */
+static char *decide(pkg *p, pkg *old)
+{
+	manifest *om = old ? db_files(old) : NULL;
+	char *ops = xcalloc(p->files->n + 1, 1);
+	for (size_t i = 0; i < p->files->n; i++) {
+		entry *e = &p->files->e[i];
+		ops[i] = e->type == 'd' ? '-' : 'R';
+		if (e->type != 'f' || !list_has(&p->conffile, e->path))
+			continue;
+		const char *base;
+		int dir = fs_parent(e->path, false, &base);
+		struct stat st;
+		entry *o = om ? map_get(&om->index, e->path) : NULL;
+		if (!o) { /* the file may be moving here from another package */
+			pkg *own = map_get(&owners, e->path);
+			if (own)
+				o = map_get(&db_files(own)->index, e->path);
+		}
+		bool same = o && o->type == 'f' && !strcmp(o->sha256, e->sha256);
+		if (dir < 0 || fstatat(dir, base, &st, AT_SYMLINK_NOFOLLOW)) {
+			if (o)
+				ops[i] = same ? 'S' : 'N'; /* the administrator deleted it: respect that */
+			continue;
+		}
+		char hex[65];
+		if (!S_ISREG(st.st_mode) || !hash_at(dir, base, hex)) {
+			ops[i] = same ? 'S' : 'N';
+			continue;
+		}
+		if (!strcmp(hex, e->sha256))
+			ops[i] = 'S';
+		else if (o && o->type == 'f' && !strcmp(hex, o->sha256))
+			ops[i] = 'R';
+		else
+			ops[i] = same ? 'S' : 'N';
+		if (ops[i] == 'S' && !o)
+			ops[i] = 'R'; /* adopt identical file with our mode */
+	}
+	return ops;
+}
+
+static void flush_disk(void)
+{
+	if (!opt.no_sync && syncfs(root_fd))
+		die("cannot write to %s: %s", root_path, strerror(errno));
+}
+
+/* Remove what the old manifest has and the new one (if any) does not. */
+static void remove_old_files(const char *name, manifest *old, manifest *new, const list *conf)
+{
+	for (size_t k = old->n; k-- > 0;) { /* backwards: contents before directories */
+		entry *e = &old->e[k];
+		const char *base;
+		if (new && map_get(&new->index, e->path))
+			continue;
+		if (owned_by_other(name, e->path))
+			continue;
+		int dir = fs_parent(e->path, false, &base);
+		if (dir < 0)
+			continue;
+		if (e->type == 'd') {
+			if (*base)
+				unlinkat(dir, base, AT_REMOVEDIR); /* fails when not empty, as it should */
+			continue;
+		}
+		char hex[65];
+		struct stat st;
+		if (fstatat(dir, base, &st, AT_SYMLINK_NOFOLLOW))
+			continue;
+		if (S_ISDIR(st.st_mode)) {
+			warn("/%s has become a directory; left alone", e->path);
+			continue;
+		}
+		/* Reached through a link: the real file may be another package's. */
+		char *real = fs_real(e->path);
+		if (strcmp(real, e->path) && ((new && map_get(&new->index, real)) || owned_by_other("", real)))
+			continue;
+		if (e->type == 'f' && list_has(conf, e->path) && hash_at(dir, base, hex) && strcmp(hex, e->sha256)) {
+			char *saved = xasprintf("%s.saved", base);
+			if (!renameat(dir, base, dir, saved))
+				note("/%s was changed; kept as /%s.saved", e->path, e->path);
+			continue;
+		}
+		if (unlinkat(dir, base, 0) && errno != ENOENT)
+			warn("cannot remove /%s: %s", e->path, strerror(errno));
+	}
+}
+
+/* Step 4. Repeatable: also used for recovery. */
+static void commit(const char *name)
+{
+	size_t len;
+	const char *base;
+	char *ops = read_at(state_fd, "journal/plan", &len);
+	manifest *m = manifest_parse(read_at(state_fd, "journal/files", NULL), name);
+	if (len != m->n)
+		die("the journal in /" STATE_DIR "/journal is damaged");
+	for (size_t i = 0; i < m->n; i++) {
+		entry *e = &m->e[i];
+		if (ops[i] == '-')
+			continue;
+		int dir = fs_parent(e->path, true, &base), r = 0;
+		if (dir < 0)
+			die("cannot open the directory of /%s: %s", e->path, strerror(errno));
+		const char *tmp = stage_name(i);
+		if (ops[i] == 'S')
+			r = unlinkat(dir, tmp, 0);
+		else if (ops[i] == 'N') {
+			if (!(r = renameat(dir, tmp, dir, xasprintf("%s.new", base))))
+				note("/%s was changed here; the new version is /%s.new", e->path, e->path);
+		} else {
+			r = renameat(dir, tmp, dir, base);
+			/* rename() does nothing when both are links to one file already */
+			if (!r)
+				unlinkat(dir, tmp, 0);
+		}
+		if (r && errno != ENOENT)
+			die("cannot install /%s: %s", e->path, strerror(errno));
+		if (i == m->n / 2)
+			crash_point("renaming");
+	}
+	crash_point("renamed");
+	pkg *old = db_find(name);
+	if (old)
+		remove_old_files(name, db_files(old), m, &old->conffile);
+	if (!faccessat(state_fd, "journal/install", F_OK, 0))
+		pending_add(name, old ? "post_upgrade" : "post_install", old ? old->version : "");
+	flush_disk();
+	crash_point("removed");
+	if (mkdirat(state_fd, "installed", 0755) && errno != EEXIST)
+		die("/" STATE_DIR ": %s", strerror(errno));
+	char *rec = xasprintf("installed/%s", name);
+	if (old) {
+		if (syscall(SYS_renameat2, state_fd, "journal", state_fd, rec, RENAME_EXCHANGE)) {
+			/* File systems without exchange: a short window without a record. */
+			remove_tree_at(state_fd, "replaced");
+			if (renameat(state_fd, rec, state_fd, "replaced") || renameat(state_fd, "journal", state_fd, rec))
+				die("cannot record %s: %s", name, strerror(errno));
+			remove_tree_at(state_fd, "replaced");
+		}
+	} else {
+		remove_tree_at(state_fd, rec); /* debris without an info file */
+		if (renameat(state_fd, "journal", state_fd, rec))
+			die("cannot record %s: %s", name, strerror(errno));
+	}
+	crash_point("recorded");
+	unlinkat(state_fd, xasprintf("%s/plan", rec), 0);
+	remove_tree_at(state_fd, "journal");
+}
+
+static void replace_installed(pkg *p)
+{
+	/* Keep the in-memory view current for the ownership checks that follow. */
+	pkg *n = xcalloc(1, sizeof *n);
+	*n = *p;
+	n->installed = true;
+	for (size_t i = 0; i < ninstalled; i++)
+		if (!strcmp(installed[i]->name, p->name)) {
+			installed[i] = n;
+			return;
+		}
+	installed = xrealloc(installed, ninstalled + 1, sizeof *installed);
+	installed[ninstalled++] = n;
+}
+
+static void install_one(pkg *p)
+{
+	pkg *old = db_find(p->name);
+	remove_tree_at(state_fd, "journal");
+	if (mkdirat(state_fd, "journal", 0755))
+		die("/" STATE_DIR "/journal: %s", strerror(errno));
+	int j = openat(state_fd, "journal", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (j < 0)
+		die("/" STATE_DIR "/journal: %s", strerror(errno));
+	write_at(j, "files", p->files_text, strlen(p->files_text), false);
+	if (p->install)
+		write_at(j, "install", p->install, strlen(p->install), false);
+	char *info = xasprintf("%sreason = %s\n", p->info, p->explicit_ ? "explicit" : "dependency");
+	write_at(j, "info", info, strlen(info), true);
+	crash_point("journal");
+	archive_stage(p);
+	crash_point("staged");
+	char *ops = decide(p, old);
+	flush_disk();
+	write_at(j, "plan", ops, p->files->n, true);
+	crash_point("planned");
+	close(j);
+	commit(p->name);
+	replace_installed(p);
+}
+
+static void remove_one(pkg *p)
+{
+	char *script = read_at(state_fd, xasprintf("installed/%s/install", p->name), NULL);
+	if (script)
+		run_script(p->name, script, "pre_remove", p->version);
+	remove_old_files(p->name, db_files(p), NULL, &p->conffile);
+	crash_point("removing");
+	/* The info file goes first: without it the package does not exist. */
+	unlinkat(state_fd, xasprintf("installed/%s/info", p->name), 0);
+	remove_tree_at(state_fd, xasprintf("installed/%s", p->name));
+	for (size_t i = 0; i < ninstalled; i++)
+		if (installed[i] == p || !strcmp(installed[i]->name, p->name)) {
+			memmove(installed + i, installed + i + 1, (ninstalled - i - 1) * sizeof *installed);
+			ninstalled--;
+			break;
+		}
+	if (script)
+		run_script(p->name, script, "post_remove", p->version);
+}
+
+void transaction_recover(void)
+{
+	size_t n;
+	if (!faccessat(state_fd, "journal", F_OK, 0)) {
+		char *info = read_at(state_fd, "journal/info", &n);
+		char *files = info ? read_at(state_fd, "journal/files", NULL) : NULL;
+		if (files && !faccessat(state_fd, "journal/plan", F_OK, 0)) {
+			pkg *p = pkg_parse(info, n, "journal");
+			note("finishing the interrupted installation of %s %s", p->name, p->version);
+			commit(p->name);
+		} else {
+			if (files) {
+				manifest *m = manifest_parse(files, "journal");
+				const char *base;
+				for (size_t i = 0; i < m->n; i++) {
+					int dir = m->e[i].type == 'd' ? -1 : fs_parent(m->e[i].path, false, &base);
+					if (dir >= 0)
+						unlinkat(dir, stage_name(i), 0);
+				}
+			}
+			remove_tree_at(state_fd, "journal");
+		}
+		fs_forget();
+		db_reload();
+	}
+	if (!faccessat(state_fd, "replaced", F_OK, 0))
+		remove_tree_at(state_fd, "replaced");
+	/* The record moved but its plan file was not yet deleted. */
+	for (size_t i = 0; i < ninstalled; i++)
+		unlinkat(state_fd, xasprintf("installed/%s/plan", installed[i]->name), 0);
+	if (!faccessat(state_fd, "pending", F_OK, 0)) {
+		note("running the install scripts of an interrupted operation");
+		pending_run();
+	}
+}
+
+/* --- the whole plan --- */
+
+static void show(const char *title, buf *b, size_t n)
+{
+	if (n)
+		printf("%s (%zu):%s\n", title, n, b->p);
+}
+
+static bool confirm(void)
+{
+	char line[16];
+	if (opt.yes)
+		return true;
+	printf("Proceed? [Y/n] ");
+	fflush(stdout);
+	if (!fgets(line, sizeof line, stdin)) {
+		printf("\n");
+		return false;
+	}
+	return line[0] == '\n' || line[0] == 'y' || line[0] == 'Y';
+}
+
+int transaction_run(plan *t)
+{
+	buf add = { 0 }, up = { 0 }, re = { 0 }, del = { 0 };
+	size_t nadd = 0, nup = 0, nre = 0;
+	uint64_t download = 0, new_size = 0, old_size = 0;
+	if (!t->nadd && !t->ndel) {
+		note("nothing to do");
+		return 0;
+	}
+	for (size_t i = 0; i < t->nadd; i++) {
+		pkg *p = t->add[i], *old = db_find(p->name);
+		int c = old ? vercmp(p->version, old->version) : 0;
+		if (!old)
+			buf_printf(&add, "%s%s-%s", nadd++ % 4 ? "  " : "\n  ", p->name, p->version);
+		else if (c)
+			buf_printf(&up, "\n  %s %s -> %s%s", p->name, old->version, p->version, c < 0 ? " (downgrade)" : ""), nup++;
+		else
+			buf_printf(&re, "%s%s-%s", nre++ % 4 ? "  " : "\n  ", p->name, p->version);
+		download += p->repo && !starts(p->repo->url, "file://") ? p->csize : 0;
+		new_size += p->size;
+		old_size += old ? old->size : 0;
+	}
+	for (size_t i = 0; i < t->ndel; i++) {
+		buf_printf(&del, "%s%s-%s", i % 4 ? "  " : "\n  ", t->del[i]->name, t->del[i]->version);
+		old_size += t->del[i]->size;
+	}
+	if (!opt.quiet) {
+		show("Install", &add, nadd);
+		show("Upgrade", &up, nup);
+		show("Reinstall", &re, nre);
+		show("Remove", &del, t->ndel);
+		if (download)
+			printf("Download: up to %s. ", human(download));
+		printf("Disk space: %s%s\n", new_size >= old_size ? "+" : "-",
+		       human(new_size >= old_size ? new_size - old_size : old_size - new_size));
+	}
+	if (!confirm()) {
+		note("cancelled");
+		return 1;
+	}
+	for (size_t i = 0; i < t->nadd; i++) {
+		pkg *p = t->add[i];
+		if (p->archive)
+			continue;
+		p->archive = repo_fetch_package(p);
+		archive_load_meta(p);
+	}
+	if (opt.download_only)
+		return 0;
+	struct statvfs vfs;
+	if (!fstatvfs(root_fd, &vfs) && new_size > (uint64_t)vfs.f_bavail * vfs.f_frsize)
+		die("not enough disk space: %s needed, %s free", human(new_size), human((uint64_t)vfs.f_bavail * vfs.f_frsize));
+	if (check_files(t))
+		die("file conflicts; nothing was changed%s", opt.overwrite ? "" : " (--overwrite takes over files that belong to no package)");
+
+	/* From here on, stop only between packages. */
+	struct sigaction sa = { .sa_handler = on_signal };
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGHUP, &sa, NULL);
+	size_t total = t->nadd + t->ndel, k = 0;
+	for (size_t i = 0; i < t->nadd && !interrupted; i++) {
+		pkg *p = t->add[i];
+		note("(%zu/%zu) %s %s %s", ++k, total, db_find(p->name) ? "upgrading" : "installing", p->name, p->version);
+		install_one(p);
+	}
+	for (size_t i = 0; i < t->ndel && !interrupted; i++) {
+		note("(%zu/%zu) removing %s %s", ++k, total, t->del[i]->name, t->del[i]->version);
+		remove_one(t->del[i]);
+	}
+	int failed = pending_run();
+	flush_disk();
+	if (interrupted)
+		die("interrupted after %zu of %zu packages; the packages handled so far are complete", k, total);
+	if (failed)
+		warn("%d install script(s) failed; the packages themselves are installed", failed);
+	return 0;
+}

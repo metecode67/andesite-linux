@@ -193,8 +193,12 @@ class Recipe:
     @property
     def hash(self):
         h = hashlib.sha256()
-        for p in sorted(self.dir.rglob("*")):
-            rel = p.relative_to(self.dir).as_posix()
+        files = [(p, p.relative_to(self.dir).as_posix()) for p in sorted(self.dir.rglob("*"))]
+        for fn, url, _ in self.source_list():
+            if url is None and fn.startswith("/"):
+                p = Path(fn)
+                files += [(q, q.relative_to(TOP).as_posix()) for q in ([p] if p.is_file() else sorted(p.rglob("*")))]
+        for p, rel in files:
             if p.is_symlink():
                 h.update(f"l {rel} {os.readlink(p)}\n".encode())
             elif p.is_file():
@@ -210,6 +214,12 @@ class Recipe:
         out, sums = [], list(self.vars["sha256"])
         for s in self.vars["sources"]:
             fn, sep, url = s.partition("::")
+            if fn == "tree" and sep:  # a file or directory of this repository
+                p = (TOP / url).resolve()
+                if not p.is_relative_to(TOP) or p.is_relative_to(BUILD) or not p.exists():
+                    raise Error(f"{self.name}: no {url} in the source tree")
+                out.append((str(p), None, None))
+                continue
             if not sep:
                 url = s
                 fn = os.path.basename(urllib.parse.urlparse(s).path) if "://" in s else s
@@ -504,7 +514,11 @@ def update_index(repo=None):
             continue
         blocks[name] = (ver, text)
         new_stamps[q.name] = [stamp, text]
-    data = "\n".join(blocks[n][1] for n in sorted(blocks)).encode()
+    body = "\n".join(blocks[n][1] for n in sorted(blocks))
+    # quarry refuses an index with a lower serial than the one it has.
+    head, _, was = db.read_text().partition("\n\n") if db.exists() else ("", "", "")
+    serial = head if was == body and head.startswith("serial = ") else f"serial = {int(time.time())}"
+    data = f"{serial}\n\n{body}".encode()
     sig = repo / (DB + ".sig")
     key = signing_key() if host_quarry() else None
     if key:
@@ -778,6 +792,11 @@ class Builder:
         r, src = self.r, self.w / "src"
         self.srcdir, first = ".", True
         for path, sha in fetch(r):
+            if path.is_dir():
+                shutil.copytree(path, src / path.name, symlinks=True)
+                if first:
+                    self.srcdir, first = path.name, False
+                continue
             before = set(os.listdir(src))
             if sha is None or not extract(path, src):
                 (src / path.name).parent.mkdir(parents=True, exist_ok=True)
