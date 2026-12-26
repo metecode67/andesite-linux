@@ -10,6 +10,8 @@ depends=(musl readline)
 makedepends=(flex bison)
 
 build() {
+	# written before C23, the default of GCC 16
+	CFLAGS+=" -std=gnu17"
 	./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib --sbindir=/usr/bin --with-readline
 	make MAKEINFO=true
 }

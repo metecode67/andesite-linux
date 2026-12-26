@@ -9,6 +9,8 @@ sha256=("418b74589bac73cfedf49730422a8ec6bc20f68ff564e9e65aa9a8873f18f0bc")
 depends=(musl m4)
 
 build() {
+	# written before C23, the default of GCC 16
+	CFLAGS+=" -std=gnu17"
 	./configure --prefix=/usr --disable-nls --disable-static
 	make
 }

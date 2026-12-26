@@ -9,6 +9,8 @@ sha256=("58c55d9c1402474065adae669511c191de374b0871eec781239ab400b907c327")
 depends=(musl ncurses)
 
 build() {
+	# written before C23, the default of GCC 16
+	CFLAGS+=" -std=gnu17"
 	./configure --prefix=/usr --disable-nls
 	make
 }

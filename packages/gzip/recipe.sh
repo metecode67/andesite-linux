@@ -9,6 +9,8 @@ sha256=("9aa0cc780dec156b8282844833b342ab7cb08c25d2cd9a1869cdd0df31deff48")
 depends=(musl)
 
 build() {
+	# written before C23, the default of GCC 16
+	CFLAGS+=" -std=gnu17"
 	./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib --sbindir=/usr/bin
 	make
 }
