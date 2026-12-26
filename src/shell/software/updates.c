@@ -1,0 +1,199 @@
+#include "software.h"
+
+typedef struct {
+    GtkWidget *box, *status, *check, *all, *list, *restart, *holder;
+    GtkSwitch *auto_check, *auto_install;
+    gboolean setting;
+    guint count;
+    guint64 total;
+} Updates;
+
+static char *ago(gint64 then)
+{
+    gint64 d = g_get_real_time() / G_USEC_PER_SEC - then;
+    if (!then)
+        return g_strdup("Never checked for updates");
+    if (d < 120)
+        return g_strdup("Checked just now");
+    if (d < 7200)
+        return g_strdup_printf("Checked %d minutes ago", (int)(d / 60));
+    if (d < 172800)
+        return g_strdup_printf("Checked %d hours ago", (int)(d / 3600));
+    return g_strdup_printf("Checked %d days ago", (int)(d / 86400));
+}
+
+static void sync_state(gpointer data)
+{
+    Updates *u = data;
+    AndesiteJob *all = store_job("*"), *check = store_job("refresh");
+    gboolean up = andesite_system_available();
+    g_autofree char *when = ago(andesite_get_int("Packages", "LastCheck", 0)), *size = g_format_size(u->total);
+    g_autofree char *some = g_strdup_printf("%u update%s, %s to download", u->count, u->count == 1 ? "" : "s", size);
+    AdwStatusPage *s = ADW_STATUS_PAGE(u->status);
+    adw_status_page_set_icon_name(s, !up ? "dialog-error-symbolic" : u->count ? "software-update-available-symbolic" : "object-select-symbolic");
+    adw_status_page_set_title(s, !up ? "Updates Are Not Available" : all ? "Installing Updates" : check ? "Checking for Updates"
+                                 : u->count ? "Updates Are Available" : "Everything Is Up to Date");
+    adw_status_page_set_description(s, !up ? "The system service is not running." : u->count ? some : when);
+    gtk_widget_set_visible(u->all, u->count && !all);
+    gtk_widget_set_visible(u->check, up && !all && !check);
+    gtk_widget_set_visible(u->restart, andesite_get_bool("Packages", "RebootNeeded", FALSE) && !all);
+    u->setting = TRUE;
+    gtk_switch_set_active(u->auto_check, andesite_get_bool("Packages", "AutoCheck", TRUE));
+    gtk_switch_set_active(u->auto_install, andesite_get_bool("Packages", "AutoInstall", FALSE));
+    u->setting = FALSE;
+}
+
+static void on_updates(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GtkWidget) box = data; /* keeps u alive */
+    Updates *u = g_object_get_data(G_OBJECT(box), "updates");
+    g_autoptr(GVariant) reply = andesite_call_finish(result, NULL);
+    widget_clear(u->holder);
+    u->count = 0;
+    u->total = 0;
+    if (reply) {
+        g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
+        GVariantIter iter;
+        GVariant *d;
+        GtkWidget *group = adw_preferences_group_new();
+        g_variant_iter_init(&iter, list);
+        while ((d = g_variant_iter_next_value(&iter))) {
+            const char *name = andesite_dict_string(d, "name");
+            App *app = store_app_of(name);
+            GtkWidget *row = adw_action_row_new();
+            g_autofree char *size = g_format_size(andesite_dict_uint(d, "size"));
+            g_autofree char *change = g_strdup_printf("%s → %s", andesite_dict_string(d, "installed"), andesite_dict_string(d, "version"));
+            GtkWidget *label = gtk_label_new(size);
+            adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+            adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), app ? app->name : name);
+            adw_action_row_set_subtitle(ADW_ACTION_ROW(row), change);
+            adw_action_row_add_prefix(ADW_ACTION_ROW(row), app_icon(app ? app->icon : "package-x-generic", 32));
+            gtk_widget_add_css_class(label, "dim-label");
+            adw_action_row_add_suffix(ADW_ACTION_ROW(row), label);
+            adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+            u->count++;
+            u->total += andesite_dict_uint(d, "size");
+            g_variant_unref(d);
+        }
+        if (u->count)
+            gtk_box_append(GTK_BOX(u->holder), group);
+        else {
+            g_object_ref_sink(group);
+            g_object_unref(group);
+        }
+    }
+    sync_state(u);
+}
+
+static void load(gpointer data)
+{
+    Updates *u = data;
+    sync_state(u);
+    andesite_call("Packages", "ListUpdates", NULL, NULL, NULL, on_updates, g_object_ref(u->box));
+}
+
+static void on_all(GtkButton *button, gpointer data)
+{
+    const char *none[] = { NULL };
+    store_start(GTK_WIDGET(button), "Upgrade", none, "*", "Install updates");
+}
+
+static void on_restart_answer(AdwAlertDialog *dialog, const char *answer, gpointer data)
+{
+    if (g_str_equal(answer, "restart"))
+        andesite_run(data, "Power", "Reboot", NULL, "Restart");
+}
+
+static void on_restart(GtkWidget *row, gpointer data)
+{
+    AdwDialog *d = adw_alert_dialog_new("Restart Now?", "Save your work first. All open apps will be closed.");
+    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "Later", "restart", "Restart", NULL);
+    adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "restart", ADW_RESPONSE_SUGGESTED);
+    adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
+    g_signal_connect_object(d, "response", G_CALLBACK(on_restart_answer), row, 0);
+    adw_dialog_present(d, row);
+}
+
+static void on_option_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GtkWidget) box = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    g_autofree char *text = reply ? NULL : andesite_error_text(error);
+    if (text)
+        andesite_toast(box, "%s", text);
+    sync_state(g_object_get_data(G_OBJECT(box), "updates")); /* back to the truth if it was refused */
+}
+
+static void on_switch(GtkSwitch *sw, GParamSpec *pspec, gpointer data)
+{
+    Updates *u = data;
+    if (!u->setting)
+        andesite_call("Packages", sw == u->auto_check ? "SetAutoCheck" : "SetAutoInstall", g_variant_new("(b)", gtk_switch_get_active(sw)),
+                      "Change how updates are installed", NULL, on_option_done, g_object_ref(u->box));
+}
+
+static GtkSwitch *option(GtkWidget *group, const char *title, const char *subtitle, Updates *u)
+{
+    GtkWidget *row = adw_action_row_new(), *sw = gtk_switch_new();
+    gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), sw);
+    adw_action_row_set_activatable_widget(ADW_ACTION_ROW(row), sw);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+    g_signal_connect(sw, "notify::active", G_CALLBACK(on_switch), u);
+    return GTK_SWITCH(sw);
+}
+
+GtkWidget *updates_new(void)
+{
+    Updates *u = g_new0(Updates, 1);
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *under = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12), *bar, *group, *row;
+    u->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 24);
+    g_object_set_data_full(G_OBJECT(u->box), "updates", u, g_free);
+    u->status = adw_status_page_new();
+    gtk_widget_add_css_class(u->status, "compact");
+    u->all = gtk_button_new_with_label("Install Updates");
+    gtk_widget_add_css_class(u->all, "pill");
+    gtk_widget_add_css_class(u->all, "suggested-action");
+    g_signal_connect(u->all, "clicked", G_CALLBACK(on_all), u);
+    u->check = gtk_button_new_with_label("Check Now");
+    gtk_widget_add_css_class(u->check, "pill");
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(u->check), "app.refresh");
+    gtk_widget_set_halign(buttons, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(buttons), u->all);
+    gtk_box_append(GTK_BOX(buttons), u->check);
+    gtk_box_append(GTK_BOX(under), buttons);
+    bar = job_bar_new("*");
+    gtk_box_append(GTK_BOX(under), bar);
+    bar = job_bar_new("refresh");
+    gtk_box_append(GTK_BOX(under), bar);
+    adw_status_page_set_child(ADW_STATUS_PAGE(u->status), under);
+    gtk_box_append(GTK_BOX(u->box), u->status);
+
+    u->restart = adw_preferences_group_new();
+    row = adw_action_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Restart to finish updating");
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "The new version of the system is used after a restart.");
+    adw_action_row_add_prefix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name("system-reboot-symbolic"));
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name("go-next-symbolic"));
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+    g_signal_connect(row, "activated", G_CALLBACK(on_restart), NULL);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(u->restart), row);
+    gtk_box_append(GTK_BOX(u->box), u->restart);
+
+    u->holder = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(u->box), u->holder);
+
+    group = adw_preferences_group_new();
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Automatic Updates");
+    u->auto_check = option(group, "Check Every Day", "You are told when there is something new", u);
+    u->auto_install = option(group, "Install Automatically", "Updates are installed in the background", u);
+    gtk_box_append(GTK_BOX(u->box), group);
+
+    GtkWidget *scroll = page_scroller(u->box, 700);
+    andesite_watch("Packages", u->box, sync_state, u);
+    store_watch(u->box, load, u);
+    return scroll;
+}

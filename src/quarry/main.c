@@ -43,6 +43,7 @@ static const char usage_text[] =
 "      --reinstall     install: also packages that are up to date\n"
 "      --overwrite     take over files that belong to no package\n"
 "      --cascade       remove: also everything that depends on the packages\n"
+"      --autoremove    remove: also dependencies that are then no longer needed\n"
 "      --download-only fetch packages, change nothing\n"
 "  -V, --version  -h, --help\n"
 "\n"
@@ -303,7 +304,7 @@ static int cmd_verify(const list *a)
 	return bad != 0;
 }
 
-enum { O_ROOT = 256, O_REPO, O_KEY, O_UNSIGNED, O_NOSCRIPTS, O_NOREFRESH, O_NOSYNC, O_REINSTALL, O_OVERWRITE, O_CASCADE, O_DOWNLOAD, O_PORCELAIN };
+enum { O_ROOT = 256, O_REPO, O_KEY, O_UNSIGNED, O_NOSCRIPTS, O_NOREFRESH, O_NOSYNC, O_REINSTALL, O_OVERWRITE, O_CASCADE, O_DOWNLOAD, O_PORCELAIN, O_AUTOREMOVE };
 
 int main(int argc, char **argv)
 {
@@ -314,7 +315,7 @@ int main(int argc, char **argv)
 		{ "allow-unsigned", 0, 0, O_UNSIGNED }, { "no-scripts", 0, 0, O_NOSCRIPTS },
 		{ "no-refresh", 0, 0, O_NOREFRESH }, { "no-sync", 0, 0, O_NOSYNC }, { "reinstall", 0, 0, O_REINSTALL },
 		{ "overwrite", 0, 0, O_OVERWRITE }, { "cascade", 0, 0, O_CASCADE }, { "download-only", 0, 0, O_DOWNLOAD },
-		{ "porcelain", 0, 0, O_PORCELAIN }, { 0 }
+		{ "porcelain", 0, 0, O_PORCELAIN }, { "autoremove", 0, 0, O_AUTOREMOVE }, { 0 }
 	};
 	const char *root = "/";
 	bool e = false, u = false, r = false;
@@ -339,6 +340,7 @@ int main(int argc, char **argv)
 		case O_OVERWRITE: opt.overwrite = true; break;
 		case O_CASCADE: opt.cascade = true; break;
 		case O_DOWNLOAD: opt.download_only = true; break;
+		case O_AUTOREMOVE: opt.autoremove = true; break;
 		case O_PORCELAIN: opt.porcelain = opt.quiet = true; break;
 		default: fputs("try 'quarry --help'\n", stderr); return 2;
 		}

@@ -251,6 +251,18 @@ static gboolean external_display(void)
 	return FALSE;
 }
 
+/* In a session the compositor sees the key and does what the person chose in Settings. */
+static gboolean session_running(void)
+{
+	g_autoptr(GDir) d = g_dir_open("/run/user", 0, NULL);
+	for (const char *e; d && (e = g_dir_read_name(d));) {
+		g_autofree char *p = g_build_filename("/run/user", e, "andesite/labwc", NULL);
+		if (g_file_test(p, G_FILE_TEST_IS_DIR))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 static gboolean input_event(gint fd, GIOCondition cond, gpointer node)
 {
 	struct input_event ev[16];
@@ -267,9 +279,12 @@ static gboolean input_event(gint fd, GIOCondition cond, gpointer node)
 			prop_set("Power", "LidClosed", g_variant_new_boolean(closed));
 			if (closed && !external_display())
 				start_sleep(NULL);
-		} else if (ev[i].type == EV_KEY && ev[i].code == KEY_POWER && ev[i].value == 1) {
-			g_message("power button");
-			RUN(NULL, NULL, NULL, "poweroff");
+		} else if (ev[i].type == EV_KEY && ev[i].value == 1 && !session_running()) {
+			if (ev[i].code == KEY_POWER) {
+				g_message("power button");
+				RUN(NULL, NULL, NULL, "poweroff");
+			} else if (ev[i].code == KEY_SLEEP || ev[i].code == KEY_SUSPEND)
+				start_sleep(NULL);
 		}
 	}
 	return G_SOURCE_CONTINUE;

@@ -182,6 +182,7 @@ class Base(unittest.TestCase):
         self.put("etc/os-release", 'NAME="Andesite Linux"\nVERSION_ID=1.0\n')
         self.put("etc/hostname", "rock\n")
         self.put("etc/vconsole.conf", "# keep me\nKEYMAP=\nFONT=ter\n")
+        self.put("usr/share/andesite/keyboards", "# comment\nGerman\tde\t\tde-latin1\nGerman, no dead keys\tde\tnodeadkeys\tde-latin1-nodeadkeys\n")
         self.put("etc/login.defs", "UID_MIN 1000\nUID_MAX 60000\nGID_MIN 1000\nGID_MAX 60000\nUSERGROUPS_ENAB yes\nCREATE_HOME yes\n")
         self.put("etc/default/useradd", "SHELL=/bin/bash\nHOME=/home\n")
         self.put("usr/share/zoneinfo/Europe/Berlin", "TZif2...")
@@ -378,6 +379,9 @@ class HostTimeLocale(Base):
         for x in ("# keep me", "KEYMAP=de-latin1-nodeadkeys", "FONT=ter", "XKBLAYOUT=de,us", "XKBVARIANT=nodeadkeys,"):
             self.assertIn(x + "\n", conf)
         self.assertEqual(self.anna.get("Locale.KeyboardLayout"), "de,us")
+        for layout, variant, console in (("de", "bone", "de-latin1"), ("xx", "", "us")):
+            self.anna.call("Locale.SetKeyboard", "ss", layout, variant)
+            self.assertIn(f"KEYMAP={console}\n", self.read("etc/vconsole.conf"))
         for bad in ("de_DE.UTF-8\nX=1", "$(id)", "de DE", ""):
             self.denied("InvalidArgument", self.anna, "Locale.SetLanguage", "s", bad)
         for bad in (("de\nKEYMAP=x", ""), ("de", "a;b"), ("", ""), ("de", "$x"), ("DE", "")):
@@ -713,7 +717,7 @@ class PackagesTest(Base):
         self.assertEqual(state, "failed")
         self.assertIn("cannot remove", text)
         self.finish(self.anna, self.anna.call("Packages.Remove", "as", ["paint"]))
-        self.wait(lambda: self.names("Packages.ListInstalled") == ["bash", "lib"])
+        self.wait(lambda: self.names("Packages.ListInstalled") == ["bash"])  # lib went along
         self.denied("NotAllowed", self.anna, "Packages.Remove", "as", ["bash"])
         for bad in (["--root"], ["nope"], [], ["a b"], ["../x"], ["/etc/shadow", "paint"]):
             self.denied("InvalidArgument", self.anna, "Packages.Install", "as", bad)

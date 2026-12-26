@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Software
+Comment=Install, update and remove apps
+Exec=andesite-software %F
+Icon=org.andesite.Software
+Categories=System;PackageManager;GTK;
+Keywords=apps;install;update;uninstall;remove;store;packages;
+MimeType=application/x-quarry-package;
+StartupNotify=true
+DBusActivatable=false

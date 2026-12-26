@@ -1,0 +1,266 @@
+/* Explore, category and search pages. */
+#include "software.h"
+
+/* --- explore --- */
+
+static void on_category(GtkButton *button, gpointer data) { push_page(category_page_new(data)); }
+
+static GtkWidget *category_tile(const Category *c)
+{
+    GtkWidget *button = gtk_button_new(), *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *label = gtk_label_new(c->title);
+    GtkWidget *image = gtk_image_new_from_icon_name(c->icon);
+    gtk_image_set_pixel_size(GTK_IMAGE(image), 24);
+    gtk_widget_add_css_class(image, "accent");
+    gtk_widget_add_css_class(label, "heading");
+    gtk_box_append(GTK_BOX(box), image);
+    gtk_box_append(GTK_BOX(box), label);
+    gtk_widget_set_margin_top(box, 10);
+    gtk_widget_set_margin_bottom(box, 10);
+    gtk_widget_set_margin_start(box, 6);
+    gtk_button_set_child(GTK_BUTTON(button), box);
+    gtk_widget_add_css_class(button, "card");
+    g_signal_connect(button, "clicked", G_CALLBACK(on_category), (gpointer)c);
+    return button;
+}
+
+static GtkWidget *empty_state(void)
+{
+    gboolean up = andesite_system_available();
+    GtkWidget *w = adw_status_page_new();
+    adw_status_page_set_icon_name(ADW_STATUS_PAGE(w), up ? "folder-download-symbolic" : "dialog-error-symbolic");
+    adw_status_page_set_title(ADW_STATUS_PAGE(w), up ? "No Apps Yet" : "Software Is Not Available");
+    adw_status_page_set_description(ADW_STATUS_PAGE(w), up ? "Connect to the internet and check for updates to load the list of apps."
+                                                          : "The system service is not running.");
+    gtk_widget_set_vexpand(w, TRUE);
+    if (up) {
+        GtkWidget *b = gtk_button_new_with_label("Load List");
+        gtk_widget_add_css_class(b, "pill");
+        gtk_widget_add_css_class(b, "suggested-action");
+        gtk_widget_set_halign(b, GTK_ALIGN_CENTER);
+        gtk_actionable_set_action_name(GTK_ACTIONABLE(b), "app.refresh");
+        adw_status_page_set_child(ADW_STATUS_PAGE(w), b);
+    }
+    return w;
+}
+
+static void explore_fill(gpointer data)
+{
+    GtkWidget *box = data;
+    GPtrArray *apps = store_apps();
+    widget_clear(box);
+    if (!store_ready()) {
+        GtkWidget *spinner = gtk_spinner_new();
+        gtk_spinner_start(GTK_SPINNER(spinner));
+        gtk_widget_set_size_request(spinner, 32, 32);
+        gtk_widget_set_vexpand(spinner, TRUE);
+        gtk_box_append(GTK_BOX(box), spinner);
+        return;
+    }
+    if (!apps->len) {
+        gtk_box_append(GTK_BOX(box), empty_state());
+        return;
+    }
+
+    GtkWidget *flow = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(flow), GTK_SELECTION_NONE);
+    gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(flow), TRUE);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(flow), 4);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(flow), 2);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(flow), 12);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(flow), 12);
+    for (const Category *c = categories; c->id; c++) {
+        gboolean any = FALSE;
+        for (guint i = 0; i < apps->len && !any; i++)
+            any = app_in_category(g_ptr_array_index(apps, i), c);
+        if (any)
+            gtk_flow_box_append(GTK_FLOW_BOX(flow), category_tile(c));
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child(flow); child; child = gtk_widget_get_next_sibling(child))
+        gtk_widget_set_focusable(child, FALSE);
+    gtk_box_append(GTK_BOX(box), page_heading("Categories"));
+    gtk_box_append(GTK_BOX(box), flow);
+
+    GPtrArray *fresh = g_ptr_array_new(), *here = g_ptr_array_new();
+    for (guint i = 0; i < apps->len; i++) {
+        App *a = g_ptr_array_index(apps, i);
+        g_ptr_array_add(a->installed ? here : fresh, a);
+    }
+    if (fresh->len) {
+        gtk_box_append(GTK_BOX(box), page_heading("Discover"));
+        gtk_box_append(GTK_BOX(box), app_grid(g_steal_pointer(&fresh)));
+    }
+    if (here->len) {
+        gtk_box_append(GTK_BOX(box), page_heading("Already Installed"));
+        gtk_box_append(GTK_BOX(box), app_grid(g_steal_pointer(&here)));
+    }
+    if (fresh)
+        g_ptr_array_unref(fresh);
+    if (here)
+        g_ptr_array_unref(here);
+}
+
+GtkWidget *explore_new(void)
+{
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    store_watch(box, explore_fill, box);
+    return page_scroller(box, 1000);
+}
+
+/* --- one category --- */
+
+static void category_fill(gpointer data)
+{
+    GtkWidget *box = data;
+    const Category *c = g_object_get_data(G_OBJECT(box), "category");
+    GPtrArray *apps = store_apps(), *list = g_ptr_array_new();
+    for (guint i = 0; i < apps->len; i++)
+        if (app_in_category(g_ptr_array_index(apps, i), c))
+            g_ptr_array_add(list, g_ptr_array_index(apps, i));
+    widget_clear(box);
+    gtk_box_append(GTK_BOX(box), app_grid(list));
+}
+
+static AdwNavigationPage *simple_page(const char *title, GtkWidget *content)
+{
+    GtkWidget *view = adw_toolbar_view_new();
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), adw_header_bar_new());
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), content);
+    return adw_navigation_page_new(view, title);
+}
+
+AdwNavigationPage *category_page_new(const Category *c)
+{
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    g_object_set_data(G_OBJECT(box), "category", (gpointer)c);
+    store_watch(box, category_fill, box);
+    return simple_page(c->title, page_scroller(box, 1000));
+}
+
+/* --- search --- */
+
+typedef struct { GtkWidget *box; char *text; GCancellable *cancel; guint later; } Search;
+
+static gboolean app_matches(const App *a, char **words)
+{
+    g_autofree char *all = g_strjoin(" ", a->name, a->summary, a->package, NULL), *hay = g_utf8_casefold(all, -1);
+    for (char **w = words; *w; w++)
+        if (!strstr(hay, *w))
+            return FALSE;
+    return TRUE;
+}
+
+static void on_package_row(GtkWidget *row, gpointer data) { show_details(g_object_get_data(G_OBJECT(row), "package")); }
+
+static void on_packages(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!reply) /* also: a newer search has replaced this one */
+        return;
+    Search *s = data;
+    g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
+    GtkWidget *group = adw_preferences_group_new();
+    GVariantIter iter;
+    GVariant *d;
+    guint n = 0;
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Other Software");
+    g_variant_iter_init(&iter, list);
+    while ((d = g_variant_iter_next_value(&iter))) {
+        const char *name = andesite_dict_string(d, "name");
+        if (!store_app_of(name) && n < 60) {
+            GtkWidget *row = adw_action_row_new();
+            adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+            adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), name);
+            adw_action_row_set_subtitle(ADW_ACTION_ROW(row), andesite_dict_string(d, "summary"));
+            if (andesite_dict_bool(d, "installed")) {
+                GtkWidget *check = gtk_image_new_from_icon_name("object-select-symbolic");
+                gtk_widget_add_css_class(check, "success");
+                gtk_widget_set_tooltip_text(check, "Installed");
+                adw_action_row_add_suffix(ADW_ACTION_ROW(row), check);
+            }
+            adw_action_row_add_suffix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name("go-next-symbolic"));
+            gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+            g_object_set_data_full(G_OBJECT(row), "package", g_strdup(name), g_free);
+            g_signal_connect(row, "activated", G_CALLBACK(on_package_row), NULL);
+            adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+            n++;
+        }
+        g_variant_unref(d);
+    }
+    if (n) {
+        gtk_box_append(GTK_BOX(s->box), group);
+        return;
+    }
+    g_object_ref_sink(group);
+    g_object_unref(group);
+    if (!gtk_widget_get_first_child(s->box)) {
+        GtkWidget *none = adw_status_page_new();
+        adw_status_page_set_icon_name(ADW_STATUS_PAGE(none), "system-search-symbolic");
+        adw_status_page_set_title(ADW_STATUS_PAGE(none), "Nothing Found");
+        adw_status_page_set_description(ADW_STATUS_PAGE(none), "Try another word.");
+        gtk_box_append(GTK_BOX(s->box), none);
+    }
+}
+
+static void search_fill(gpointer data)
+{
+    Search *s = data;
+    if (s->cancel)
+        g_cancellable_cancel(s->cancel);
+    g_clear_object(&s->cancel);
+    widget_clear(s->box);
+    if (!s->text || !*s->text)
+        return;
+    g_autofree char *folded = g_utf8_casefold(s->text, -1);
+    g_auto(GStrv) words = g_strsplit_set(folded, " \t", -1);
+    GPtrArray *apps = store_apps(), *list = g_ptr_array_new();
+    for (guint i = 0; i < apps->len; i++)
+        if (app_matches(g_ptr_array_index(apps, i), words))
+            g_ptr_array_add(list, g_ptr_array_index(apps, i));
+    if (list->len) {
+        gtk_box_append(GTK_BOX(s->box), page_heading("Apps"));
+        gtk_box_append(GTK_BOX(s->box), app_grid(list));
+    } else
+        g_ptr_array_unref(list);
+    s->cancel = g_cancellable_new();
+    andesite_call("Packages", "Search", g_variant_new("(s)", s->text), NULL, s->cancel, on_packages, s);
+}
+
+static gboolean search_later(gpointer data)
+{
+    ((Search *)data)->later = 0;
+    search_fill(data);
+    return G_SOURCE_REMOVE;
+}
+
+static void search_free(gpointer data)
+{
+    Search *s = data;
+    g_clear_handle_id(&s->later, g_source_remove);
+    if (s->cancel)
+        g_cancellable_cancel(s->cancel);
+    g_clear_object(&s->cancel);
+    g_free(s->text);
+    g_free(s);
+}
+
+GtkWidget *search_new(void)
+{
+    Search *s = g_new0(Search, 1);
+    s->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    GtkWidget *scroll = page_scroller(s->box, 1000);
+    g_object_set_data_full(G_OBJECT(scroll), "search", s, search_free);
+    store_watch(s->box, search_fill, s);
+    return scroll;
+}
+
+void search_set_text(GtkWidget *page, const char *text)
+{
+    Search *s = g_object_get_data(G_OBJECT(page), "search");
+    if (!g_strcmp0(s->text, text))
+        return;
+    g_free(s->text);
+    s->text = g_strdup(text);
+    g_clear_handle_id(&s->later, g_source_remove);
+    s->later = g_timeout_add(150, search_later, s);
+}

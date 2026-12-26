@@ -260,29 +260,25 @@ static void set_language(Call *c)
 	call_return(c, NULL);
 }
 
-/* The console map that goes with an XKB layout, where the names differ or the map is a variant. */
+/* The console map that goes with an XKB layout: name, layout, variant and console map, separated by tabs. */
 static char *console_keymap(const char *layout, const char *variant)
 {
-	static const struct { const char *layout, *variant, *map; } maps[] = {
-		{ "us", "", "us" }, { "us", "dvorak", "dvorak" }, { "us", "colemak", "colemak" }, { "gb", "", "uk" },
-		{ "de", "", "de-latin1" }, { "de", "nodeadkeys", "de-latin1-nodeadkeys" }, { "de", "neo", "neo" },
-		{ "at", "", "de-latin1" }, { "fr", "", "fr-latin1" }, { "fr", "bepo", "fr-bepo" }, { "ch", "", "de_CH-latin1" },
-		{ "ch", "fr", "fr_CH-latin1" }, { "be", "", "be-latin1" }, { "es", "", "es" }, { "latam", "", "la-latin1" },
-		{ "it", "", "it" }, { "pt", "", "pt-latin1" }, { "br", "", "br-abnt2" }, { "se", "", "sv-latin1" },
-		{ "no", "", "no-latin1" }, { "dk", "", "dk-latin1" }, { "fi", "", "fi" }, { "is", "", "is-latin1" },
-		{ "nl", "", "nl2" }, { "pl", "", "pl2" }, { "cz", "", "cz-lat2" }, { "cz", "qwerty", "cz-qwertz" }, { "sk", "", "sk-qwertz" },
-		{ "hu", "", "hu" }, { "ro", "", "ro" }, { "hr", "", "croat" }, { "si", "", "slovene" }, { "rs", "", "sr-latin" },
-		{ "tr", "", "trq" }, { "tr", "f", "trf" }, { "ru", "", "ruwin_alt-UTF-8" }, { "ua", "", "ua-utf" }, { "by", "", "by" },
-		{ "bg", "", "bg_bds-utf8" }, { "gr", "", "gr" }, { "il", "", "il" }, { "jp", "", "jp106" }, { "ca", "", "cf" },
-		{ "ee", "", "et" }, { "lt", "", "lt" }, { "lv", "", "lv" }, { "mk", "", "mk-utf" },
-	};
-	g_autofree char *first = g_strndup(layout, strcspn(layout, ","));
-	g_autofree char *var = g_strndup(variant, strcspn(variant, ","));
-	const char *best = NULL;
-	for (gsize i = 0; i < G_N_ELEMENTS(maps); i++)
-		if (!strcmp(maps[i].layout, first) && (!strcmp(maps[i].variant, var) || (!*maps[i].variant && !best)))
-			best = maps[i].map;
-	return g_strdup(best ? best : "us");
+	g_autofree char *t = read_text("/usr/share/andesite/keyboards");
+	g_autofree char *first = g_strndup(layout, strcspn(layout, ",")), *var = g_strndup(variant, strcspn(variant, ","));
+	g_auto(GStrv) lines = g_strsplit(t ? t : "", "\n", -1);
+	char *best = NULL;
+	for (char **l = lines; *l; l++) {
+		g_auto(GStrv) f = g_strsplit(*l, "\t", 4);
+		if (**l == '#' || g_strv_length(f) != 4 || strcmp(f[1], first) || (strcmp(f[2], var) && best))
+			continue; /* the plain layout is better than nothing, the variant better than that */
+		g_free(best);
+		best = g_strdup(g_strstrip(f[3]));
+		if (!strcmp(f[2], var))
+			break;
+	}
+	if (best && (!*best || strspn(best, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-") != strlen(best)))
+		g_clear_pointer(&best, g_free);
+	return best ? best : g_strdup("us");
 }
 
 static void set_keyboard(Call *c)

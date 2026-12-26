@@ -1,0 +1,162 @@
+#include "software.h"
+
+static struct {
+    GtkWindow *window;
+    AdwNavigationView *nav;
+    AdwViewStack *stack;
+    AdwViewStackPage *updates;
+    GtkWidget *content, *search, *entry, *button;
+} ui;
+
+void push_page(AdwNavigationPage *page) { adw_navigation_view_push(ui.nav, page); }
+void show_details(const char *package) { push_page(details_page_new(package)); }
+
+static void on_refresh_action(GSimpleAction *action, GVariant *param, gpointer data)
+{
+    if (ui.window)
+        store_start(GTK_WIDGET(ui.window), "Refresh", NULL, "refresh", "Check for updates");
+}
+
+static void sync_badge(gpointer data)
+{
+    adw_view_stack_page_set_badge_number(ui.updates, (guint)andesite_get_int("Packages", "Updates", 0));
+    adw_view_stack_page_set_needs_attention(ui.updates, andesite_get_int("Packages", "Updates", 0) > 0);
+}
+
+static void on_search_changed(GtkSearchEntry *entry, gpointer data)
+{
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(entry));
+    search_set_text(ui.search, text);
+    gtk_stack_set_visible_child(GTK_STACK(ui.content), *text ? ui.search : GTK_WIDGET(ui.stack));
+}
+
+static void on_tab(AdwViewStack *stack, GParamSpec *pspec, gpointer data)
+{
+    gtk_editable_set_text(GTK_EDITABLE(ui.entry), "");
+}
+
+static void on_search_mode(GtkSearchBar *bar, GParamSpec *pspec, gpointer data)
+{
+    if (gtk_search_bar_get_search_mode(bar))
+        gtk_widget_grab_focus(ui.entry);
+}
+
+static void create_window(GtkApplication *app)
+{
+    ui.window = GTK_WINDOW(adw_application_window_new(app));
+    gtk_window_set_title(ui.window, "Software");
+    gtk_window_set_icon_name(ui.window, "org.andesite.Software");
+    gtk_window_set_default_size(ui.window, 1040, 740);
+    gtk_widget_set_size_request(GTK_WIDGET(ui.window), 360, 300);
+
+    ui.stack = ADW_VIEW_STACK(adw_view_stack_new());
+    adw_view_stack_add_titled_with_icon(ui.stack, explore_new(), "explore", "Explore", "system-software-install-symbolic");
+    adw_view_stack_add_titled_with_icon(ui.stack, installed_new(), "installed", "Installed", "view-app-grid-symbolic");
+    ui.updates = adw_view_stack_add_titled_with_icon(ui.stack, updates_new(), "updates", "Updates", "software-update-available-symbolic");
+    ui.search = search_new();
+    ui.content = gtk_stack_new();
+    gtk_stack_add_child(GTK_STACK(ui.content), GTK_WIDGET(ui.stack));
+    gtk_stack_add_child(GTK_STACK(ui.content), ui.search);
+
+    GtkWidget *view = adw_toolbar_view_new(), *header = adw_header_bar_new(), *switcher = adw_view_switcher_new(), *bar = gtk_search_bar_new();
+    GtkWidget *bottom = adw_view_switcher_bar_new(), *clamp = adw_clamp_new();
+    adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), ui.stack);
+    adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_SWITCHER_POLICY_WIDE);
+    adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), switcher);
+    adw_view_switcher_bar_set_stack(ADW_VIEW_SWITCHER_BAR(bottom), ui.stack);
+    ui.button = gtk_toggle_button_new();
+    gtk_button_set_icon_name(GTK_BUTTON(ui.button), "system-search-symbolic");
+    gtk_widget_set_tooltip_text(ui.button, "Search");
+    adw_header_bar_pack_start(ADW_HEADER_BAR(header), ui.button);
+    ui.entry = gtk_search_entry_new();
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(ui.entry), "Search apps and other software");
+    gtk_widget_set_hexpand(ui.entry, TRUE);
+    adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 520);
+    adw_clamp_set_child(ADW_CLAMP(clamp), ui.entry);
+    gtk_search_bar_set_child(GTK_SEARCH_BAR(bar), clamp);
+    gtk_search_bar_connect_entry(GTK_SEARCH_BAR(bar), GTK_EDITABLE(ui.entry));
+    gtk_search_bar_set_key_capture_widget(GTK_SEARCH_BAR(bar), GTK_WIDGET(ui.window)); /* just start typing */
+    g_object_bind_property(ui.button, "active", bar, "search-mode-enabled", G_BINDING_BIDIRECTIONAL);
+    g_signal_connect(ui.entry, "search-changed", G_CALLBACK(on_search_changed), NULL);
+    g_signal_connect(bar, "notify::search-mode-enabled", G_CALLBACK(on_search_mode), NULL);
+    g_signal_connect(ui.stack, "notify::visible-child", G_CALLBACK(on_tab), NULL);
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), bar);
+    adw_toolbar_view_add_bottom_bar(ADW_TOOLBAR_VIEW(view), bottom);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), ui.content);
+
+    ui.nav = ADW_NAVIGATION_VIEW(adw_navigation_view_new());
+    adw_navigation_view_add(ui.nav, adw_navigation_page_new(view, "Software"));
+    GtkWidget *toasts = adw_toast_overlay_new();
+    adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(toasts), GTK_WIDGET(ui.nav));
+    adw_application_window_set_content(ADW_APPLICATION_WINDOW(ui.window), toasts);
+
+    /* The tabs move to the bottom when the window is narrow. */
+    AdwBreakpoint *narrow = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 560sp"));
+    GValue yes = G_VALUE_INIT, none = G_VALUE_INIT;
+    g_value_init(&yes, G_TYPE_BOOLEAN);
+    g_value_set_boolean(&yes, TRUE);
+    g_value_init(&none, GTK_TYPE_WIDGET);
+    adw_breakpoint_add_setter(narrow, G_OBJECT(bottom), "reveal", &yes);
+    adw_breakpoint_add_setter(narrow, G_OBJECT(header), "title-widget", &none);
+    adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(ui.window), narrow);
+    andesite_watch("Packages", ui.window, sync_badge, NULL);
+}
+
+static void show_window(GtkApplication *app)
+{
+    if (!ui.window) {
+        create_window(app);
+        g_object_add_weak_pointer(G_OBJECT(ui.window), (gpointer *)&ui.window);
+    }
+    gtk_window_present(ui.window);
+}
+
+static void on_activate(GtkApplication *app, gpointer data) { show_window(app); }
+
+static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpointer data)
+{
+    GVariantDict *o = g_application_command_line_get_options_dict(cl);
+    const char *text;
+    g_auto(GStrv) files = NULL;
+    show_window(GTK_APPLICATION(app));
+    if (g_variant_dict_lookup(o, "details", "&s", &text)) {
+        adw_navigation_view_pop_to_page(ui.nav, adw_navigation_view_get_previous_page(ui.nav, adw_navigation_view_get_visible_page(ui.nav))
+                                                    ?: adw_navigation_view_get_visible_page(ui.nav));
+        show_details(text);
+    } else if (g_variant_dict_lookup(o, "search", "&s", &text)) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ui.button), TRUE);
+        gtk_editable_set_text(GTK_EDITABLE(ui.entry), text);
+    } else if (g_variant_dict_contains(o, "updates"))
+        adw_view_stack_set_visible_child_name(ui.stack, "updates");
+    else if (g_variant_dict_contains(o, "installed"))
+        adw_view_stack_set_visible_child_name(ui.stack, "installed");
+    if (g_variant_dict_lookup(o, G_OPTION_REMAINING, "^aay", &files))
+        for (char **f = files; *f; f++) {
+            g_autoptr(GFile) file = g_application_command_line_create_file_for_arg(cl, *f);
+            g_autofree char *path = g_file_get_path(file);
+            if (path)
+                push_page(file_page_new(path));
+        }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    static const GOptionEntry options[] = {
+        { "details", 0, 0, G_OPTION_ARG_STRING, NULL, "Show the page of a package", "PACKAGE" },
+        { "search", 0, 0, G_OPTION_ARG_STRING, NULL, "Search for something", "TEXT" },
+        { "updates", 0, 0, G_OPTION_ARG_NONE, NULL, "Show updates", NULL },
+        { "installed", 0, 0, G_OPTION_ARG_NONE, NULL, "Show what is installed", NULL },
+        { G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_FILENAME_ARRAY, NULL, NULL, "[FILE.qpk]" },
+        { NULL }
+    };
+    static const GActionEntry actions[] = { { "refresh", on_refresh_action } };
+    andesite_early_init();
+    g_autoptr(AdwApplication) app = andesite_application_new("org.andesite.Software", G_APPLICATION_HANDLES_COMMAND_LINE);
+    g_application_add_main_option_entries(G_APPLICATION(app), options);
+    g_action_map_add_action_entries(G_ACTION_MAP(app), actions, G_N_ELEMENTS(actions), NULL);
+    g_signal_connect(app, "activate", G_CALLBACK(on_activate), NULL);
+    g_signal_connect(app, "command-line", G_CALLBACK(on_command_line), NULL);
+    return g_application_run(G_APPLICATION(app), argc, argv);
+}

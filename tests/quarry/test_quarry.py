@@ -210,6 +210,17 @@ class Basics(Base):
         self.q("remove", "--cascade", "a")
         self.assertEqual(self.installed(), {})
 
+    def test_remove_with_orphans(self):
+        self.pkg("lib")
+        self.pkg("shared")
+        self.pkg("app", depend=["lib", "shared"])
+        self.pkg("other", depend="shared")
+        self.pkg("old")
+        self.install("app", "other", "old")
+        self.q("mark", "dependency", "old")
+        self.q("remove", "--autoremove", "app")
+        self.assertEqual(set(self.installed()), {"other", "shared", "old"})
+
     def test_dependency_cycle_and_missing(self):
         self.pkg("a", depend="b")
         self.pkg("b", depend="a")

@@ -356,6 +356,40 @@ plan resolve_upgrade(const list *names)
 	return finish();
 }
 
+static bool keep_all(const pkg *p)
+{
+	(void)p;
+	return true;
+}
+
+/* What the explicitly installed packages of a set need, themselves included. */
+static set needed(set *s)
+{
+	set out = { 0 };
+	pkg **v = NULL;
+	size_t n = 0;
+	for (size_t i = 0; i < s->n; i++)
+		s->v[i]->mark = 0;
+	for (size_t i = 0; i < s->n; i++)
+		if (s->v[i]->explicit_)
+			visit(s, s->v[i], &v, &n, keep_all);
+	for (size_t i = 0; i < n; i++)
+		set_put(&out, v[i]);
+	return out;
+}
+
+/* Take out dependencies that were needed until now. Older orphans stay. */
+static void drop_orphans(void)
+{
+	set all = { 0 };
+	for (size_t i = 0; i < ninstalled; i++)
+		set_put(&all, installed[i]);
+	set before = needed(&all), after = needed(&final);
+	for (size_t i = 0; i < before.n; i++)
+		if (!before.v[i]->explicit_ && !map_get(&after.by_name, before.v[i]->name))
+			set_drop(&final, before.v[i]);
+}
+
 plan resolve_remove(const list *names)
 {
 	final_init();
@@ -384,34 +418,21 @@ plan resolve_remove(const list *names)
 					set_drop(&final, p);
 					again = true;
 				} else
-					buf_printf(&b, "\n  %s needs %s", p->name, p->depend.v[j]);
+					buf_printf(&b, "%s%s needs %s", b.n ? ", " : "", p->name, p->depend.v[j]);
 				break;
 			}
 		}
 		if (b.n)
-			die("cannot remove, because:%s\n(--cascade removes these too)", b.p);
+			die("cannot remove: %s%s", b.p, opt.porcelain ? "" : " (--cascade removes these too)");
 	}
+	if (opt.autoremove)
+		drop_orphans();
 	return make_plan();
-}
-
-static bool keep_all(const pkg *p)
-{
-	(void)p;
-	return true;
 }
 
 plan resolve_autoremove(void)
 {
-	set all;
-	pkg **keep = NULL;
-	size_t n = 0;
 	final_init();
-	all = final;
-	for (size_t i = 0; i < all.n; i++)
-		if (all.v[i]->explicit_)
-			visit(&all, all.v[i], &keep, &n, keep_all);
-	final = (set){ 0 };
-	for (size_t i = 0; i < n; i++)
-		set_put(&final, keep[i]);
+	final = needed(&final);
 	return make_plan();
 }

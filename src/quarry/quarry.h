@@ -126,7 +126,7 @@ bool sig_verify(const void *data, size_t len, const char *sig_text, const char *
 
 /* --- repo.c --- */
 typedef struct {
-	bool yes, no_scripts, no_sync, allow_unsigned, reinstall, cascade, download_only, no_refresh, overwrite, quiet, porcelain;
+	bool yes, no_scripts, no_sync, allow_unsigned, reinstall, cascade, download_only, no_refresh, overwrite, quiet, porcelain, autoremove;
 	const char *repo_url;
 	list keys;
 } options;

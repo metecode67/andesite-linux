@@ -114,6 +114,10 @@ Take over existing files that belong to no package.
 With
 .Cm remove ,
 also remove everything that depends on the packages.
+.It Fl -autoremove
+With
+.Cm remove ,
+also remove dependencies that nothing needs any more afterwards.
 .It Fl -download-only
 Fetch and verify packages, change nothing else.
 .El

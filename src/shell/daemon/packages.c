@@ -304,6 +304,8 @@ static Job *job_new(const char *kind, const char *command, const char *const *ar
 	g_ptr_array_add(j->argv, g_strdup("--yes"));
 	if (!strcmp(command, "upgrade"))
 		g_ptr_array_add(j->argv, g_strdup("--no-refresh")); /* install what was shown */
+	if (!strcmp(command, "remove"))
+		g_ptr_array_add(j->argv, g_strdup("--autoremove"));
 	g_ptr_array_add(j->argv, g_strdup(command));
 	g_ptr_array_add(j->argv, g_strdup("--"));
 	for (; *args; args++)
