@@ -1,0 +1,5 @@
+/build/
+/keys/*.sec
+*.o
+*.qpk
+*.iso
