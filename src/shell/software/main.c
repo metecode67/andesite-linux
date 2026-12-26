@@ -9,7 +9,7 @@ static struct {
 } ui;
 
 void push_page(AdwNavigationPage *page) { adw_navigation_view_push(ui.nav, page); }
-void show_details(const char *package) { push_page(details_page_new(package)); }
+void show_details(const char *package) { push_page(details_page_new(package, FALSE)); }
 
 static void on_refresh_action(GSimpleAction *action, GVariant *param, gpointer data)
 {
@@ -40,6 +40,8 @@ static void on_search_mode(GtkSearchBar *bar, GParamSpec *pspec, gpointer data)
     if (gtk_search_bar_get_search_mode(bar))
         gtk_widget_grab_focus(ui.entry);
 }
+
+static void open_wanted(gpointer data);
 
 static void create_window(GtkApplication *app)
 {
@@ -86,7 +88,7 @@ static void create_window(GtkApplication *app)
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), ui.content);
 
     ui.nav = ADW_NAVIGATION_VIEW(adw_navigation_view_new());
-    adw_navigation_view_add(ui.nav, adw_navigation_page_new(view, "Software"));
+    adw_navigation_view_add(ui.nav, adw_navigation_page_new_with_tag(view, "Software", "main"));
     GtkWidget *toasts = adw_toast_overlay_new();
     adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(toasts), GTK_WIDGET(ui.nav));
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(ui.window), toasts);
@@ -101,6 +103,7 @@ static void create_window(GtkApplication *app)
     adw_breakpoint_add_setter(narrow, G_OBJECT(header), "title-widget", &none);
     adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(ui.window), narrow);
     andesite_watch("Packages", ui.window, sync_badge, NULL);
+    store_watch(ui.window, open_wanted, NULL);
 }
 
 static void show_window(GtkApplication *app)
@@ -114,6 +117,44 @@ static void show_window(GtkApplication *app)
 
 static void on_activate(GtkApplication *app, gpointer data) { show_window(app); }
 
+/* andesite-software:updates, :info?package=NAME, :info?app=ID.desktop, :remove?app=ID.desktop */
+static struct { char *app, *package; gboolean remove; } wanted;
+
+/* The package of an app is known only once the list of apps is here. */
+static void open_wanted(gpointer data)
+{
+    if (!store_ready() || !(wanted.app || wanted.package) || !ui.window)
+        return;
+    g_autofree char *app = g_steal_pointer(&wanted.app), *package = g_steal_pointer(&wanted.package);
+    for (guint i = 0; app && !package && i < store_apps()->len; i++) {
+        App *a = g_ptr_array_index(store_apps(), i);
+        if (g_str_equal(a->id, app))
+            package = g_strdup(a->package);
+    }
+    if (package)
+        push_page(details_page_new(package, wanted.remove));
+    else
+        andesite_toast(GTK_WIDGET(ui.nav), "This app did not come from a package");
+}
+
+static void open_uri(const char *uri)
+{
+    const char *what = uri + strlen("andesite-software:"), *query = strchr(what, '?');
+    g_autofree char *page = g_strndup(what, query ? (gsize)(query - what) : strlen(what));
+    if (query) {
+        g_autoptr(GHashTable) q = g_uri_parse_params(query + 1, -1, "&", G_URI_PARAMS_NONE, NULL);
+        g_free(wanted.app);
+        g_free(wanted.package);
+        wanted.app = q ? g_strdup(g_hash_table_lookup(q, "app")) : NULL;
+        wanted.package = q ? g_strdup(g_hash_table_lookup(q, "package")) : NULL;
+        wanted.remove = g_str_equal(page, "remove");
+        open_wanted(NULL);
+    } else if (adw_view_stack_get_child_by_name(ui.stack, page)) {
+        adw_navigation_view_pop_to_tag(ui.nav, "main");
+        adw_view_stack_set_visible_child_name(ui.stack, page);
+    }
+}
+
 static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpointer data)
 {
     GVariantDict *o = g_application_command_line_get_options_dict(cl);
@@ -121,8 +162,7 @@ static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpoin
     g_auto(GStrv) files = NULL;
     show_window(GTK_APPLICATION(app));
     if (g_variant_dict_lookup(o, "details", "&s", &text)) {
-        adw_navigation_view_pop_to_page(ui.nav, adw_navigation_view_get_previous_page(ui.nav, adw_navigation_view_get_visible_page(ui.nav))
-                                                    ?: adw_navigation_view_get_visible_page(ui.nav));
+        adw_navigation_view_pop_to_tag(ui.nav, "main");
         show_details(text);
     } else if (g_variant_dict_lookup(o, "search", "&s", &text)) {
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ui.button), TRUE);
@@ -133,6 +173,10 @@ static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpoin
         adw_view_stack_set_visible_child_name(ui.stack, "installed");
     if (g_variant_dict_lookup(o, G_OPTION_REMAINING, "^aay", &files))
         for (char **f = files; *f; f++) {
+            if (g_str_has_prefix(*f, "andesite-software:")) {
+                open_uri(*f);
+                continue;
+            }
             g_autoptr(GFile) file = g_application_command_line_create_file_for_arg(cl, *f);
             g_autofree char *path = g_file_get_path(file);
             if (path)

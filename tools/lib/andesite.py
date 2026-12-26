@@ -21,6 +21,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import types
 import urllib.parse
 import zipfile
 from pathlib import Path
@@ -747,6 +748,71 @@ def desktop_apps(tree):
     return out
 
 
+def package_file(name, version, arch):
+    """Only characters that every web server and release page leaves alone; the index has the real name."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", f"{name}-{version}.{arch}.qpk")
+
+
+APP_ICONS = "andesite-app-icons"
+
+
+def build_app_icons():
+    """Package the icons of all applications, so that the Software app can show those not installed.
+
+    There is no recipe: the contents come from the other packages. Call with the "repo" lock held.
+    """
+    index = Index()
+    with tempfile.TemporaryDirectory(dir=WORK) as tmp:
+        tree = Path(tmp) / "pkg"
+        dest = tree / "usr/share/andesite/app-icons"
+        dest.mkdir(parents=True)
+        tree.chmod(0o755)
+        digest = hashlib.sha256()
+        for name, info in sorted(index.pkgs.items()):
+            for app in info.get("app", []):
+                f = app.split("\t")
+                if len(f) != 5 or not f[4] or "/" in f[0]:
+                    continue
+                best = None
+                for q in [info] + [i for i in index.pkgs.values() if i.get("base") == info.get("base") and i is not info]:
+                    for line in read_meta(REPO / q["file"][0], ".FILES").splitlines():
+                        c = line.split("\t")
+                        p = c[4]
+                        if c[0] != "f" or os.path.splitext(os.path.basename(p))[0] != f[4] or not p.endswith((".svg", ".png")) or \
+                                not p.startswith(("usr/share/icons/hicolor/", "usr/share/pixmaps/")):
+                            continue
+                        m = re.search(r"/(\d+)x\d+/", p)
+                        rank = 1000 if "/scalable/" in p else int(m[1]) if m and int(m[1]) <= 256 else 1
+                        if not best or rank > best[0]:
+                            best = (rank, q["file"][0], p, c[3])
+                    if best:
+                        break
+                if not best:
+                    warn(f"{name}: no icon {f[4]} for {f[0]}")
+                    continue
+                out = dest / (f[0].removesuffix(".desktop") + os.path.splitext(best[2])[1])
+                r = subprocess.run(["tar", "-I", "zstd -dq", "-xOf", str(REPO / best[1]), best[2]], capture_output=True, check=True)
+                out.write_bytes(r.stdout)
+                out.chmod(0o644)
+                digest.update(f"{out.name} {best[3]}\n".encode())
+        old = index.pkgs.get(APP_ICONS)
+        if not any(dest.iterdir()) or old and old["recipehash"][0] == digest.hexdigest():
+            return False
+        release = int(old["version"][0].rpartition("-")[2]) + 1 if old else 1
+        lists = ("depends", "provides", "conflicts", "replaces", "conffiles")
+        b = Builder.__new__(Builder)
+        b.r = types.SimpleNamespace(
+            name=APP_ICONS, fullversion=f"1.0-{release}", summary="Icons of all applications in the repository", dir=PACKAGES / APP_ICONS,
+            url="https://github.com/metecode67/andesite-linux", license="various, see the packages", vars={k: [] for k in lists}, depends=[])
+        b.conf, b.index, b.closure, b.recipe_hash = distro_conf(), index, [], digest.hexdigest()
+        b.epoch, b.verbose, b.logf = int(b.conf["SOURCE_DATE_EPOCH"]), False, io.StringIO()
+        _, out = b.pack(APP_ICONS, tree, {APP_ICONS: {"provides": set(), "needs": set()}})
+        if old:
+            (REPO / old["file"][0]).unlink(missing_ok=True)
+        out.rename(REPO / package_file(APP_ICONS, b.r.fullversion, b.conf["DISTRO_ARCH"]))
+        return True
+
+
 class Builder:
     def __init__(self, recipe, keep=False, shell=False, check=False, seed=False, verbose=False,
                  ignore_missing=False, jobs=4, load=6):
@@ -972,7 +1038,7 @@ class Builder:
             old = Index()
             dests = []
             for name, tmp in out:
-                dest = REPO / f"{name}-{r.fullversion}.{self.conf['DISTRO_ARCH']}.qpk"
+                dest = REPO / package_file(name, r.fullversion, self.conf["DISTRO_ARCH"])
                 if name in old.pkgs and old.pkgs[name]["file"][0] != dest.name:
                     (REPO / old.pkgs[name]["file"][0]).unlink(missing_ok=True)
                 os.rename(tmp, dest)

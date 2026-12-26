@@ -1,0 +1,35 @@
+# Quick checks of everything that does not need the distribution to be built.
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends shellcheck meson ninja-build pkg-config zstd curl patch \
+            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.4-dev \
+            libgtk4-layer-shell-dev libwayland-dev wayland-protocols dbus python3-gi python3-dbus busybox-static file openssl
+      - name: Recipes and shell scripts
+        run: make lint
+      - name: quarry
+        run: sudo tests/quarry/run.sh
+      - name: andesited
+        run: |
+          sudo git config --global --add safe.directory "$PWD"
+          sudo tests/daemon/run.sh
+      - name: Desktop programs
+        run: |
+          meson setup /tmp/shell src/shell --werror
+          ninja -C /tmp/shell

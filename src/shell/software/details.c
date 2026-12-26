@@ -7,6 +7,7 @@ typedef struct {
     GVariant *details;
     char *error;
     GCancellable *cancel;
+    gboolean shown, ask_remove;
 } Page;
 
 static const char *title_of(Page *p, App *app)
@@ -117,6 +118,8 @@ static void fill(gpointer data)
     Page *p = data;
     App *app = p->package ? store_app_of(p->package) : NULL;
     GVariant *d = p->details;
+    GtkWidget *focus = gtk_widget_get_root(p->box) ? gtk_root_get_focus(gtk_widget_get_root(p->box)) : NULL;
+    gboolean take = !p->shown || !focus || gtk_widget_is_ancestor(focus, p->box);
     widget_clear(p->box);
     if (!d) {
         GtkWidget *w;
@@ -170,6 +173,16 @@ static void fill(gpointer data)
     gtk_box_append(GTK_BOX(head), icon);
     gtk_box_append(GTK_BOX(head), texts);
     gtk_box_append(GTK_BOX(p->box), head);
+
+    /* The main button has the focus at first, and gets it back when the page is rebuilt. */
+    if (take && gtk_widget_get_first_child(p->buttons))
+        gtk_widget_grab_focus(gtk_widget_get_first_child(p->buttons));
+    p->shown = TRUE;
+
+    if (p->ask_remove && installed && !store_job(p->package)) {
+        p->ask_remove = FALSE;
+        on_remove(NULL, p);
+    }
 
     if (p->file) {
         GtkWidget *warn = adw_preferences_group_new(), *row = adw_action_row_new();
@@ -273,11 +286,12 @@ static AdwNavigationPage *page_new(Page *p, const char *title)
     return adw_navigation_page_new(view, title);
 }
 
-AdwNavigationPage *details_page_new(const char *package)
+AdwNavigationPage *details_page_new(const char *package, gboolean ask_remove)
 {
     Page *p = g_new0(Page, 1);
     App *app = store_app_of(package);
     p->package = g_strdup(package);
+    p->ask_remove = ask_remove;
     AdwNavigationPage *page = page_new(p, app ? app->name : package);
     store_watch(p->box, reload, p);
     return page;

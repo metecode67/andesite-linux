@@ -44,7 +44,7 @@ GtkWidget *updates_new(void);
 GtkWidget *search_new(void);
 void search_set_text(GtkWidget *page, const char *text);
 AdwNavigationPage *category_page_new(const Category *c);
-AdwNavigationPage *details_page_new(const char *package);
+AdwNavigationPage *details_page_new(const char *package, gboolean ask_remove);
 AdwNavigationPage *file_page_new(const char *path); /* a .qpk file */
 
 /* --- main.c --- */

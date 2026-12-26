@@ -45,11 +45,15 @@ def check(index):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dir", nargs="?", type=Path, default=andesite.REPO)
+    ap.add_argument("--app-icons", action="store_true", help="bring the package andesite-app-icons up to date (build/repo only)")
     ap.add_argument("--check", action="store_true", help="also check that the repository is complete and free of file conflicts")
     ap.add_argument("--require-signature", action="store_true", help="fail instead of leaving the index unsigned")
     a = ap.parse_args()
     andesite.make_dirs()
     with andesite.lock("repo"):
+        if a.app_icons:
+            andesite.update_index()
+            andesite.build_app_icons()
         n, signed = andesite.update_index(a.dir.resolve())
     andesite.say(f"{a.dir}: {n} packages, {'signed' if signed else 'NOT signed (build/host/bin/quarry is missing)'}")
     if a.require_signature and not signed:
