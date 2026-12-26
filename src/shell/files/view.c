@@ -793,7 +793,10 @@ static void open_info(FilesView *v, GFileInfo *info)
   if (!g_app_info_launch(app, &one, G_APP_LAUNCH_CONTEXT(ctx), &e))
     andesite_toast(GTK_WIDGET(v), "%s", e->message);
   else
-    gtk_recent_manager_add_item(gtk_recent_manager_get_default(), g_file_peek_path(f));
+  {
+    g_autofree char *uri = g_file_get_uri(f);
+    gtk_recent_manager_add_item(gtk_recent_manager_get_default(), uri);
+  }
 }
 
 static void on_activate(GtkWidget *w, guint pos, gpointer data)

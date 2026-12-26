@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+GenericName=Text Editor
+Comment=Write and change text files
+Exec=andesite-editor %U
+Icon=org.andesite.TextEditor
+Categories=GTK;Utility;TextEditor;
+Keywords=write;notes;code;notepad;
+StartupNotify=true
+MimeType=text/plain;text/x-csrc;text/x-chdr;text/x-python;text/x-script.python;application/x-shellscript;text/markdown;application/json;text/css;text/x-log;text/x-makefile;application/xml;text/xml;text/csv;application/toml;application/yaml;

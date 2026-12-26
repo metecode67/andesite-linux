@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor
+GenericName=Task Manager
+Comment=See what runs and how busy the computer is
+Exec=andesite-monitor
+Icon=org.andesite.Monitor
+Categories=GTK;System;Monitor;
+Keywords=process;task;manager;cpu;memory;kill;performance;
+StartupNotify=true

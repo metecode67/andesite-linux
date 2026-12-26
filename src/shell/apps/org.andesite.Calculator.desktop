@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+GenericName=Calculator
+Comment=Calculate, with functions and a history
+Exec=andesite-calculator
+Icon=org.andesite.Calculator
+Categories=GTK;Utility;Calculator;
+Keywords=math;sum;
+StartupNotify=true

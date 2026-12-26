@@ -1,0 +1,322 @@
+#include "calc.h"
+#include <float.h>
+#include <math.h>
+#include <string.h>
+
+typedef struct {
+  const char *p;
+  gboolean degrees;
+  long double ans;
+  const char *error;
+  int depth;
+} Parser;
+
+static long double sum(Parser *s);
+
+static void skip(Parser *s)
+{
+  for (;;) {
+    if (g_ascii_isspace(*s->p) || *s->p == '_')
+      s->p++;
+    else if (g_str_has_prefix(s->p, "\u00a0") || g_str_has_prefix(s->p, "\u2009") || g_str_has_prefix(s->p, "\u202f"))
+      s->p = g_utf8_next_char(s->p);
+    else
+      return;
+  }
+}
+
+static gboolean take(Parser *s, const char *token)
+{
+  skip(s);
+  if (!g_str_has_prefix(s->p, token))
+    return FALSE;
+  s->p += strlen(token);
+  return TRUE;
+}
+
+static long double fail(Parser *s, const char *why)
+{
+  if (!s->error)
+    s->error = why;
+  return 0;
+}
+
+static long double factorial(Parser *s, long double v)
+{
+  if (v < 0 || v != floorl(v))
+    return fail(s, "Factorials need a whole number");
+  if (v > 1700)
+    return fail(s, "The result is too large");
+  long double r = 1;
+  for (int i = 2; i <= (int)v; i++)
+    r *= i;
+  return r;
+}
+
+/* sin(180°) is 0, not 1e-19 */
+static long double clean(long double v) { return fabsl(v) < 1e-17L ? 0 : v; }
+
+static long double call(Parser *s, const char *name, long double v)
+{
+  long double in = s->degrees ? v * M_PIl / 180 : v, out = s->degrees ? 180 / M_PIl : 1;
+  if (!strcmp(name, "sin")) return clean(sinl(in));
+  if (!strcmp(name, "cos")) return clean(cosl(in));
+  if (!strcmp(name, "tan")) return clean(cosl(in)) == 0 ? fail(s, "The tangent has no value here") : clean(tanl(in));
+  if (!strcmp(name, "asin")) return fabsl(v) > 1 ? fail(s, "The value must be between -1 and 1") : asinl(v) * out;
+  if (!strcmp(name, "acos")) return fabsl(v) > 1 ? fail(s, "The value must be between -1 and 1") : acosl(v) * out;
+  if (!strcmp(name, "atan")) return atanl(v) * out;
+  if (!strcmp(name, "sinh")) return sinhl(v);
+  if (!strcmp(name, "cosh")) return coshl(v);
+  if (!strcmp(name, "tanh")) return tanhl(v);
+  if (!strcmp(name, "sqrt")) return v < 0 ? fail(s, "Negative numbers have no real root") : sqrtl(v);
+  if (!strcmp(name, "cbrt")) return cbrtl(v);
+  if (!strcmp(name, "ln")) return v <= 0 ? fail(s, "Logarithms need a positive number") : logl(v);
+  if (!strcmp(name, "log")) return v <= 0 ? fail(s, "Logarithms need a positive number") : log10l(v);
+  if (!strcmp(name, "log2")) return v <= 0 ? fail(s, "Logarithms need a positive number") : log2l(v);
+  if (!strcmp(name, "exp")) return expl(v);
+  if (!strcmp(name, "abs")) return fabsl(v);
+  if (!strcmp(name, "round")) return roundl(v);
+  if (!strcmp(name, "floor")) return floorl(v);
+  if (!strcmp(name, "ceil")) return ceill(v);
+  return fail(s, "Unknown function");
+}
+
+static long double number(Parser *s)
+{
+  long double v = 0;
+  if (s->p[0] == '0' && (s->p[1] == 'x' || s->p[1] == 'X' || s->p[1] == 'b' || s->p[1] == 'B') && g_ascii_isxdigit(s->p[2])) {
+    int base = s->p[1] == 'x' || s->p[1] == 'X' ? 16 : 2;
+    for (s->p += 2; g_ascii_isxdigit(*s->p); s->p++) {
+      if (g_ascii_xdigit_value(*s->p) >= base)
+        return fail(s, "This is not a number");
+      v = v * base + g_ascii_xdigit_value(*s->p);
+    }
+    return v;
+  }
+  /* Digits are collected and converted at once, for correct rounding. */
+  g_autoptr(GString) digits = g_string_new(NULL);
+  gboolean point = FALSE, any = FALSE;
+  for (;; s->p++) {
+    if (g_ascii_isdigit(*s->p)) {
+      any = TRUE;
+      g_string_append_c(digits, *s->p);
+    } else if ((*s->p == '.' || *s->p == ',') && !point) {
+      point = TRUE;
+      g_string_append_c(digits, '.');
+    } else if (*s->p == '_' && any) {
+      continue;
+    } else if (any && g_str_has_prefix(s->p, "\u202f") && g_ascii_isdigit(s->p[3])) {
+      s->p += 2; /* the separator calc_format uses */
+    } else {
+      break;
+    }
+  }
+  if (!any)
+    return fail(s, "This is not a number");
+  if ((*s->p == 'e' || *s->p == 'E') &&
+      (g_ascii_isdigit(s->p[1]) || ((s->p[1] == '-' || s->p[1] == '+') && g_ascii_isdigit(s->p[2])))) {
+    g_string_append_c(digits, 'e');
+    for (s->p++; g_ascii_isdigit(*s->p) || *s->p == '-' || *s->p == '+'; s->p++) {
+      g_string_append_c(digits, *s->p);
+      if (!g_ascii_isdigit(s->p[1]))
+        { s->p++; break; }
+    }
+  }
+  /* strtold follows the locale; andesite programs run with '.' or ',' */
+  char *end;
+  v = strtold(digits->str, &end);
+  if (*end) {
+    for (char *c = digits->str; *c; c++)
+      if (*c == '.')
+        *c = ',';
+    v = strtold(digits->str, &end);
+  }
+  return v;
+}
+
+static long double power(Parser *s);
+
+static long double atom(Parser *s)
+{
+  skip(s);
+  if (take(s, "(")) {
+    long double v = sum(s);
+    skip(s);
+    if (*s->p && !take(s, ")")) /* a missing ")" at the very end is forgiven */
+      return fail(s, "A “)” is missing");
+    return v;
+  }
+  if (take(s, "√"))
+    return call(s, "sqrt", power(s));
+  if (take(s, "π"))
+    return M_PIl;
+  if (g_ascii_isdigit(*s->p) || *s->p == '.' || *s->p == ',')
+    return number(s);
+  if (g_ascii_isalpha(*s->p)) {
+    char name[8] = "";
+    guint n = 0;
+    const char *start = s->p;
+    for (; g_ascii_isalpha(*s->p) || (n && g_ascii_isdigit(*s->p)); s->p++)
+      if (n < sizeof name - 1)
+        name[n++] = g_ascii_tolower(*s->p);
+    if (s->p - start >= (ptrdiff_t)sizeof name)
+      return fail(s, "Unknown name");
+    if (!strcmp(name, "pi")) return M_PIl;
+    if (!strcmp(name, "e")) return M_El;
+    if (!strcmp(name, "ans")) return s->ans;
+    skip(s);
+    if (*s->p != '(' && !g_ascii_isdigit(*s->p) && !g_str_has_prefix(s->p, "π"))
+      return fail(s, "Unknown name");
+    return call(s, name, atom(s));
+  }
+  return fail(s, *s->p ? "This cannot be calculated" : "Something is missing at the end");
+}
+
+static long double postfix(Parser *s)
+{
+  long double v = atom(s);
+  for (;;) {
+    if (take(s, "!")) v = factorial(s, v);
+    else if (take(s, "²")) v = v * v;
+    else if (take(s, "³")) v = v * v * v;
+    else return v;
+  }
+}
+
+static gboolean is_minus(Parser *s) { return take(s, "-") || take(s, "−"); }
+
+static long double unary(Parser *s)
+{
+  if (++s->depth > 200) {
+    s->p += strlen(s->p);
+    return fail(s, "This is too deeply nested");
+  }
+  long double v;
+  if (is_minus(s)) v = -unary(s);
+  else if (take(s, "+")) v = unary(s);
+  else v = power(s);
+  s->depth--;
+  return v;
+}
+
+/* 2^3^2 is 2^9, -2^2 is -4, 2^-1 is a half */
+static long double power(Parser *s)
+{
+  long double base = postfix(s);
+  if (!take(s, "^") && !take(s, "**"))
+    return base;
+  long double e = unary(s);
+  if (base == 0 && e < 0)
+    return fail(s, "Dividing by zero is not possible");
+  long double v = powl(base, e);
+  if (isnan(v))
+    return fail(s, "This has no real value");
+  return v;
+}
+
+/* `percent` tells the caller that the product was a bare "10%" */
+static long double product(Parser *s, gboolean *percent)
+{
+  long double v = unary(s);
+  *percent = FALSE;
+  for (;;) {
+    skip(s);
+    if (s->p[0] == '%') {
+      /* "7 % 3" is the remainder, "10%" is a tenth */
+      const char *after = s->p + 1;
+      while (*after == ' ')
+        after++;
+      if (g_ascii_isdigit(*after) || *after == '(' || g_ascii_isalpha(*after)) {
+        s->p++;
+        long double d = unary(s);
+        if (d == 0)
+          return fail(s, "Dividing by zero is not possible");
+        v = fmodl(v, d);
+        *percent = FALSE;
+      } else {
+        s->p++;
+        v /= 100;
+        *percent = TRUE;
+      }
+    } else if (!g_str_has_prefix(s->p, "**") && (take(s, "*") || take(s, "×") || take(s, "·"))) {
+      v *= unary(s);
+      *percent = FALSE;
+    } else if (take(s, "/") || take(s, "÷") || take(s, ":")) {
+      long double d = unary(s);
+      if (d == 0)
+        return fail(s, s->error ? s->error : "Dividing by zero is not possible");
+      v /= d;
+      *percent = FALSE;
+    } else if (*s->p == '(' || g_str_has_prefix(s->p, "π") || g_str_has_prefix(s->p, "√") || g_ascii_isalpha(*s->p)) {
+      v *= power(s); /* 2(3+4), 2π */
+      *percent = FALSE;
+    } else {
+      return v;
+    }
+    if (s->error)
+      return 0;
+  }
+}
+
+static long double sum(Parser *s)
+{
+  gboolean percent;
+  if (++s->depth > 200) {
+    s->p += strlen(s->p);
+    return fail(s, "This is too deeply nested");
+  }
+  long double v = product(s, &percent);
+  while (!s->error) {
+    int sign = take(s, "+") ? 1 : is_minus(s) ? -1 : 0;
+    if (!sign)
+      break;
+    long double d = product(s, &percent);
+    v += sign * (percent ? v * d : d); /* 200 + 10% is 220 */
+  }
+  s->depth--;
+  return v;
+}
+
+gboolean calc_eval(const char *text, gboolean degrees, long double ans, long double *result, const char **error)
+{
+  Parser s = { text, degrees, ans, NULL, 0 };
+  take(&s, "=");
+  long double v = sum(&s);
+  skip(&s);
+  if (!s.error && *s.p)
+    fail(&s, *s.p == ')' ? "There is a “)” too many" : "This cannot be calculated");
+  if (!s.error && !isfinite(v))
+    fail(&s, "The result is too large");
+  if (error)
+    *error = s.error;
+  if (s.error)
+    return FALSE;
+  *result = v;
+  return TRUE;
+}
+
+char *calc_format(long double v, gboolean group)
+{
+  char buf[64];
+  if (v == 0)
+    return g_strdup("0"); /* never "-0" */
+  long double a = fabsl(v);
+  g_snprintf(buf, sizeof buf, "%.*Lg", 15, v);
+  if (a >= 1e15L && a < 1e18L && v == floorl(v))
+    g_snprintf(buf, sizeof buf, "%.0Lf", v); /* long double holds these exactly */
+  for (char *c = buf; *c; c++)
+    if (*c == ',')
+      *c = '.';
+  if (!group || strchr(buf, 'e'))
+    return g_strdup(buf);
+  GString *out = g_string_new(*buf == '-' ? "-" : NULL);
+  const char *digits = buf + (*buf == '-');
+  size_t n = strcspn(digits, ".");
+  for (size_t i = 0; i < n; i++) {
+    if (i && (n - i) % 3 == 0)
+      g_string_append(out, "\u202f");
+    g_string_append_c(out, digits[i]);
+  }
+  g_string_append(out, digits + n);
+  return g_string_free(out, FALSE);
+}

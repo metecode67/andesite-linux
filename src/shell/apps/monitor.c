@@ -1,0 +1,697 @@
+/* Andesite System Monitor. */
+#include "andesite.h"
+#include "procs.h"
+#include <errno.h>
+#include <math.h>
+#include <pwd.h>
+#include <signal.h>
+#include <string.h>
+#include <unistd.h>
+
+#define HISTORY 60   /* seconds shown */
+
+/* --- One row of the list ------------------------------------------------- */
+
+#define TYPE_ITEM (item_get_type())
+G_DECLARE_FINAL_TYPE(Item, item, MONITOR, ITEM, GObject)
+struct _Item {
+  GObject parent_instance;
+  int pid;
+  guint64 start;
+  char *name, *command, *user, *title;   /* title: name of the app, if it is one */
+  GIcon *icon;
+  gboolean kernel, own;
+  char state;
+  double cpu;
+  guint64 memory;
+};
+G_DEFINE_FINAL_TYPE(Item, item, G_TYPE_OBJECT)
+static guint item_changed;
+static void item_finalize(GObject *o)
+{
+  Item *i = MONITOR_ITEM(o);
+  g_free(i->name);
+  g_free(i->command);
+  g_free(i->user);
+  g_free(i->title);
+  g_clear_object(&i->icon);
+  G_OBJECT_CLASS(item_parent_class)->finalize(o);
+}
+static void item_class_init(ItemClass *c)
+{
+  G_OBJECT_CLASS(c)->finalize = item_finalize;
+  item_changed = g_signal_new("changed", TYPE_ITEM, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+}
+static void item_init(Item *i) {}
+static const char *item_title(Item *i) { return i->title ? i->title : i->name; }
+
+/* --- Graphs -------------------------------------------------------------- */
+
+typedef struct {
+  GtkWidget *area, *value, *detail;
+  double a[HISTORY], b[HISTORY];
+  gboolean two, fixed;            /* fixed: 0 to 100 percent */
+} Graph;
+
+typedef struct {
+  GtkWidget *window, *stack, *list, *search, *end;
+  GListStore *store;
+  GtkFilter *filter;
+  GtkSorter *sorter;
+  GtkSingleSelection *selection;
+  GHashTable *items;              /* pid -> Item, owned by the store */
+  GHashTable *apps;               /* executable name -> GAppInfo */
+  GHashTable *users;              /* uid -> name */
+  GHashTable *old;                /* pid -> Proc */
+  Machine last;
+  gint64 last_time;
+  Graph cpu, memory, disk, net;
+  GtkWidget *cores_box;
+  double cores[256];
+  guint timer;
+  gboolean all_users;
+} Monitor;
+
+static void accent(GtkWidget *w, GdkRGBA *c)
+{
+  if (!gdk_rgba_parse(c, andesite_accent_hex()))
+    gtk_widget_get_color(w, c);
+}
+
+static void draw_line(cairo_t *cr, const double *v, double max, int w, int h, const GdkRGBA *c, gboolean fill, gboolean dash)
+{
+  double dx = (double)w / (HISTORY - 1);
+  cairo_new_path(cr);
+  for (int i = 0; i < HISTORY; i++)
+    cairo_line_to(cr, i * dx, h - 1 - CLAMP(v[i] / max, 0, 1) * (h - 3));
+  cairo_path_t *line = cairo_copy_path(cr);
+  if (fill) {
+    cairo_line_to(cr, w, h);
+    cairo_line_to(cr, 0, h);
+    cairo_close_path(cr);
+    cairo_set_source_rgba(cr, c->red, c->green, c->blue, 0.22);
+    cairo_fill(cr);
+    cairo_append_path(cr, line);
+  }
+  cairo_path_destroy(line);
+  const double dashes[] = { 4, 3 };
+  cairo_set_dash(cr, dashes, dash ? 2 : 0, 0);
+  cairo_set_line_width(cr, 1.8);
+  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+  cairo_set_source_rgba(cr, c->red, c->green, c->blue, dash ? 0.75 : 1);
+  cairo_stroke(cr);
+}
+
+static double nice_max(const Graph *g)
+{
+  if (g->fixed)
+    return 100;
+  double m = 64 * 1024;
+  for (int i = 0; i < HISTORY; i++)
+    m = MAX(m, MAX(g->a[i], g->b[i]));
+  double p = 64 * 1024;
+  while (p < m)
+    p *= 2;
+  return p;
+}
+
+static void draw_graph(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
+{
+  Graph *g = data;
+  GdkRGBA c, text;
+  accent(GTK_WIDGET(area), &c);
+  gtk_widget_get_color(GTK_WIDGET(area), &text);
+  cairo_set_source_rgba(cr, text.red, text.green, text.blue, 0.09);
+  cairo_set_line_width(cr, 1);
+  for (int i = 0; i <= 4; i++) {
+    cairo_move_to(cr, 0, floor((h - 1) * i / 4.0) + 0.5);
+    cairo_line_to(cr, w, floor((h - 1) * i / 4.0) + 0.5);
+  }
+  cairo_stroke(cr);
+  double max = nice_max(g);
+  draw_line(cr, g->a, max, w, h, &c, TRUE, FALSE);
+  if (g->two)
+    draw_line(cr, g->b, max, w, h, &text, FALSE, TRUE);
+}
+
+static void push(Graph *g, double a, double b)
+{
+  memmove(g->a, g->a + 1, sizeof g->a - sizeof *g->a);
+  memmove(g->b, g->b + 1, sizeof g->b - sizeof *g->b);
+  g->a[HISTORY - 1] = a;
+  g->b[HISTORY - 1] = b;
+  gtk_widget_queue_draw(g->area);
+}
+
+static GtkWidget *graph_card(Graph *g, const char *title)
+{
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8), *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+  GtkWidget *l = gtk_label_new(title);
+  gtk_widget_add_css_class(l, "heading");
+  g->value = gtk_label_new("");
+  gtk_widget_add_css_class(g->value, "numeric");
+  gtk_label_set_xalign(GTK_LABEL(g->value), 1);
+  gtk_label_set_ellipsize(GTK_LABEL(g->value), PANGO_ELLIPSIZE_END);
+  gtk_widget_set_hexpand(g->value, TRUE);
+  gtk_box_append(GTK_BOX(top), l);
+  gtk_box_append(GTK_BOX(top), g->value);
+  g->area = gtk_drawing_area_new();
+  gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(g->area), 110);
+  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(g->area), draw_graph, g, NULL);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(g->area), GTK_ACCESSIBLE_PROPERTY_LABEL, title, -1);
+  g->detail = gtk_label_new("");
+  gtk_label_set_xalign(GTK_LABEL(g->detail), 0);
+  gtk_label_set_wrap(GTK_LABEL(g->detail), TRUE);
+  gtk_widget_add_css_class(g->detail, "caption");
+  gtk_widget_add_css_class(g->detail, "dim-label");
+  gtk_widget_add_css_class(g->detail, "numeric");
+  gtk_box_append(GTK_BOX(box), top);
+  gtk_box_append(GTK_BOX(box), g->area);
+  gtk_box_append(GTK_BOX(box), g->detail);
+  gtk_widget_add_css_class(box, "card");
+  gtk_widget_add_css_class(box, "monitor-card");
+  return box;
+}
+
+/* --- Data ---------------------------------------------------------------- */
+
+static const char *user_name(Monitor *m, guint uid)
+{
+  char *n = g_hash_table_lookup(m->users, GUINT_TO_POINTER(uid));
+  if (!n) {
+    struct passwd *pw = getpwuid(uid);
+    n = pw ? g_strdup(pw->pw_name) : g_strdup_printf("%u", uid);
+    g_hash_table_insert(m->users, GUINT_TO_POINTER(uid), n);
+  }
+  return n;
+}
+
+static void load_apps(Monitor *m)
+{
+  g_hash_table_remove_all(m->apps);
+  GList *all = g_app_info_get_all();
+  for (GList *l = all; l; l = l->next) {
+    const char *exe = g_app_info_get_executable(l->data);
+    if (!exe || !g_app_info_should_show(l->data))
+      continue;
+    char *base = g_path_get_basename(exe);
+    if (!strcmp(base, "sh") || !strcmp(base, "env") || !strcmp(base, "bash") || g_str_has_prefix(base, "python"))
+      g_free(base);
+    else
+      g_hash_table_insert(m->apps, base, g_object_ref(l->data));
+  }
+  g_list_free_full(all, g_object_unref);
+}
+
+static void refresh_list(Monitor *m, guint64 ticks)
+{
+  g_autoptr(GPtrArray) now = procs_read();
+  procs_diff(now, m->old, ticks);
+  g_autoptr(GHashTable) seen = g_hash_table_new(NULL, NULL);
+  for (guint i = 0; i < now->len; i++) {
+    Proc *p = now->pdata[i];
+    Item *it = g_hash_table_lookup(m->items, GINT_TO_POINTER(p->pid));
+    gboolean same = it && it->start == p->start;
+    if (it && (!same || strcmp(it->name, p->name))) {
+      /* a recycled number, or the process became another program */
+      guint pos;
+      if (g_list_store_find(m->store, it, &pos))
+        g_list_store_remove(m->store, pos);
+      g_hash_table_remove(m->items, GINT_TO_POINTER(p->pid));
+      it = NULL;
+    }
+    g_hash_table_add(seen, GINT_TO_POINTER(p->pid));
+    if (!it) {
+      it = g_object_new(TYPE_ITEM, NULL);
+      it->pid = p->pid;
+      it->start = p->start;
+      it->name = g_strdup(p->name);
+      it->command = g_strdup(p->command);
+      it->user = g_strdup(user_name(m, p->uid));
+      it->own = p->uid == getuid();
+      it->kernel = p->kernel;
+      GAppInfo *app = g_hash_table_lookup(m->apps, p->name);
+      if (app) {
+        it->title = g_strdup(g_app_info_get_display_name(app));
+        it->icon = g_app_info_get_icon(app) ? g_object_ref(g_app_info_get_icon(app)) : NULL;
+      }
+      it->cpu = p->cpu;
+      it->memory = p->memory;
+      it->state = p->state;
+      g_hash_table_insert(m->items, GINT_TO_POINTER(p->pid), it);
+      g_list_store_append(m->store, it);
+      g_object_unref(it);
+    } else {
+      it->cpu = p->cpu;
+      it->memory = p->memory;
+      it->state = p->state;
+      g_signal_emit(it, item_changed, 0);
+    }
+  }
+  for (guint i = g_list_model_get_n_items(G_LIST_MODEL(m->store)); i-- > 0;) {
+    g_autoptr(Item) it = g_list_model_get_item(G_LIST_MODEL(m->store), i);
+    if (!g_hash_table_contains(seen, GINT_TO_POINTER(it->pid))) {
+      g_hash_table_remove(m->items, GINT_TO_POINTER(it->pid));
+      g_list_store_remove(m->store, i);
+    }
+  }
+  g_hash_table_remove_all(m->old);
+  g_ptr_array_set_free_func(now, NULL);
+  for (guint i = 0; i < now->len; i++)
+    g_hash_table_insert(m->old, GINT_TO_POINTER(((Proc *)now->pdata[i])->pid), now->pdata[i]);
+  gtk_sorter_changed(m->sorter, GTK_SORTER_CHANGE_DIFFERENT);
+}
+
+static char *rate(double bytes)
+{
+  g_autofree char *s = g_format_size((guint64)bytes);
+  return g_strconcat(s, "/s", NULL);
+}
+
+static double per_second(guint64 now, guint64 before, double seconds)
+{
+  return now > before && seconds > 0 ? (now - before) / seconds : 0;
+}
+
+static void draw_cores(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
+{
+  Monitor *m = data;
+  guint n = MAX(m->last.cpus, 1);
+  double gap = n > 32 ? 1 : 3, bw = (w - gap * (n - 1)) / n;
+  GdkRGBA c;
+  accent(GTK_WIDGET(area), &c);
+  for (guint i = 0; i < n; i++) {
+    double x = i * (bw + gap), v = CLAMP(m->cores[i] / 100, 0, 1) * h;
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, 0.18);
+    cairo_rectangle(cr, x, 0, bw, h);
+    cairo_fill(cr);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, 1);
+    cairo_rectangle(cr, x, h - v, bw, v);
+    cairo_fill(cr);
+  }
+}
+
+static gboolean refresh(gpointer data)
+{
+  Monitor *m = data;
+  Machine now;
+  gint64 t = g_get_monotonic_time();
+  double secs = m->last_time ? (t - m->last_time) / 1e6 : 0;
+  machine_read(&now);
+  guint64 ticks = now.all_total - m->last.all_total;
+  double cpu = m->last_time && ticks ? 100.0 * (now.all_busy - m->last.all_busy) / ticks : 0;
+  for (guint i = 0; i < now.cpus; i++) {
+    guint64 d = now.total[i] - m->last.total[i];
+    m->cores[i] = m->last_time && d ? 100.0 * (now.busy[i] - m->last.busy[i]) / d : 0;
+  }
+  if (gtk_widget_get_mapped(m->list) || !m->last_time)
+    refresh_list(m, m->last_time ? ticks : 0);
+  if (m->last_time) {
+    double rd = per_second(now.disk_read, m->last.disk_read, secs), wr = per_second(now.disk_written, m->last.disk_written, secs);
+    double rx = per_second(now.net_received, m->last.net_received, secs), tx = per_second(now.net_sent, m->last.net_sent, secs);
+    guint64 used = now.mem_total - MIN(now.mem_available, now.mem_total);
+    double mem = now.mem_total ? 100.0 * used / now.mem_total : 0;
+    push(&m->cpu, cpu, 0);
+    push(&m->memory, mem, now.swap_total ? 100.0 * (now.swap_total - now.swap_free) / now.swap_total : 0);
+    push(&m->disk, rd, wr);
+    push(&m->net, rx, tx);
+
+    g_autofree char *v = g_strdup_printf("%.0f %%", cpu);
+    gtk_label_set_label(GTK_LABEL(m->cpu.value), v);
+    g_autoptr(GString) d = g_string_new(NULL);
+    g_string_append_printf(d, "%u threads, load %.2f", now.cpus, now.load);
+    if (now.mhz > 0)
+      g_string_append_printf(d, ", %.1f GHz", now.mhz / 1000);
+    if (now.temperature > 0)
+      g_string_append_printf(d, ", %.0f °C", now.temperature);
+    g_autofree char *up = andesite_format_duration((gint64)now.uptime);
+    g_string_append_printf(d, ", running for %s", up);
+    gtk_label_set_label(GTK_LABEL(m->cpu.detail), d->str);
+
+    g_autofree char *mu = g_format_size_full(used, G_FORMAT_SIZE_IEC_UNITS), *mt = g_format_size_full(now.mem_total, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *mv = g_strdup_printf("%s of %s", mu, mt);
+    gtk_label_set_label(GTK_LABEL(m->memory.value), mv);
+    if (now.swap_total) {
+      g_autofree char *su = g_format_size_full(now.swap_total - now.swap_free, G_FORMAT_SIZE_IEC_UNITS), *st = g_format_size_full(now.swap_total, G_FORMAT_SIZE_IEC_UNITS);
+      g_autofree char *sv = g_strdup_printf("%.0f %% used; swap (dashed): %s of %s", mem, su, st);
+      gtk_label_set_label(GTK_LABEL(m->memory.detail), sv);
+    } else {
+      g_autofree char *sv = g_strdup_printf("%.0f %% used; no swap", mem);
+      gtk_label_set_label(GTK_LABEL(m->memory.detail), sv);
+    }
+    g_autofree char *r1 = rate(rd), *w1 = rate(wr), *r2 = rate(rx), *w2 = rate(tx);
+    g_autofree char *dv = g_strdup_printf("%s read, %s written", r1, w1), *nv = g_strdup_printf("%s received, %s sent", r2, w2);
+    gtk_label_set_label(GTK_LABEL(m->disk.value), dv);
+    gtk_label_set_label(GTK_LABEL(m->net.value), nv);
+    g_autofree char *dr = g_format_size(now.disk_read), *dw = g_format_size(now.disk_written);
+    g_autofree char *nr = g_format_size(now.net_received), *ns = g_format_size(now.net_sent);
+    g_autofree char *dd = g_strdup_printf("Since start: %s read, %s written (dashed)", dr, dw);
+    g_autofree char *nd = g_strdup_printf("Since start: %s received, %s sent (dashed)", nr, ns);
+    gtk_label_set_label(GTK_LABEL(m->disk.detail), dd);
+    gtk_label_set_label(GTK_LABEL(m->net.detail), nd);
+    gtk_widget_queue_draw(m->cores_box);
+  }
+  m->last = now;
+  m->last_time = t;
+  return G_SOURCE_CONTINUE;
+}
+
+/* --- Ending processes ---------------------------------------------------- */
+
+static Item *chosen(Monitor *m) { return gtk_single_selection_get_selected_item(m->selection); }
+
+static void send_signal(Monitor *m, Item *it, int sig)
+{
+  /* The number may belong to somebody else by now. */
+  Proc *p = proc_read(it->pid);
+  gboolean same = p && p->start == it->start;
+  if (p)
+    proc_free(p);
+  if (!same)
+    andesite_toast(m->stack, "“%s” has ended already", item_title(it));
+  else if (kill(it->pid, sig))
+    andesite_toast(m->stack, errno == EPERM ? "“%s” belongs to the system or another user" : "“%s” cannot be ended", item_title(it));
+  else if (sig == SIGTERM)
+    andesite_toast(m->stack, "Asked “%s” to end", item_title(it));
+}
+
+typedef struct { Monitor *m; Item *item; } Kill;
+static void kill_free(gpointer p, GClosure *c)
+{
+  g_object_unref(((Kill *)p)->item);
+  g_free(p);
+}
+static void on_kill(AdwAlertDialog *d, const char *response, gpointer data)
+{
+  Kill *k = data;
+  if (!strcmp(response, "end"))
+    send_signal(k->m, k->item, SIGTERM);
+  else if (!strcmp(response, "kill"))
+    send_signal(k->m, k->item, SIGKILL);
+}
+
+static void act_end(GSimpleAction *a, GVariant *p, gpointer data)
+{
+  Monitor *m = data;
+  Item *it = chosen(m);
+  if (!it)
+    return;
+  AdwDialog *d = adw_alert_dialog_new(NULL, "Work that has not been saved in it is lost. Forcing it ends it at once, also when it does not respond.");
+  adw_alert_dialog_format_heading(ADW_ALERT_DIALOG(d), "End “%s”?", item_title(it));
+  adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "_Cancel", "kill", "_Force", "end", "_End", NULL);
+  adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "kill", ADW_RESPONSE_DESTRUCTIVE);
+  adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "end", ADW_RESPONSE_DESTRUCTIVE);
+  adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(d), "cancel");
+  adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
+  Kill *k = g_new0(Kill, 1);
+  k->m = m;
+  k->item = g_object_ref(it);
+  g_signal_connect_data(d, "response", G_CALLBACK(on_kill), k, kill_free, 0);
+  adw_dialog_present(d, m->window);
+}
+
+/* --- List ---------------------------------------------------------------- */
+
+static void cell_text(GtkWidget *label, int column, Item *it)
+{
+  g_autofree char *s = NULL;
+  switch (column) {
+  case 1: s = g_strdup(it->user); break;
+  case 2: s = it->cpu < 0.05 ? g_strdup("0") : g_strdup_printf("%.1f", it->cpu); break;
+  case 3: s = it->memory ? g_format_size_full(it->memory, G_FORMAT_SIZE_IEC_UNITS) : g_strdup("–"); break;
+  case 4: s = g_strdup_printf("%d", it->pid); break;
+  }
+  gtk_label_set_label(GTK_LABEL(label), s);
+  if (column == 2) {
+    if (it->cpu >= 50.0)
+      gtk_widget_add_css_class(label, "warning");
+    else
+      gtk_widget_remove_css_class(label, "warning");
+  }
+}
+
+static void on_item_changed(Item *it, gpointer label) { cell_text(label, GPOINTER_TO_INT(g_object_get_data(label, "column")), it); }
+
+static void on_setup(GtkSignalListItemFactory *f, GtkListItem *li, gpointer column)
+{
+  int c = GPOINTER_TO_INT(column);
+  GtkWidget *label = gtk_label_new(NULL);
+  gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+  gtk_label_set_xalign(GTK_LABEL(label), c >= 2 ? 1 : 0);
+  gtk_widget_set_hexpand(label, TRUE);
+  if (c) {
+    gtk_widget_add_css_class(label, "numeric");
+    g_object_set_data(G_OBJECT(label), "column", column);
+    gtk_list_item_set_child(li, label);
+    return;
+  }
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10), *image = gtk_image_new();
+  gtk_image_set_pixel_size(GTK_IMAGE(image), 20);
+  gtk_box_append(GTK_BOX(box), image);
+  gtk_box_append(GTK_BOX(box), label);
+  gtk_list_item_set_child(li, box);
+}
+
+static void on_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer column)
+{
+  Item *it = gtk_list_item_get_item(li);
+  GtkWidget *w = gtk_list_item_get_child(li);
+  if (GPOINTER_TO_INT(column)) {
+    cell_text(w, GPOINTER_TO_INT(column), it);
+    g_object_set_data(G_OBJECT(w), "handler", GSIZE_TO_POINTER(g_signal_connect(it, "changed", G_CALLBACK(on_item_changed), w)));
+    return;
+  }
+  GtkWidget *image = gtk_widget_get_first_child(w);
+  if (it->icon)
+    gtk_image_set_from_gicon(GTK_IMAGE(image), it->icon);
+  else
+    gtk_image_set_from_icon_name(GTK_IMAGE(image), "application-x-executable-symbolic");
+  gtk_label_set_label(GTK_LABEL(gtk_widget_get_next_sibling(image)), item_title(it));
+  g_autofree char *tip = g_utf8_substring(it->command, 0, MIN(g_utf8_strlen(it->command, -1), 400));
+  gtk_widget_set_tooltip_text(w, tip);
+}
+
+static void on_unbind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer column)
+{
+  GtkWidget *w = gtk_list_item_get_child(li);
+  gulong id = GPOINTER_TO_SIZE(g_object_get_data(G_OBJECT(w), "handler"));
+  if (GPOINTER_TO_INT(column) && id)
+    g_signal_handler_disconnect(gtk_list_item_get_item(li), id);
+  g_object_set_data(G_OBJECT(w), "handler", NULL);
+}
+
+static int compare(gconstpointer a, gconstpointer b, gpointer column)
+{
+  const Item *x = a, *y = b;
+  switch (GPOINTER_TO_INT(column)) {
+  case 0: return g_utf8_collate(item_title((Item *)x), item_title((Item *)y));
+  case 1: return strcmp(x->user, y->user);
+  case 2: return x->cpu < y->cpu ? -1 : x->cpu > y->cpu;
+  case 3: return x->memory < y->memory ? -1 : x->memory > y->memory;
+  default: return x->pid - y->pid;
+  }
+}
+
+static gboolean show_item(gpointer item, gpointer data)
+{
+  Monitor *m = data;
+  Item *it = item;
+  const char *text = gtk_editable_get_text(GTK_EDITABLE(m->search));
+  if (!m->all_users && !it->own)
+    return FALSE;
+  if (!*text)
+    return TRUE;
+  g_autofree char *needle = g_utf8_casefold(text, -1), *name = g_utf8_casefold(item_title(it), -1), *cmd = g_utf8_casefold(it->command, -1);
+  g_autofree char *pid = g_strdup_printf("%d", it->pid);
+  return strstr(name, needle) || strstr(cmd, needle) || !strcmp(pid, text);
+}
+
+static void filter_changed(Monitor *m) { gtk_filter_changed(m->filter, GTK_FILTER_CHANGE_DIFFERENT); }
+
+static void toggle_all(GSimpleAction *a, GVariant *v, gpointer data)
+{
+  Monitor *m = data;
+  m->all_users = g_variant_get_boolean(v);
+  g_simple_action_set_state(a, v);
+  filter_changed(m);
+}
+
+static void on_selected(Monitor *m)
+{
+  Item *it = chosen(m);
+  gboolean can = it && !it->kernel && it->pid != 1;
+  g_simple_action_set_enabled(G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(m->window), "end")), can);
+}
+
+static GtkWidget *process_page(Monitor *m)
+{
+  static const struct { const char *title; int width; } columns[] = { { "Name", 0 }, { "User", 100 }, { "CPU %", 85 }, { "Memory", 110 }, { "ID", 80 } };
+  GtkWidget *view = gtk_column_view_new(NULL);
+  GtkColumnViewColumn *cpu = NULL;
+  for (int i = 0; i < 5; i++) {
+    GtkListItemFactory *f = gtk_signal_list_item_factory_new();
+    g_signal_connect(f, "setup", G_CALLBACK(on_setup), GINT_TO_POINTER(i));
+    g_signal_connect(f, "bind", G_CALLBACK(on_bind), GINT_TO_POINTER(i));
+    g_signal_connect(f, "unbind", G_CALLBACK(on_unbind), GINT_TO_POINTER(i));
+    g_autoptr(GtkColumnViewColumn) c = gtk_column_view_column_new(columns[i].title, f);
+    g_autoptr(GtkSorter) s = GTK_SORTER(gtk_custom_sorter_new(compare, GINT_TO_POINTER(i), NULL));
+    gtk_column_view_column_set_sorter(c, s);
+    if (columns[i].width)
+      gtk_column_view_column_set_fixed_width(c, columns[i].width);
+    else
+      gtk_column_view_column_set_expand(c, TRUE);
+    gtk_column_view_append_column(GTK_COLUMN_VIEW(view), c);
+    if (i == 2)
+      cpu = c;
+  }
+  m->sorter = gtk_column_view_get_sorter(GTK_COLUMN_VIEW(view));
+  m->filter = GTK_FILTER(gtk_custom_filter_new(show_item, m, NULL));
+  GtkFilterListModel *filtered = gtk_filter_list_model_new(G_LIST_MODEL(g_object_ref(m->store)), m->filter);
+  GtkSortListModel *sorted = gtk_sort_list_model_new(G_LIST_MODEL(filtered), g_object_ref(m->sorter));
+  m->selection = gtk_single_selection_new(G_LIST_MODEL(sorted));
+  gtk_single_selection_set_autoselect(m->selection, FALSE);
+  gtk_single_selection_set_can_unselect(m->selection, TRUE);
+  g_signal_connect_swapped(m->selection, "notify::selected-item", G_CALLBACK(on_selected), m);
+  gtk_column_view_set_model(GTK_COLUMN_VIEW(view), GTK_SELECTION_MODEL(m->selection));
+  g_object_unref(m->selection);
+  gtk_column_view_sort_by_column(GTK_COLUMN_VIEW(view), cpu, GTK_SORT_DESCENDING);
+  gtk_widget_add_css_class(view, "data-table");
+  m->list = view;
+  GtkWidget *scroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), view);
+  gtk_widget_set_vexpand(scroll, TRUE);
+
+  m->search = gtk_search_entry_new();
+  gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(m->search), "Search by name, command or ID");
+  gtk_widget_set_hexpand(m->search, TRUE);
+  g_signal_connect_swapped(m->search, "search-changed", G_CALLBACK(filter_changed), m);
+  GtkWidget *all = gtk_check_button_new_with_mnemonic("_All users");
+  gtk_actionable_set_action_name(GTK_ACTIONABLE(all), "win.all-users");
+  m->end = gtk_button_new_with_mnemonic("_End…");
+  gtk_actionable_set_action_name(GTK_ACTIONABLE(m->end), "win.end");
+  gtk_widget_add_css_class(m->end, "destructive-action");
+  GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_add_css_class(bar, "toolbar");
+  gtk_box_append(GTK_BOX(bar), m->search);
+  gtk_box_append(GTK_BOX(bar), all);
+  gtk_box_append(GTK_BOX(bar), m->end);
+  gtk_box_append(GTK_BOX(box), bar);
+  gtk_box_append(GTK_BOX(box), scroll);
+  return box;
+}
+
+static GtkWidget *resource_page(Monitor *m)
+{
+  GtkWidget *grid = gtk_flow_box_new(), *scroll = gtk_scrolled_window_new(), *clamp = adw_clamp_new();
+  m->cpu.fixed = m->memory.fixed = TRUE;
+  m->memory.two = m->disk.two = m->net.two = TRUE;
+  GtkWidget *cpu = graph_card(&m->cpu, "Processor");
+  m->cores_box = gtk_drawing_area_new();
+  gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(m->cores_box), 22);
+  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(m->cores_box), draw_cores, m, NULL);
+  gtk_widget_set_tooltip_text(m->cores_box, "Each processor thread");
+  gtk_box_insert_child_after(GTK_BOX(cpu), m->cores_box, m->cpu.area);
+  GtkWidget *cards[] = { cpu, graph_card(&m->memory, "Memory"), graph_card(&m->disk, "Drives"), graph_card(&m->net, "Network") };
+  gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(grid), GTK_SELECTION_NONE);
+  gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(grid), 2);
+  gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(grid), TRUE);
+  gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(grid), 12);
+  gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(grid), 12);
+  gtk_widget_set_valign(grid, GTK_ALIGN_START);
+  for (int i = 0; i < 4; i++) {
+    gtk_widget_set_size_request(cards[i], 330, -1);
+    gtk_flow_box_append(GTK_FLOW_BOX(grid), cards[i]);
+    gtk_widget_set_focusable(gtk_widget_get_parent(cards[i]), FALSE);
+  }
+  adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 1100);
+  adw_clamp_set_child(ADW_CLAMP(clamp), grid);
+  gtk_widget_set_margin_top(clamp, 12);
+  gtk_widget_set_margin_bottom(clamp, 12);
+  gtk_widget_set_margin_start(clamp, 12);
+  gtk_widget_set_margin_end(clamp, 12);
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), clamp);
+  return scroll;
+}
+
+static void on_destroy(GtkWidget *w, gpointer data)
+{
+  Monitor *m = data;
+  g_clear_handle_id(&m->timer, g_source_remove);
+}
+
+static void monitor_free(gpointer data)
+{
+  Monitor *m = data;
+  g_hash_table_unref(m->items);
+  g_hash_table_unref(m->apps);
+  g_hash_table_unref(m->users);
+  g_hash_table_unref(m->old);
+  g_object_unref(m->store);
+  g_free(m);
+}
+
+static void act_find(GSimpleAction *a, GVariant *p, gpointer data)
+{
+  Monitor *m = data;
+  adw_view_stack_set_visible_child_name(ADW_VIEW_STACK(m->stack), "processes");
+  gtk_widget_grab_focus(m->search);
+}
+
+static void on_activate(GApplication *app, gpointer data)
+{
+  static const char css[] = ".monitor-card { padding: 14px; }";
+  static const GActionEntry actions[] = { { "end", act_end }, { "find", act_find }, { "all-users", NULL, NULL, "false", toggle_all } };
+  GtkWindow *old = gtk_application_get_active_window(GTK_APPLICATION(app));
+  if (old) {
+    gtk_window_present(old);
+    return;
+  }
+  g_autoptr(GtkCssProvider) p = gtk_css_provider_new();
+  gtk_css_provider_load_from_string(p, css);
+  gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(p), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+  Monitor *m = g_new0(Monitor, 1);
+  m->items = g_hash_table_new(NULL, NULL);
+  m->apps = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+  m->users = g_hash_table_new_full(NULL, NULL, NULL, g_free);
+  m->old = g_hash_table_new_full(NULL, NULL, NULL, (GDestroyNotify)proc_free);
+  m->store = g_list_store_new(TYPE_ITEM);
+  load_apps(m);
+  m->window = adw_application_window_new(GTK_APPLICATION(app));
+  g_object_set_data_full(G_OBJECT(m->window), "monitor", m, monitor_free);
+  gtk_window_set_title(GTK_WINDOW(m->window), "System Monitor");
+  gtk_window_set_icon_name(GTK_WINDOW(m->window), "org.andesite.Monitor");
+  gtk_window_set_default_size(GTK_WINDOW(m->window), 860, 620);
+  gtk_widget_set_size_request(m->window, 420, 360);
+  g_action_map_add_action_entries(G_ACTION_MAP(m->window), actions, G_N_ELEMENTS(actions), m);
+  g_signal_connect(m->window, "destroy", G_CALLBACK(on_destroy), m);
+
+  m->stack = adw_view_stack_new();
+  adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(m->stack), process_page(m), "processes", "Processes", "view-list-symbolic");
+  adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(m->stack), resource_page(m), "resources", "Resources", "utilities-system-monitor-symbolic");
+  GtkWidget *switcher = adw_view_switcher_new(), *header = adw_header_bar_new(), *view = adw_toolbar_view_new(), *overlay = adw_toast_overlay_new();
+  adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_STACK(m->stack));
+  adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_SWITCHER_POLICY_WIDE);
+  adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), switcher);
+  adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
+  adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), m->stack);
+  adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(overlay), view);
+  adw_application_window_set_content(ADW_APPLICATION_WINDOW(m->window), overlay);
+  on_selected(m);
+  refresh(m);
+  /* the first real values soon, then once a second */
+  m->timer = g_timeout_add(1000, refresh, m);
+  gtk_window_present(GTK_WINDOW(m->window));
+  gtk_widget_grab_focus(m->list);
+}
+
+int main(int argc, char **argv)
+{
+  andesite_early_init();
+  g_autoptr(AdwApplication) app = andesite_application_new("org.andesite.Monitor", G_APPLICATION_DEFAULT_FLAGS);
+  gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.find", (const char *[]){ "<Ctrl>f", NULL });
+  gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.end", (const char *[]){ "<Ctrl>e", NULL });
+  g_signal_connect(app, "activate", G_CALLBACK(on_activate), NULL);
+  return g_application_run(G_APPLICATION(app), argc, argv);
+}
