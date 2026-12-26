@@ -118,6 +118,8 @@ PasswordResult auth_check(uid_t by, const char *user, const char *password, guin
 		g_hash_table_remove(failures, key);
 		return PW_OK;
 	}
+	if (!hash) /* no such account; a caller could invent names without end */
+		return PW_BAD;
 	if (!f) {
 		f = g_new0(Failure, 1);
 		g_hash_table_insert(failures, g_steal_pointer(&key), f);

@@ -22,6 +22,10 @@ char *read_text(const char *path)
 		if (n > 0)
 			g_string_append_len(s, buf, n);
 	close(fd);
+	if (s->len >= 1 << 20) { /* never work with, or write back, half a file */
+		g_string_free(s, TRUE);
+		return NULL;
+	}
 	return g_strchomp(g_string_free(s, FALSE));
 }
 
@@ -110,7 +114,11 @@ char *conf_get(const char *path, const char *key)
 
 gboolean conf_set(const char *path, const char *key, const char *value, GError **error)
 {
-	g_autofree char *t = read_text(path);
+	g_autofree char *t = read_text(path), *full = root_path(path);
+	if (!t && g_file_test(full, G_FILE_TEST_EXISTS)) {
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot read %s", path);
+		return FALSE;
+	}
 	g_auto(GStrv) lines = g_strsplit(t ? t : "", "\n", -1);
 	GString *s = g_string_new(NULL);
 	gsize n = strlen(key);

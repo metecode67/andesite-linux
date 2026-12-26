@@ -716,7 +716,7 @@ static char *take_upload(Call *c, const char *path, GError **error)
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot open the package file: %s", g_strerror(errno));
 	} else if (!S_ISREG(st.st_mode) || (st.st_uid != c->uid && !(st.st_mode & S_IROTH) && c->uid)) {
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "This is not a package file of yours");
-	} else if (st.st_size > 4ll << 30) {
+	} else if (st.st_size > 2ll << 30) {
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The package file is too large");
 	} else {
 		g_mkdir_with_parents(dir, 0700);
@@ -726,7 +726,7 @@ static char *take_upload(Call *c, const char *path, GError **error)
 		ssize_t n = -1;
 		gint64 total = 0;
 		char *buf = g_malloc(1 << 20);
-		while (out >= 0 && (n = read(in, buf, 1 << 20)) > 0 && (total += n) <= 4ll << 30)
+		while (out >= 0 && (n = read(in, buf, 1 << 20)) > 0 && (total += n) <= 2ll << 30)
 			if (write(out, buf, (size_t)n) != n) {
 				n = -1;
 				break;

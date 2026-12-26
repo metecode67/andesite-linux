@@ -1,0 +1,8 @@
+description = Bluetooth
+type = process
+command = /usr/lib/bluetooth/bluetoothd --nodetach
+depends-on: sysinit
+depends-on: dbus
+log-type = buffer
+restart = on-failure
+smooth-recovery = no

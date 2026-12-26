@@ -89,6 +89,12 @@ static gboolean is_system(GPtrArray *a, struct udev_device *dev)
 			if (!strcmp(m->point, points[k]) || (k >= 6 && g_str_has_prefix(m->point, points[k])))
 				return TRUE;
 	}
+	/* Encrypted or logical volumes on top of it, or swap */
+	g_autofree char *holders = g_strconcat(udev_device_get_syspath(dev), "/holders", NULL), *swaps = read_text("/proc/swaps");
+	g_autofree char *swap = g_strconcat("\n", node, " ", NULL);
+	g_autoptr(GDir) h = g_dir_open(holders, 0, NULL);
+	if ((h && g_dir_read_name(h)) || (swaps && strstr(swaps, swap)))
+		return TRUE;
 	const char *type = udev_device_get_property_value(dev, "ID_PART_ENTRY_TYPE");
 	return type && !strcmp(type, "c12a7328-f81f-11d2-ba4b-00a0c93ec93b") && !is_removable(dev); /* EFI system partition */
 }

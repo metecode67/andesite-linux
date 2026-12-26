@@ -134,8 +134,25 @@ void emit(const char *iface, const char *signal, GVariant *params)
 
 /* --- calls --- */
 
+/* Calls that were not answered yet, by uid. Many of them run a program, so one user
+ * must not be able to start any number at a time. */
+#define MAX_CALLS 64
+static GHashTable *pending;
+
+static guint pending_add(uid_t uid, int n)
+{
+	guint now = GPOINTER_TO_UINT(g_hash_table_lookup(pending, GUINT_TO_POINTER(uid))) + (guint)n;
+	if (now)
+		g_hash_table_insert(pending, GUINT_TO_POINTER(uid), GUINT_TO_POINTER(now));
+	else
+		g_hash_table_remove(pending, GUINT_TO_POINTER(uid));
+	return now;
+}
+
 static void call_free(Call *c)
 {
+	if (c->counted)
+		pending_add(c->uid, -1);
 	g_variant_unref(c->args);
 	g_free(c);
 }
@@ -189,6 +206,11 @@ static void dispatch(Call *c, uid_t uid)
 	g_autofree char *k = g_strconcat(iface, ".", name, NULL);
 	const Method *m = g_hash_table_lookup(methods, k);
 	c->uid = uid;
+	c->counted = TRUE;
+	if (pending_add(uid, 1) > MAX_CALLS && uid) {
+		call_fail(c, ERR_BUSY, "Too many requests at once");
+		return;
+	}
 	c->privileged = auth_privileged(c->sender, uid);
 	if (!m) {
 		call_fail(c, ERR_UNAVAILABLE, "%s is not available", k);
@@ -291,6 +313,7 @@ int main(int argc, char **argv)
 	methods = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	props = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, drop);
 	dirty = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_hash_table_unref);
+	pending = g_hash_table_new(g_direct_hash, g_direct_equal);
 	uids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 
 	bus = g_bus_get_sync(session ? G_BUS_TYPE_SESSION : G_BUS_TYPE_SYSTEM, NULL, &error);

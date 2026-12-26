@@ -23,6 +23,7 @@ typedef struct {
 	uid_t uid;
 	gboolean privileged; /* root, unlocked, or wheel on the live system */
 	GVariant *args;
+	gboolean counted;
 } Call;
 
 typedef enum { ERR_AUTH_REQUIRED, ERR_AUTH_FAILED, ERR_NOT_ALLOWED, ERR_INVALID, ERR_BUSY, ERR_UNAVAILABLE, ERR_FAILED } ErrorKind;
