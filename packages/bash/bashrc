@@ -1,0 +1,27 @@
+# System-wide settings for interactive bash; ~/.bashrc is read after this.
+[[ $- == *i* ]] || return
+
+shopt -s checkwinsize histappend globstar
+HISTCONTROL=ignoreboth
+HISTSIZE=5000
+HISTFILESIZE=20000
+
+if [[ $TERM != dumb ]]; then
+	if [[ $EUID -eq 0 ]]; then
+		PS1='\[\e[1;31m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+	else
+		PS1='\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+	fi
+	command -v dircolors >/dev/null && eval "$(dircolors -b)"
+	alias ls='ls --color=auto' grep='grep --color=auto' diff='diff --color=auto' ip='ip -color=auto'
+	alias ll='ls -lh' la='ls -A'
+else
+	PS1='\u@\h:\w\$ '
+fi
+
+[[ -r /usr/share/bash-completion/bash_completion ]] && . /usr/share/bash-completion/bash_completion
+
+for _f in /etc/bash/bashrc.d/*.sh; do
+	[[ -r $_f ]] && . "$_f"
+done
+unset _f

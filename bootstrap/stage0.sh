@@ -1,0 +1,112 @@
+#!/bin/bash
+# shellcheck disable=SC2034,SC2164  # used by common.sh; step runs functions with set -e
+# stage0: a cross toolchain for $DISTRO_TARGET, compiled by the host's gcc.
+#
+#   build/stage0/bin/<target>-gcc, sysroot in build/stage0/sysroot
+#
+# Resumable: finished steps leave a stamp in build/stage0/.stamps; delete a
+# stamp (and those after it) to run a step again.
+# shellcheck source=common.sh
+. "$(dirname "$0")/common.sh"
+
+STAGE=stage0
+STAMPS=$STAGE0/.stamps
+WORK=$TOP/build/work/stage0
+export PATH=$STAGE0/bin:$PATH
+mkdir -p "$STAGE0"
+
+headers() {
+	merged_usr "$SYSROOT"
+	unpack linux
+	make -C linux ARCH=x86_64 INSTALL_HDR_PATH="$SYSROOT/usr" headers_install
+	rm -rf linux
+}
+
+binutils() {
+	unpack binutils
+	rm -rf binutils-build && mkdir binutils-build && cd binutils-build
+	../binutils/configure --prefix="$STAGE0" --target="$TARGET" \
+		--with-sysroot="$SYSROOT" --disable-multilib --disable-nls \
+		--disable-werror --disable-gprofng --disable-gdb \
+		--enable-default-hash-style=gnu --enable-new-dtags \
+		--with-lib-path="=/usr/lib"
+	make MAKEINFO=true
+	make MAKEINFO=true install
+	cd .. && rm -rf binutils binutils-build
+}
+
+# One gcc tree serves both passes: first the compiler and a static libgcc,
+# enough to compile musl; then, with musl in the sysroot, everything else.
+gcc_pass1() {
+	unpack_gcc
+	rm -rf gcc-build && mkdir gcc-build && cd gcc-build
+	../gcc/configure --prefix="$STAGE0" --target="$TARGET" \
+		--with-sysroot="$SYSROOT" "${GCC_COMMON[@]}" \
+		--disable-libgomp --disable-libitm --disable-libquadmath \
+		--disable-libvtv --disable-libstdcxx-pch
+	make MAKEINFO=true all-gcc
+	make MAKEINFO=true install-gcc
+	cd ../
+	unpack_musl
+	cd musl
+	make ARCH=x86_64 prefix=/usr DESTDIR="$SYSROOT" install-headers
+	cd ../gcc-build
+	# no libc yet, so only the static libgcc
+	make MAKEINFO=true enable_shared=no all-target-libgcc
+	make MAKEINFO=true enable_shared=no install-target-libgcc
+}
+
+musl() {
+	unpack_musl
+	cd musl
+	./configure --prefix=/usr --syslibdir=/usr/lib --target="$TARGET" \
+		CC="$TARGET-gcc" CFLAGS="$ANDESITE_CFLAGS"
+	make
+	make DESTDIR="$SYSROOT" install
+	ln -sfn libc.so "$SYSROOT/usr/lib/ld-musl-x86_64.so.1"
+	cd .. && rm -rf musl
+}
+
+gcc_pass2() {
+	cd gcc-build
+	rm -rf "$TARGET/libgcc" gcc/libgcc*
+	make MAKEINFO=true all
+	make MAKEINFO=true install
+	# run-time libraries that programs of stage1 link to
+	cp -a "$STAGE0/$TARGET"/lib/lib{gcc_s,stdc++}.so* "$SYSROOT/usr/lib/"
+	rm -f "$SYSROOT"/usr/lib/*.py
+	cd .. && rm -rf gcc gcc-build
+}
+
+check() {
+	mkdir -p check && cd check
+	cat >t.cc <<-EOF
+	#include <iostream>
+	#include <stdexcept>
+	#include <thread>
+	int main() {
+		int n = 0;
+		std::thread t([&] { try { throw std::runtime_error("x"); } catch (std::exception &) { n = 42; } });
+		t.join();
+		std::cout << n << std::endl;
+		return n != 42;
+	}
+	EOF
+	"$TARGET-g++" -O2 -o t t.cc
+	"$TARGET-g++" -O2 -static -o t-static t.cc
+	"$TARGET-readelf" -hld t
+	"$TARGET-readelf" -h t | grep -q 'Type:.*DYN'
+	"$TARGET-readelf" -l t | grep -q /lib/ld-musl-x86_64.so.1
+	"$SYSROOT/usr/lib/libc.so" --library-path "$SYSROOT/usr/lib" ./t
+	./t-static
+	[ -z "$(find "$STAGE0" -type d -name lib64)" ]
+	cd .. && rm -rf check
+}
+
+step headers headers
+step binutils binutils
+step gcc-pass1 gcc_pass1
+step musl musl
+step gcc-pass2 gcc_pass2
+step check check
+say "stage0 is ready: $STAGE0/bin/$TARGET-gcc"

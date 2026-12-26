@@ -1,0 +1,117 @@
+#!/bin/bash
+# Shared helpers for stage0.sh and stage1.sh. Source this, do not run it.
+# shellcheck disable=SC2034,SC2054  # variables are used by the sourcing scripts
+set -euo pipefail
+
+TOP=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=../distro.conf
+. "$TOP/distro.conf"
+
+TARGET=$DISTRO_TARGET
+BUILD_TRIPLE=x86_64-pc-linux-gnu
+SOURCES=$TOP/build/sources
+LOGS=$TOP/build/logs
+STAGE0=$TOP/build/stage0
+SYSROOT=$STAGE0/sysroot
+STAGE1=$TOP/build/stage1
+CPUS=$(nproc)
+export MAKEFLAGS=${MAKEFLAGS:--j$CPUS -l$((CPUS * 3 / 2))}
+export LC_ALL=C TZ=UTC0 SOURCE_DATE_EPOCH
+unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CC CXX CONFIG_SITE PKG_CONFIG_PATH
+umask 022
+
+say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+# fetch <file>: download a file from sources.list unless present, verify it.
+fetch() {
+	local file url sum
+	read -r file url sum < <(awk -v f="$1" '$1 == f' "$TOP/bootstrap/sources.list") ||
+		die "$1 is not in bootstrap/sources.list"
+	mkdir -p "$SOURCES"
+	if [ ! -s "$SOURCES/$file" ]; then
+		say "fetching $file"
+		curl -fSL --retry 5 --retry-delay 5 -o "$SOURCES/.$file.part" "$url"
+		mv "$SOURCES/.$file.part" "$SOURCES/$file"
+	fi
+	echo "$sum  $SOURCES/$file" | sha256sum --check --quiet ||
+		die "$file does not match its pinned sha256"
+}
+
+# srcfile <name>: the file of sources.list which starts with "<name>-<digit>"
+srcfile() {
+	awk -v n="$1" '$1 ~ "^" n "-[0-9]" { print $1; exit }' "$TOP/bootstrap/sources.list"
+}
+
+# unpack <name>: fresh copy of a source tree in $WORK/<name>, prints nothing
+unpack() {
+	local file
+	file=$(srcfile "$1")
+	[ -n "$file" ] || die "no source called $1"
+	fetch "$file"
+	rm -rf "${WORK:?}/$1"
+	mkdir -p "$WORK/$1"
+	tar -xf "$SOURCES/$file" -C "$WORK/$1" --strip-components=1 --no-same-owner
+}
+
+# unpack_gcc: gcc with gmp, mpfr and mpc inside its tree, and no lib64
+unpack_gcc() {
+	local lib
+	unpack gcc
+	for lib in gmp mpfr mpc; do
+		unpack $lib
+		mv "$WORK/$lib" "$WORK/gcc/$lib"
+	done
+	sed -i '/m64=/s/lib64/lib/' "$WORK/gcc/gcc/config/i386/t-linux64"
+	# gmp's "long long" probe is not valid C23
+	sed -i '/long long t1;/,+1s/()/(...)/' "$WORK/gcc/gmp/configure"
+}
+
+# unpack_musl: musl with the security fixes of the musl package
+unpack_musl() {
+	local p
+	unpack musl
+	for p in "$TOP"/packages/musl/*.patch; do
+		patch -d "$WORK/musl" -p1 --quiet <"$p"
+	done
+}
+
+# step <name> <function>: run once, output to the log, stamp when finished
+step() {
+	local name=$1 log
+	shift
+	[ -e "$STAMPS/$name" ] && return 0
+	mkdir -p "$STAMPS" "$LOGS" "$WORK"
+	log=$LOGS/$STAGE-$name.log
+	say "$STAGE: $name"
+	local start=$SECONDS rc=0
+	(set -e; cd "$WORK"; "$@") >"$log" 2>&1 &
+	wait $! || rc=$?
+	if [ $rc -ne 0 ]; then
+		tail -n 30 "$log" >&2
+		die "$STAGE: $name failed, see $log"
+	fi
+	echo "$((SECONDS - start))s" >"$STAMPS/$name"
+}
+
+# merged_usr <root>: the directory skeleton and /usr links of the distribution
+merged_usr() {
+	local d
+	mkdir -p "$1"/usr/{bin,lib,include,share}
+	for d in bin sbin; do ln -sfn usr/bin "$1/$d"; done
+	for d in lib lib64; do ln -sfn usr/lib "$1/$d"; done
+	ln -sfn bin "$1/usr/sbin"
+	ln -sfn lib "$1/usr/lib64"
+}
+
+# GCC options which define the ABI and defaults; the same in every stage and
+# in packages/gcc.
+GCC_COMMON=(
+	--disable-multilib --disable-nls --disable-libsanitizer --disable-libssp
+	--disable-symvers --disable-bootstrap --disable-werror
+	--enable-languages=c,c++ --enable-default-pie --enable-default-ssp
+	--enable-__cxa_atexit --enable-initfini-array --enable-threads=posix
+	--enable-shared --enable-tls --enable-cet=auto --with-arch=x86-64
+	--with-linker-hash-style=gnu
+	--with-pkgversion="$DISTRO_NAME"
+)

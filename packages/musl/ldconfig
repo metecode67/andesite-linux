@@ -1,0 +1,3 @@
+#!/bin/sh
+# musl has no library cache; build systems call ldconfig all the same.
+exit 0
