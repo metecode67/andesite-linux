@@ -69,7 +69,7 @@ typedef struct {
   GtkWidget *cores_box;
   double cores[256];
   guint timer;
-  gboolean all_users;
+  gboolean all_users, at_top;
 } Monitor;
 
 static void accent(GtkWidget *w, GdkRGBA *c)
@@ -259,7 +259,17 @@ static void refresh_list(Monitor *m, guint64 ticks)
   g_ptr_array_set_free_func(now, NULL);
   for (guint i = 0; i < now->len; i++)
     g_hash_table_insert(m->old, GINT_TO_POINTER(((Proc *)now->pdata[i])->pid), now->pdata[i]);
+  /* The list view keeps the row at the top in sight when the order changes. Somebody
+   * who looks at the top wants to see the busiest, not the row that was there. */
+  GtkAdjustment *a = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(m->list));
+  gboolean top = !a || gtk_adjustment_get_value(a) < 1 || !m->last_time || m->at_top;
   gtk_sorter_changed(m->sorter, GTK_SORTER_CHANGE_DIFFERENT);
+  m->at_top = FALSE;
+  if (top && g_list_model_get_n_items(G_LIST_MODEL(m->selection))) {
+    gtk_column_view_scroll_to(GTK_COLUMN_VIEW(m->list), 0, NULL, GTK_LIST_SCROLL_NONE, NULL);
+    if (a)
+      gtk_adjustment_set_value(a, 0);
+  }
 }
 
 static char *rate(double bytes)
@@ -497,7 +507,7 @@ static gboolean show_item(gpointer item, gpointer data)
   Monitor *m = data;
   Item *it = item;
   const char *text = gtk_editable_get_text(GTK_EDITABLE(m->search));
-  if (!m->all_users && !it->own)
+  if (!m->all_users && (!it->own || it->kernel))
     return FALSE;
   if (!*text)
     return TRUE;
@@ -669,7 +679,7 @@ static void on_activate(GApplication *app, gpointer data)
 
   m->stack = adw_view_stack_new();
   adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(m->stack), process_page(m), "processes", "Processes", "view-list-symbolic");
-  adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(m->stack), resource_page(m), "resources", "Resources", "utilities-system-monitor-symbolic");
+  adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(m->stack), resource_page(m), "resources", "Resources", "power-profile-performance-symbolic");
   GtkWidget *switcher = adw_view_switcher_new(), *header = adw_header_bar_new(), *view = adw_toolbar_view_new(), *overlay = adw_toast_overlay_new();
   adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_STACK(m->stack));
   adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_SWITCHER_POLICY_WIDE);

@@ -442,6 +442,7 @@ static Doc *doc_new(Editor *e)
   d->file = gtk_source_file_new();
   d->buffer = gtk_source_buffer_new(NULL);
   d->view = gtk_source_view_new_with_buffer(d->buffer);
+  gtk_widget_add_css_class(d->view, "editor-text");
   gtk_text_view_set_monospace(GTK_TEXT_VIEW(d->view), TRUE);
   gtk_text_view_set_left_margin(GTK_TEXT_VIEW(d->view), 8);
   gtk_text_view_set_right_margin(GTK_TEXT_VIEW(d->view), 8);
@@ -878,7 +879,14 @@ static void on_open(GApplication *app, GFile **files, int n, const char *hint, g
   gtk_window_present(GTK_WINDOW(e->window));
 }
 
-static void on_startup(GApplication *app, gpointer data) { gtk_source_init(); }
+static void on_startup(GApplication *app, gpointer data)
+{
+  gtk_source_init();
+  /* the colour schemes bring a background of their own, which would not match the window */
+  g_autoptr(GtkCssProvider) p = gtk_css_provider_new();
+  gtk_css_provider_load_from_string(p, "textview.editor-text, textview.editor-text text, textview.editor-text gutter { background-color: @view_bg_color; }");
+  gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(p), GTK_STYLE_PROVIDER_PRIORITY_USER);
+}
 
 int main(int argc, char **argv)
 {
