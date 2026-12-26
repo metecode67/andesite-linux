@@ -1,4 +1,4 @@
-# Working on Basalt
+# Working on Andesite
 
 Read `docs/ARCHITECTURE.md` first; it defines the recipe format and layout.
 

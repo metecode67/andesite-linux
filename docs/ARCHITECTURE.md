@@ -1,21 +1,21 @@
-# Basalt Linux: architecture
+# Andesite Linux: architecture
 
-Basalt is an independent distribution. No packages, binaries, build scripts or
+Andesite Linux is an independent distribution. No packages, binaries, build scripts or
 package manager come from another distribution: everything is compiled from
 upstream source by the tools in this repository.
 
 | Area            | Choice |
 |-----------------|--------|
 | C library       | musl |
-| Toolchain       | GCC + binutils, target `x86_64-basalt-linux-musl` |
+| Toolchain       | GCC + binutils, target `x86_64-andesite-linux-musl` |
 | Kernel          | Linux 6.18 LTS |
 | Init/services   | dinit (dependency based, supervised) |
 | Device manager  | eudev |
-| Package manager | `quarry` (written for Basalt, in C) |
+| Package manager | `quarry` (written for Andesite, in C) |
 | Package build   | `tools/mkpkg` (clean, offline chroot per package) |
 | Boot loader     | GRUB, BIOS and UEFI |
 | Desktop         | Wayland, wlroots with sway, foot |
-| Installer       | `basalt-install` |
+| Installer       | `andesite-install` |
 
 ## Build stages
 
@@ -39,7 +39,7 @@ Makefile               entry point: make bootstrap | packages | iso | test
 bootstrap/             stage0 and stage1
 tools/                 mkpkg, fetch, buildall, mkrepo
 src/quarry/            package manager
-src/installer/         basalt-install
+src/installer/         andesite-install
 packages/<name>/       recipe.sh, install.sh, patches, files
 image/                 root file system, initramfs, ISO
 tests/                 unit tests and QEMU boot tests
@@ -53,7 +53,7 @@ build/                 all output, git-ignored:
 Merged `/usr`: `/bin`, `/sbin`, `/usr/sbin` -> `/usr/bin`; `/lib`, `/lib64`,
 `/usr/lib64` -> `/usr/lib`. Packages install only to the real directories
 (`/usr/bin`, `/usr/lib`, `/usr/include`, `/usr/share`, `/etc`, `/var`), never
-through a symlink. The `basalt-base` package owns the symlinks and top-level
+through a symlink. The `andesite-base` package owns the symlinks and top-level
 directories. Configure with `--prefix=/usr --sysconfdir=/etc
 --localstatedir=/var --libdir=/usr/lib --sbindir=/usr/bin`. Kernel modules are in
 `/usr/lib/modules`, services in `/usr/lib/dinit.d` (administrator overrides and
@@ -110,5 +110,5 @@ target root, and must work when installing to an image, with no running services
 `<name>-<version>-<release>.<arch>.qpk`: a zstd-compressed tar whose first
 members are `.PKGINFO` (`key = value`, repeated keys for lists), `.FILES`
 (manifest with type, mode, sha256, path) and `.INSTALL`. The repository is a
-directory of packages with an index `basalt.db` and a detached Ed25519 signature
-`basalt.db.sig`; the index carries the sha256 of every package.
+directory of packages with an index `andesite.db` and a detached Ed25519 signature
+`andesite.db.sig`; the index carries the sha256 of every package.
