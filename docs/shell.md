@@ -1,0 +1,97 @@
+# The Andesite desktop: design
+
+The desktop is part of the operating system, not a set of separate programs on
+top of it. Three rules make it so:
+
+1. **One system service.** `andesited` (root) is the only way the desktop changes
+   the system: network, packages, updates, users, time, power, disks, services.
+   The command line tools and the desktop see the same state, live.
+2. **One shell.** `andesite-shell` (per user) draws everything around the
+   windows: taskbar, Start, search, quick settings, notifications, calendar,
+   on-screen displays, lock screen, permission prompts, power menu, wallpaper.
+3. **One look, one settings store.** All apps use GTK 4 with libadwaita and
+   `libandesite`. A change in Settings (dark mode, accent, text size, wallpaper,
+   keyboard, night light...) applies to every part at once, without a restart.
+
+```
+ boot splash -> greeter -> session
+                             |
+   labwc (compositor: floating windows, snapping, title bars, workspaces)
+     |-- andesite-shell     org.andesite.Shell1 on the session bus
+     |-- Settings, Files, Software, Terminal, Editor, Monitor, ...
+              |  libandesite (proxies, permission flow, style)
+              v
+        andesited           org.andesite.System1 on the system bus
+              |-- quarry (packages)   |-- iwd, dhcpcd (network)
+              |-- dinit (services)    |-- shadow (users)
+              |-- sysfs (power, backlight), udev (disks), chrony (time)
+```
+
+## What the user sees
+
+* From power button to desktop without console text: GRUB theme, splash,
+  greeter, session share background and logo. Escape shows the text.
+* First start: a setup assistant (language, keyboard, network, time zone,
+  account, look), the same pages as in Settings. The live system offers "Try" and
+  "Install", and the installer is graphical.
+* Taskbar at the bottom: Start, pinned and running apps with window previews or
+  lists, tray area (network, volume, battery), clock, notification count, show-desktop corner.
+* Start (Super): pinned apps, all apps, one search for apps, settings pages,
+  files, a calculator, and software that is not installed yet, with an install button.
+  Right click on an app: pin, app info, uninstall.
+* Quick settings (Super+A): network, Bluetooth, dark mode, night light, do not
+  disturb, volume with output choice, brightness, battery, lock, power, link to Settings.
+* Notifications with actions, history (Super+N) and do not disturb. Updates,
+  low battery, new USB drives and finished screenshots arrive as notifications with
+  buttons that do the obvious thing.
+* Snapping by drag and with Super+arrows, Alt+Tab, Super+D, Super+E files, Super+I settings,
+  Super+L lock, Print and Super+Shift+S screenshots, Ctrl+Shift+Esc monitor.
+* A permission prompt, drawn by the shell above everything with the keyboard
+  grabbed. Apps never see the password.
+* Opening a `.qpk` file opens Software. An unknown command in the terminal names
+  the package that has it. Links and files open in the default app, which is set in
+  Settings.
+
+## Permissions
+
+Reading state is free for local users. Changing it needs membership of `wheel` and a
+recent password check, except things a person at the screen may always do: Wi-Fi,
+brightness, power off, suspend, mounting removable drives.
+
+1. An app calls a method; `andesited` answers `org.andesite.Error.AuthRequired`.
+2. `libandesite` calls `org.andesite.Shell1.Authenticate(reason)`.
+3. The shell shows the prompt and calls `Auth.UnlockFor(app's bus name, admin user, password)`.
+4. `andesited` checks the password against shadow, slows down repeated failures,
+   and allows that one connection privileged calls for five minutes. `libandesite` retries.
+
+`andesited` runs commands with an argument vector, never through a shell, and validates
+every name it is given. On the live system `wheel` needs no password.
+
+## Settings store
+
+GSettings with the keyfile backend (`GSETTINGS_BACKEND=keyfile`), schema
+`org.andesite.desktop` in `src/shell/data`. The shell mirrors color scheme, accent, fonts,
+text scale and cursor to `org.gnome.desktop.interface`, which GTK and libadwaita read, and
+regenerates the compositor and terminal configuration when needed.
+
+## Source
+
+One meson project, `src/shell`, C11, GTK >= 4.14, libadwaita >= 1.5 (so that it also builds on a
+common development machine and in CI). Interfaces are in `src/shell/data/dbus`; code is
+generated from them with `gdbus-codegen`.
+
+| Directory      | Program | Owner |
+|----------------|---------|-------|
+| `data/`        | D-Bus interfaces, schema, style, icons, .desktop files | lead (icons: desktop) |
+| `lib/`         | `libandesite` | lead |
+| `settings/`    | Settings | lead |
+| `daemon/`      | `andesited` | pkg |
+| `software/`    | Software (store and updates) | pkg |
+| `shell/`       | `andesite-shell`, `andesite-session` | desktop |
+| `greeter/`     | `andesite-greeter`, splash | boot |
+| `setup/`       | first-start assistant, graphical installer | boot |
+| `files/`       | Files | toolchain |
+| `apps/`        | Text Editor, System Monitor, Image Viewer, Calculator | toolchain |
+
+App IDs are `org.andesite.<Name>`. Every subdirectory has its own `meson.build`, included from the top
+one when it exists, so that nobody's unfinished work breaks another's build.

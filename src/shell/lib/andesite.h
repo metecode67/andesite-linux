@@ -1,0 +1,107 @@
+/* libandesite: what every Andesite desktop program shares.
+ *
+ * All functions are for the main thread. Programs that use only andesited and no
+ * widgets can call them without a display, except andesite_init(). */
+#pragma once
+#include <adwaita.h>
+
+G_BEGIN_DECLS
+
+/* --- Start-up and settings ------------------------------------------------ */
+
+/* Set the GSettings backend. Call first in main(), before any GLib call. */
+void andesite_early_init(void);
+
+/* Load the style, icons and follow the colour scheme, accent and text size.
+ * Call once GTK is initialized (GApplication::startup). */
+void andesite_init(void);
+
+/* An AdwApplication that does both of the above. */
+AdwApplication *andesite_application_new(const char *id, GApplicationFlags flags);
+
+/* The org.andesite.desktop settings; owned by the library. */
+GSettings *andesite_settings(void);
+
+/* "#rrggbb" of the current accent. */
+const char *andesite_accent_hex(void);
+
+/* --- andesited ------------------------------------------------------------ */
+
+/* Shared proxy for one interface: "Network", "Power", ... Never NULL; when the
+ * daemon is not running it has no name owner and calls fail with a clear error. */
+GDBusProxy *andesite_system(const char *iface);
+gboolean    andesite_system_available(void);
+
+/* Cached property values; the fallback is returned when it is unknown. */
+gboolean andesite_get_bool  (const char *iface, const char *prop, gboolean fallback);
+double   andesite_get_double(const char *iface, const char *prop, double fallback);
+gint64   andesite_get_int   (const char *iface, const char *prop, gint64 fallback);
+char    *andesite_get_string(const char *iface, const char *prop, const char *fallback); /* free it */
+
+/* Call `fn` now and whenever a property of the interface or the daemon's presence
+ * changes, until `lifetime` is finalized. */
+typedef void (*AndesiteFunc)(gpointer user_data);
+void andesite_watch(const char *iface, gpointer lifetime, AndesiteFunc fn, gpointer user_data);
+
+/* Call `fn` for a D-Bus signal of the interface, until `lifetime` is finalized. */
+typedef void (*AndesiteSignalFunc)(GVariant *params, gpointer user_data);
+void andesite_on_signal(const char *iface, const char *signal, gpointer lifetime,
+                        AndesiteSignalFunc fn, gpointer user_data);
+
+/* Call a method. If andesited wants a password, the shell asks for it, giving `reason`
+ * ("Install Firefox", no full stop), and the call is made again. A floating `params` is consumed.
+ * The callback is not run after `cancellable` is cancelled by the owner's dispose. */
+void      andesite_call(const char *iface, const char *method, GVariant *params, const char *reason,
+                        GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data);
+GVariant *andesite_call_finish(GAsyncResult *result, GError **error);
+
+/* The same for a call whose only interesting result is failure, shown as a toast in
+ * the window of `widget` (nullable). */
+void andesite_run(GtkWidget *widget, const char *iface, const char *method, GVariant *params, const char *reason);
+
+/* A message for people, without D-Bus prefixes. NULL when the user cancelled the prompt. */
+char *andesite_error_text(const GError *error);
+
+/* a{sv} helpers. Strings and variants stay owned by the dictionary. */
+const char *andesite_dict_string(GVariant *dict, const char *key);   /* "" if missing */
+gboolean    andesite_dict_bool  (GVariant *dict, const char *key);
+guint64     andesite_dict_uint  (GVariant *dict, const char *key);   /* any integer type */
+char      **andesite_dict_strv  (GVariant *dict, const char *key);   /* g_strfreev it */
+
+/* --- Package jobs --------------------------------------------------------- */
+
+/* Follows org.andesite.System1.Job. Properties: percent (double, negative when unknown),
+ * message (string), state (string). Signal finished(gboolean ok, char *message), always
+ * emitted exactly once, also when the daemon goes away. */
+#define ANDESITE_TYPE_JOB (andesite_job_get_type())
+G_DECLARE_FINAL_TYPE(AndesiteJob, andesite_job, ANDESITE, JOB, GObject)
+AndesiteJob *andesite_job_new(const char *object_path);
+double       andesite_job_get_percent(AndesiteJob *self);
+const char  *andesite_job_get_message(AndesiteJob *self);
+const char  *andesite_job_get_state(AndesiteJob *self);
+gboolean     andesite_job_is_finished(AndesiteJob *self);
+void         andesite_job_cancel(AndesiteJob *self);
+
+/* --- Shell ---------------------------------------------------------------- */
+
+/* Fire and forget: andesite_shell_call("Lock", NULL). */
+void andesite_shell_call(const char *method, GVariant *params);
+
+/* Open Settings at a page ("network", "display", ...), or another program by its
+ * desktop ID; `uri` may be NULL. */
+void andesite_open_settings(const char *page);
+gboolean andesite_launch(const char *desktop_id, const char *uri);
+
+/* --- Widgets and text ----------------------------------------------------- */
+
+/* A toast in the nearest AdwToastOverlay above `widget`. */
+void andesite_toast(GtkWidget *widget, const char *format, ...) G_GNUC_PRINTF(2, 3);
+
+/* Icon names for state. */
+const char *andesite_wifi_icon(guint strength, gboolean secured);
+const char *andesite_battery_icon(double percent, const char *state);
+const char *andesite_volume_icon(double volume, gboolean muted);
+
+char *andesite_format_duration(gint64 seconds);   /* "2 h 10 min" */
+
+G_END_DECLS

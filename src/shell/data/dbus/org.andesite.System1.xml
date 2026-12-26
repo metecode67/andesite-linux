@@ -1,0 +1,311 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  System bus, name org.andesite.System1, object /org/andesite/System1; jobs are at /org/andesite/System1/job/N.
+  [free] any local user, [admin] needs wheel and a recent password check.
+  Errors: org.andesite.Error.{AuthRequired,AuthFailed,NotAllowed,InvalidArgument,Busy,Unavailable,Failed}
+  Properties emit PropertiesChanged. Dictionary keys are listed beside each a{sv}.
+-->
+<node>
+  <interface name="org.andesite.System1.Auth">
+    <!-- Allow bus_name (same uid as the caller) privileged calls. admin empty: the caller's own user. -->
+    <method name="UnlockFor">
+      <arg name="bus_name" type="s" direction="in"/>
+      <arg name="admin" type="s" direction="in"/>
+      <arg name="password" type="s" direction="in"/>
+      <arg name="seconds" type="u" direction="out"/>
+    </method>
+    <method name="IsUnlocked">
+      <arg name="unlocked" type="b" direction="out"/>
+    </method>
+    <method name="Lock"/>
+  </interface>
+  <interface name="org.andesite.System1.Host">
+    <property name="Hostname" type="s" access="read"/>
+    <property name="OsName" type="s" access="read"/>
+    <property name="OsVersion" type="s" access="read"/>
+    <property name="Kernel" type="s" access="read"/>
+    <property name="Model" type="s" access="read"/>
+    <property name="Cpu" type="s" access="read"/>
+    <property name="Gpu" type="s" access="read"/>
+    <property name="MemoryTotal" type="t" access="read"/> <!-- bytes -->
+    <property name="Firmware" type="s" access="read"/> <!-- UEFI or BIOS -->
+    <property name="Live" type="b" access="read"/>
+    <!-- [admin] -->
+    <method name="SetHostname">
+      <arg name="hostname" type="s" direction="in"/>
+    </method>
+  </interface>
+  <interface name="org.andesite.System1.Time">
+    <property name="Timezone" type="s" access="read"/>
+    <property name="Ntp" type="b" access="read"/>
+    <property name="Synchronized" type="b" access="read"/>
+    <!-- [admin] -->
+    <method name="SetTimezone">
+      <arg name="timezone" type="s" direction="in"/>
+    </method>
+    <!-- [admin] -->
+    <method name="SetNtp">
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+    <!-- [admin] -->
+    <method name="SetTime">
+      <arg name="unix_seconds" type="x" direction="in"/>
+    </method>
+  </interface>
+  <interface name="org.andesite.System1.Locale">
+    <property name="Language" type="s" access="read"/> <!-- such as de_DE.UTF-8 -->
+    <property name="KeyboardLayout" type="s" access="read"/> <!-- XKB, such as de or us,de -->
+    <property name="KeyboardVariant" type="s" access="read"/>
+    <!-- [admin] system default -->
+    <method name="SetLanguage">
+      <arg name="language" type="s" direction="in"/>
+    </method>
+    <!-- [admin] system default: console, greeter -->
+    <method name="SetKeyboard">
+      <arg name="layout" type="s" direction="in"/>
+      <arg name="variant" type="s" direction="in"/>
+    </method>
+  </interface>
+  <interface name="org.andesite.System1.Power">
+    <property name="OnBattery" type="b" access="read"/>
+    <property name="BatteryPresent" type="b" access="read"/>
+    <property name="BatteryPercent" type="d" access="read"/>
+    <property name="BatteryState" type="s" access="read"/> <!-- charging, discharging, full, unknown -->
+    <property name="SecondsLeft" type="x" access="read"/> <!-- 0 when unknown -->
+    <property name="CanSuspend" type="b" access="read"/>
+    <property name="LidClosed" type="b" access="read"/>
+    <property name="Profile" type="s" access="read"/> <!-- power-saver, balanced, performance or empty -->
+    <property name="Profiles" type="as" access="read"/>
+    <!-- [free] -->
+    <method name="PowerOff"/>
+    <!-- [free] -->
+    <method name="Reboot"/>
+    <!-- [free] -->
+    <method name="Suspend"/>
+    <!-- [free] -->
+    <method name="SetProfile">
+      <arg name="profile" type="s" direction="in"/>
+    </method>
+    <!-- Lock the screen now -->
+    <signal name="AboutToSleep">
+    </signal>
+    <signal name="Resumed">
+    </signal>
+  </interface>
+  <interface name="org.andesite.System1.Backlight">
+    <property name="Available" type="b" access="read"/>
+    <property name="Brightness" type="d" access="read"/> <!-- 0 to 1 -->
+    <!-- [free] -->
+    <method name="SetBrightness">
+      <arg name="value" type="d" direction="in"/>
+    </method>
+  </interface>
+  <interface name="org.andesite.System1.Network">
+    <property name="State" type="s" access="read"/> <!-- offline, connecting, limited, online -->
+    <property name="PrimaryType" type="s" access="read"/> <!-- ethernet, wifi or empty -->
+    <property name="HasWifi" type="b" access="read"/>
+    <property name="WifiEnabled" type="b" access="read"/>
+    <property name="Ssid" type="s" access="read"/>
+    <property name="Strength" type="u" access="read"/> <!-- 0 to 100 -->
+    <!-- [free] name s, type s, state s, mac s, addresses as, gateway s, dns as, dhcp b, speed u -->
+    <method name="ListDevices">
+      <arg name="devices" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- [free] -->
+    <method name="ScanWifi"/>
+    <!-- [free] ssid s, strength u, security s (open, psk, 8021x), known b, connected b -->
+    <method name="ListWifi">
+      <arg name="networks" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- [free] empty passphrase: open or known network -->
+    <method name="ConnectWifi">
+      <arg name="ssid" type="s" direction="in"/>
+      <arg name="passphrase" type="s" direction="in"/>
+    </method>
+    <!-- [free] -->
+    <method name="DisconnectWifi"/>
+    <!-- [free] -->
+    <method name="ForgetWifi">
+      <arg name="ssid" type="s" direction="in"/>
+    </method>
+    <!-- [free] -->
+    <method name="SetWifiEnabled">
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+    <!-- [admin] dhcp b, address s (CIDR), gateway s, dns as -->
+    <method name="SetAddressing">
+      <arg name="device" type="s" direction="in"/>
+      <arg name="config" type="a{sv}" direction="in"/>
+    </method>
+    <signal name="WifiChanged">
+    </signal>
+    <signal name="DevicesChanged">
+    </signal>
+  </interface>
+  <interface name="org.andesite.System1.Users">
+    <!-- [free] name s, full_name s, uid u, admin b, icon s (path), autologin b, has_password b -->
+    <method name="ListUsers">
+      <arg name="users" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- [admin] -->
+    <method name="CreateUser">
+      <arg name="name" type="s" direction="in"/>
+      <arg name="full_name" type="s" direction="in"/>
+      <arg name="admin" type="b" direction="in"/>
+      <arg name="password" type="s" direction="in"/>
+    </method>
+    <!-- [admin] -->
+    <method name="DeleteUser">
+      <arg name="name" type="s" direction="in"/>
+      <arg name="remove_home" type="b" direction="in"/>
+    </method>
+    <!-- own account with old_password: [free]; others: [admin] -->
+    <method name="SetPassword">
+      <arg name="name" type="s" direction="in"/>
+      <arg name="old_password" type="s" direction="in"/>
+      <arg name="new_password" type="s" direction="in"/>
+    </method>
+    <!-- own account: [free]; others: [admin] -->
+    <method name="SetFullName">
+      <arg name="name" type="s" direction="in"/>
+      <arg name="full_name" type="s" direction="in"/>
+    </method>
+    <!-- [admin] -->
+    <method name="SetAdmin">
+      <arg name="name" type="s" direction="in"/>
+      <arg name="admin" type="b" direction="in"/>
+    </method>
+    <!-- own account: [free]; at most 1 MiB, PNG only -->
+    <method name="SetIcon">
+      <arg name="name" type="s" direction="in"/>
+      <arg name="png" type="ay" direction="in"/>
+    </method>
+    <!-- [admin] empty: off -->
+    <method name="SetAutologin">
+      <arg name="name" type="s" direction="in"/>
+    </method>
+    <signal name="UsersChanged">
+    </signal>
+  </interface>
+  <interface name="org.andesite.System1.Packages">
+    <property name="Updates" type="u" access="read"/> <!-- number of available updates -->
+    <property name="LastCheck" type="x" access="read"/>
+    <property name="AutoCheck" type="b" access="read"/>
+    <property name="AutoInstall" type="b" access="read"/>
+    <property name="Busy" type="b" access="read"/>
+    <property name="RebootNeeded" type="b" access="read"/>
+    <!-- [free] fetch the index -->
+    <method name="Refresh">
+      <arg name="job" type="o" direction="out"/>
+    </method>
+    <!-- [free] graphical apps, installed or not: package s, id s (.desktop id), name s, summary s, categories as, icon s, version s, installed b, size t -->
+    <method name="ListApps">
+      <arg name="apps" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- [free] name s, version s, summary s, installed b, update s, size t -->
+    <method name="Search">
+      <arg name="text" type="s" direction="in"/>
+      <arg name="packages" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- [free] plus url s, license s, depends as, required_by as, installed_size t, explicit b, files as -->
+    <method name="Details">
+      <arg name="package" type="s" direction="in"/>
+      <arg name="details" type="a{sv}" direction="out"/>
+    </method>
+    <!-- [free] -->
+    <method name="ListInstalled">
+      <arg name="packages" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- [free] name s, installed s, version s, size t -->
+    <method name="ListUpdates">
+      <arg name="packages" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- [free] package that owns the file, empty if none -->
+    <method name="OwnerOf">
+      <arg name="path" type="s" direction="in"/>
+      <arg name="package" type="s" direction="out"/>
+    </method>
+    <!-- [free] packages in the repository with this command in /usr/bin -->
+    <method name="ProviderOf">
+      <arg name="command" type="s" direction="in"/>
+      <arg name="packages" type="as" direction="out"/>
+    </method>
+    <!-- [admin] names, or absolute paths of .qpk files -->
+    <method name="Install">
+      <arg name="packages" type="as" direction="in"/>
+      <arg name="job" type="o" direction="out"/>
+    </method>
+    <!-- [admin] -->
+    <method name="Remove">
+      <arg name="packages" type="as" direction="in"/>
+      <arg name="job" type="o" direction="out"/>
+    </method>
+    <!-- [admin] empty: everything -->
+    <method name="Upgrade">
+      <arg name="packages" type="as" direction="in"/>
+      <arg name="job" type="o" direction="out"/>
+    </method>
+    <!-- [admin] -->
+    <method name="SetAutoCheck">
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+    <!-- [admin] -->
+    <method name="SetAutoInstall">
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+    <!-- Installed set or index changed -->
+    <signal name="Changed">
+    </signal>
+  </interface>
+  <interface name="org.andesite.System1.Services">
+    <!-- [free] name s, description s, state s (running, stopped, failed), enabled b, protected b -->
+    <method name="ListServices">
+      <arg name="services" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- [admin] -->
+    <method name="Start">
+      <arg name="name" type="s" direction="in"/>
+    </method>
+    <!-- [admin] -->
+    <method name="Stop">
+      <arg name="name" type="s" direction="in"/>
+    </method>
+    <!-- [admin] -->
+    <method name="SetEnabled">
+      <arg name="name" type="s" direction="in"/>
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+    <!-- [admin] -->
+    <method name="Logs">
+      <arg name="name" type="s" direction="in"/>
+      <arg name="text" type="s" direction="out"/>
+    </method>
+    <signal name="ServicesChanged">
+    </signal>
+  </interface>
+  <interface name="org.andesite.System1.Storage">
+    <!-- [free] device s, label s, fstype s, size t, used t, mount_point s, removable b, system b, drive s -->
+    <method name="ListVolumes">
+      <arg name="volumes" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- [free] removable volumes, below /run/media/USER, nosuid,nodev; others [admin] -->
+    <method name="Mount">
+      <arg name="device" type="s" direction="in"/>
+      <arg name="mount_point" type="s" direction="out"/>
+    </method>
+    <!-- [free] volumes the caller mounted -->
+    <method name="Unmount">
+      <arg name="device" type="s" direction="in"/>
+    </method>
+    <!-- [free] unmount all, power down -->
+    <method name="Eject">
+      <arg name="device" type="s" direction="in"/>
+    </method>
+    <signal name="VolumeAdded">
+      <arg name="volume" type="a{sv}"/>
+    </signal>
+    <signal name="VolumeRemoved">
+      <arg name="device" type="s"/>
+    </signal>
+  </interface>
+</node>

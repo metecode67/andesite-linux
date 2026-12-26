@@ -1,0 +1,36 @@
+project('andesite-shell', 'c',
+  version: '1.0',
+  license: 'MIT',
+  meson_version: '>= 1.0',
+  default_options: ['c_std=gnu11', 'warning_level=2', 'buildtype=debugoptimized'])
+
+add_project_arguments(
+  '-D_GNU_SOURCE',
+  '-Wno-unused-parameter', '-Wno-missing-field-initializers',
+  '-Werror=implicit-function-declaration', '-Werror=incompatible-pointer-types',
+  '-DANDESITE_VERSION="@0@"'.format(meson.project_version()),
+  '-DANDESITE_DATADIR="@0@"'.format(get_option('prefix') / get_option('datadir')),
+  language: 'c')
+
+gnome = import('gnome')
+fs = import('fs')
+top_inc = include_directories('.')
+
+# The daemon needs only GLib; everything else is graphical.
+gio = [dependency('gio-2.0', version: '>= 2.76'), dependency('gio-unix-2.0')]
+
+subdir('data')
+if fs.exists('daemon/meson.build') and get_option('daemon')
+  subdir('daemon')
+endif
+
+if get_option('desktop')
+  gtk = dependency('gtk4', version: '>= 4.14')
+  adw = dependency('libadwaita-1', version: '>= 1.5')
+  subdir('lib')
+  foreach d : ['settings', 'shell', 'software', 'files', 'apps', 'greeter', 'setup']
+    if fs.exists(d / 'meson.build')
+      subdir(d)
+    endif
+  endforeach
+endif

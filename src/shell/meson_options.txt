@@ -1,0 +1,2 @@
+option('desktop', type: 'boolean', value: true, description: 'Build the graphical parts')
+option('daemon', type: 'boolean', value: true, description: 'Build andesited')

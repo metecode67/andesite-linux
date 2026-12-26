@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <enum id="org.andesite.ColorScheme"><value nick="dark" value="0"/><value nick="light" value="1"/><value nick="auto" value="2"/></enum>
+  <enum id="org.andesite.Accent">
+    <value nick="ember" value="0"/><value nick="blue" value="1"/><value nick="teal" value="2"/><value nick="green" value="3"/>
+    <value nick="yellow" value="4"/><value nick="red" value="5"/><value nick="pink" value="6"/><value nick="purple" value="7"/><value nick="slate" value="8"/>
+  </enum>
+  <enum id="org.andesite.WallpaperFit"><value nick="fill" value="0"/><value nick="fit" value="1"/><value nick="center" value="2"/><value nick="tile" value="3"/></enum>
+  <enum id="org.andesite.TaskbarAlign"><value nick="center" value="0"/><value nick="left" value="1"/></enum>
+  <enum id="org.andesite.PowerButton"><value nick="ask" value="0"/><value nick="suspend" value="1"/><value nick="power-off" value="2"/><value nick="nothing" value="3"/></enum>
+  <schema id="org.andesite.desktop" path="/org/andesite/desktop/">
+    <!-- Look -->
+    <key name="color-scheme" enum="org.andesite.ColorScheme"><default>'dark'</default><summary>Dark, light, or by time of day</summary></key>
+    <key name="accent" enum="org.andesite.Accent"><default>'ember'</default><summary>Accent colour</summary></key>
+    <key name="wallpaper" type="s"><default>''</default><summary>Picture file; empty for the default of the colour scheme</summary></key>
+    <key name="wallpaper-fit" enum="org.andesite.WallpaperFit"><default>'fill'</default></key>
+    <key name="text-scale" type="d"><range min="0.75" max="2.0"/><default>1.0</default><summary>Text size</summary></key>
+    <key name="display-scale" type="a{sd}"><default>{}</default><summary>Scale of each display, by connector name</summary></key>
+    <key name="display-mode" type="a{ss}"><default>{}</default><summary>WIDTHxHEIGHT@RATE of each display, by connector name</summary></key>
+    <key name="animations" type="b"><default>true</default></key>
+    <key name="transparency" type="b"><default>true</default></key>
+    <key name="cursor-size" type="i"><range min="16" max="96"/><default>24</default></key>
+    <key name="night-light" type="b"><default>false</default></key>
+    <key name="night-light-schedule" type="b"><default>false</default><summary>Turn on by itself in the evening</summary></key>
+    <key name="night-light-from" type="i"><range min="0" max="1439"/><default>1260</default><summary>Minutes after midnight</summary></key>
+    <key name="night-light-to" type="i"><range min="0" max="1439"/><default>420</default></key>
+    <key name="night-light-temperature" type="i"><range min="1700" max="6500"/><default>3800</default></key>
+    <!-- Taskbar and Start -->
+    <key name="taskbar-align" enum="org.andesite.TaskbarAlign"><default>'center'</default></key>
+    <key name="taskbar-autohide" type="b"><default>false</default></key>
+    <key name="taskbar-pins" type="as"><default>['org.andesite.Files.desktop','org.andesite.Browser.desktop','org.andesite.Terminal.desktop','org.andesite.Software.desktop','org.andesite.Settings.desktop']</default></key>
+    <key name="start-pins" type="as"><default>['org.andesite.Files.desktop','org.andesite.Browser.desktop','org.andesite.Terminal.desktop','org.andesite.Software.desktop','org.andesite.Settings.desktop','org.andesite.TextEditor.desktop','org.andesite.Calculator.desktop','org.andesite.ImageViewer.desktop','org.andesite.Monitor.desktop']</default></key>
+    <key name="clock-24h" type="b"><default>true</default></key>
+    <key name="clock-seconds" type="b"><default>false</default></key>
+    <key name="show-battery-percent" type="b"><default>true</default></key>
+    <key name="workspaces" type="i"><range min="1" max="9"/><default>4</default></key>
+    <!-- Notifications -->
+    <key name="do-not-disturb" type="b"><default>false</default></key>
+    <key name="muted-apps" type="as"><default>[]</default></key>
+    <key name="lock-screen-notifications" type="b"><default>true</default><summary>Show who sent something, never its text</summary></key>
+    <key name="sounds" type="b"><default>true</default></key>
+    <!-- Input -->
+    <key name="keyboard-layouts" type="as"><default>[]</default><summary>XKB layouts, "de" or "us(intl)"; empty follows the system</summary></key>
+    <key name="keyboard-repeat-delay" type="i"><range min="150" max="1000"/><default>400</default></key>
+    <key name="keyboard-repeat-rate" type="i"><range min="5" max="80"/><default>30</default></key>
+    <key name="pointer-speed" type="d"><range min="-1.0" max="1.0"/><default>0.0</default></key>
+    <key name="pointer-acceleration" type="b"><default>true</default></key>
+    <key name="mouse-natural-scroll" type="b"><default>false</default></key>
+    <key name="left-handed" type="b"><default>false</default></key>
+    <key name="touchpad-natural-scroll" type="b"><default>true</default></key>
+    <key name="touchpad-tap" type="b"><default>true</default></key>
+    <key name="touchpad-while-typing" type="b"><default>false</default></key>
+    <!-- Lock and power -->
+    <key name="lock-after" type="i"><range min="0" max="120"/><default>10</default><summary>Minutes without input; 0 is never</summary></key>
+    <key name="screen-off-after" type="i"><range min="0" max="120"/><default>10</default></key>
+    <key name="suspend-after-battery" type="i"><range min="0" max="240"/><default>20</default></key>
+    <key name="suspend-after-ac" type="i"><range min="0" max="240"/><default>0</default></key>
+    <key name="power-button" enum="org.andesite.PowerButton"><default>'ask'</default></key>
+    <!-- State -->
+    <key name="setup-done" type="b"><default>false</default><summary>The first-start assistant has finished</summary></key>
+    <key name="recent-searches" type="as"><default>[]</default></key>
+  </schema>
+</schemalist>

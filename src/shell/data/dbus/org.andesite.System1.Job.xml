@@ -1,0 +1,17 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.andesite.System1.Job">
+    <property name="Kind" type="s" access="read"/> <!-- refresh, install, remove, upgrade -->
+    <property name="Packages" type="as" access="read"/>
+    <property name="State" type="s" access="read"/> <!-- waiting, running, done, failed, cancelled -->
+    <property name="Percent" type="d" access="read"/> <!-- 0 to 100, negative when unknown -->
+    <property name="Message" type="s" access="read"/> <!-- one line for people -->
+    <!-- only before files are changed -->
+    <method name="Cancel"/>
+    <!-- the object goes away 30 s later -->
+    <signal name="Finished">
+      <arg name="ok" type="b"/>
+      <arg name="message" type="s"/>
+    </signal>
+  </interface>
+</node>

@@ -1,0 +1,43 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!-- Session bus, name org.andesite.Shell1, object /org/andesite/Shell1. The shell also owns org.freedesktop.Notifications. -->
+<node>
+  <interface name="org.andesite.Shell1">
+    <property name="Locked" type="b" access="read"/>
+    <property name="DoNotDisturb" type="b" access="readwrite"/>
+    <method name="ToggleStart"/>
+    <method name="ToggleQuickSettings"/>
+    <method name="ToggleNotifications"/>
+    <method name="ShowRun"/>
+    <method name="ShowPowerMenu"/>
+    <method name="ShowDesktop"/>
+    <method name="Lock"/>
+    <!-- asks first when windows are open -->
+    <method name="LogOut"/>
+    <!-- Prompt for the calling connection; reason is one sentence -->
+    <method name="Authenticate">
+      <arg name="reason" type="s" direction="in"/>
+      <arg name="granted" type="b" direction="out"/>
+    </method>
+    <!-- volume, mute, microphone, brightness, keyboard, message -->
+    <method name="ShowOsd">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="value" type="d" direction="in"/>
+    </method>
+    <!-- moves the default output and shows the OSD; 0 toggles mute -->
+    <method name="AdjustVolume">
+      <arg name="delta" type="d" direction="in"/>
+    </method>
+    <method name="AdjustBrightness">
+      <arg name="delta" type="d" direction="in"/>
+    </method>
+    <!-- screen, area, window; saved to Pictures/Screenshots and copied -->
+    <method name="Screenshot">
+      <arg name="mode" type="s" direction="in"/>
+      <arg name="path" type="s" direction="out"/>
+    </method>
+    <method name="PinApp">
+      <arg name="desktop_id" type="s" direction="in"/>
+      <arg name="pinned" type="b" direction="in"/>
+    </method>
+  </interface>
+</node>
