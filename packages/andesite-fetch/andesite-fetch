@@ -1,0 +1,103 @@
+#!/bin/bash
+# Show the logo beside facts about this system. Everything comes from /proc,
+# /sys and /etc; no other program is needed.
+logo_file=${ANDESITE_LOGO:-/usr/share/andesite/logo.txt}
+
+case ${1-} in
+'') ;;
+--no-logo) logo_file=/dev/null ;;
+*)
+	echo "usage: andesite-fetch [--no-logo]"
+	[[ $1 == --help || $1 == -h ]]; exit
+	;;
+esac
+
+# Logo colour slots: ember, light, mid, dark
+c=(208 252 248 242)
+if [[ -n ${NO_COLOR-} || ! -t 1 && -z ${FORCE_COLOR-} ]]; then
+	colour() { :; }
+elif [[ $TERM == linux ]]; then # the console has 16 colours
+	declare -A map=([208]=33 [252]=37 [248]=37 [242]="1;30")
+	colour() { [[ $1 == 0 ]] && printf '\e[0m' || printf '\e[0;%sm' "${map[$1]}"; }
+else
+	colour() { [[ $1 == 0 ]] && printf '\e[0m' || printf '\e[38;5;%sm' "$1"; }
+fi
+reset=$(colour 0) key=$(colour 208) dim=$(colour 242)
+
+info=()
+add() { [[ -n $2 ]] && info+=("$key$(printf '%-9s' "$1")$reset$2"); }
+gib() { printf '%d.%d GiB' $(($1 / 1048576)) $(($1 % 1048576 * 10 / 1048576)); } # from KiB
+
+[[ -r /etc/os-release ]] && . /etc/os-release
+host=$(</proc/sys/kernel/hostname)
+user=${USER:-$(id -un 2>/dev/null)}
+title="$user@$host"
+info+=("$key$user$reset@$key$host$reset" "$dim${title//?/-}$reset")
+
+add OS "${PRETTY_NAME:-Andesite Linux}"
+model=
+for f in /sys/class/dmi/id/{sys_vendor,product_name}; do
+	[[ -r $f ]] && read -r x <"$f" && [[ $x != *"filled by"* && $x != "Default string" ]] && model+=" $x"
+done
+add Machine "${model# }"
+add Kernel "$(</proc/sys/kernel/osrelease)"
+
+read -r up _ </proc/uptime
+up=${up%.*}
+d=$((up / 86400)) h=$((up / 3600 % 24)) m=$((up / 60 % 60))
+s=
+((d)) && s+="${d}d "
+((h)) && s+="${h}h "
+add Uptime "$s${m}m"
+
+shopt -s nullglob
+pkgs=(/var/lib/quarry/installed/*/info)
+add Packages "${#pkgs[@]} (quarry)"
+add Shell "${SHELL##*/}"
+add Desktop "${XDG_CURRENT_DESKTOP:+$XDG_CURRENT_DESKTOP (${XDG_SESSION_TYPE:-tty})}"
+[[ $TERM != dumb ]] && add Terminal "$TERM"
+
+cpu='' n=0
+while IFS=: read -r k v; do
+	case $k in
+	"model name"*) cpu=${v# } n=$((n + 1)) ;;
+	esac
+done </proc/cpuinfo
+cpu=${cpu//(R)/} cpu=${cpu//(TM)/} cpu=${cpu%% @*}
+add CPU "$cpu${cpu:+ ($n)}"
+
+while read -r k v _; do
+	case $k in
+	MemTotal:) total=$v ;;
+	MemAvailable:) avail=$v ;;
+	esac
+done </proc/meminfo
+add Memory "$(gib $((total - avail))) of $(gib "$total")"
+if command -v df >/dev/null && { read -r _; read -r _ size used _; } < <(df -kP / 2>/dev/null) && [[ $size =~ ^[0-9]+$ ]]; then
+	add "Disk /" "$(gib "$used") of $(gib "$size")"
+fi
+
+if [[ -n $reset ]]; then
+	blocks=
+	for i in 0 1 2 3 4 5 6 7; do blocks+=$'\e['"4${i}m   "; done
+	info+=("" "$blocks$reset")
+fi
+
+lines=() width=0
+if [[ -r $logo_file ]]; then
+	mapfile -t lines <"$logo_file"
+	for l in "${lines[@]}"; do
+		l=${l//'${'[1-4]'}'/}
+		((${#l} > width)) && width=${#l}
+	done
+fi
+rows=$((${#lines[@]} > ${#info[@]} ? ${#lines[@]} : ${#info[@]}))
+echo
+for ((i = 0; i < rows; i++)); do
+	l=${lines[i]-}
+	plain=${l//'${'[1-4]'}'/}
+	for j in 1 2 3 4; do l=${l//"\${$j}"/$(colour "${c[j - 1]}")}; done
+	((width)) && printf '  %s%s%*s' "$l" "$reset" $((width - ${#plain} + 3)) ''
+	printf '%s\n' "${info[i]-}"
+done
+echo

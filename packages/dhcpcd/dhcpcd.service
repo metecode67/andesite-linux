@@ -1,0 +1,8 @@
+description = Network configuration (DHCP, IPv6)
+type = process
+command = /usr/bin/dhcpcd --nobackground --quiet
+depends-on: sysinit
+log-type = buffer
+restart = on-failure
+smooth-recovery = no
+@meta enable-via network

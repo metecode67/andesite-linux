@@ -1,0 +1,9 @@
+description = OpenSSH server
+type = process
+command = /usr/bin/sshd -D -e
+depends-on: sysinit
+depends-on: sshd-keys
+after: network
+log-type = buffer
+restart = on-failure
+smooth-recovery = no

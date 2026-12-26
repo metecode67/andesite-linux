@@ -1,0 +1,9 @@
+description = Wireless networks (connect with iwctl)
+type = process
+command = /usr/lib/iwd/iwd
+depends-on: sysinit
+depends-on: dbus
+before: network
+log-type = buffer
+restart = on-failure
+smooth-recovery = no

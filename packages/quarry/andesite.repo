@@ -1,0 +1,5 @@
+# The official repository. "file:///path" and "http://..." work too.
+# Files are read in alphabetical order; the first repository with a package wins.
+url = https://github.com/metecode67/andesite-linux/releases/download/packages
+signature = required
+enabled = yes

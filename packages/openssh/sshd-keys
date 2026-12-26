@@ -1,0 +1,4 @@
+description = Create missing SSH host keys
+type = scripted
+command = /usr/bin/ssh-keygen -A
+depends-on: sysinit

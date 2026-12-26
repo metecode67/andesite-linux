@@ -1,0 +1,167 @@
+.Dd December 26, 2026
+.Dt QUARRY 8
+.Os Andesite Linux
+.Sh NAME
+.Nm quarry
+.Nd install, upgrade and remove packages
+.Sh SYNOPSIS
+.Nm
+.Op Ar options
+.Ar command
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+is the package manager of Andesite Linux.
+It resolves dependencies, verifies signatures and checksums, and changes the
+system in steps that survive a crash or power failure.
+.Pp
+Commands that change the system need root:
+.Bl -tag -width Ds
+.It Cm install Ar name ... | Ar file.qpk ...
+Install packages and everything they depend on.
+A version can be demanded, as in
+.Ql foo>=1.2 .
+Local files are accepted without verifying their origin.
+.It Cm remove Ar name ...
+Remove packages.
+Refused while other packages need them, unless
+.Fl -cascade
+is given.
+.It Cm upgrade Op Ar name ...
+Refresh the indexes and install newer versions.
+.It Cm autoremove
+Remove packages that came as dependencies and are no longer needed.
+.It Cm sync
+Refresh the repository indexes.
+.It Cm mark Cm explicit | dependency Ar name ...
+Change why a package counts as installed.
+.It Cm clean
+Delete downloaded packages from the cache.
+.El
+.Pp
+Queries work for every user:
+.Bl -tag -width Ds
+.It Cm search Ar word ...
+Find packages whose name, summary or provided names contain all words.
+.It Cm info Ar name ...
+Describe packages.
+.It Cm list Op Fl e | u | r
+List installed packages:
+.Fl e
+only those installed on request,
+.Fl u
+those with an upgrade available.
+.Fl r
+lists the repositories instead.
+.It Cm files Ar name ...
+List the files of installed packages.
+.It Cm owner Ar path ...
+Show which package a file belongs to.
+.It Cm verify Op Ar name ...
+Compare installed files with the manifests: contents, type, mode and links.
+Exits 1 if anything but a configuration file differs.
+.El
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl y , -yes
+Do not ask for confirmation.
+.It Fl q , -quiet
+Print less.
+.It Fl -root Ar dir
+Work on the system in
+.Ar dir .
+Paths and symbolic links never lead out of it.
+Install scripts run inside it.
+.It Fl -repo Ar url
+Use only this repository: a URL or a directory.
+.It Fl -key Ar file
+Trust only this public key.
+May be repeated.
+.It Fl -allow-unsigned
+Accept repositories without a valid signature.
+Packages are still checked against the index.
+.It Fl -no-scripts
+Do not run install scripts.
+.It Fl -no-refresh
+With
+.Cm upgrade ,
+use the indexes already present.
+.It Fl -no-sync
+Do not force data to disk.
+For building images; unsafe on a running system.
+.It Fl -reinstall
+With
+.Cm install ,
+reinstall packages that are up to date.
+.It Fl -overwrite
+Take over existing files that belong to no package.
+.It Fl -cascade
+With
+.Cm remove ,
+also remove everything that depends on the packages.
+.It Fl -download-only
+Fetch and verify packages, change nothing else.
+.El
+.Sh CONFIGURATION FILES
+Files a package marks as configuration are never overwritten once changed.
+If the package also changed its version, that is placed beside it as
+.Pa file.new .
+A file the administrator deleted stays deleted.
+When a package is removed, changed configuration is kept as
+.Pa file.saved .
+.Sh REPOSITORIES
+Each
+.Pa /etc/quarry.d/*.repo
+file describes one repository:
+.Bl -tag -width "signature"
+.It Li url
+An
+.Ql https:// ,
+.Ql http://
+or
+.Ql file:///
+address.
+.It Li enabled
+.Ql yes
+(default) or
+.Ql no .
+.It Li signature
+.Ql required
+(default) or
+.Ql optional .
+.El
+.Pp
+Files are read in alphabetical order and the first repository that has a
+package wins.
+Indexes are signed with Ed25519; the index holds the SHA-256 checksum of every
+package.
+An index older than the one already present is refused.
+.Pp
+.Pa /etc/quarry.conf
+knows
+.Li scripts
+and
+.Li sync_disk ,
+both
+.Ql yes
+or
+.Ql no .
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/quarry.conf , /etc/quarry.d/*.repo
+Configuration.
+.It Pa /usr/share/quarry/keys/*.pub
+Trusted keys.
+.It Pa /var/lib/quarry
+Installed packages, indexes, and the journal of an operation in progress.
+.It Pa /var/cache/quarry
+Downloaded packages.
+.El
+.Sh EXIT STATUS
+0 on success, 1 on failure or if a query finds nothing, 2 on wrong usage.
+.Sh EXAMPLES
+Install a complete system into a mounted partition:
+.Dl quarry --root /mnt install base linux
+.Pp
+Find out what an upgrade would do, from a local build:
+.Dl quarry --repo ~/andesite/build/repo --key keys/andesite.pub upgrade

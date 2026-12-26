@@ -1,0 +1,8 @@
+description = Clock synchronisation (NTP)
+type = process
+command = /usr/bin/chronyd -n -u chrony
+depends-on: sysinit
+after: network
+log-type = buffer
+restart = on-failure
+smooth-recovery = no
