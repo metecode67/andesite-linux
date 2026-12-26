@@ -1,0 +1,1218 @@
+"""Shared library of the Andesite build tools (mkpkg, fetch, buildall, mkrepo, lint).
+
+Standard library only. Needs on the host: bash, curl, tar, patch, zstd, unshare.
+"""
+import contextlib
+import ctypes
+import fcntl
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse
+import zipfile
+from pathlib import Path
+
+TOP = Path(__file__).resolve().parents[2]
+PACKAGES = Path(os.environ.get("ANDESITE_PACKAGES", TOP / "packages")).resolve()
+BUILD = Path(os.environ.get("ANDESITE_BUILD", TOP / "build")).resolve()
+SOURCES, WORK, REPO, LOGS = (BUILD / d for d in ("sources", "work", "repo", "logs"))
+STAGE1 = BUILD / "stage1"
+LAYERS = WORK / ".layers"
+LOCKS = WORK / ".locks"
+KEYS = TOP / "keys"
+DB = "andesite.db"
+
+# Directories that are symlinks on a Andesite system, and where their files go.
+MERGED = [("bin", "usr/bin"), ("sbin", "usr/bin"), ("usr/sbin", "usr/bin"),
+          ("lib64", "usr/lib"), ("usr/lib64", "usr/lib"), ("lib", "usr/lib")]
+TOPLEVEL = {"usr", "etc", "var", "boot", "opt", "root", "home", "srv", "mnt", "media",
+            "run", "proc", "sys", "dev", "tmp", "bin", "sbin", "lib", "lib64"}
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
+DEP_RE = re.compile(r"^([a-z0-9][a-z0-9+._-]*?)(?:(>=|<=|=|>|<)([A-Za-z0-9.+_~:-]+))?$")
+
+
+class Error(Exception):
+    pass
+
+
+def say(msg):
+    c = ("\033[1;34m", "\033[0m") if sys.stderr.isatty() else ("", "")
+    print(f"{c[0]}==>{c[1]} {msg}", file=sys.stderr, flush=True)
+
+
+def warn(msg):
+    c = ("\033[1;33m", "\033[0m") if sys.stderr.isatty() else ("", "")
+    print(f"{c[0]}warning:{c[1]} {msg}", file=sys.stderr, flush=True)
+
+
+def main(func):
+    """Run a tool's main function with uniform error handling."""
+    def interrupted(signum, _frame):
+        raise KeyboardInterrupt(signum)
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+    try:
+        sys.exit(func() or 0)
+    except Error as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        sys.exit(130)
+
+
+def make_dirs():
+    for d in (SOURCES, WORK, REPO, LOGS, LAYERS, LOCKS):
+        d.mkdir(parents=True, exist_ok=True)
+
+
+@contextlib.contextmanager
+def lock(name, shared=False, wait_msg=None):
+    LOCKS.mkdir(parents=True, exist_ok=True)
+    with open(LOCKS / name, "a") as f:
+        kind = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        try:
+            fcntl.flock(f, kind | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if wait_msg:
+                say(wait_msg)
+            fcntl.flock(f, kind)
+        yield
+
+
+def sha256_file(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def write_atomic(path, data):
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp.")
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    os.chmod(tmp, 0o644)
+    os.rename(tmp, path)
+
+
+# --- configuration and recipes ------------------------------------------------
+
+def distro_conf():
+    conf = {}
+    for line in (TOP / "distro.conf").read_text().splitlines():
+        m = re.match(r'([A-Z_0-9]+)="?(.*?)"?$', line)
+        if m:
+            conf[m[1]] = m[2]
+    return conf
+
+
+_DUMP = r'''
+set -eu
+. "$1/distro.conf"
+RECIPE=$2 SRC=/build/src PKG=/build/pkg JOBS=1 TARGET=$DISTRO_TARGET
+for f in prepare build check package; do unset -f "$f"; done
+name= version= release=1 summary= url= license=
+sources=() sha256=() depends=() makedepends=() provides=() conflicts=() replaces=()
+conffiles=() options=() subpackages=()
+. "$2/recipe.sh"
+s() { printf 's\0%s\0%s\0' "$1" "$2"; }
+a() { local n=$1; shift; printf 'a\0%s\0%s\0' "$n" "$#"; [ $# = 0 ] || printf '%s\0' "$@"; }
+for v in name version release summary url license; do s "$v" "${!v}"; done
+for v in sources sha256 depends makedepends provides conflicts replaces conffiles options subpackages; do
+    declare -n r=$v; a "$v" "${r[@]}"
+done
+for p in "${subpackages[@]}"; do
+    u=${p//[-.+]/_}
+    v=summary_$u; [ -z "${!v+x}" ] || s "$v" "${!v}"
+    for k in depends provides conflicts replaces conffiles; do
+        v=${k}_$u
+        if declare -p "$v" >/dev/null 2>&1; then declare -n r2=$v; a "$v" "${r2[@]}"; unset -n r2; fi
+    done
+done
+for f in prepare build check package "${subpackages[@]/#/package_}"; do
+    if declare -F "${f//[-.+]/_}" >/dev/null; then s "fn:${f//[-.+]/_}" 1; fi
+done
+'''
+
+
+class Recipe:
+    def __init__(self, name):
+        self.dir = PACKAGES / name
+        if not (self.dir / "recipe.sh").is_file():
+            raise Error(f"no recipe packages/{name}/recipe.sh")
+        r = subprocess.run(["bash", "-c", _DUMP, "recipe", str(TOP), str(self.dir)],
+                           capture_output=True, text=True,
+                           env={"PATH": os.environ["PATH"], "LC_ALL": "C"})
+        if r.returncode:
+            raise Error(f"{name}: cannot read recipe.sh:\n{r.stderr.strip()}")
+        self.vars, tok = {}, iter(r.stdout.split("\0"))
+        for kind in tok:
+            if kind == "s":
+                key = next(tok)
+                self.vars[key] = next(tok)
+            elif kind == "a":
+                key, n = next(tok), int(next(tok))
+                self.vars[key] = [next(tok) for _ in range(n)]
+            elif kind:
+                raise Error(f"{name}: recipe.sh must not print anything")
+        v = self.vars
+        self.name, self.version, self.release = v["name"], v["version"], v["release"]
+        self.summary, self.url, self.license = v["summary"], v["url"], v["license"]
+        self.depends, self.makedepends = v["depends"], v["makedepends"]
+        self.options, self.subpackages = v["options"], v["subpackages"]
+        if self.name != name:
+            raise Error(f"{name}: recipe says name={self.name}")
+        for p in [self.name] + self.subpackages:
+            if not NAME_RE.match(p):
+                raise Error(f"{name}: bad package name {p!r}")
+        if not re.match(r"^[A-Za-z0-9.+_~]+$", self.version) or not self.release.isdigit():
+            raise Error(f"{name}: bad version {self.version}-{self.release} (no dashes; release is a number)")
+
+    @property
+    def fullversion(self):
+        return f"{self.version}-{self.release}"
+
+    def has(self, fn):
+        return "fn:" + re.sub(r"[-.+]", "_", fn) in self.vars
+
+    def sub(self, key, pkg):
+        """Value of a field for a subpackage, or None when not overridden."""
+        return self.vars.get(key + "_" + re.sub(r"[-.+]", "_", pkg))
+
+    @property
+    def hash(self):
+        h = hashlib.sha256()
+        for p in sorted(self.dir.rglob("*")):
+            rel = p.relative_to(self.dir).as_posix()
+            if p.is_symlink():
+                h.update(f"l {rel} {os.readlink(p)}\n".encode())
+            elif p.is_file():
+                h.update(f"f {rel} {p.stat().st_mode & 0o100:o} {sha256_file(p)}\n".encode())
+        return h.hexdigest()
+
+    @property
+    def is_meta(self):
+        return not self.vars["sources"] and not self.has("package")
+
+    def source_list(self):
+        """[(filename, url or None, sha256 or None)]"""
+        out, sums = [], list(self.vars["sha256"])
+        for s in self.vars["sources"]:
+            fn, sep, url = s.partition("::")
+            if not sep:
+                url = s
+                fn = os.path.basename(urllib.parse.urlparse(s).path) if "://" in s else s
+            if "://" not in url:
+                if not (self.dir / s).is_file():
+                    raise Error(f"{self.name}: local source {s} is not in the recipe directory")
+                out.append((s, None, None))
+                continue
+            if not sums:
+                raise Error(f"{self.name}: no sha256 for {url}")
+            if not fn or "/" in fn:
+                raise Error(f"{self.name}: bad source file name in {s}")
+            out.append((fn, url, sums.pop(0)))
+        if sums:
+            raise Error(f"{self.name}: more sha256 entries than URL sources")
+        return out
+
+
+def all_recipes():
+    return sorted(p.parent.name for p in PACKAGES.glob("*/recipe.sh"))
+
+
+# --- sources ------------------------------------------------------------------
+
+def candidate_urls(url):
+    urls = [url]
+    for a, b in (("https://ftp.gnu.org/gnu/", "https://mirrors.kernel.org/gnu/"),
+                 ("https://www.kernel.org/pub/", "https://cdn.kernel.org/pub/")):
+        if url.startswith(a):
+            urls.append(b + url[len(a):])
+        elif url.startswith(b):
+            urls.append(a + url[len(b):])
+    mirror = os.environ.get("ANDESITE_SOURCE_MIRROR")
+    if mirror:
+        urls.append(mirror.rstrip("/") + "/" + os.path.basename(url))
+    return urls
+
+
+def download(url, dest):
+    part = dest.with_name(f".{dest.name}.{os.getpid()}.part")
+    try:
+        for u in candidate_urls(url):
+            say(f"fetching {u}")
+            for attempt in range(6):
+                # Not --fail-with-body: an error page must never become a source.
+                r = subprocess.run(["curl", "-fsSL", "--proto", "=https,http,ftp", "--connect-timeout", "30",
+                                    "--speed-limit", "500", "--speed-time", "60", "--retry", "2",
+                                    "-w", "%{http_code}", "-o", str(part), "--", u],
+                                   capture_output=True, text=True)
+                if r.returncode == 0:
+                    os.rename(part, dest)
+                    return
+                if r.stdout.strip() == "429":
+                    say("rate limited (429), waiting a minute")
+                    time.sleep(60)
+                elif r.stdout.strip() in ("403", "404", "410"):
+                    break
+                elif attempt >= 2:
+                    break
+            warn(f"{u}: {r.stderr.strip()}")
+        raise Error(f"cannot download {url}")
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def fetch(recipe, verify=True):
+    make_dirs()
+    result = []
+    for fn, url, want in recipe.source_list():
+        if url is None:
+            result.append((recipe.dir / fn, None))
+            continue
+        dest = SOURCES / fn
+        with lock("src." + fn, wait_msg=f"waiting for another download of {fn}"):
+            if dest.exists() and verify and sha256_file(dest) != want:
+                bad = dest.with_name(dest.name + ".mismatch")
+                dest.rename(bad)
+                warn(f"{fn} in build/sources has the wrong sha256; moved to {bad.name}, fetching again")
+            if not dest.exists():
+                download(url, dest)
+            got = sha256_file(dest)
+            if verify and got != want:
+                dest.rename(dest.with_name(dest.name + ".mismatch"))
+                raise Error(f"{recipe.name}: sha256 mismatch for {url}\n  expected {want}\n  got      {got}\n"
+                            f"  the file was kept as {dest.name}.mismatch")
+        result.append((dest, got))
+    return result
+
+
+def check_member(name):
+    p = os.path.normpath(name)
+    if name.startswith("/") or p == ".." or p.startswith("../"):
+        raise Error(f"unsafe path in archive: {name}")
+
+
+def extract(archive, dest):
+    """Unpack an upstream archive; True if it was one."""
+    n = archive.name
+    if n.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            for i in z.infolist():
+                check_member(i.filename)
+                out = z.extract(i, dest)
+                mode = i.external_attr >> 16
+                if stat.S_ISLNK(mode):
+                    target = Path(out).read_text()
+                    os.unlink(out)
+                    os.symlink(target, out)
+                elif mode & 0o777 and not i.is_dir():
+                    os.chmod(out, mode & 0o777)
+        return True
+    if not re.search(r"\.(tar(\.[a-z0-9]+)?|tgz|tbz2?|txz|tzst|crate)$", n):
+        return False
+    cmd = ["tar", "-x", "--no-same-owner", "--no-same-permissions", "-C", str(dest), "-f", str(archive)]
+    if n.endswith(".crate"):
+        cmd.insert(1, "-z")
+    r = subprocess.run(cmd, capture_output=True, text=True, umask=0o022)
+    if r.returncode:
+        raise Error(f"cannot unpack {n}: {r.stderr.strip()}")
+    return True
+
+
+# --- repository index -----------------------------------------------------------
+
+def parse_info(text):
+    info = {}
+    for line in text.splitlines():
+        k, sep, v = line.partition(" = ")
+        if sep:
+            info.setdefault(k, []).append(v)
+    return info
+
+
+def read_pkginfo(qpk):
+    """Parse the .PKGINFO of a package without unpacking the rest."""
+    p = subprocess.Popen(["zstd", "-dcq", "--", str(qpk)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        with tarfile.open(fileobj=p.stdout, mode="r|") as t:
+            m = t.next()
+            if m is None or m.name != ".PKGINFO":
+                raise Error(f"{qpk}: .PKGINFO is not the first member")
+            return t.extractfile(m).read().decode()
+    except tarfile.TarError as e:
+        raise Error(f"{qpk}: {e}") from None
+    finally:
+        p.stdout.close()
+        p.wait()
+
+
+class Index:
+    """The packages in build/repo, by name."""
+
+    def __init__(self, path=None):
+        self.pkgs = {}
+        path = path or REPO / DB
+        if path.exists():
+            for block in path.read_text().split("\n\n"):
+                info = parse_info(block)
+                if "name" in info:
+                    self.pkgs[info["name"][0]] = info
+        self.providers = {}
+        for n, i in self.pkgs.items():
+            for p in i.get("provide", []):
+                self.providers.setdefault(DEP_RE.match(p)[1], []).append(n)
+
+    def find(self, dep):
+        m = DEP_RE.match(dep)
+        if not m:
+            raise Error(f"bad dependency {dep!r}")
+        name, op, ver = m.groups()
+        if name in self.pkgs:
+            have = self.pkgs[name]["version"][0]
+            if not op or vercmp_op(have, op, ver):
+                return name
+        prov = self.providers.get(name)
+        return sorted(prov)[0] if prov else None
+
+    def closure(self, deps):
+        """(names in dependency-first order, [(missing, wanted by or None)])"""
+        seen, order, missing = set(), [], []
+
+        def visit(dep, by):
+            n = self.find(dep)
+            if n is None:
+                missing.append((dep, by))
+                return
+            if n in seen:
+                return
+            seen.add(n)
+            for d in self.pkgs[n].get("depend", []):
+                visit(d, n)
+            order.append(n)
+        for d in deps:
+            visit(d, None)
+        return order, missing
+
+
+def vercmp(a, b):
+    """Same algorithm as src/quarry/version.c."""
+    def split(v):
+        v, _, rel = v.partition("-")
+        return v, rel
+
+    def cmp_part(a, b):
+        while True:
+            a, b = a.lstrip("._+"), b.lstrip("._+")
+            if a.startswith("~") or b.startswith("~"):
+                if not a.startswith("~"):
+                    return 1
+                if not b.startswith("~"):
+                    return -1
+                a, b = a[1:], b[1:]
+                continue
+            if not a or not b:
+                break
+            pat = r"\d+" if a[0].isdigit() else r"[A-Za-z]+"
+            x, y = re.match(pat, a), re.match(pat, b)
+            if not x:
+                return 0
+            if not y:  # a number is newer than letters: 1.0.1 > 1.0rc
+                return 1 if a[0].isdigit() else -1
+            p, q = x[0], y[0]
+            a, b = a[len(p):], b[len(q):]
+            if p[0].isdigit():
+                p, q = int(p), int(q)
+            if p != q:
+                return 1 if p > q else -1
+        if not a and not b:
+            return 0
+        # 1.0 vs 1.0rc1: trailing letters are a pre-release only for known words
+        rest, sign = (a, 1) if a else (b, -1)
+        if re.match(r"(alpha|beta|pre|rc|dev)", rest):
+            return -sign
+        return sign
+    va, ra = split(a)
+    vb, rb = split(b)
+    c = cmp_part(va, vb)
+    if c == 0 and ra and rb:
+        c = cmp_part(ra, rb)
+    return c
+
+
+def vercmp_op(have, op, want):
+    c = vercmp(have, want)
+    return {"=": c == 0, ">=": c >= 0, "<=": c <= 0, ">": c > 0, "<": c < 0}[op]
+
+
+def host_quarry():
+    q = BUILD / "host/bin/quarry"
+    return q if q.exists() else None
+
+
+def signing_key():
+    """The repository signing key pair, generated on first use."""
+    sec, pub = KEYS / "andesite.sec", KEYS / "andesite.pub"
+    q = host_quarry()
+    if q and not sec.exists():
+        KEYS.mkdir(exist_ok=True)
+        if pub.exists() and not os.environ.get("ANDESITE_NEW_KEY"):
+            # Someone else's checkout: never silently replace the committed key.
+            raise Error(f"{pub} exists but its secret key does not. Put the secret key in place, or set\n"
+                        "  ANDESITE_NEW_KEY=1 to generate your own pair (packages/quarry then ships your public key).")
+        subprocess.run([str(q), "keygen", str(sec), str(pub)], check=True)
+        say(f"generated a signing key: {sec}")
+    return sec
+
+
+def update_index(repo=None):
+    """Bring andesite.db up to date with the packages present, and sign it."""
+    repo = repo or REPO
+    db = repo / DB
+    old = {}
+    if db.exists():
+        for i in Index(db).pkgs.values():
+            old[i["file"][0]] = i
+    cache_f = repo / ".cache.json"
+    try:
+        stamps = json.loads(cache_f.read_text())
+    except (OSError, ValueError):
+        stamps = {}
+    blocks, new_stamps = {}, {}
+    for q in sorted(repo.glob("*.qpk")):
+        st = q.stat()
+        stamp = [st.st_size, st.st_mtime_ns]
+        text = None
+        if stamps.get(q.name, [None])[0] == stamp and q.name in old:
+            text = stamps[q.name][1]
+        if text is None:
+            text = read_pkginfo(q).strip() + f"\nfile = {q.name}\ncsize = {st.st_size}\nsha256 = {sha256_file(q)}\n"
+        name, ver = (parse_info(text)[k][0] for k in ("name", "version"))
+        if name in blocks and vercmp(blocks[name][0], ver) >= 0:
+            continue
+        blocks[name] = (ver, text)
+        new_stamps[q.name] = [stamp, text]
+    data = "\n".join(blocks[n][1] for n in sorted(blocks)).encode()
+    sig = repo / (DB + ".sig")
+    key = signing_key() if host_quarry() else None
+    if key:
+        fd, tmp = tempfile.mkstemp(dir=repo, prefix=".tmp.")
+        os.write(fd, data)
+        os.close(fd)
+        os.chmod(tmp, 0o644)
+        subprocess.run([str(host_quarry()), "sign", str(key), tmp, tmp + ".sig"], check=True)
+        os.rename(tmp + ".sig", sig)
+        os.rename(tmp, db)
+    else:
+        write_atomic(db, data)
+        sig.unlink(missing_ok=True)
+    write_atomic(cache_f, json.dumps(new_stamps).encode())
+    return len(blocks), bool(key)
+
+
+# --- ELF -------------------------------------------------------------------------
+
+def elf_info(path):
+    """dict(type, needed, soname, interp, static) for an ELF file, or None."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(64)
+            if head[:4] != b"\x7fELF":
+                return None
+            if len(head) < 64 or head[4] != 2 or head[5] != 1:
+                return {"type": "other", "needed": [], "soname": None, "dynamic": False, "runpath": ""}
+            etype, machine = struct.unpack_from("<HH", head, 16)
+            phoff = struct.unpack_from("<Q", head, 32)[0]
+            phentsize, phnum = struct.unpack_from("<HH", head, 54)
+            info = {"type": {1: "rel", 2: "exec", 3: "dyn"}.get(etype, "other"), "machine": machine,
+                    "needed": [], "soname": None, "dynamic": False, "interp": False, "runpath": ""}
+            if etype == 1 or not phnum:
+                return info
+            f.seek(phoff)
+            ph = f.read(phentsize * phnum)
+            loads, dyn = [], None
+            for i in range(phnum):
+                t, _, off, vaddr, _, filesz = struct.unpack_from("<IIQQQQ", ph, i * phentsize)
+                if t == 1:
+                    loads.append((vaddr, off, filesz))
+                elif t == 2:
+                    dyn = (off, filesz)
+                elif t == 3:
+                    info["interp"] = True
+            if not dyn:
+                return info
+            info["dynamic"] = True
+            f.seek(dyn[0])
+            d = f.read(dyn[1])
+            tags = [struct.unpack_from("<QQ", d, i) for i in range(0, len(d) - 15, 16)]
+            strtab = next((v for t, v in tags if t == 5), None)
+            size = next((v for t, v in tags if t == 10), 0)
+            if strtab is None:
+                return info
+            for vaddr, off, filesz in loads:
+                if vaddr <= strtab < vaddr + filesz:
+                    f.seek(off + strtab - vaddr)
+                    strs = f.read(size)
+                    break
+            else:
+                return info
+
+            def s(o):
+                return strs[o:strs.index(b"\0", o)].decode(errors="replace")
+            for t, v in tags:
+                if t == 0:
+                    break
+                if t == 1:
+                    info["needed"].append(s(v))
+                elif t == 14:
+                    info["soname"] = s(v)
+                elif t in (15, 29):
+                    info["runpath"] = s(v)
+            return info
+    except (OSError, struct.error, ValueError):
+        return None
+
+
+# --- chroot ------------------------------------------------------------------------
+
+libc = ctypes.CDLL(None, use_errno=True)
+MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_REMOUNT, MS_BIND = 1, 2, 4, 8, 32, 4096
+
+
+def mount(src, dst, fstype=None, flags=0, data=None):
+    def b(x):
+        return None if x is None else str(x).encode()
+    if libc.mount(b(src), b(dst), b(fstype), ctypes.c_ulong(flags), b(data)):
+        e = ctypes.get_errno()
+        raise Error(f"mount {src} on {dst}: {os.strerror(e)}")
+
+
+def enter_main(cfg_file):
+    """Runs as PID 1 of the new namespaces: assemble the root and run the driver."""
+    cfg = json.loads(Path(cfg_file).read_text())
+    w = Path(cfg["work"])
+    root = w / "root"
+    shutil.rmtree(w / "ovl", ignore_errors=True)
+    for d in (root, w / "upper", w / "ovl"):
+        d.mkdir(exist_ok=True)
+    # Relative lower paths keep the option string under the kernel's one page limit.
+    os.chdir(LAYERS)
+    opts = f"lowerdir={':'.join(cfg['lower'])},upperdir={w}/upper,workdir={w}/ovl"
+    if len(opts) >= 4096:
+        raise Error("too many dependency layers for one overlay mount")
+    mount("overlay", root, "overlay", 0, opts)
+    for d in ("proc", "sys", "dev", "tmp", "run", "build", "etc", "usr/bin", "usr/lib", "var/tmp", "root"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    for link, target in MERGED:
+        p = root / link
+        if not p.is_symlink() and not p.exists():
+            p.symlink_to(os.path.relpath(target, os.path.dirname(link) or "."))
+    for f, text in (("etc/passwd", "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n"),
+                    ("etc/group", "root:x:0:\ntty:x:5:\nnobody:x:65534:\n"),
+                    ("etc/hosts", "127.0.0.1 localhost\n::1 localhost\n"),
+                    ("etc/resolv.conf", "")):
+        if not (root / f).exists():
+            (root / f).write_text(text)
+    os.chmod(root / "tmp", 0o1777)
+    mount("proc", root / "proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
+    mount("tmpfs", root / "dev", "tmpfs", MS_NOSUID, "mode=755")
+    dev = root / "dev"
+    for n in ("null", "zero", "full", "random", "urandom", "tty"):
+        (dev / n).touch()
+        mount(f"/dev/{n}", dev / n, None, MS_BIND)
+    for d in ("pts", "shm"):
+        (dev / d).mkdir()
+    mount("devpts", dev / "pts", "devpts", MS_NOSUID | MS_NOEXEC, "newinstance,ptmxmode=0666,mode=620,gid=5")
+    mount("tmpfs", dev / "shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777")
+    for n, t in (("ptmx", "pts/ptmx"), ("fd", "/proc/self/fd"), ("stdin", "fd/0"),
+                 ("stdout", "fd/1"), ("stderr", "fd/2")):
+        (dev / n).symlink_to(t)
+    for n in ("src", "pkg", "subpkg", "meta"):
+        (root / "build" / n).mkdir(exist_ok=True)
+        mount(w / n, root / "build" / n, None, MS_BIND)
+    (root / "build/recipe").mkdir(exist_ok=True)
+    mount(cfg["recipe"], root / "build/recipe", None, MS_BIND)
+    mount("none", root / "build/recipe", None, MS_BIND | MS_REMOUNT | MS_RDONLY)
+    if not cfg["net"]:
+        with contextlib.suppress(OSError):  # loopback up, for test suites
+            import socket
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            fcntl.ioctl(s, 0x8914, struct.pack("16sh22x", b"lo", 0x1 | 0x40))
+    elif os.path.exists("/etc/resolv.conf"):
+        shutil.copy("/etc/resolv.conf", root / "etc/resolv.conf")
+    with contextlib.suppress(OSError):
+        subprocess.run(["hostname", "andesite-build"], stderr=subprocess.DEVNULL)
+    os.chroot(root)
+    os.chdir("/")
+    os.umask(0o022)
+    if not os.path.exists("/usr/bin/bash") and not os.path.exists("/bin/bash"):
+        raise Error("the build root has no bash")
+    # A child rather than exec: PID 1 must reap whatever daemons a build leaves.
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.execvpe("bash", cfg["cmd"], cfg["env"])
+        except OSError as e:
+            print(f"cannot start bash in the build root: {e}", file=sys.stderr)
+            os._exit(127)
+    while True:
+        p, status = os.wait()
+        if p == pid:
+            os._exit(os.waitstatus_to_exitcode(status) & 0xff)
+
+
+def layer_for(info):
+    """Unpack a package once into the layer cache; returns the layer's directory name."""
+    lid = info["sha256"][0][:10]
+    d = LAYERS / lid
+    with lock("layer." + lid):
+        if not d.exists():
+            tmp = LAYERS / f".{lid}.{os.getpid()}"
+            shutil.rmtree(tmp, ignore_errors=True)
+            tmp.mkdir()
+            r = subprocess.run(["tar", "-x", "-p", "--numeric-owner", "-I", "zstd -dq", "-C", str(tmp),
+                                "-f", str(REPO / info["file"][0])], capture_output=True, text=True)
+            if r.returncode:
+                shutil.rmtree(tmp, ignore_errors=True)
+                raise Error(f"cannot unpack {info['file'][0]}: {r.stderr.strip()}")
+            tmp.chmod(0o755)
+            tmp.rename(d)
+        else:
+            os.utime(d)
+    return lid
+
+
+def collect_layers():
+    """Drop cached layers of packages no longer in the repository and not in use."""
+    keep = {i["sha256"][0][:10] for i in Index().pkgs.values()}
+    for d in LAYERS.iterdir():
+        if d.name in keep or d.name.startswith("."):
+            continue
+        with open(LOCKS / ("use." + d.name), "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            shutil.rmtree(d, ignore_errors=True)
+
+
+# --- building -----------------------------------------------------------------------
+
+class Builder:
+    def __init__(self, recipe, keep=False, shell=False, check=False, seed=False, verbose=False,
+                 ignore_missing=False, jobs=4, load=6):
+        self.r = recipe
+        self.keep, self.shell, self.check = keep, shell, check
+        self.seed, self.verbose, self.ignore_missing = seed, verbose, ignore_missing
+        self.jobs, self.load = jobs, load
+        self.conf = distro_conf()
+        self.epoch = int(self.conf["SOURCE_DATE_EPOCH"])
+        self.use_locks = []
+
+    def log(self, msg):
+        self.logf.write(f"==> {msg}\n")
+        self.logf.flush()
+        if self.verbose:
+            print(f"==> {msg}", flush=True)
+
+    def warn(self, msg):
+        warn(f"{self.r.name}: {msg}")
+        self.logf.write(f"warning: {msg}\n")
+        self.logf.flush()
+
+    def build(self):
+        r = self.r
+        make_dirs()
+        started = time.time()
+        self.logf = open(LOGS / f"{r.name}.log", "w", errors="replace")
+        self.w = Path(tempfile.mkdtemp(prefix=f"{r.name}.", dir=WORK))
+        self.w.chmod(0o755)
+        for d in ("src", "pkg", "subpkg", "meta"):
+            (self.w / d).mkdir()
+        for p in r.subpackages:
+            (self.w / "subpkg" / p).mkdir()
+        ok = False
+        try:
+            self.log(f"{r.name} {r.fullversion}, recipe {r.hash[:12]}")
+            self.recipe_hash = r.hash
+            self.index = Index()
+            if r.is_meta:
+                self.closure = []
+            else:
+                self.prepare_sources()
+                self.prepare_root()
+                if self.shell:
+                    return self.run(["bash", "-i"], interactive=True)
+                self.run(["bash", "/build/meta/driver.sh"])
+            files = self.finish()
+            ok = True
+            size = sum(f.stat().st_size for f in files)
+            say(f"{r.name} {r.fullversion}: built {len(files)} package(s), "
+                f"{size / 1048576:.1f} MiB, in {time.time() - started:.0f}s")
+            self.log("done")
+            return 0
+        finally:
+            for f in self.use_locks:
+                f.close()
+            if self.keep and not ok:
+                say(f"work directory kept: {self.w}")
+            elif self.keep:
+                say(f"work directory: {self.w}")
+            else:
+                shutil.rmtree(self.w, ignore_errors=True)
+            self.logf.close()
+
+    def prepare_sources(self):
+        r, src = self.r, self.w / "src"
+        self.srcdir, first = ".", True
+        for path, sha in fetch(r):
+            before = set(os.listdir(src))
+            if sha is None or not extract(path, src):
+                (src / path.name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(path, src / path.name)
+                continue
+            if first:
+                new = set(os.listdir(src)) - before
+                if len(new) == 1 and (src / next(iter(new))).is_dir():
+                    self.srcdir = next(iter(new))
+                first = False
+        for p in sorted(r.dir.glob("*.patch")):
+            self.log(f"applying {p.name}")
+            x = subprocess.run(["patch", "-p1", "-N", "--no-backup-if-mismatch", "-i", str(p)], cwd=src / self.srcdir,
+                               stdout=self.logf, stderr=subprocess.STDOUT)
+            if x.returncode:
+                raise Error(f"{r.name}: {p.name} does not apply (see {self.logf.name})")
+
+    def prepare_root(self):
+        r, idx = self.r, self.index
+        base, base_missing = idx.closure(["base-devel"])
+        clean = not self.seed and not base_missing
+        own = set([r.name] + r.subpackages)
+        # A package's own subpackages in depends are satisfied by this very build.
+        deps = [d for d in r.depends + r.makedepends if DEP_RE.match(d) and DEP_RE.match(d)[1] not in own]
+        self.closure, missing = idx.closure(deps)
+        fatal = []
+        for dep, by in missing:
+            if by is None and not self.ignore_missing:
+                fatal.append(dep)
+            elif by not in own and DEP_RE.match(dep)[1] not in own:
+                self.warn(f"{dep} is not in the repository" + (f" (needed by {by})" if by else ""))
+        if fatal:
+            raise Error(f"{r.name}: not in build/repo: {' '.join(fatal)}\n"
+                        "  build them first (tools/buildall does it in order), or pass --ignore-missing")
+        names = self.closure + ([n for n in base if n not in self.closure] if clean else [])
+        if not clean and not (STAGE1 / "usr/bin/bash").exists() and not (STAGE1 / "bin/bash").exists():
+            raise Error("no build root: build/stage1 has no bash and base-devel is not fully packaged "
+                        "(run: make bootstrap)")
+        lower = []
+        for n in names:
+            lid = layer_for(idx.pkgs[n])
+            f = open(LOCKS / ("use." + lid), "a")
+            fcntl.flock(f, fcntl.LOCK_SH)
+            self.use_locks.append(f)
+            lower.append(lid)
+        if not clean:
+            lower.append(str(STAGE1))
+        else:
+            (LAYERS / ".empty").mkdir(exist_ok=True)
+            lower.append(".empty")
+        self._lower = lower
+        self.log(f"root: {'packages only' if clean else 'stage1 seed'} + {' '.join(names) or 'nothing'}")
+        # Install scripts of the dependencies (caches and the like) run before the build.
+        scripts = []
+        for n in names:
+            inst = LAYERS / idx.pkgs[n]["sha256"][0][:10] / ".INSTALL"
+            if inst.exists():
+                shutil.copy(inst, self.w / "meta" / f"install.{n}")
+                scripts.append(n)
+        jobs = 1 if "noparallel" in r.options else self.jobs
+        c = self.conf
+        self.env = {
+            "PATH": "/usr/bin:/bin", "HOME": "/root", "SHELL": "/bin/bash", "TERM": os.environ.get("TERM", "dumb"),
+            "LC_ALL": "C.UTF-8", "TZ": "UTC", "CFLAGS": c["ANDESITE_CFLAGS"], "CXXFLAGS": c["ANDESITE_CFLAGS"],
+            "LDFLAGS": c["ANDESITE_LDFLAGS"], "MAKEFLAGS": f"-j{jobs}" + (f" -l{self.load}" if jobs > 1 else ""),
+            "SOURCE_DATE_EPOCH": c["SOURCE_DATE_EPOCH"], "JOBS": str(jobs), "TARGET": c["DISTRO_TARGET"],
+            "SRC": "/build/src", "PKG": "/build/pkg", "RECIPE": "/build/recipe",
+            "FORCE_UNSAFE_CONFIGURE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONHASHSEED": "0",
+            "CARGO_BUILD_JOBS": str(jobs), "CMAKE_BUILD_PARALLEL_LEVEL": str(jobs), "NINJAFLAGS": f"-j{jobs}",
+        }
+        shutil.copy(TOP / "distro.conf", self.w / "meta/distro.conf")
+        q = shlex.quote
+        runs = "\n".join(f"install_script {q(n)} {q(idx.pkgs[n]['version'][0])}" for n in scripts)
+        subs = "\n".join(
+            f"SUBPKG=/build/subpkg/{p} phase package_{re.sub(r'[-.+]', '_', p)}" for p in r.subpackages)
+        check = "phase check" if self.check and r.has("check") and "nocheck" not in r.options else ""
+        (self.w / "meta/driver.sh").write_text(_DRIVER.format(
+            runs=runs, srcdir=q(self.srcdir), prepare="phase prepare" if r.has("prepare") else "",
+            build="phase build" if r.has("build") else "", check=check, subs=subs))
+
+    def run(self, cmd, interactive=False):
+        cfg = {"work": str(self.w), "lower": self._lower, "recipe": str(self.r.dir), "net": "net" in self.r.options,
+               "cmd": cmd, "env": self.env}
+        (self.w / "enter.json").write_text(json.dumps(cfg))
+        ns = ["unshare", "--mount", "--pid", "--ipc", "--uts", "--fork", "--kill-child=KILL",
+              "--propagation", "private"]
+        if not cfg["net"]:
+            ns.append("--net")
+        argv = ["nice", "-n", "10"] + ns + [sys.executable, "-B", str(Path(__file__).resolve()),
+                                            "--enter", str(self.w / "enter.json")]
+        if interactive:
+            say("build root shell; sources in /build/src, run phases with: bash /build/meta/driver.sh")
+            return subprocess.run(argv).returncode
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                             stdout=subprocess.PIPE if self.verbose else self.logf)
+        try:
+            if self.verbose:
+                for line in p.stdout:
+                    s = line.decode(errors="replace")
+                    self.logf.write(s)
+                    sys.stdout.write(s)
+                    sys.stdout.flush()
+            rc = p.wait()
+        except BaseException:
+            p.kill()
+            p.wait()
+            raise
+        self.logf.flush()
+        if rc:
+            tail = ""
+            if not self.verbose:
+                lines = Path(self.logf.name).read_text(errors="replace").splitlines()[-40:]
+                tail = "\n".join("  | " + x[:300] for x in lines) + "\n"
+            raise Error(f"{self.r.name}: build failed (exit {rc})\n{tail}  full log: {self.logf.name}"
+                        + ("" if self.keep else "\n  use --keep to keep the tree, --shell for a shell in the build root"))
+        return 0
+
+    # -- after the build -----------------------------------------------------------
+
+    def finish(self):
+        r = self.r
+        trees = {r.name: self.w / "pkg"}
+        for p in r.subpackages:
+            trees[p] = self.w / "subpkg" / p
+        elfs = []
+        for name, t in trees.items():
+            self.tidy(name, t)
+            if not r.is_meta and not any(t.iterdir()):
+                raise Error(f"{name}: package is empty")
+        if not r.is_meta:
+            self.licenses(trees[r.name])
+            for name, t in trees.items():
+                elfs += self.scan(name, t)
+            if "nostrip" not in r.options:
+                self.strip([p for _, p, _ in elfs])
+        made = {n: {"provides": set(), "needs": set()} for n in trees}
+        for name, p, info in elfs:
+            if info["type"] in ("dyn",) and (info["soname"] or ".so" in p.name):
+                made[name]["provides"].add(info["soname"] or p.name)
+                if "libc.so" == p.name:
+                    made[name]["provides"].add("libc.so")
+            made[name]["needs"].update(info["needed"])
+            for bad in ("/build/", str(self.w)):
+                if bad in info["runpath"]:
+                    self.warn(f"{p.name}: RUNPATH points into the build tree: {info['runpath']}")
+        out = []
+        for name, t in trees.items():
+            out.append(self.pack(name, t, made))
+        with lock("repo"):
+            old = Index()
+            dests = []
+            for name, tmp in out:
+                dest = REPO / f"{name}-{r.fullversion}.{self.conf['DISTRO_ARCH']}.qpk"
+                if name in old.pkgs and old.pkgs[name]["file"][0] != dest.name:
+                    (REPO / old.pkgs[name]["file"][0]).unlink(missing_ok=True)
+                os.rename(tmp, dest)
+                dests.append(dest)
+            # Subpackages that this recipe no longer produces.
+            for n, i in old.pkgs.items():
+                if i.get("base", [""])[0] == r.name and n not in trees:
+                    (REPO / i["file"][0]).unlink(missing_ok=True)
+            update_index()
+            collect_layers()
+        return dests
+
+    def tidy(self, name, t):
+        """Enforce the file system layout and remove files we never ship."""
+        if self.r.name != "andesite-base":
+            for link, real in MERGED:
+                d = t / link
+                if d.is_symlink():
+                    d.unlink()
+                elif d.is_dir():
+                    self.log(f"moving /{link} to /{real}")
+                    merge_tree(d, t / real)
+        for p in t.iterdir():
+            if p.name not in TOPLEVEL:
+                raise Error(f"{name}: installs to /{p.name}")
+        for sub in ("usr/local", "build"):
+            if (t / sub).exists() and self.r.name != "andesite-base":
+                raise Error(f"{name}: installs to /{sub}")
+        for dirpath, dirs, files in os.walk(t):
+            for f in files:
+                p = Path(dirpath) / f
+                if f.endswith(".la") or f == ".packlist" or f == "perllocal.pod" or \
+                        p.relative_to(t).as_posix() in ("usr/share/info/dir", "usr/lib/charset.alias"):
+                    p.unlink()
+        man = t / "usr/share/man"
+        if man.is_dir():
+            done = {}
+            for p in sorted(man.rglob("*")):
+                if p.is_dir() or p.suffix in (".gz", ".db"):
+                    continue
+                gz = p.with_name(p.name + ".gz")
+                if p.is_symlink():
+                    target = os.readlink(p)
+                    p.unlink()
+                    gz.unlink(missing_ok=True)
+                    gz.symlink_to(target if target.endswith(".gz") else target + ".gz")
+                    continue
+                ino = p.stat().st_ino
+                if ino in done:
+                    os.link(done[ino], gz)
+                else:
+                    gz.write_bytes(gzip.compress(p.read_bytes(), 9, mtime=0))
+                    gz.chmod(0o644)
+                    done[ino] = gz
+                p.unlink()
+        # Empty directories left behind by the removals above.
+        for d in ("usr/share/info", "usr/lib/pkgconfig"):
+            with contextlib.suppress(OSError):
+                (t / d).rmdir()
+
+    def licenses(self, t):
+        dest = t / "usr/share/licenses" / self.r.name
+        if dest.exists() or self.srcdir == ".":
+            return
+        found = [p for p in sorted((self.w / "src" / self.srcdir).iterdir())
+                 if re.match(r"(COPYING|LICEN[CS]E|COPYRIGHT|NOTICE)", p.name, re.I) and p.is_file() and not p.is_symlink()
+                 and p.suffix not in (".py", ".c", ".h", ".sh") and p.stat().st_size < 300000]
+        if found:
+            dest.mkdir(parents=True)
+            for p in found:
+                shutil.copyfile(p, dest / p.name)
+                (dest / p.name).chmod(0o644)
+
+    def scan(self, name, t):
+        out, seen = [], set()
+        for dirpath, _, files in os.walk(t):
+            for f in sorted(files):
+                p = Path(dirpath) / f
+                if p.is_symlink() or not p.is_file():
+                    continue
+                key = p.stat().st_ino
+                if key in seen:
+                    continue
+                seen.add(key)
+                if p.suffix == ".a":
+                    if open(p, "rb").read(8) == b"!<arch>\n":
+                        out.append((name, p, {"type": "ar", "needed": [], "soname": None, "runpath": ""}))
+                    continue
+                info = elf_info(p)
+                if info:
+                    out.append((name, p, info))
+        return out
+
+    def strip(self, paths):
+        groups = {"--strip-all": [], "--strip-unneeded": [], "--strip-debug": []}
+        for p in paths:
+            info = elf_info(p)
+            if info is None or info["type"] == "rel":
+                mode = "--strip-debug"
+            elif info["type"] == "other":
+                continue
+            elif info["type"] == "exec" or info.get("interp") and not info["soname"]:
+                mode = "--strip-all"
+            else:
+                mode = "--strip-unneeded"
+            groups[mode].append("/build/" + p.relative_to(self.w).as_posix())
+        lines = []
+        for mode, files in groups.items():
+            for f in files:
+                lines.append(f"strip -D -p {mode} {shlex.quote(f)} || echo \"warning: strip failed on \"{shlex.quote(f)}")
+        if lines:
+            (self.w / "meta/strip.sh").write_text("\n".join(lines) + "\n")
+            self.log(f"stripping {len(lines)} files")
+            self.run(["bash", "/build/meta/strip.sh"])
+
+    def pack(self, name, t, made):
+        r, main_pkg = self.r, name == self.r.name
+        members, manifest, inodes, total = [], [], {}, 0
+        for p in sorted(t.rglob("*"), key=lambda x: x.relative_to(t).as_posix()):
+            rel = p.relative_to(t).as_posix()
+            if re.search(r"[\n\t\r]", rel):
+                raise Error(f"{name}: control character in path {rel!r}")
+            st = p.lstat()
+            ti = tarfile.TarInfo(rel)
+            ti.mode = stat.S_IMODE(st.st_mode)
+            ti.mtime = min(int(st.st_mtime), self.epoch)
+            kind, sha, target = None, "-", ""
+            if stat.S_ISDIR(st.st_mode):
+                kind, ti.type = "d", tarfile.DIRTYPE
+                ti.mtime = self.epoch
+            elif stat.S_ISLNK(st.st_mode):
+                target = os.readlink(p)
+                if target.startswith(("/build/", str(self.w))):
+                    raise Error(f"{name}: {rel} points into the build tree")
+                kind, ti.type, ti.linkname, ti.mode, ti.mtime = "l", tarfile.SYMTYPE, target, 0o777, self.epoch
+            elif stat.S_ISREG(st.st_mode):
+                kind = "f"
+                if st.st_ino in inodes:
+                    first, sha = inodes[st.st_ino]
+                    ti.type, ti.linkname = tarfile.LNKTYPE, first
+                else:
+                    sha = sha256_file(p)
+                    inodes[st.st_ino] = (rel, sha)
+                    ti.size = st.st_size
+                    total += st.st_size
+            else:
+                raise Error(f"{name}: {rel} is a special file")
+            size = st.st_size if kind == "f" else 0
+            manifest.append(f"{kind}\t{ti.mode:04o}\t{size}\t{sha}\t{rel}" + (f"\t{target}" if target else "") + "\n")
+            members.append((ti, p))
+        paths = {ti.name for ti, _ in members}
+
+        if main_pkg:
+            v = {k: list(r.vars[k]) for k in ("depends", "provides", "conflicts", "replaces", "conffiles")}
+            summary = r.summary
+        else:
+            v = {k: list(r.sub(k, name) or []) for k in ("provides", "conflicts", "replaces", "conffiles")}
+            d = r.sub("depends", name)
+            v["depends"] = list(d) if d is not None else [x for x in r.depends if DEP_RE.match(x)[1] != name]
+            summary = r.sub("summary", name) or f"{r.summary} ({name[len(r.name) + 1:] if name.startswith(r.name + '-') else name})"
+        needs = self.resolve_libs(name, v["depends"], made)
+        for c in v["conffiles"]:
+            if c.lstrip("/") not in paths:
+                raise Error(f"{name}: conffile {c} is not in the package")
+        if any(x.startswith("etc/") for x in paths):
+            for ti, _ in members:
+                if ti.name.startswith("etc/") and ti.isreg() and "/" + ti.name not in v["conffiles"]:
+                    self.warn(f"{name}: /{ti.name} is not listed in conffiles")
+        info = [("name", name), ("version", r.fullversion), ("arch", self.conf["DISTRO_ARCH"]), ("base", r.name),
+                ("summary", summary), ("url", r.url), ("license", r.license), ("size", str(total)),
+                ("builddate", str(self.epoch)), ("recipehash", self.recipe_hash)]
+        for key, field in (("depend", "depends"), ("provide", "provides"), ("conflict", "conflicts"),
+                           ("replace", "replaces"), ("conffile", "conffiles")):
+            info += [(key, x) for x in v[field]]
+        info += [("soname", x) for x in sorted(made[name]["provides"])]
+        info += [("needs", x) for x in sorted(needs)]
+        meta = [(".PKGINFO", "".join(f"{k} = {x}\n" for k, x in info)), (".FILES", "".join(manifest))]
+        inst = r.dir / ("install.sh" if main_pkg else f"install-{name}.sh")
+        if inst.exists():
+            meta.append((".INSTALL", inst.read_text()))
+        out = REPO / f".{name}.{os.getpid()}.tmp"
+        level = "-19" if total < 100 << 20 else "-14"
+        with open(out, "wb") as f:
+            z = subprocess.Popen(["zstd", "-q", level, "-T2", "-c"], stdin=subprocess.PIPE, stdout=f)
+            with tarfile.open(fileobj=z.stdin, mode="w|", format=tarfile.GNU_FORMAT, bufsize=1 << 16) as tar:
+                for n, text in meta:
+                    ti = tarfile.TarInfo(n)
+                    data = text.encode()
+                    ti.size, ti.mode, ti.mtime = len(data), 0o644, self.epoch
+                    tar.addfile(ti, io.BytesIO(data))
+                for ti, p in members:
+                    if ti.isreg():
+                        with open(p, "rb") as g:
+                            tar.addfile(ti, g)
+                    else:
+                        tar.addfile(ti)
+            z.stdin.close()
+            if z.wait():
+                out.unlink()
+                raise Error("zstd failed")
+        self.log(f"{name}: {len(members)} files, {total / 1048576:.1f} MiB installed; depends {' '.join(v['depends']) or '-'}")
+        return name, out
+
+    def resolve_libs(self, name, depends, made):
+        """Find the package of every needed library; add dependencies that were forgotten."""
+        idx = self.index
+        own_all = {n: m["provides"] for n, m in made.items()}
+        needs = made[name]["needs"] - own_all[name]
+        have, _ = idx.closure([d for d in depends if DEP_RE.match(d)])
+        declared = {DEP_RE.match(d)[1] for d in depends}
+        have = [n for n in have if n not in made]
+        for so in sorted(needs):
+            sib = next((n for n in made if so in own_all[n]), None)
+            if sib:
+                if sib not in declared:
+                    self.log(f"{name}: adding dependency {sib} (for {so})")
+                    depends.append(sib)
+                    declared.add(sib)
+                continue
+            if any(so in idx.pkgs[n].get("soname", []) for n in have):
+                continue
+            prov = [n for n, i in idx.pkgs.items() if so in i.get("soname", [])]
+            if prov:
+                pick = next((n for n in prov if n in self.closure), sorted(prov)[0])
+                self.warn(f"{name} needs {so} from {pick}, which is not a declared dependency; added")
+                depends.append(pick)
+                declared.add(pick)
+                more, _ = idx.closure([pick])
+                have += more
+            else:
+                self.warn(f"{name} needs {so}, which no package provides")
+        return needs
+
+
+_DRIVER = r'''
+export SRC PKG RECIPE
+. /build/meta/distro.conf
+RECIPE=/build/recipe
+. /build/recipe/recipe.sh
+install_script() {{
+    ( . "/build/meta/install.$1"; if command -v post_install >/dev/null; then post_install "$2"; fi ) \
+        || echo "warning: install script of $1 failed in the build root"
+}}
+{runs}
+phase() {{
+    echo "==> $1"
+    ( set -e; cd /build/src/{srcdir}; "$1" )
+    local rc=$?
+    if [ $rc != 0 ]; then echo "==> $1 failed with status $rc"; exit $rc; fi
+}}
+{prepare}
+{build}
+{check}
+phase package
+export SUBPKG
+{subs}
+exit 0
+'''
+
+
+def merge_tree(src, dst):
+    dst.mkdir(parents=True, exist_ok=True)
+    for p in list(src.iterdir()):
+        q = dst / p.name
+        if p.is_dir() and not p.is_symlink() and q.is_dir():
+            merge_tree(p, q)
+            continue
+        if p.is_symlink():
+            # /usr/sbin/x -> ../bin/x would point at itself after the move.
+            tgt = os.path.normpath(os.path.join(os.path.dirname(q), os.readlink(p)))
+            if os.path.exists(q) and (tgt == str(q) or os.path.basename(tgt) == p.name):
+                p.unlink()
+                continue
+        os.rename(p, q)
+    src.rmdir()
+
+
+def is_built(recipe, index):
+    names = [recipe.name] + recipe.subpackages
+    return all(n in index.pkgs and index.pkgs[n].get("recipehash", [""])[0] == recipe.hash for n in names)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--enter":
+        main(lambda: enter_main(sys.argv[2]))
