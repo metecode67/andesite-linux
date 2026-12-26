@@ -3,6 +3,6 @@ Type=Application
 Name=Welcome
 Exec=andesite-welcome
 TryExec=andesite-install
-Icon=andesite
+Icon=andesite-logo
 OnlyShowIn=Andesite;
 NoDisplay=true

@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""Boot tests: start images in QEMU, install from them, and look at the result.
+
+  tests/boot/run [ISO]            all tests, at most two machines at once
+  tests/boot/run -k install       only tests whose name has "install"
+  tests/boot/run --list
+
+Logs, disks and screenshots are left in build/test/boot/NAME. Without KVM the
+tests take their time: about an hour in all."""
+import argparse
+import concurrent.futures
+import http.server
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from vm import VM, Failure, SLOW  # noqa: E402
+
+TOP = Path(__file__).resolve().parents[2]
+BUILD = Path(os.environ.get("ANDESITE_BUILD", TOP / "build")).resolve()
+OUT = BUILD / "test/boot"
+PASSWORD = "stone-7-columns"
+PHRASE = "several quiet words"
+CONSOLE = "console=tty0 console=ttyS0,115200"
+TESTS = {}
+printing = threading.Lock()
+
+
+def say(text):
+    with printing:
+        print(f"[{time.strftime('%H:%M:%S')}] {text}", flush=True)
+
+
+def test(*needs):
+    def add(fn):
+        TESTS[fn.__name__] = (fn, needs)
+        return fn
+    return add
+
+
+def check(ok, text):
+    if not ok:
+        raise Failure(text)
+
+
+class Context:
+    def __init__(self, iso, port):
+        self.iso, self.port = iso, port
+        listing = subprocess.run(["xorriso", "-indev", iso, "-find", "/andesite/repo", "-name", "andesite-shell-*"],
+                                 capture_output=True, text=True).stdout
+        self.desktop = "andesite-shell" in listing
+
+    def disk(self, name, size="16G"):
+        path = OUT / f"{name}.qcow2"
+        path.unlink(missing_ok=True)
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", path, size], check=True)
+        return path
+
+
+# --- steps -----------------------------------------------------------------------
+
+def live_shell(vm):
+    """From the boot menu to a shell on the serial line."""
+    end = time.time() + 90 * SLOW
+    while "Linux version" not in vm.buf and "loading drivers" not in vm.buf:
+        check(time.time() < end, f"{vm.name}: the kernel did not start")
+        check(vm.proc.poll() is None, f"{vm.name}: the machine ended in the boot loader")
+        vm.send("s")  # the hotkey of the serial entry
+        vm._read(1)
+    vm.expect(r"live@andesite-live", 240)
+    vm.prepare_shell()
+
+
+def check_services(vm):
+    end = time.time() + 60 * SLOW
+    while True:
+        out = vm.run("doas dinitctl list", check=False)
+        if "[{" in out and not re.search(r"<<|>>", out) or time.time() > end:
+            break
+        time.sleep(3)
+    broken = re.findall(r"^\[.*X.*\] (\S+)", out, re.M)
+    check(not broken, f"{vm.name}: services failed: {' '.join(broken)}\n{out}")
+    for s in ("sysinit", "udevd", "syslogd", "dhcpcd", "boot"):
+        check(re.search(rf"\] {s}\b", out), f"{vm.name}: service {s} is not loaded\n{out}")
+    say(f"{vm.name}: {len(out.splitlines())} services, none failed")
+    dmesg = vm.run("doas dmesg --level=emerg,alert,crit,err | head -n 20", check=False)
+    if dmesg.strip():
+        say(f"{vm.name}: kernel errors:\n{dmesg}")
+
+
+def check_network(vm, port):
+    vm.run("for i in $(seq 60); do ip -4 addr show scope global | grep -q 10.0.2 && break; sleep 1; done; "
+           "ip -4 addr show scope global | grep 10.0.2", 90)
+    out = vm.run(f"curl -sS -m 20 http://10.0.2.2:{port}/hello", 40)
+    check("andesite test server" in out, f"{vm.name}: no answer over the network: {out}")
+    say(f"{vm.name}: network works")
+
+
+def power_off(vm, cmd="doas poweroff"):
+    vm.send(cmd + "\n")
+    vm.wait_off(90)
+    log = (vm.dir / "serial.log").read_text(errors="replace")
+    check("could not remount / read-only" not in log and "still busy:" not in log, f"{vm.name}: shutdown was not clean")
+    say(f"{vm.name}: turned off cleanly")
+
+
+def log_in(vm, user, password):
+    vm.expect(r"login: ", 300)
+    vm.send(user + "\n")
+    vm.expect(r"[Pp]assword: ", 60)
+    vm.send(password + "\n")
+    vm.expect(rf"{user}@|\$ $", 90)
+    vm.prepare_shell()
+
+
+def answers(**kv):
+    base = dict(MODE="disk", DISK="/dev/vda", HOSTNAME="quarrytest", TIMEZONE="Europe/Istanbul", KEYMAP="us", SWAP="256",
+                PROFILE="standard", USER_NAME="tess", USER_FULLNAME="Tess Tester", USER_PASSWORD=PASSWORD,
+                ROOT_PASSWORD="root-" + PASSWORD, KERNEL_OPTIONS=CONSOLE, FINISH="nothing")
+    return "\n".join(f"{k}={v}" for k, v in (base | kv).items()) + "\n"
+
+
+def install(ctx, vm, text):
+    live_shell(vm)
+    vm.run("cat >/tmp/answers <<'EOF'\n" + text + "EOF")
+    vm.run("doas andesite-install --answers /tmp/answers --check")
+    say(f"{vm.name}: installing")
+    try:
+        out = vm.run("doas andesite-install --answers /tmp/answers", 900)
+    except Failure:
+        vm.run("doas tail -n 60 /var/log/andesite-install.log", 60, check=False)
+        raise
+    check("is installed" in out, f"{vm.name}: {out}")
+    say(f"{vm.name}: installed")
+    power_off(vm)
+
+
+def grub_default(vm):
+    vm.expect(r"Linux version|loading drivers|Unlocking|login: |Passphrase", 120)
+
+
+def check_installed(ctx, vm):
+    check(vm.run("cat /etc/hostname") == "quarrytest", f"{vm.name}: wrong host name")
+    check(re.search(r"\+03|TRT", vm.run("date")), f"{vm.name}: wrong time zone")
+    mounts = vm.run("findmnt -rno TARGET,FSTYPE,OPTIONS / /boot/efi; findmnt -rno TARGET,FSTYPE,OPTIONS")
+    check(re.search(r"^/ ext4 rw", mounts, re.M), f"{vm.name}: / is not a writable ext4\n{mounts}")
+    check(re.search(r"^/boot/efi vfat", mounts, re.M), f"{vm.name}: /boot/efi is not mounted\n{mounts}")
+    check("/swapfile" in vm.run("cat /proc/swaps"), f"{vm.name}: no swap")
+    vm.send(f"doas -L; doas true\n")
+    vm.expect(r"[Pp]assword", 30)
+    vm.send(PASSWORD + "\n")
+    time.sleep(2 * SLOW)
+    check(vm.run("doas id -u") == "0", f"{vm.name}: doas does not work")
+    check_services(vm)
+
+
+def check_package(ctx, vm):
+    """Install and remove a package from a repository on the network."""
+    vm.run(f"doas quarry --yes --repo http://10.0.2.2:{ctx.port}/repo install {ctx.package}", 180)
+    vm.run(f"quarry list | grep -q '^{ctx.package} '")
+    vm.run(f"quarry verify {ctx.package}")
+    vm.run(f"doas quarry --yes remove {ctx.package}", 120)
+    say(f"{vm.name}: installed and removed {ctx.package}")
+
+
+# --- tests ------------------------------------------------------------------------
+
+@test()
+def live_bios(ctx, work):
+    with VM(work, "live-bios", iso=ctx.iso, vga="std", log=say) as vm:
+        vm.wait_picture("grub", 60)
+        live_shell(vm)
+        check("squashfs" in vm.run("cat /proc/mounts"), "the root is not the live system")
+        check_services(vm)
+        check_network(vm, ctx.port)
+        vm.run("quarry list | head -n 3 && command -v andesite-install")
+        power_off(vm)
+
+
+@test()
+def live_uefi_usb(ctx, work):
+    with VM(work, "live-uefi-usb", uefi=True, usb=ctx.iso, log=say) as vm:
+        vm.wait_picture("grub", 90)
+        live_shell(vm)
+        vm.run("test -d /sys/firmware/efi/efivars")
+        check_services(vm)
+        check_network(vm, ctx.port)
+        power_off(vm)
+
+
+@test()
+def install_bios(ctx, work):
+    disk = ctx.disk("install-bios")
+    with VM(work, "install-bios", iso=ctx.iso, disks=[disk], log=say) as vm:
+        install(ctx, vm, answers())
+    # The disk of a BIOS computer must also start under UEFI, and the reverse.
+    for uefi in (False, True):
+        with VM(work, f"installed-by-bios-{'uefi' if uefi else 'bios'}", uefi=uefi, disks=[disk], log=say) as vm:
+            log_in(vm, "tess", PASSWORD)
+            check_installed(ctx, vm)
+            if uefi:
+                vm.run("test -d /sys/firmware/efi")
+                # The first shutdown left nothing to repair.
+                check("recovering journal" not in vm.run("doas dmesg; doas cat /run/fsck-root.log 2>/dev/null; true"), "the file system was not unmounted")
+            else:
+                check_network(vm, ctx.port)
+                check_package(ctx, vm)
+            power_off(vm)
+
+
+@test()
+def install_uefi_encrypted(ctx, work):
+    disk = ctx.disk("install-luks")
+    with VM(work, "install-uefi", uefi=True, iso=ctx.iso, disks=[disk], log=say) as vm:
+        install(ctx, vm, answers(ENCRYPT="yes", PASSPHRASE=PHRASE, PROFILE="minimal"))
+    for uefi in (True, False):
+        with VM(work, f"encrypted-{'uefi' if uefi else 'bios'}", uefi=uefi, disks=[disk], log=say) as vm:
+            time.sleep(20 * SLOW if uefi else 12 * SLOW)
+            # The splash asks on the screen; Escape brings the text forward.
+            vm.wait_picture("passphrase", 120)
+            end = time.time() + 60 * SLOW
+            while time.time() < end and "login: " not in vm.buf:
+                vm.type(PHRASE + "\n")
+                for _ in range(20 * SLOW):
+                    vm._read(1)
+                    if "login: " in vm.buf:
+                        break
+            log_in(vm, "tess", PASSWORD)
+            check("/dev/mapper/cryptroot" in vm.run("findmnt -no SOURCE /"), "the root is not encrypted")
+            check_installed(ctx, vm)
+            power_off(vm)
+
+
+@test("desktop")
+def live_desktop(ctx, work):
+    with VM(work, "live-desktop", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
+        vm.wait_picture("grub", 90)
+        vm.key("ret")
+        time.sleep(8 * SLOW)
+        vm.screenshot("splash")
+        for i in range(8):
+            time.sleep(15 * SLOW)
+            vm.screenshot(f"desktop-{i}")
+
+
+@test("desktop")
+def installed_desktop(ctx, work):
+    disk = ctx.disk("install-desktop", "24G")
+    with VM(work, "install-desktop", iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
+        install(ctx, vm, answers(PROFILE="desktop"))
+    with VM(work, "greeter", uefi=True, disks=[disk], memory=3072, log=say) as vm:
+        vm.expect(r"login: ", 300)
+        time.sleep(15 * SLOW)
+        vm.screenshot("greeter")
+        vm.type("wrong\n")
+        time.sleep(6 * SLOW)
+        vm.screenshot("greeter-wrong-password")
+        vm.type(PASSWORD + "\n")
+        time.sleep(30 * SLOW)
+        vm.screenshot("desktop")
+        vm.send("tess\n")
+        vm.expect(r"[Pp]assword: ", 60)
+        vm.send(PASSWORD + "\n")
+        vm.prepare_shell()
+        check("andesite-shell" in vm.run("ps -eo user:20,args"), "the desktop does not run")
+        vm.run(f"echo {PASSWORD} | true")
+        power_off(vm, "su -c poweroff")
+
+
+@test("desktop")
+def first_start(ctx, work):
+    disk = ctx.disk("first-start", "24G")
+    with VM(work, "install-first-start", iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
+        install(ctx, vm, answers(PROFILE="desktop", USER_NAME="", USER_PASSWORD=""))
+    with VM(work, "first-start", disks=[disk], memory=3072, log=say) as vm:
+        vm.expect(r"login: ", 300)
+        time.sleep(20 * SLOW)
+        vm.screenshot("assistant")
+
+
+# --- main ---------------------------------------------------------------------------
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/hello":
+            body = b"andesite test server\n"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            super().do_GET()
+
+    def translate_path(self, path):
+        name = os.path.basename(path)
+        return str(BUILD / "repo" / name) if path.startswith("/repo/") else "/nonexistent"
+
+    def log_message(self, *_):
+        pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("iso", nargs="?")
+    ap.add_argument("-k", default="", help="only tests whose name contains this")
+    ap.add_argument("-j", type=int, default=2, help="machines at once (default 2)")
+    ap.add_argument("--package", default="tree", help="package to install over the network")
+    ap.add_argument("--list", action="store_true")
+    a = ap.parse_args()
+    if a.list:
+        print("\n".join(TESTS))
+        return 0
+    isos = sorted((BUILD / "images").glob("*.iso"), key=lambda p: p.stat().st_mtime)
+    iso = Path(a.iso).resolve() if a.iso else isos[-1] if isos else None
+    if not iso:
+        print("no image in build/images (run: make iso)", file=sys.stderr)
+        return 1
+    for t in ("qemu-system-x86_64", "qemu-img", "xorriso"):
+        if not shutil.which(t):
+            print(f"{t} is not installed", file=sys.stderr)
+            return 1
+    OUT.mkdir(parents=True, exist_ok=True)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    ctx = Context(str(iso), server.server_port)
+    ctx.package = a.package
+    say(f"testing {iso}")
+
+    def one(name):
+        fn, needs = TESTS[name]
+        if "desktop" in needs and not ctx.desktop:
+            return name, None, 0
+        shutil.rmtree(OUT / name, ignore_errors=True)
+        t = time.time()
+        try:
+            fn(ctx, OUT / name)
+            say(f"PASS {name}")
+            return name, True, time.time() - t
+        except Exception as e:  # noqa: BLE001 - every problem is a failed test
+            say(f"FAIL {name}: {type(e).__name__}: {e}")
+            return name, False, time.time() - t
+
+    names = [n for n in TESTS if a.k in n]
+    with concurrent.futures.ThreadPoolExecutor(a.j) as pool:
+        results = list(pool.map(one, names))
+    print()
+    for name, ok, t in results:
+        print(f"{'skip (no desktop on the image)' if ok is None else 'PASS' if ok else 'FAIL'}  {name}  {t:.0f} s")
+    return any(ok is False for _, ok, _ in results)
+
+
+sys.exit(main())

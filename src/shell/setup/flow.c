@@ -132,7 +132,7 @@ Flow *flow_new(GtkApplication *app, const FlowPage *pages, guint n, gboolean ass
 	if (assistant) {
 		GtkWidget *over = gtk_overlay_new(), *card = box;
 		const char *bg = g_getenv("ANDESITE_BACKGROUND");
-		GtkWidget *p = gtk_picture_new_for_filename(bg ? bg : "/usr/share/backgrounds/andesite/columns-dim.png");
+		GtkWidget *p = gtk_picture_new_for_filename(bg ? bg : "/usr/share/andesite/greeter/background.png");
 		gtk_picture_set_content_fit(GTK_PICTURE(p), GTK_CONTENT_FIT_COVER);
 		gtk_overlay_set_child(GTK_OVERLAY(over), p);
 		gtk_widget_add_css_class(card, "setup-card");

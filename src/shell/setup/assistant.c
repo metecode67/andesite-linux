@@ -215,13 +215,13 @@ static GtkWidget *page_work(Flow *f)
 }
 
 static const FlowPage pages[] = {
-	{ .id = "language", .icon = "andesite", .title = N_("Welcome to Andesite"), .lead = N_("Choose your language to begin."), .build = page_language },
+	{ .id = "language", .icon = "andesite-logo", .title = N_("Welcome to Andesite"), .lead = N_("Choose your language to begin."), .build = page_language },
 	{ .id = "keyboard", .icon = "input-keyboard-symbolic", .title = N_("Keyboard"), .lead = N_("Which layout do your keys have?"), .build = page_keyboard, .enter = page_keyboard_enter },
 	{ .id = "network", .icon = "network-wireless-symbolic", .title = N_("Network"), .lead = N_("A connection keeps the clock right and brings updates."), .build = page_network, .enter = network_enter },
 	{ .id = "timezone", .icon = "preferences-system-time-symbolic", .title = N_("Time zone"), .lead = N_("Choose the city whose time you keep."), .build = page_timezone, .enter = page_timezone_enter },
 	{ .id = "account", .title = N_("Your account"), .build = page_account, .enter = page_account_enter, .leave = page_account_leave },
 	{ .id = "look", .icon = "applications-graphics-symbolic", .title = N_("Your look"), .lead = N_("You can change it at any time in Settings."), .build = page_look, .next = N_("Finish") },
-	{ .id = "work", .icon = "andesite", .title = N_("Almost there"), .build = page_work, .enter = work, .next = "", .no_back = TRUE },
+	{ .id = "work", .icon = "andesite-logo", .title = N_("Almost there"), .build = page_work, .enter = work, .next = "", .no_back = TRUE },
 };
 
 static void activate(GApplication *app, gpointer data)

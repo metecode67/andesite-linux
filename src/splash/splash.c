@@ -604,6 +604,8 @@ static void command(int fd)
 		} else {
 			/* Leave the picture until the greeter has drawn its own: the
 			 * console would return if the card were closed now. */
+			for (int i = 0; i < nouts; i++)
+				flush(&outs[i], outs[i].dirty_y0, outs[i].dirty_y1, outs[i].base + (size_t)outs[i].dirty_y0 * outs[i].w);
 			tty_close();
 			xioctl(card, DRM_IOCTL_DROP_MASTER, NULL);
 			retained = true;

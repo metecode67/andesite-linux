@@ -176,8 +176,9 @@ mount_root() {
 		rescue "The root device $root was not found."
 	done
 	type=$rootfstype
-	[ -n "$type" ] || type=$(blkid "$dev" | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
-	[ -n "$type" ] && modprobe -q "$type"
+	[ -n "$type" ] || type=$(blkid "$dev" 2>/dev/null | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
+	# Without a type, mount tries every file system the kernel has loaded.
+	if [ -n "$type" ]; then modprobe -q "$type"; else modprobe -q -a ext4 btrfs xfs f2fs; fi
 	say "mounting $dev"
 	# The real system checks the file system and remounts it read-write.
 	set -- -o "$ro${rootflags:+,$rootflags}"

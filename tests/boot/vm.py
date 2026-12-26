@@ -1,0 +1,244 @@
+"""A QEMU virtual machine with a serial console and a screen, for the boot tests."""
+import json
+import os
+import re
+import select
+import shutil
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+OVMF = [("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
+        ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
+        ("/usr/share/edk2/x64/OVMF_CODE.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd"),
+        ("/usr/share/edk2/ovmf/OVMF_CODE.fd", "/usr/share/edk2/ovmf/OVMF_VARS.fd")]
+KVM = os.access("/dev/kvm", os.W_OK)
+# Everything is many times slower without KVM.
+SLOW = 1 if KVM else 6
+KEYS = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", ".": "dot", ",": "comma", "/": "slash", ";": "semicolon",
+        "'": "apostrophe", "\\": "backslash", "[": "bracket_left", "]": "bracket_right", "\t": "tab"}
+SHIFTED = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "&": "7", "*": "8", "(": "9", ")": "0", "_": "minus",
+           "+": "equal", ":": "semicolon", '"': "apostrophe", "?": "slash", ">": "dot", "<": "comma", "|": "backslash"}
+
+
+class Failure(Exception):
+    pass
+
+
+class VM:
+    def __init__(self, work, name, uefi=False, iso=None, usb=None, disks=(), memory=2048, vga="virtio", log=print,
+                 extra=()):
+        self.dir = Path(work) / name
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.name, self.log = name, log
+        self.buf, self.serial_log = "", open(self.dir / "serial.log", "ab")
+        ser, qmp = self.dir / "serial.sock", self.dir / "qmp.sock"
+        for s in (ser, qmp):
+            s.unlink(missing_ok=True)
+        cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", str(memory), "-smp", "2", "-display", "none", "-no-reboot",
+               "-cpu", "host" if KVM else "max", "-accel", "kvm" if KVM else "tcg,thread=multi",
+               "-vga", vga, "-serial", f"unix:{ser},server=on,wait=off", "-qmp", f"unix:{qmp},server=on,wait=off",
+               "-device", "virtio-rng-pci", "-nic", "user,model=virtio-net-pci",
+               "-device", "qemu-xhci", "-device", "usb-tablet"]
+        if uefi:
+            code, var = next((p for p in OVMF if os.path.exists(p[0])), (None, None))
+            if not code:
+                raise Failure("OVMF is not installed on this host")
+            self.vars = self.dir / "vars.fd"
+            shutil.copy(var, self.vars)
+            cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={code}", "-drive", f"if=pflash,format=raw,file={self.vars}"]
+        order = 1
+        if iso:
+            cmd += ["-drive", f"if=none,id=cd,media=cdrom,readonly=on,file={iso}", "-device", f"ide-cd,drive=cd,bootindex={order}"]
+            order += 1
+        if usb:
+            cmd += ["-drive", f"if=none,id=stick,format=raw,readonly=on,file={usb}",
+                    "-device", f"usb-storage,drive=stick,removable=on,bootindex={order}"]
+            order += 1
+        for i, d in enumerate(disks):
+            cmd += ["-drive", f"if=none,id=hd{i},format=qcow2,file={d},discard=unmap,cache=unsafe",
+                    "-device", f"virtio-blk-pci,drive=hd{i},bootindex={order + i}"]
+        cmd += list(extra)
+        (self.dir / "command").write_text(" ".join(map(str, cmd)) + "\n")
+        self.err = open(self.dir / "qemu.err", "wb")
+        self.proc = subprocess.Popen(list(map(str, cmd)), stdin=subprocess.DEVNULL, stdout=self.err, stderr=self.err)
+        self.ser = self._connect(ser)
+        self.qmp = self._connect(qmp)
+        self.qmp_file = self.qmp.makefile("rw")
+        self.qmp_file.readline()
+        self.command("qmp_capabilities")
+
+    def _connect(self, path):
+        for _ in range(100):
+            s = socket.socket(socket.AF_UNIX)
+            try:
+                s.connect(str(path))
+                return s
+            except OSError:
+                s.close()
+                if self.proc.poll() is not None:
+                    raise Failure(f"{self.name}: qemu ended: {(self.dir / 'qemu.err').read_text()[-500:]}") from None
+                time.sleep(0.1)
+        raise Failure(f"{self.name}: no connection to qemu")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        for f in (self.ser, self.qmp, self.serial_log, self.err):
+            f.close()
+
+    # --- monitor ---
+
+    def command(self, name, **args):
+        self.qmp_file.write(json.dumps({"execute": name, "arguments": args}) + "\n")
+        self.qmp_file.flush()
+        while True:
+            line = self.qmp_file.readline()
+            if not line:
+                raise Failure(f"{self.name}: qemu is gone")
+            r = json.loads(line)
+            if "error" in r:
+                raise Failure(f"{self.name}: {name}: {r['error']['desc']}")
+            if "return" in r:
+                return r["return"]
+
+    def key(self, *names):
+        self.command("send-key", keys=[{"type": "qcode", "data": n} for n in names])
+        time.sleep(0.05 * SLOW)
+
+    def type(self, text):
+        for c in text:
+            if c in KEYS:
+                self.key(KEYS[c])
+            elif c in SHIFTED:
+                self.key("shift", SHIFTED[c])
+            elif c.isupper():
+                self.key("shift", c.lower())
+            else:
+                self.key(c)
+
+    def click(self, x, y):
+        """Click at a place given as fractions of the screen."""
+        def ev(t, **d):
+            return {"type": t, "data": d}
+        self.command("input-send-event", events=[ev("abs", axis="x", value=int(x * 32767)), ev("abs", axis="y", value=int(y * 32767))])
+        time.sleep(0.1 * SLOW)
+        for down in (True, False):
+            self.command("input-send-event", events=[ev("btn", button="left", down=down)])
+            time.sleep(0.05 * SLOW)
+
+    def screenshot(self, name):
+        path = self.dir / f"{name}.png"
+        try:
+            self.command("screendump", filename=str(path), format="png")
+        except Failure:  # QEMU before 7.1
+            self.command("screendump", filename=str(path.with_suffix(".ppm")))
+            path = path.with_suffix(".ppm")
+        time.sleep(0.5)
+        self.log(f"{self.name}: screenshot {path}")
+        return path
+
+    def colors(self, name):
+        """Number of different colours on the screen: a text console has few."""
+        path = self.dir / f"{name}.ppm"
+        self.command("screendump", filename=str(path))
+        time.sleep(0.3)
+        data = path.read_bytes()
+        path.unlink()
+        px = data[15:]
+        return len({px[i:i + 3] for i in range(0, len(px) - 3, 3 * 97)})
+
+    def wait_picture(self, name, timeout, at_least=200):
+        end = time.time() + timeout * SLOW
+        while time.time() < end:
+            if self.proc.poll() is not None:
+                raise Failure(f"{self.name}: the machine ended while waiting for {name}")
+            if self.colors("probe") >= at_least:
+                return self.screenshot(name)
+            time.sleep(1)
+        self.screenshot(name + "-timeout")
+        raise Failure(f"{self.name}: no graphical screen ({name})")
+
+    # --- serial console ---
+
+    def _read(self, wait):
+        r, _, _ = select.select([self.ser], [], [], wait)
+        if not r:
+            return False
+        try:
+            d = self.ser.recv(65536)
+        except OSError:
+            d = b""
+        if not d:
+            return None
+        self.serial_log.write(d)
+        self.serial_log.flush()
+        self.buf += d.decode(errors="replace")
+        return True
+
+    def expect(self, pattern, timeout=60, fail=None):
+        """Wait for a regular expression; returns the match and drops the text before its end."""
+        end = time.time() + timeout * SLOW
+        while True:
+            clean = re.sub(r"\x1b(\[[0-9;?]*[A-Za-z]|\][^\a]*\a|[()][A-Z0-9])|\r", "", self.buf)
+            m = re.search(pattern, clean, re.M)
+            if m:
+                self.buf = clean[m.end():]
+                return m
+            bad = re.search(fail or r"Kernel panic|end Kernel|This is the rescue shell", clean)
+            if bad:
+                raise Failure(f"{self.name}: saw \"{bad[0]}\"\n{clean[-1500:]}")
+            left = end - time.time()
+            if left <= 0:
+                raise Failure(f"{self.name}: no /{pattern}/ in {timeout * SLOW:.0f} s; last output:\n{clean[-1500:]}")
+            if self._read(min(left, 1)) is None or self.proc.poll() is not None:
+                while self._read(0.2):
+                    pass
+                clean = self.buf.replace("\r", "")
+                if re.search(pattern, clean, re.M):
+                    continue
+                raise Failure(f"{self.name}: the machine ended while waiting for /{pattern}/; last output:\n{clean[-1500:]}")
+
+    def send(self, text):
+        self.ser.sendall(text.encode())
+
+    def prepare_shell(self):
+        """Make the prompt recognizable."""
+        self.send("\n export PS1='@@''> ' PAGER=cat; stty -echo cols 200; bind 'set enable-bracketed-paste off'\n")
+        self.expect(r"@@> ", 60)
+        time.sleep(0.5)
+        while self._read(0.3):
+            pass
+        self.buf = ""
+
+    def run(self, cmd, timeout=60, check=True):
+        """Run a command in the shell on the serial line; returns its output."""
+        self.buf = ""
+        self.send(cmd + "\necho \"@rc=$?@\"\n")
+        m = self.expect(r"(?s)(.*?)@rc=(\d+)@\n", timeout)
+        out = m[1].replace("@@> ", "").strip("\n")
+        if check and m[2] != "0":
+            raise Failure(f"{self.name}: \"{cmd}\" failed ({m[2]}):\n{out[-1500:]}")
+        return out
+
+    def wait_off(self, timeout=60):
+        end = time.time() + timeout * SLOW
+        while time.time() < end:
+            self._read(0.2)
+            if self.proc.poll() is not None:
+                while self._read(0.1):
+                    pass
+                return
+        self.screenshot("not-off")
+        raise Failure(f"{self.name}: the machine did not turn off; last output:\n{self.buf[-1000:]}")

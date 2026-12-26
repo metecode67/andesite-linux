@@ -308,8 +308,8 @@ static gboolean key_pressed(GtkEventControllerKey *c, guint key, guint code, Gdk
 
 static GtkWidget *background(void)
 {
-	const char *files[] = { g_getenv("ANDESITE_BACKGROUND"), "/usr/share/backgrounds/andesite/columns-dim.png",
-				"/usr/share/backgrounds/andesite/columns.png" };
+	const char *files[] = { g_getenv("ANDESITE_BACKGROUND"), "/usr/share/andesite/greeter/background.png",
+				"/usr/share/backgrounds/andesite/default-dark.png" };
 	for (guint i = 0; i < G_N_ELEMENTS(files); i++)
 		if (files[i] && g_file_test(files[i], G_FILE_TEST_EXISTS)) {
 			GtkWidget *p = gtk_picture_new_for_filename(files[i]);

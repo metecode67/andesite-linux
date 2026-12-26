@@ -47,7 +47,7 @@ static void activate(GApplication *app, gpointer data)
 	gtk_window_set_resizable(w, FALSE);
 	GtkWidget *view = adw_toolbar_view_new(), *bar = adw_header_bar_new(), *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
 	adw_header_bar_set_show_title(ADW_HEADER_BAR(bar), FALSE);
-	GtkWidget *logo = gtk_image_new_from_icon_name("andesite"), *t = gtk_label_new(_("Welcome to Andesite"));
+	GtkWidget *logo = gtk_image_new_from_icon_name("andesite-logo"), *t = gtk_label_new(_("Welcome to Andesite"));
 	GtkWidget *l = gtk_label_new(_("Look around first, or put it on this computer right away."));
 	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 20);
 	gtk_image_set_pixel_size(GTK_IMAGE(logo), 112);

@@ -391,14 +391,14 @@ static GtkWidget *page_done(Flow *f)
 }
 
 static const FlowPage pages[] = {
-	{ .id = "language", .icon = "andesite", .title = N_("Install Andesite"), .lead = N_("Which language do you want to use?"), .build = page_language },
+	{ .id = "language", .icon = "andesite-logo", .title = N_("Install Andesite"), .lead = N_("Which language do you want to use?"), .build = page_language },
 	{ .id = "keyboard", .icon = "input-keyboard-symbolic", .title = N_("Keyboard"), .lead = N_("Which layout do your keys have?"), .build = page_keyboard, .enter = page_keyboard_enter },
 	{ .id = "timezone", .icon = "preferences-system-time-symbolic", .title = N_("Time zone"), .lead = N_("Choose the city whose time you keep."), .build = page_timezone, .enter = page_timezone_enter },
 	{ .id = "disk", .icon = "drive-harddisk-symbolic", .title = N_("Where to install"), .lead = N_("Andesite takes the whole disk. To share a disk with another system, use “andesite-install” in the terminal."), .build = page_disk, .enter = disk_enter, .leave = disk_leave },
 	{ .id = "account", .title = N_("Your account"), .build = page_account, .enter = page_account_enter, .leave = page_account_leave },
 	{ .id = "look", .icon = "applications-graphics-symbolic", .title = N_("Your look"), .lead = N_("You can change it at any time in Settings."), .build = page_look },
 	{ .id = "summary", .title = N_("Ready to install"), .lead = N_("Nothing has been changed so far."), .build = page_summary, .enter = summary_enter, .leave = summary_leave, .next = N_("Install"), .destructive = TRUE },
-	{ .id = "progress", .icon = "andesite", .title = N_("Installing Andesite"), .lead = N_("This takes a few minutes. You can keep using the computer."), .build = page_progress, .enter = install_enter, .next = "", .no_back = TRUE },
+	{ .id = "progress", .icon = "andesite-logo", .title = N_("Installing Andesite"), .lead = N_("This takes a few minutes. You can keep using the computer."), .build = page_progress, .enter = install_enter, .next = "", .no_back = TRUE },
 	{ .id = "done", .icon = "emblem-ok-symbolic", .title = N_("Andesite is installed"), .lead = N_("Remove the medium when the computer restarts."), .build = page_done, .next = "", .no_back = TRUE },
 };
 
