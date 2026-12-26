@@ -52,9 +52,11 @@ def check(ok, text):
 class Context:
     def __init__(self, iso, port):
         self.iso, self.port = iso, port
-        listing = subprocess.run(["xorriso", "-indev", iso, "-find", "/andesite/repo", "-name", "andesite-shell-*"],
+        listing = subprocess.run(["xorriso", "-indev", iso, "-find", "/andesite/repo", "-name", "*.qpk"],
                                  capture_output=True, text=True).stdout
         self.desktop = "andesite-shell" in listing
+        # What a text-mode installation takes from this image.
+        self.text = "standard" if "/iwd-" in listing else "minimal"
 
     def disk(self, name, size="16G"):
         path = OUT / f"{name}.qcow2"
@@ -152,7 +154,7 @@ def check_installed(ctx, vm):
     check(re.search(r"^/ ext4 rw", mounts, re.M), f"{vm.name}: / is not a writable ext4\n{mounts}")
     check(re.search(r"^/boot/efi vfat", mounts, re.M), f"{vm.name}: /boot/efi is not mounted\n{mounts}")
     check("/swapfile" in vm.run("cat /proc/swaps"), f"{vm.name}: no swap")
-    vm.send(f"doas -L; doas true\n")
+    vm.send("doas true\n")
     vm.expect(r"[Pp]assword", 30)
     vm.send(PASSWORD + "\n")
     time.sleep(2 * SLOW)
@@ -198,7 +200,7 @@ def live_uefi_usb(ctx, work):
 def install_bios(ctx, work):
     disk = ctx.disk("install-bios")
     with VM(work, "install-bios", iso=ctx.iso, disks=[disk], log=say) as vm:
-        install(ctx, vm, answers())
+        install(ctx, vm, answers(PROFILE=ctx.text))
     # The disk of a BIOS computer must also start under UEFI, and the reverse.
     for uefi in (False, True):
         with VM(work, f"installed-by-bios-{'uefi' if uefi else 'bios'}", uefi=uefi, disks=[disk], log=say) as vm:
@@ -269,7 +271,6 @@ def installed_desktop(ctx, work):
         vm.send(PASSWORD + "\n")
         vm.prepare_shell()
         check("andesite-shell" in vm.run("ps -eo user:20,args"), "the desktop does not run")
-        vm.run(f"echo {PASSWORD} | true")
         power_off(vm, "su -c poweroff")
 
 

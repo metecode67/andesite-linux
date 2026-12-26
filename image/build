@@ -49,7 +49,9 @@ class Image:
         self.epoch = int(self.conf["SOURCE_DATE_EPOCH"])
         self.env = dict(os.environ, SOURCE_DATE_EPOCH=str(self.epoch), LC_ALL="C.UTF-8")
         self.index = andesite.Index()
-        self.desktop = not a.console and self.index.find("desktop") is not None
+        self.profile = a.profile or next(
+            (p for p in ("desktop", "standard", "minimal") if not self.index.closure(profile(p))[1]), "minimal")
+        self.desktop = self.profile == "desktop"
 
     def chroot(self, *cmd, **kw):
         env = {"PATH": "/usr/bin", "LC_ALL": "C.UTF-8", "HOME": "/root", "SOURCE_DATE_EPOCH": str(self.epoch)}
@@ -59,11 +61,13 @@ class Image:
                   "sh", self.root, *cmd, env=env | {"PATH": os.environ["PATH"] + ":/usr/sbin:/usr/bin"}, **kw)
 
     def make_root(self):
-        want = profile("desktop" if self.desktop else "standard") + ["andesite-installer"] + FIRMWARE[:2] + self.a.add
+        want = profile(self.profile) + ["andesite-installer"] + self.a.add
+        want += ["andesite-live"] if self.desktop else []
+        want += [f for f in FIRMWARE[:2] if self.profile != "minimal" and self.index.find(f)]
         missing = self.index.closure(want)[1]
         if missing:
             raise Error("build/repo lacks: " + ", ".join(sorted({f"{d} (for {b or 'the image'})" for d, b in missing})))
-        say(f"installing {'the desktop' if self.desktop else 'the console'} live system")
+        say(f"installing the live system, profile {self.profile}")
         q = andesite.host_quarry()
         if not q:
             raise Error("build/host/bin/quarry is missing (run: make host)")
@@ -153,11 +157,11 @@ class Image:
 
     def make_repo(self):
         """The packages for an installation without network, with a signed index."""
-        want = set(FIRMWARE) | {"andesite-installer"}
-        for p in ("minimal", "standard") + (("desktop",) if self.desktop else ()):
+        order = ("minimal", "standard", "desktop")
+        want = {f for f in FIRMWARE if self.profile != "minimal" and self.index.find(f)} | {"andesite-installer"}
+        for p in order[:order.index(self.profile) + 1]:
             want |= set(profile(p))
-        want = sorted(x for x in want if self.index.find(x))
-        names, missing = self.index.closure(want + self.a.add)
+        names, missing = self.index.closure(sorted(want) + self.a.add)
         if missing:
             raise Error("cannot make the package repository, missing: " + ", ".join(d for d, _ in missing))
         d = self.iso / "andesite/repo"
@@ -178,7 +182,7 @@ class Image:
         sh("mksquashfs", self.root, sfs, "-comp", "zstd", "-Xcompression-level", self.a.level, "-b", "1M",
            "-noappend", "-no-progress", "-quiet", "-wildcards",
            "-e", "proc/*", "sys/*", "dev/*", "run/*", "tmp/*", "var/tmp/*", env=self.env)
-        name = f"andesite-{self.version}{'' if self.desktop else '-console'}-{self.conf['DISTRO_ARCH']}.iso"
+        name = f"andesite-{self.version}{'' if self.desktop else '-' + self.profile}-{self.conf['DISTRO_ARCH']}.iso"
         out = Path(self.a.output) if self.a.output else BUILD / "images" / name
         out.parent.mkdir(parents=True, exist_ok=True)
         say(f"writing {out}")
@@ -211,7 +215,8 @@ class Image:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--console", action="store_true", help="leave the desktop out even if it is in the repository")
+    ap.add_argument("--profile", choices=("minimal", "standard", "desktop"),
+                    help="what the image has and can install; default: the largest that build/repo has packages for")
     ap.add_argument("--add", action="append", default=[], metavar="PACKAGE", help="one more package (repeatable)")
     ap.add_argument("--level", default="19", help="zstd level of the root file system (default 19)")
     ap.add_argument("-o", "--output", help="default: build/images/andesite-VERSION-ARCH.iso")

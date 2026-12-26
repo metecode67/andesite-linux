@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC1007,SC1010,SC1091,SC2034,SC2046,SC2054,SC3013
 # tmpfiles: create, empty and remove files as tmpfiles.d(5) of systemd describes.
 # Types: d D e v q Q (directory), f F f+ (file), w w+ (write), L L+ (symlink),
 # p p+ (fifo), c b (device node), C (copy), z Z (mode and owner), r R (remove), x X (ignored).

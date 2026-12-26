@@ -1,0 +1,30 @@
+Accept a "description" setting, which dinit itself ignores.
+
+--- a/src/includes/load-service.h
++++ b/src/includes/load-service.h
+@@ -1975,6 +1975,12 @@
+         string::iterator &i, string::iterator &end, load_service_t load_service,
+         process_dep_dir_t process_dep_dir, const lookup_var_t &lookup_var = null_resolve_env_var)
+ {
++    // Text for people and for tools; it does not change how the service runs.
++    if (setting == "description") {
++        i = end;
++        return;
++    }
++
+     // find the setting:
+     setting_details *details = all_settings;
+     while (setting != details->setting_str) {
+--- a/doc/manpages/dinit-service.5.m4
++++ b/doc/manpages/dinit-service.5.m4
+@@ -188,6 +188,10 @@
+ \fBtype\fR = {process | bgprocess | scripted | internal | triggered}
+ Specifies the service type; see the \fBSERVICE TYPES\fR section.
+ .TP
++\fBdescription\fR = \fItext\fR
++One line that says what the service is, for people and for tools such as \fBservice\fR.
++It does not change how the service runs. This setting is an addition of Andesite Linux.
++.TP
+ \fBcommand\fR = \fIcommand-string\fR
+ .TQ
+ \fBcommand\fR += \fIcommand-string-addendum\fR

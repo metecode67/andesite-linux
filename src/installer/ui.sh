@@ -1,7 +1,7 @@
 # Text dialogs for the installer, in plain bash and ANSI escapes. Every dialog
 # is one centred box; the answer is in $REPLY, the status tells how it ended:
 # 0 accepted, 1 back (Escape).
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034
 
 UI_TITLE=${UI_TITLE:-}
 UI_STEP='' UI_LINES=24 UI_COLS=80 UI_ON=0

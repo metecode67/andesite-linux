@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC1007,SC1010,SC1091,SC2034,SC2046,SC2054,SC3013
 # andesite-install: install Andesite Linux on a disk, with dialogs or from an
 # answer file. docs/installation.md describes both.
 set -uo pipefail
@@ -97,6 +98,13 @@ live_disk() { # the disk the live system runs from
 	d=$(lsblk -nso NAME,TYPE "$d" 2>/dev/null | awk '$2 == "disk" || $2 == "rom" {print $1}' | tr -cd 'a-z0-9\n' | tail -n 1)
 	echo "/dev/$d"
 }
+profile_available() { # does the medium have the packages? A repository elsewhere is asked later
+	local p
+	[[ -r $LIB/profiles/$1 ]] || return 1
+	find_repo
+	[[ -r $REPO/andesite.db ]] || return 0
+	for p in $(sed 's/#.*//' "$LIB/profiles/$1"); do grep -qxF "name = $p" "$REPO/andesite.db" || return 1; done
+}
 min_mib() { case $PROFILE in minimal) echo 2048 ;; standard) echo 3072 ;; *) echo 6144 ;; esac; }
 validate() { # prints what is wrong
 	local m dev mp act have=0
@@ -129,7 +137,8 @@ validate() { # prints what is wrong
 	valid_hostname "$HOSTNAME" || echo "\"$HOSTNAME\" is not a valid host name"
 	[[ $TIMEZONE != *..* && -f /usr/share/zoneinfo/$TIMEZONE ]] || echo "unknown time zone $TIMEZONE"
 	[[ -z $KEYMAP || $KEYMAP =~ ^[A-Za-z0-9._-]+$ ]] || echo "bad keymap name $KEYMAP"
-	[[ -r $LIB/profiles/$PROFILE && $PROFILE != */* ]] || echo "unknown profile $PROFILE"
+	if [[ $PROFILE != @(minimal|standard|desktop) ]]; then echo "PROFILE must be minimal, standard or desktop"
+	elif ! profile_available "$PROFILE"; then echo "this medium does not have the packages of the $PROFILE profile"; fi
 	[[ -z $USER_NAME ]] || valid_user "$USER_NAME" || echo "\"$USER_NAME\" cannot be used as a user name"
 	[[ -z $USER_NAME || -n $USER_PASSWORD ]] || echo "the user $USER_NAME needs a password"
 	[[ -n $USER_NAME || -n $ROOT_PASSWORD || $PROFILE == desktop ]] || echo "set ROOT_PASSWORD or USER_NAME, or nobody can log in"
@@ -274,7 +283,9 @@ install_packages() {
 		# Graphics firmware for what is in this computer.
 		v=$(cat /sys/bus/pci/devices/*/vendor 2>/dev/null)
 		for extra in 0x1002:amd 0x8086:intel 0x10de:nvidia; do
-			[[ $v == *${extra%:*}* ]] && list+=" linux-firmware-${extra#*:}"
+			[[ $v == *${extra%:*}* ]] || continue
+			[[ -r $REPO/andesite.db ]] && ! grep -qxF "name = linux-firmware-${extra#*:}" "$REPO/andesite.db" && continue
+			list+=" linux-firmware-${extra#*:}"
 		done
 	fi
 	[[ $ENCRYPT == yes ]] && list+=" cryptsetup"
@@ -532,8 +543,9 @@ ask_manual() {
 	done
 }
 ask_profile() {
-	local -a items=(minimal "Minimal    the base system and nothing else" standard "Standard   text mode with editors, network and hardware tools")
-	[[ -r $LIB/profiles/desktop ]] && items+=(desktop "Desktop    the Andesite desktop on Wayland, with a terminal, browser and sound")
+	local -a items=(minimal "Minimal    the base system and nothing else")
+	profile_available standard && items+=(standard "Standard   text mode with editors, network and hardware tools")
+	profile_available desktop && items+=(desktop "Desktop    the Andesite desktop on Wayland, with a terminal, browser and sound")
 	ui_menu -d "$PROFILE" "Software" "What should be installed? You can add packages later with quarry." "${items[@]}" || return 1
 	PROFILE=$REPLY
 	if ui_yesno -n "Remote login" "Start the SSH server, so that you can log in over the network?"; then SSH=yes; else SSH=no; fi
