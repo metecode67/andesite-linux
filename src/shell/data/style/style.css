@@ -1,0 +1,18 @@
+/* Shared by every Andesite program, on top of libadwaita. Colours come from style.c. */
+
+window, popover, tooltip { -gtk-icon-style: regular; }
+
+/* Large round picture of a person or an app */
+.andesite-tile { padding: 12px; border-radius: 14px; }
+
+/* A heading in the brand voice, for assistants and empty states */
+.andesite-hero { font-size: 26pt; font-weight: 750; letter-spacing: -0.5px; }
+.andesite-lead { font-size: 12.5pt; opacity: 0.8; }
+
+/* Round colour buttons, for the accent chooser */
+button.accent-swatch { min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; box-shadow: none; }
+button.accent-swatch.selected { outline: 2px solid currentColor; outline-offset: 2px; }
+
+/* Wallpaper and scheme previews */
+.andesite-preview { border-radius: 12px; }
+.andesite-preview.selected { outline: 3px solid @accent_bg_color; outline-offset: 2px; }

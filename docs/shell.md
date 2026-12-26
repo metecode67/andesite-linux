@@ -59,7 +59,7 @@ recent password check, except things a person at the screen may always do: Wi-Fi
 brightness, power off, suspend, mounting removable drives.
 
 1. An app calls a method; `andesited` answers `org.andesite.Error.AuthRequired`.
-2. `libandesite` calls `org.andesite.Shell1.Authenticate(reason)`.
+2. `libandesite` calls `org.andesite.Shell1.Authenticate(its system bus name, reason)`.
 3. The shell shows the prompt and calls `Auth.UnlockFor(app's bus name, admin user, password)`.
 4. `andesited` checks the password against shadow, slows down repeated failures,
    and allows that one connection privileged calls for five minutes. `libandesite` retries.

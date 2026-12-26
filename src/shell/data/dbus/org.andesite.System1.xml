@@ -7,12 +7,17 @@
 -->
 <node>
   <interface name="org.andesite.System1.Auth">
-    <!-- Allow bus_name (same uid as the caller) privileged calls. admin empty: the caller's own user. -->
+    <!-- Allow bus_name (same uid as the caller) privileged calls. admin empty: the caller's own user. Wrong password: AuthFailed; right, but not in wheel: NotAllowed; too many failures: Busy. -->
     <method name="UnlockFor">
       <arg name="bus_name" type="s" direction="in"/>
       <arg name="admin" type="s" direction="in"/>
       <arg name="password" type="s" direction="in"/>
       <arg name="seconds" type="u" direction="out"/>
+    </method>
+    <!-- [free] For the lock screen: checks the caller's own account, grants nothing. An account without a password is always ok. Too many failures: Busy. -->
+    <method name="CheckPassword">
+      <arg name="password" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
     </method>
     <method name="IsUnlocked">
       <arg name="unlocked" type="b" direction="out"/>

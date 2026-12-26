@@ -1,0 +1,137 @@
+/* One look for every program, following org.andesite.desktop live. */
+#include "private.h"
+
+static const struct { const char *nick, *bg, *on_dark, *on_light; } accents[] = {
+    /* bg: filled controls; on_*: text and icons on dark and light surfaces */
+    { "ember",  "#d9691f", "#f59a55", "#a94a0c" },
+    { "blue",   "#3a78c9", "#83b4ee", "#1f5da8" },
+    { "teal",   "#1f8a91", "#67c4c9", "#0d6a70" },
+    { "green",  "#4a8b3b", "#92ca83", "#33702a" },
+    { "yellow", "#a87a10", "#e6c26a", "#7d5900" },
+    { "red",    "#cf4452", "#f08a93", "#b02a39" },
+    { "pink",   "#c44f8c", "#ee92bd", "#a23270" },
+    { "purple", "#8659bd", "#c0a0e8", "#6d3fa6" },
+    { "slate",  "#62708a", "#a9b4c6", "#4a566c" },
+};
+
+static GtkCssProvider *colors;
+
+static int accent_index(void)
+{
+    int i = g_settings_get_enum(andesite_settings(), "accent");
+    return i >= 0 && i < (int)G_N_ELEMENTS(accents) ? i : 0;
+}
+
+const char *andesite_accent_hex(void) { return accents[accent_index()].bg; }
+
+static void define(GString *css, gboolean vars, const char *name, const char *value)
+{
+    if (vars) { /* GTK 4.16 and later: libadwaita reads custom properties */
+        g_autofree char *dashed = g_strdelimit(g_strdup(name), "_", '-');
+        g_string_append_printf(css, ":root { --%s: %s; }\n", dashed, value);
+    }
+    g_string_append_printf(css, "@define-color %s %s;\n", name, value);
+}
+
+static void update_colors(void)
+{
+    gboolean dark = adw_style_manager_get_dark(adw_style_manager_get_default());
+    gboolean vars = gtk_get_minor_version() >= 16;
+    int a = accent_index();
+    g_autoptr(GString) css = g_string_new(NULL);
+
+    define(css, vars, "accent_bg_color", accents[a].bg);
+    define(css, vars, "accent_fg_color", "#ffffff");
+    define(css, vars, "accent_color", dark ? accents[a].on_dark : accents[a].on_light);
+    static const char *const scheme[][3] = {
+        /* name, dark, light */
+        { "window_bg_color",             "#14171c", "#f3f5f8" }, { "window_fg_color",       "#e3e8f0", "#1b2027" },
+        { "view_bg_color",               "#1a1e25", "#ffffff" }, { "view_fg_color",         "#e3e8f0", "#1b2027" },
+        { "headerbar_bg_color",          "#1a1e25", "#e9edf2" }, { "headerbar_fg_color",    "#e3e8f0", "#1b2027" },
+        { "headerbar_backdrop_color",    "#14171c", "#f3f5f8" },
+        { "sidebar_bg_color",            "#1a1e25", "#e9edf2" }, { "sidebar_fg_color",      "#e3e8f0", "#1b2027" },
+        { "sidebar_backdrop_color",      "#171b21", "#eef1f5" },
+        { "card_bg_color",               "#20252d", "#ffffff" }, { "card_fg_color",         "#e3e8f0", "#1b2027" },
+        { "dialog_bg_color",             "#20252d", "#f8f9fb" }, { "dialog_fg_color",       "#e3e8f0", "#1b2027" },
+        { "popover_bg_color",            "#262c35", "#ffffff" }, { "popover_fg_color",      "#e3e8f0", "#1b2027" },
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(scheme); i++)
+        define(css, vars, scheme[i][0], scheme[i][dark ? 1 : 2]);
+    gtk_css_provider_load_from_string(colors, css->str);
+}
+
+/* "auto" is light from 7:00 to 19:00. */
+static gboolean want_dark(void)
+{
+    g_autofree char *scheme = g_settings_get_string(andesite_settings(), "color-scheme");
+    if (g_str_equal(scheme, "auto")) {
+        g_autoptr(GDateTime) now = g_date_time_new_now_local();
+        int hour = now ? g_date_time_get_hour(now) : 12;
+        return hour < 7 || hour >= 19;
+    }
+    return g_str_equal(scheme, "dark");
+}
+
+static void update_scheme(void)
+{
+    adw_style_manager_set_color_scheme(adw_style_manager_get_default(),
+                                       want_dark() ? ADW_COLOR_SCHEME_FORCE_DARK : ADW_COLOR_SCHEME_FORCE_LIGHT);
+}
+
+static gboolean on_minute(gpointer data)
+{
+    g_autofree char *scheme = g_settings_get_string(andesite_settings(), "color-scheme");
+    if (g_str_equal(scheme, "auto"))
+        update_scheme();
+    return G_SOURCE_CONTINUE;
+}
+
+static void update_gtk(void)
+{
+    GtkSettings *gtk = gtk_settings_get_default();
+    GSettings *s = andesite_settings();
+    if (!gtk)
+        return;
+    g_object_set(gtk,
+                 "gtk-font-name", "Inter 10.5",
+                 "gtk-xft-dpi", (int)(96 * 1024 * g_settings_get_double(s, "text-scale")),
+                 "gtk-enable-animations", g_settings_get_boolean(s, "animations"),
+                 "gtk-cursor-theme-size", g_settings_get_int(s, "cursor-size"),
+                 "gtk-decoration-layout", "icon:minimize,maximize,close",
+                 NULL);
+}
+
+static void on_setting(GSettings *s, const char *key, gpointer data)
+{
+    if (g_str_equal(key, "accent"))
+        update_colors();
+    else if (g_str_equal(key, "color-scheme"))
+        update_scheme();
+    else if (g_str_equal(key, "text-scale") || g_str_equal(key, "animations") || g_str_equal(key, "cursor-size"))
+        update_gtk();
+}
+
+void andesite_init(void)
+{
+    static gboolean done;
+    if (done)
+        return;
+    done = TRUE;
+    adw_init();
+
+    GdkDisplay *display = gdk_display_get_default();
+    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(display), ANDESITE_DATADIR "/andesite/icons");
+
+    g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
+    gtk_css_provider_load_from_resource(css, "/org/andesite/style/style.css");
+    gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
+    colors = gtk_css_provider_new();
+    gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(colors), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION - 2);
+
+    g_signal_connect(andesite_settings(), "changed", G_CALLBACK(on_setting), NULL);
+    g_signal_connect(adw_style_manager_get_default(), "notify::dark", G_CALLBACK(update_colors), NULL);
+    update_scheme();
+    update_gtk();
+    update_colors();
+    g_timeout_add_seconds(60, on_minute, NULL);
+}

@@ -13,8 +13,9 @@
     <method name="Lock"/>
     <!-- asks first when windows are open -->
     <method name="LogOut"/>
-    <!-- Prompt for the calling connection; reason is one sentence -->
+    <!-- Prompt, then unlock system_bus_name (the caller's unique name on the SYSTEM bus) with Auth.UnlockFor. The prompt names the program, found from the caller's process ID on the session bus; reason is one sentence -->
     <method name="Authenticate">
+      <arg name="system_bus_name" type="s" direction="in"/>
       <arg name="reason" type="s" direction="in"/>
       <arg name="granted" type="b" direction="out"/>
     </method>

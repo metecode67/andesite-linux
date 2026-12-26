@@ -27,8 +27,9 @@ const char *andesite_accent_hex(void);
 
 /* --- andesited ------------------------------------------------------------ */
 
-/* Shared proxy for one interface: "Network", "Power", ... Never NULL; when the
- * daemon is not running it has no name owner and calls fail with a clear error. */
+/* Shared proxy for one interface: "Network", "Power", ... NULL only
+ * when there is no system bus at all; when just the daemon is missing, the proxy has no name owner.
+ * The functions below handle both. */
 GDBusProxy *andesite_system(const char *iface);
 gboolean    andesite_system_available(void);
 
