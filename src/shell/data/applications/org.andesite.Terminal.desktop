@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+GenericName=Command line
+Comment=Type commands
+Exec=andesite-session terminal
+TryExec=foot
+Icon=org.andesite.Terminal
+Categories=System;TerminalEmulator;GTK;
+Keywords=shell;console;prompt;command;bash;foot;
+StartupWMClass=org.andesite.Terminal
+Actions=root;
+
+[Desktop Action root]
+Name=Administrator terminal
+Exec=andesite-session terminal doas -s

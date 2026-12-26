@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Andesite Linux">
+  <!-- Three hexagonal rock columns of different height; the tallest one glows. -->
+  <defs>
+    <g id="sides">
+      <path d="M0 0v200l26 27V27z" fill="#5a6476"/>
+      <path d="M26 27v200h52V27z" fill="#414a59"/>
+      <path d="M78 27v200l26-27V0z" fill="#2c333f"/>
+    </g>
+    <path id="top" d="M0 0L26-27H78L104 0L78 27H26z"/>
+    <clipPath id="ground"><path d="M0 0H256V194L230 221H178L166 233L154 248H102L90 233L78 221H26L0 194z"/></clipPath>
+  </defs>
+  <g clip-path="url(#ground)">
+    <g transform="translate(76 49)"><use href="#sides"/><use href="#top" fill="#f0883e"/></g>
+    <g transform="translate(-2 128)"><use href="#sides"/><use href="#top" fill="#a9b4c6"/></g>
+    <g transform="translate(154 98)"><use href="#sides"/><use href="#top" fill="#c6cfdd"/></g>
+    <g transform="translate(76 171)"><use href="#sides"/><use href="#top" fill="#8893a6"/></g>
+  </g>
+</svg>

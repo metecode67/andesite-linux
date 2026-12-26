@@ -2,9 +2,10 @@
  * columns: draws the Andesite Linux wallpaper, a field of columnar jointed rock
  * at dusk. Everything is computed; the same arguments give the same picture.
  *
- *   columns WIDTH HEIGHT OUT.png [dim]
+ *   columns WIDTH HEIGHT OUT.png [dim|light]
  *
- * "dim" darkens the picture for use behind boot menus and lock screens.
+ * "dim" darkens the picture for use behind boot menus and lock screens, "light"
+ * draws the same rocks in the morning.
  */
 #include <cairo.h>
 #include <math.h>
@@ -15,10 +16,12 @@
 
 typedef struct { double r, g, b; } rgb;
 
-static const rgb sky_top  = {0.055, 0.067, 0.090};
-static const rgb sky_low  = {0.165, 0.180, 0.220};
-static const rgb rock     = {0.300, 0.335, 0.395};
-static const rgb ember    = {0.941, 0.533, 0.243};
+/* Dusk; "light" switches to a bright morning haze. */
+static rgb sky_top  = {0.055, 0.067, 0.090};
+static rgb sky_low  = {0.165, 0.180, 0.220};
+static rgb rock     = {0.300, 0.335, 0.395};
+static rgb ember    = {0.941, 0.533, 0.243};
+static double floor_shade = 0.22;   /* how dark the sides get towards the ground */
 
 static rgb mix(rgb a, rgb b, double t)
 {
@@ -68,7 +71,7 @@ static void column(cairo_t *cr, double x, double y, double size, double depth, d
 	for (int f = 0; f < 3; f++) {
 		rgb c = scale(rock, shade[f] * tone);
 		rgb top = mix(mix(c, ember, glow * 0.40), sky_low, fog);
-		rgb low = mix(scale(c, 0.22), sky_top, fog * 0.6);
+		rgb low = mix(scale(c, floor_shade), sky_top, fog * 0.6);
 		cairo_pattern_t *p = cairo_pattern_create_linear(0, y, 0, y + depth);
 		stop(p, 0, top, 1);
 		stop(p, 0.45, mix(top, low, 0.72), 1);
@@ -112,9 +115,17 @@ static void column(cairo_t *cr, double x, double y, double size, double depth, d
 
 int main(int argc, char **argv)
 {
-	if (argc < 4 || argc > 5 || (argc == 5 && strcmp(argv[4], "dim"))) {
-		fprintf(stderr, "usage: columns WIDTH HEIGHT OUT.png [dim]\n");
+	int dim = argc == 5 && !strcmp(argv[4], "dim"), light = argc == 5 && !strcmp(argv[4], "light");
+	if (argc < 4 || argc > 5 || (argc == 5 && !dim && !light)) {
+		fprintf(stderr, "usage: columns WIDTH HEIGHT OUT.png [dim|light]\n");
 		return 2;
+	}
+	if (light) {
+		sky_top = (rgb){0.780, 0.835, 0.890};
+		sky_low = (rgb){0.930, 0.925, 0.915};
+		rock = (rgb){0.690, 0.730, 0.780};
+		ember = (rgb){1.000, 0.700, 0.440};
+		floor_shade = 0.55;
 	}
 	int w = atoi(argv[1]), h = atoi(argv[2]);
 	if (w < 16 || h < 16 || w > 16384 || h > 16384) {
@@ -183,11 +194,11 @@ int main(int argc, char **argv)
 	stop(p, 0.00, sky_top, 0.35);
 	stop(p, 0.22, sky_top, 0.0);
 	stop(p, 0.62, sky_top, 0.0);
-	stop(p, 1.00, sky_top, 0.72);
+	stop(p, 1.00, sky_top, light ? 0.30 : 0.72);
 	cairo_set_source(cr, p);
 	cairo_paint(cr);
 	cairo_pattern_destroy(p);
-	if (argc == 5) {
+	if (dim) {
 		cairo_set_source_rgba(cr, sky_top.r, sky_top.g, sky_top.b, 0.62);
 		cairo_paint(cr);
 	}

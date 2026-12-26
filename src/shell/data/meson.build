@@ -14,4 +14,5 @@ if get_option('desktop')
   gnome.compile_schemas(build_by_default: true, depend_files: files('org.andesite.desktop.gschema.xml'))
   # Every program's .desktop file is in data/applications, named after its ID.
   install_subdir('applications', install_dir: get_option('datadir'), exclude_files: ['.keep'])
+  subdir('icons')
 endif

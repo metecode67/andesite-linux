@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <path d="M37 28V68L50.5 80.2V40.1Z" fill="#8b96aa"/><path d="M50.5 40.1V80.2H77.5V40.1Z" fill="#667187"/><path d="M77.5 40.1V80.2L91 68V28Z" fill="#485265"/><polygon points="91,28 77.5,40.1 50.5,40.1 37,28 50.5,15.8 77.5,15.8" fill="#f0883e"/>
+  <path d="M4 66V92L16.0 102.8V76.8Z" fill="#8b96aa"/><path d="M16.0 76.8V102.8H40.0V76.8Z" fill="#667187"/><path d="M40.0 76.8V102.8L52 92V66Z" fill="#485265"/><polygon points="52,66 40.0,76.8 16.0,76.8 4,66 16.0,55.2 40.0,55.2" fill="#d8dfea"/>
+  <path d="M76 54V92L88.0 102.8V64.8Z" fill="#8b96aa"/><path d="M88.0 64.8V102.8H112.0V64.8Z" fill="#667187"/><path d="M112.0 64.8V102.8L124 92V54Z" fill="#485265"/><polygon points="124,54 112.0,64.8 88.0,64.8 76,54 88.0,43.2 112.0,43.2" fill="#d8dfea"/>
+  <path d="M40 86V104L52.0 114.8V96.8Z" fill="#8b96aa"/><path d="M52.0 96.8V114.8H76.0V96.8Z" fill="#667187"/><path d="M76.0 96.8V114.8L88 104V86Z" fill="#485265"/><polygon points="88,86 76.0,96.8 52.0,96.8 40,86 52.0,75.2 76.0,75.2" fill="#b4bfd0"/>
+</svg>

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Andesite
+Comment=The Andesite desktop
+Exec=andesite-session
+TryExec=andesite-session
+Type=Application
+DesktopNames=Andesite

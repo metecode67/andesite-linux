@@ -1,0 +1,102 @@
+/* andesite-shell. Colours are the named ones of lib/style.c. */
+
+window.shell-surface { background: none; }
+window.shell-surface, window.shell-surface button, window.shell-surface label { -gtk-icon-shadow: none; text-shadow: none; }
+
+/* --- Cards: every surface that opens --- */
+.shell-card {
+  background-color: alpha(@popover_bg_color, 0.97);
+  color: @popover_fg_color;
+  border: 1px solid alpha(@popover_fg_color, 0.10);
+  border-radius: 16px;
+  margin: 10px;
+  box-shadow: 0 6px 18px alpha(black, 0.32);
+}
+window.panel .shell-card { opacity: 0; transform: translateY(14px); transition: opacity 120ms ease-out, transform 140ms ease-out; }
+window.panel .shell-card.open { opacity: 1; transform: none; }
+window.dimmed { background-color: alpha(#07090c, 0.55); }
+.footer { background-color: alpha(@popover_fg_color, 0.045); border-top: 1px solid alpha(@popover_fg_color, 0.07); padding: 8px 14px; }
+.section { font-weight: 700; font-size: 0.88em; opacity: 0.62; margin: 8px 8px 2px 8px; }
+.dialog-box { padding: 24px; }
+
+/* --- Taskbar --- */
+window.taskbar { background-color: alpha(@window_bg_color, 0.93); color: @window_fg_color; border-top: 1px solid alpha(@window_fg_color, 0.08); }
+window.taskbar.opaque { background-color: @window_bg_color; }
+window.taskbar button { transition: background-color 120ms; }
+window.taskbar button.task { min-width: 42px; min-height: 40px; padding: 0; margin: 3px 0; border-radius: 10px; }
+window.taskbar button.task:hover { background-color: alpha(@window_fg_color, 0.09); }
+window.taskbar button.task.active, window.taskbar button.task.open { background-color: alpha(@window_fg_color, 0.13); }
+window.taskbar .mark { min-width: 0; min-height: 3px; margin-bottom: 1px; border-radius: 3px; background-color: transparent; transition: min-width 160ms ease-out; }
+window.taskbar .running .mark { min-width: 6px; background-color: alpha(@window_fg_color, 0.55); }
+window.taskbar .several .mark { min-width: 14px; }
+window.taskbar .active .mark { min-width: 20px; background-color: @accent_color; }
+window.taskbar button.status { padding: 0 11px; margin: 4px 0; border-radius: 10px; font-weight: 500; }
+window.taskbar button.status:hover { background-color: alpha(@window_fg_color, 0.09); }
+window.taskbar button.status.open { background-color: alpha(@window_fg_color, 0.13); }
+window.taskbar .time { font-weight: 600; font-size: 0.95em; font-feature-settings: "tnum"; }
+window.taskbar .date { font-size: 0.82em; opacity: 0.72; }
+window.taskbar .badge { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 99px; min-width: 18px; min-height: 18px; padding: 0 3px; font-size: 0.76em; font-weight: 700; }
+window.taskbar button.corner { min-width: 7px; padding: 0; margin: 0 0 0 4px; border-radius: 0; border-left: 1px solid alpha(@window_fg_color, 0.12); }
+popover.previews > contents { padding: 6px; }
+button.preview { padding: 9px 10px; border-radius: 10px; }
+button.preview.active { background-color: alpha(@popover_fg_color, 0.08); }
+button.preview label { font-weight: 500; }
+button.preview picture { border-radius: 6px; }
+button.preview-close { min-width: 24px; min-height: 24px; padding: 0; margin: 5px; }
+
+/* --- Start --- */
+.start-body { padding: 20px 22px 12px 22px; }
+.start-body > entry { min-height: 40px; border-radius: 12px; font-size: 1.05em; }
+button.tile { padding: 12px 4px 9px 4px; border-radius: 12px; font-weight: 500; font-size: 0.93em; }
+button.result { padding: 6px 10px; border-radius: 10px; font-weight: 500; }
+button.result.first { background-color: alpha(@accent_bg_color, 0.24); }
+button.result .caption { font-weight: 400; }
+.calc { font-size: 1.7em; font-weight: 600; }
+button.pill-small { border-radius: 99px; padding: 3px 15px; min-height: 26px; }
+
+/* --- Quick settings --- */
+.quick-body { padding: 16px; }
+.quick-tile { background-color: alpha(@popover_fg_color, 0.08); border-radius: 13px; transition: background-color 140ms; }
+.quick-tile button { background: none; box-shadow: none; border-radius: 13px; padding: 9px 13px; min-height: 40px; }
+.quick-tile button:hover { background-color: alpha(currentColor, 0.07); }
+.quick-tile button.more { padding: 0 8px; min-width: 18px; }
+.quick-tile.on { background-color: @accent_bg_color; color: @accent_fg_color; }
+.quick-tile.on button { color: @accent_fg_color; }
+.quick-tile .heading { font-weight: 600; font-size: 0.95em; }
+.quick-tile .state { opacity: 0.78; font-weight: 400; }
+list.choices { background: none; }
+list.choices row { border-radius: 10px; padding: 9px 11px; }
+
+/* --- Notifications --- */
+.notification { padding: 13px 14px; }
+.notification .heading { font-size: 1.0em; }
+.notification button.small { min-width: 24px; min-height: 24px; padding: 0; margin: -4px -4px -4px 0; }
+.notification .round-icon { background-color: alpha(@accent_bg_color, 0.25); color: @accent_color; border-radius: 99px; padding: 8px; }
+.notification.urgent { border-color: @error_color; }
+.notification.urgent .round-icon { background-color: alpha(@error_color, 0.22); color: @error_color; }
+window.popups .shell-card { margin: 0 12px 12px 12px; animation: arrive 180ms ease-out; }
+@keyframes arrive { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: none; } }
+.center-body { padding: 14px 14px 10px 16px; }
+list.history { background: none; }
+list.history row { background-color: alpha(@popover_fg_color, 0.06); border-radius: 12px; margin-bottom: 8px; padding: 0; }
+.calendar-box { padding: 14px 16px; }
+.calendar-box calendar { background: none; border: none; }
+
+/* --- On-screen display --- */
+.osd-box { padding: 14px 20px; border-radius: 99px; }
+.osd-box progressbar trough, .osd-box progressbar progress { min-height: 5px; border-radius: 5px; }
+.hint { padding: 10px 18px; }
+
+/* --- Power menu --- */
+.power-row { padding: 18px; }
+button.power-button { min-width: 104px; min-height: 104px; border-radius: 14px; font-weight: 500; }
+button.power-button:focus-visible, button.power-button:hover { background-color: alpha(@accent_bg_color, 0.28); }
+
+/* --- Lock screen: always on the dark picture --- */
+window.lock { background-color: #14171c; color: #eef1f6; }
+.lock-shade { background-color: alpha(#0b0d11, 0.42); }
+.lock-time { font-size: 72pt; font-weight: 300; letter-spacing: -2px; margin-bottom: -8px; font-feature-settings: "tnum"; }
+.lock-date { font-size: 15pt; font-weight: 400; opacity: 0.86; }
+.lock-entry { min-height: 40px; border-radius: 99px; padding: 0 16px; background-color: alpha(white, 0.14); color: white; margin-top: 6px; }
+.lock-summary { opacity: 0.8; margin-top: 12px; }
+window.lock button { background-color: alpha(white, 0.12); color: white; }
