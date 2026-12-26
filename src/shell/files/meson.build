@@ -1,0 +1,11 @@
+files_exe = executable('andesite-files',
+  'main.c', 'window.c', 'view.c', 'jobs.c', 'ops.c', 'archive.c', 'thumbs.c', 'properties.c', 'prefs.c',
+  dependencies: [andesite_dep], install: true)
+
+install_data('org.andesite.Files.desktop', install_dir: get_option('datadir') / 'applications')
+configure_file(input: 'org.freedesktop.FileManager1.service.in', output: 'org.freedesktop.FileManager1.service',
+  configuration: {'bindir': get_option('prefix') / get_option('bindir')},
+  install: true, install_dir: get_option('datadir') / 'dbus-1/services')
+
+test('file operations', executable('test-ops', 'test-ops.c', 'ops.c', dependencies: gio),
+  protocol: 'tap', timeout: 300)

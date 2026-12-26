@@ -1,0 +1,501 @@
+#include "jobs.h"
+#include "andesite.h"
+#include <glib/gstdio.h>
+#include <string.h>
+
+struct _FilesJob {
+  GObject parent_instance;
+  char *title;
+  FileOp *op;
+  GCancellable *cancellable;
+  GtkWidget *parent;      /* weak */
+  FilesJobDone done;
+  gpointer done_data;
+  gboolean undoable;
+  guint show_id;
+  gboolean shown;
+  gint64 started;
+  guint64 last_bytes;
+  gint64 last_time;
+  double speed;
+};
+G_DEFINE_FINAL_TYPE(FilesJob, files_job, G_TYPE_OBJECT)
+
+static GListStore *jobs;
+
+/* --- Undo stack ---------------------------------------------------------- */
+
+typedef struct {
+  OpKind kind;          /* what was done */
+  gboolean created;     /* an empty new item */
+  GPtrArray *results;
+} Undo;
+static GPtrArray *undo_stack;
+
+static void undo_free(Undo *u)
+{
+  g_ptr_array_unref(u->results);
+  g_free(u);
+}
+
+static void result_free(gpointer p)
+{
+  OpResult *r = p;
+  g_free(r->from);
+  g_free(r->to);
+  g_free(r);
+}
+
+static void undo_push(OpKind kind, gboolean created, GPtrArray *results)
+{
+  if (!results->len)
+    return;
+  if (!undo_stack)
+    undo_stack = g_ptr_array_new_with_free_func((GDestroyNotify)undo_free);
+  Undo *u = g_new0(Undo, 1);
+  u->kind = kind;
+  u->created = created;
+  u->results = g_ptr_array_new_with_free_func(result_free);
+  for (guint i = 0; i < results->len; i++) {
+    OpResult *r = results->pdata[i], *copy = g_new0(OpResult, 1);
+    copy->from = g_strdup(r->from);
+    copy->to = g_strdup(r->to);
+    g_ptr_array_add(u->results, copy);
+  }
+  g_ptr_array_add(undo_stack, u);
+  if (undo_stack->len > 50)
+    g_ptr_array_remove_index(undo_stack, 0);
+}
+
+static void push_one(OpKind kind, gboolean created, const char *from, const char *to)
+{
+  OpResult r = { (char *)from, (char *)to };
+  g_autoptr(GPtrArray) a = g_ptr_array_new();
+  g_ptr_array_add(a, &r);
+  undo_push(kind, created, a);
+}
+
+void files_undo_push_rename(const char *from, const char *to) { push_one(OP_MOVE, FALSE, from, to); }
+void files_undo_push_created(const char *path) { push_one(OP_COPY, TRUE, path, path); }
+gboolean files_undo_available(void) { return undo_stack && undo_stack->len; }
+
+/* --- Job object ---------------------------------------------------------- */
+
+static void files_job_finalize(GObject *o)
+{
+  FilesJob *j = FILES_JOB(o);
+  g_clear_handle_id(&j->show_id, g_source_remove);
+  g_clear_weak_pointer(&j->parent);
+  file_op_free(j->op);
+  g_clear_object(&j->cancellable);
+  g_free(j->title);
+  G_OBJECT_CLASS(files_job_parent_class)->finalize(o);
+}
+static void files_job_class_init(FilesJobClass *c) { G_OBJECT_CLASS(c)->finalize = files_job_finalize; }
+static void files_job_init(FilesJob *j) { j->started = j->last_time = g_get_monotonic_time(); }
+
+GListModel *files_jobs(void)
+{
+  if (!jobs)
+    jobs = g_list_store_new(FILES_TYPE_JOB);
+  return G_LIST_MODEL(jobs);
+}
+
+const char *files_job_title(FilesJob *j) { return j->title; }
+void files_job_cancel(FilesJob *j) { g_cancellable_cancel(j->cancellable); }
+
+double files_job_fraction(FilesJob *j)
+{
+  if (!j->op)
+    return -1;
+  OpProgress p;
+  file_op_get_progress(j->op, &p);
+  if (p.bytes_total)
+    return CLAMP((double)p.bytes_done / p.bytes_total, 0, 1);
+  return p.items_total ? CLAMP((double)p.items_done / p.items_total, 0, 1) : -1;
+}
+
+char *files_job_detail(FilesJob *j)
+{
+  if (g_cancellable_is_cancelled(j->cancellable))
+    return g_strdup("Cancelling…");
+  if (!j->op)
+    return g_strdup("");
+  OpProgress p;
+  file_op_get_progress(j->op, &p);
+  if (!p.items_total)
+    return g_strdup("Preparing…");
+  if (!p.bytes_total)
+    return g_strdup_printf("%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT " items", p.items_done, p.items_total);
+  gint64 now = g_get_monotonic_time();
+  if (now - j->last_time > 400000) {
+    double v = p.bytes_done > j->last_bytes ? (p.bytes_done - j->last_bytes) / ((now - j->last_time) / 1e6) : 0;
+    j->speed = j->speed ? j->speed * 0.7 + v * 0.3 : v;
+    j->last_time = now;
+    j->last_bytes = p.bytes_done;
+  }
+  g_autofree char *done = g_format_size(p.bytes_done), *total = g_format_size(p.bytes_total);
+  if (j->speed < 1 || now - j->started < 2 * G_USEC_PER_SEC)
+    return g_strdup_printf("%s of %s", done, total);
+  g_autofree char *rate = g_format_size((guint64)j->speed);
+  g_autofree char *left = andesite_format_duration((gint64)((p.bytes_total - MIN(p.bytes_done, p.bytes_total)) / j->speed) + 1);
+  return g_strdup_printf("%s of %s, %s/s, %s left", done, total, rate, left);
+}
+
+static gboolean show_job(gpointer data)
+{
+  FilesJob *j = data;
+  j->show_id = 0;
+  j->shown = TRUE;
+  files_jobs();
+  g_list_store_append(jobs, j);
+  return G_SOURCE_REMOVE;
+}
+
+static void hide_job(FilesJob *j)
+{
+  guint pos;
+  g_clear_handle_id(&j->show_id, g_source_remove);
+  if (j->shown && g_list_store_find(jobs, j, &pos))
+    g_list_store_remove(jobs, pos);
+  j->shown = FALSE;
+}
+
+FilesJob *files_job_begin(const char *title, GCancellable *cancellable)
+{
+  FilesJob *j = g_object_new(FILES_TYPE_JOB, NULL);
+  j->title = g_strdup(title);
+  j->cancellable = g_object_ref(cancellable);
+  j->show_id = g_timeout_add(400, show_job, j);
+  if (g_application_get_default())
+    g_application_hold(g_application_get_default());
+  return j;
+}
+
+void files_job_end(FilesJob *j)
+{
+  hide_job(j);
+  if (g_application_get_default())
+    g_application_release(g_application_get_default());
+  g_object_unref(j);
+}
+
+/* --- Questions from the worker ------------------------------------------- */
+
+typedef struct {
+  FilesJob *job;
+  GMutex lock;
+  GCond cond;
+  gboolean answered;
+  /* question */
+  gboolean is_conflict;
+  char *source, *target, *message;
+  gboolean both_dirs, can_replace;
+  /* answer */
+  char *response;
+  gboolean all;
+  GtkWidget *check;
+} Question;
+
+static void answer(Question *q, const char *response)
+{
+  g_mutex_lock(&q->lock);
+  q->response = g_strdup(response);
+  q->all = q->check && gtk_check_button_get_active(GTK_CHECK_BUTTON(q->check));
+  q->answered = TRUE;
+  g_cond_signal(&q->cond);
+  g_mutex_unlock(&q->lock);
+}
+
+static void on_answer(AdwAlertDialog *d, const char *response, gpointer data) { answer(data, response); }
+
+static char *describe(const char *path)
+{
+  GStatBuf st;
+  if (g_lstat(path, &st))
+    return g_strdup("");
+  g_autoptr(GDateTime) t = g_date_time_new_from_unix_local(st.st_mtime);
+  g_autofree char *when = g_date_time_format(t, "%x %H:%M");
+  if (S_ISDIR(st.st_mode))
+    return g_strdup_printf("Folder, changed %s", when);
+  g_autofree char *size = g_format_size(st.st_size);
+  return g_strdup_printf("%s, changed %s", size, when);
+}
+
+static gboolean pose(gpointer data)
+{
+  Question *q = data;
+  g_autofree char *name = g_filename_display_basename(q->is_conflict ? q->target : q->source);
+  AdwDialog *dialog;
+  GtkWidget *parent = q->job->parent;
+
+  if (parent && !gtk_widget_get_root(parent))
+    parent = NULL;
+  if (!parent) {
+    GtkApplication *app = GTK_APPLICATION(g_application_get_default());
+    parent = app ? GTK_WIDGET(gtk_application_get_active_window(app)) : NULL;
+  }
+  if (!parent) { /* every window is closed: the careful answer */
+    answer(q, "cancel");
+    return G_SOURCE_REMOVE;
+  }
+  if (q->is_conflict) {
+    g_autofree char *a = describe(q->target), *b = describe(q->source);
+    g_autofree char *body = NULL;
+    if (q->both_dirs)
+      body = g_strdup("A folder with this name exists here. Merging keeps everything in it and asks again for files that exist in both.");
+    else
+      body = g_strdup_printf("%s\n\nHere now: %s\nNew: %s", q->can_replace ? "Replacing overwrites its contents." : "The two cannot replace each other.", a, b);
+    dialog = adw_alert_dialog_new(NULL, body);
+    adw_alert_dialog_format_heading(ADW_ALERT_DIALOG(dialog), "“%s” already exists", name);
+    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "_Cancel", "skip", "_Skip", "both", "_Keep Both", NULL);
+    if (q->can_replace) {
+      adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "replace", q->both_dirs ? "_Merge" : "_Replace");
+      adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "replace",
+        q->both_dirs ? ADW_RESPONSE_SUGGESTED : ADW_RESPONSE_DESTRUCTIVE);
+    }
+    adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "both");
+  } else {
+    dialog = adw_alert_dialog_new("Something went wrong", q->message);
+    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "_Cancel", "skip", "_Skip", "retry", "_Try Again", NULL);
+    adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "retry");
+  }
+  adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+  OpProgress p = { 0 };
+  file_op_get_progress(q->job->op, &p);
+  if (file_op_get_count(q->job->op) > 1 || p.items_total > 1) {
+    q->check = gtk_check_button_new_with_mnemonic("_Do this for everything else too");
+    gtk_widget_set_halign(q->check, GTK_ALIGN_CENTER);
+    adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), q->check);
+  }
+  g_signal_connect(dialog, "response", G_CALLBACK(on_answer), q);
+  adw_dialog_present(dialog, parent);
+  return G_SOURCE_REMOVE;
+}
+
+static void ask(Question *q)
+{
+  g_mutex_init(&q->lock);
+  g_cond_init(&q->cond);
+  g_main_context_invoke(NULL, pose, q);
+  g_mutex_lock(&q->lock);
+  while (!q->answered)
+    g_cond_wait(&q->cond, &q->lock);
+  g_mutex_unlock(&q->lock);
+  g_mutex_clear(&q->lock);
+  g_cond_clear(&q->cond);
+}
+
+static ConflictAnswer on_conflict(FileOp *op, const char *source, const char *target, gboolean both_dirs,
+                                  gboolean can_replace, gboolean *all, gpointer data)
+{
+  Question q = { .job = data, .is_conflict = TRUE, .source = (char *)source, .target = (char *)target,
+                 .both_dirs = both_dirs, .can_replace = can_replace };
+  ask(&q);
+  g_autofree char *r = q.response;
+  *all = q.all;
+  if (!strcmp(r, "replace"))
+    return CONFLICT_REPLACE;
+  if (!strcmp(r, "both"))
+    return CONFLICT_KEEP_BOTH;
+  return !strcmp(r, "skip") ? CONFLICT_SKIP : CONFLICT_CANCEL;
+}
+
+static TroubleAnswer on_trouble(FileOp *op, const char *path, const GError *error, gboolean *all, gpointer data)
+{
+  Question q = { .job = data, .source = (char *)path, .message = error->message };
+  ask(&q);
+  g_autofree char *r = q.response;
+  *all = q.all;
+  if (!strcmp(r, "retry"))
+    return TROUBLE_RETRY;
+  return !strcmp(r, "skip") ? TROUBLE_SKIP : TROUBLE_CANCEL;
+}
+
+/* --- Running ------------------------------------------------------------- */
+
+static void run_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+  GError *e = NULL;
+  if (file_op_run(FILES_JOB(source)->op, cancellable, &e))
+    g_task_return_boolean(task, TRUE);
+  else
+    g_task_return_error(task, e);
+}
+
+static const char *plural(guint n) { return n == 1 ? "item" : "items"; }
+
+static void on_toast_undo(AdwToast *toast, gpointer window) { files_undo(window); }
+
+static void toast_undo(FilesJob *j, const char *text)
+{
+  GtkWidget *o = j->parent ? gtk_widget_get_ancestor(j->parent, ADW_TYPE_TOAST_OVERLAY) : NULL;
+  if (!o)
+    return;
+  AdwToast *t = adw_toast_new(text);
+  adw_toast_set_button_label(t, "_Undo");
+  g_signal_connect_object(t, "button-clicked", G_CALLBACK(on_toast_undo), o, 0);
+  adw_toast_overlay_add_toast(ADW_TOAST_OVERLAY(o), t);
+}
+
+static void offer_delete(FilesJob *j, const char *why);
+
+static void on_done(GObject *source, GAsyncResult *res, gpointer data)
+{
+  FilesJob *j = FILES_JOB(source);
+  g_autoptr(GError) e = NULL;
+  gboolean ok = g_task_propagate_boolean(G_TASK(res), &e);
+  GPtrArray *results = file_op_get_results(j->op);
+  OpKind kind = file_op_get_kind(j->op);
+
+  hide_job(j);
+  if (j->undoable && kind != OP_DELETE && kind != OP_RESTORE)
+    undo_push(kind, FALSE, results);
+  if (e && kind == OP_TRASH && g_error_matches(e, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED)) {
+    offer_delete(j, e->message);
+  } else if (e && !g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    GtkWidget *parent = j->parent && gtk_widget_get_root(j->parent) ? j->parent : NULL;
+    AdwDialog *d = adw_alert_dialog_new("The operation stopped", e->message);
+    adw_alert_dialog_add_response(ADW_ALERT_DIALOG(d), "close", "_Close");
+    if (parent)
+      adw_dialog_present(d, parent);
+    else
+      g_object_ref_sink(d), g_object_unref(d);
+  } else if (ok && kind == OP_TRASH && results->len && j->undoable) {
+    g_autofree char *name = g_filename_display_basename(((OpResult *)results->pdata[0])->from);
+    g_autofree char *text = results->len == 1 ? g_strdup_printf("“%s” moved to the trash", name)
+                                              : g_strdup_printf("%u items moved to the trash", results->len);
+    g_autofree char *safe = g_markup_escape_text(text, -1);
+    toast_undo(j, safe);
+  }
+  if (j->done)
+    j->done(ok, results, j->done_data);
+  g_application_release(g_application_get_default());
+}
+
+void files_job_start(GtkWidget *parent, FileOp *op, gboolean undoable, FilesJobDone done, gpointer user_data)
+{
+  static const char *const verbs[] = { "Copying", "Moving", "Moving to the trash:", "Deleting", "Restoring" };
+  g_autoptr(FilesJob) j = g_object_new(FILES_TYPE_JOB, NULL);
+  guint n = file_op_get_count(op);
+  g_autofree char *dest = file_op_get_dest(op) ? g_filename_display_basename(file_op_get_dest(op)) : NULL;
+  j->op = op;
+  j->undoable = undoable;
+  j->done = done;
+  j->done_data = user_data;
+  j->cancellable = g_cancellable_new();
+  j->title = dest ? g_strdup_printf("%s %u %s to “%s”", verbs[file_op_get_kind(op)], n, plural(n), dest)
+                  : g_strdup_printf("%s %u %s", verbs[file_op_get_kind(op)], n, plural(n));
+  g_set_weak_pointer(&j->parent, parent);
+  file_op_set_callbacks(op, on_conflict, on_trouble, j);
+  j->show_id = g_timeout_add(400, show_job, j);
+  /* Closing the last window must not end a copy half-way. */
+  g_application_hold(g_application_get_default());
+  g_autoptr(GTask) t = g_task_new(j, j->cancellable, on_done, NULL);
+  g_task_set_check_cancellable(t, FALSE);
+  g_task_run_in_thread(t, run_thread);
+}
+
+void files_jobs_trash(GtkWidget *parent, const char *const *paths)
+{
+  files_job_start(parent, file_op_new(OP_TRASH, paths, NULL), TRUE, NULL, NULL);
+}
+
+static void on_delete_confirmed(AdwAlertDialog *d, const char *response, gpointer data)
+{
+  char **paths = data;
+  GtkWidget *parent = g_object_get_data(G_OBJECT(d), "parent");
+  if (!strcmp(response, "delete") && parent)
+    files_job_start(parent, file_op_new(OP_DELETE, (const char *const *)paths, NULL), FALSE, NULL, NULL);
+}
+
+static void confirm_delete(GtkWidget *parent, char **paths /* taken */, const char *why)
+{
+  guint n = g_strv_length(paths);
+  if (!n || !parent) {
+    g_strfreev(paths);
+    return;
+  }
+  g_autofree char *name = g_filename_display_basename(paths[0]);
+  g_autofree char *heading = n == 1 ? g_strdup_printf("Delete “%s” for good?", name) : g_strdup_printf("Delete %u items for good?", n);
+  g_autofree char *body = g_strconcat(why ? why : "", why ? ".\n\n" : "", "This cannot be undone.", NULL);
+  AdwDialog *d = adw_alert_dialog_new(heading, body);
+  adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "_Cancel", "delete", "_Delete", NULL);
+  adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "delete", ADW_RESPONSE_DESTRUCTIVE);
+  adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(d), "cancel");
+  adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
+  g_object_set_data_full(G_OBJECT(d), "parent", g_object_ref(parent), g_object_unref);
+  g_signal_connect_data(d, "response", G_CALLBACK(on_delete_confirmed), paths, (GClosureNotify)(void (*)(void))g_strfreev, 0);
+  adw_dialog_present(d, parent);
+}
+
+void files_jobs_delete(GtkWidget *parent, const char *const *paths)
+{
+  confirm_delete(parent, g_strdupv((char **)paths), NULL);
+}
+
+/* The drive has no trash: what is left could only be deleted. */
+static void offer_delete(FilesJob *j, const char *why)
+{
+  g_autoptr(GHashTable) done = g_hash_table_new(g_str_hash, g_str_equal);
+  GPtrArray *results = file_op_get_results(j->op);
+  g_autoptr(GStrvBuilder) b = g_strv_builder_new();
+  for (guint i = 0; i < results->len; i++)
+    g_hash_table_add(done, ((OpResult *)results->pdata[i])->from);
+  g_auto(GStrv) left = file_op_dup_paths(j->op);
+  for (int i = 0; left[i]; i++)
+    if (!g_hash_table_contains(done, left[i]) && g_file_test(left[i], G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK))
+      g_strv_builder_add(b, left[i]);
+  confirm_delete(j->parent, g_strv_builder_end(b), why);
+}
+
+void files_jobs_empty_trash(GtkWidget *parent)
+{
+  g_autoptr(GPtrArray) items = trash_list();
+  char **paths = g_new0(char *, items->len + 1);
+  for (guint i = 0; i < items->len; i++)
+    paths[i] = g_strdup(((TrashItem *)items->pdata[i])->path);
+  confirm_delete(parent, paths, NULL);
+}
+
+/* --- Undo ---------------------------------------------------------------- */
+
+void files_undo(GtkWidget *parent)
+{
+  if (!files_undo_available())
+    return;
+  Undo *u = g_ptr_array_steal_index(undo_stack, undo_stack->len - 1);
+  FileOp *op = NULL;
+  switch (u->kind) {
+  case OP_COPY: {
+    /* The copies go to the trash, not to nowhere: they may have been edited since. */
+    g_autoptr(GStrvBuilder) b = g_strv_builder_new();
+    guint n = 0;
+    for (guint i = 0; i < u->results->len; i++) {
+      const char *p = ((OpResult *)u->results->pdata[i])->to;
+      if (g_file_test(p, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK)) {
+        g_strv_builder_add(b, p);
+        n++;
+      }
+    }
+    g_auto(GStrv) paths = g_strv_builder_end(b);
+    if (n)
+      op = file_op_new(OP_TRASH, (const char *const *)paths, NULL);
+    break;
+  }
+  case OP_MOVE:
+    op = file_op_new_pairs(OP_MOVE, u->results, TRUE);
+    break;
+  case OP_TRASH:
+    op = file_op_new_pairs(OP_RESTORE, u->results, TRUE);
+    break;
+  case OP_RESTORE:
+  case OP_DELETE:
+    break;
+  }
+  if (op)
+    files_job_start(parent, op, FALSE, NULL, NULL);
+  else
+    andesite_toast(parent, "There is nothing left to undo");
+  undo_free(u);
+}

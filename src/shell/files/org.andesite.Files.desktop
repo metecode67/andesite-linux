@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+GenericName=File Manager
+Comment=Find, open and organize your files
+Exec=andesite-files %U
+Icon=org.andesite.Files
+Categories=GTK;System;FileManager;Utility;
+Keywords=folder;directory;explorer;copy;move;trash;usb;drive;
+MimeType=inode/directory;
+StartupNotify=true
+Actions=home;trash;
+
+[Desktop Action home]
+Name=Home Folder
+Exec=andesite-files
+
+[Desktop Action trash]
+Name=Trash
+Exec=andesite-files trash:

@@ -125,6 +125,14 @@ guint file_op_get_count(FileOp *op) { return op->todo->len; }
 GPtrArray *file_op_get_results(FileOp *op) { return op->results; }
 guint file_op_get_skipped(FileOp *op) { return op->skipped; }
 
+char **file_op_dup_paths(FileOp *op)
+{
+  char **paths = g_new0(char *, op->todo->len + 1);
+  for (guint i = 0; i < op->todo->len; i++)
+    paths[i] = g_strdup(((OpResult *)op->todo->pdata[i])->from);
+  return paths;
+}
+
 void file_op_get_progress(FileOp *op, OpProgress *progress)
 {
   g_mutex_lock(&op->lock);
@@ -157,7 +165,10 @@ static void progress_add(FileOp *op, guint64 bytes, guint64 items)
 
 static gboolean fail(GError **error, int e, const char *path, const char *what)
 {
-  g_autofree char *name = g_filename_display_name(path);
+  const char *home = g_get_home_dir();
+  size_t n = strlen(home);
+  g_autofree char *full = g_filename_display_name(path);
+  g_autofree char *name = !strncmp(path, home, n) && path[n] == '/' ? g_strconcat("~", full + n, NULL) : g_strdup(full);
   g_set_error(error, G_IO_ERROR, g_io_error_from_errno(e), "%s “%s”: %s", what, name, g_strerror(e));
   return FALSE;
 }

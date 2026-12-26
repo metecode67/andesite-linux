@@ -50,6 +50,7 @@ void    file_op_set_callbacks(FileOp *op, OpConflictFunc conflict, OpTroubleFunc
 OpKind  file_op_get_kind(FileOp *op);
 const char *file_op_get_dest(FileOp *op);
 guint   file_op_get_count(FileOp *op);
+char  **file_op_dup_paths(FileOp *op);   /* the sources */
 
 /* Blocks. FALSE with an error when something was not done; skipped items are not
  * an error. G_IO_ERROR_CANCELLED after cancellation. */

@@ -49,14 +49,17 @@ gcc_pass1() {
 		--disable-libvtv --disable-libstdcxx-pch
 	make MAKEINFO=true all-gcc
 	make MAKEINFO=true install-gcc
-	cd ../
+}
+
+libgcc_static() {
 	unpack_musl
 	cd musl
 	make ARCH=x86_64 prefix=/usr DESTDIR="$SYSROOT" install-headers
 	cd ../gcc-build
 	# no libc yet, so only the static libgcc
-	make MAKEINFO=true enable_shared=no all-target-libgcc
-	make MAKEINFO=true enable_shared=no install-target-libgcc
+	rm -rf "$TARGET/libgcc"
+	make MAKE="make enable_shared=no" MAKEINFO=true all-target-libgcc
+	make MAKE="make enable_shared=no" MAKEINFO=true install-target-libgcc
 }
 
 musl() {
@@ -109,6 +112,7 @@ check() {
 step headers headers
 step binutils binutils
 step gcc-pass1 gcc_pass1
+step libgcc-static libgcc_static
 step musl musl
 step gcc-pass2 gcc_pass2
 step check check
