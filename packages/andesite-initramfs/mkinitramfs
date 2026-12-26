@@ -20,7 +20,7 @@ while getopts k:o:c:vh o; do
 	h) usage; exit 0 ;; *) usage >&2; exit 2 ;;
 	esac
 done
-MODULES=generic MODULES_ADD= MODULES_LOAD= CRYPTSETUP=auto FILES= COMPRESS_LEVEL=15
+MODULES=generic MODULES_ADD= MODULES_LOAD= CRYPTSETUP=auto FILES= COMPRESS_LEVEL=15 MICROCODE=yes
 [ -r "$conf" ] && . "$conf"
 
 if [ -z "$kver" ]; then
@@ -159,7 +159,23 @@ cp /usr/lib/os-release "$R/etc/initrd-release" 2>/dev/null || :
 # --- archive, with fixed times for a reproducible result
 find "$R" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-0}" {} +
 (cd "$R" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) |
-	zstd -q -T0 "-$COMPRESS_LEVEL" >"$out.new" || die "cannot write $out"
+	zstd -q -T0 "-$COMPRESS_LEVEL" >"$T/main.zst" || die "cannot compress the initramfs"
+
+# Processor microcode comes first, uncompressed, where the kernel looks early.
+E=$T/early
+U=$E/kernel/x86/microcode
+if [ "$MICROCODE" = yes ]; then
+	fw=/usr/lib/firmware
+	mkdir -p "$U"
+	if ls $fw/amd-ucode/microcode_amd*.bin >/dev/null 2>&1; then cat $fw/amd-ucode/microcode_amd*.bin >"$U/AuthenticAMD.bin"; fi
+	if ls $fw/intel-ucode/* >/dev/null 2>&1; then cat $fw/intel-ucode/* >"$U/GenuineIntel.bin"; fi
+	if [ -n "$(ls "$U")" ]; then
+		find "$E" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-0}" {} +
+		(cd "$E" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) >"$T/early.cpio"
+	fi
+fi
+[ -e "$T/early.cpio" ] || : >"$T/early.cpio"
+cat "$T/early.cpio" "$T/main.zst" >"$out.new" || die "cannot write $out"
 chmod 600 "$out.new"
 mv "$out.new" "$out"
 echo "$out: $(($(wc -c <"$out") / 1024)) KiB, $(wc -l <"$T/paths") modules"

@@ -1,0 +1,66 @@
+# Andesite theme for GRUB
+title-text: ""
+desktop-image: "background.png"
+desktop-image-scale-method: "crop"
+desktop-color: "#14171c"
+terminal-box: "term_*.png"
+terminal-font: "Unifont Regular 16"
+terminal-left: "10%"
+terminal-top: "10%"
+terminal-width: "80%"
+terminal-height: "80%"
+terminal-border: "4"
+
++ image {
+	top = 12%
+	left = 50%-55
+	width = 110
+	height = 97
+	file = "logo.png"
+}
++ label {
+	top = 12%+122
+	left = 0
+	width = 100%
+	align = "center"
+	text = "ANDESITE LINUX"
+	font = "Inter Regular 22"
+	color = "#d5dbe5"
+}
++ boot_menu {
+	left = 50%-300
+	top = 12%+176
+	width = 600
+	height = 306
+	item_font = "Inter Regular 17"
+	selected_item_font = "Inter Regular 17"
+	item_color = "#a9b4c6"
+	selected_item_color = "#ffffff"
+	menu_pixmap_style = "menu_*.png"
+	selected_item_pixmap_style = "select_*.png"
+	item_height = 38
+	item_padding = 14
+	item_spacing = 4
+	scrollbar = false
+}
++ progress_bar {
+	id = "__timeout__"
+	left = 50%-300
+	top = 12%+506
+	width = 600
+	height = 6
+	text = ""
+	font = "Inter Regular 14"
+	text_color = "#8893a6"
+	bar_style = "track_*.png"
+	highlight_style = "bar_*.png"
+}
++ label {
+	left = 0
+	top = 100%-40
+	width = 100%
+	align = "center"
+	text = "Enter: start    E: edit    C: command line"
+	font = "Inter Regular 14"
+	color = "#8893a6"
+}

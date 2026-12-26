@@ -1,0 +1,17 @@
+# /etc/default/grub: settings for the boot menu. After a change run
+#   grub-mkconfig -o /boot/grub/grub.cfg
+GRUB_DISTRIBUTOR="Andesite Linux"
+GRUB_DEFAULT=0
+GRUB_TIMEOUT=4
+GRUB_TIMEOUT_STYLE=menu
+# Kernel options: always, and only for the normal entries.
+GRUB_CMDLINE_LINUX=""
+GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3"
+GRUB_GFXMODE=auto
+GRUB_GFXPAYLOAD_LINUX=keep
+GRUB_THEME=/usr/share/grub/themes/andesite/theme.txt
+GRUB_DISABLE_OS_PROBER=true
+GRUB_DISABLE_SUBMENU=false
+# For a serial console:
+#GRUB_TERMINAL="console serial"
+#GRUB_SERIAL_COMMAND="serial --unit=0 --speed=115200"

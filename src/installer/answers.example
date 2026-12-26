@@ -1,0 +1,31 @@
+# Answers for "andesite-install --answers FILE". Lines are KEY=value; leave out
+# what should keep its default. Values are taken literally.
+MODE=disk
+# ERASED without asking:
+DISK=/dev/sda
+ENCRYPT=no
+#PASSPHRASE=several words
+# Swap file in MiB, 0 for none, or auto
+SWAP=auto
+HOSTNAME=andesite
+TIMEZONE=Europe/Istanbul
+KEYMAP=us
+# minimal, standard or desktop
+PROFILE=standard
+PACKAGES=
+USER_NAME=alice
+USER_FULLNAME=Alice Example
+USER_PASSWORD=change me
+USER_ADMIN=yes
+# Empty: root cannot log in, administrators use doas
+ROOT_PASSWORD=
+SSH=no
+AUTOSTART_DESKTOP=yes
+KERNEL_OPTIONS=
+# reboot, poweroff or nothing
+FINISH=nothing
+#
+# Instead of MODE=disk, install on partitions that exist:
+#MODE=manual
+#MOUNTS=/dev/sda2:/:ext4 /dev/sda1:/boot/efi:keep /dev/sda3:/home:keep /dev/sda4:swap:keep
+#BOOT_DISK=/dev/sda

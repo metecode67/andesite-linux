@@ -1,0 +1,6 @@
+# The standard profile and the desktop.
+base linux grub efibootmgr intel-ucode linux-firmware
+vim tmux git rsync strace lsof man-pages
+iwd wireless-regdb nftables
+dbus cryptsetup squashfs-tools mtools libisoburn
+desktop
