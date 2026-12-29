@@ -30,7 +30,7 @@ find_file() { # name: path of the description; a template "getty" serves "getty@
 }
 online() { [ -S /run/dinitctl ] && [ "$etc" = /etc/dinit.d ]; }
 need_online() { online || die "the service manager is not running"; }
-need_root() { [ "$(id -u)" = 0 ] || die "this needs root; try: sudo service ..."; }
+need_root() { [ "$(id -u)" = 0 ] || die "this needs root; try: doas service ..."; }
 target() { t=$(sed -n 's/^@meta enable-via[ =:]*//p' "$1" | head -n1); echo "${t:-boot}"; }
 is_enabled() { for L in "$etc"/*.d/"$1"; do [ -L "$L" ] && return 0; done; return 1; }
 
@@ -77,6 +77,7 @@ do_disable() {
 do_logs() {
 	f=; [ "${1-}" = -f ] && { f=1; shift; }
 	log=/var/log/messages
+	if [ -e $log ] && [ ! -r $log ]; then die "only root and the group adm may read the logs; try: doas service logs"; fi
 	if [ $# = 0 ]; then
 		if [ $f ]; then exec tail -n 40 -F $log; fi
 		[ -t 1 ] && exec ${PAGER:-less} +G $log
@@ -87,8 +88,8 @@ do_logs() {
 	if online && grep -q '^log-type *[=:] *buffer' "$s"; then dinitctl catlog "$1" 2>/dev/null; fi
 	lf=$(sed -n 's/^logfile *[=:] *//p' "$s"); [ -n "$lf" ] && [ -r "$lf" ] && cat "$lf"
 	pat=" ($1|${cmd:-$1})(\\[[0-9]+\\])?: "
-	[ -r $log ] && grep -aE "$pat" $log
-	[ $f ] && [ -r $log ] && exec sh -c 'tail -n 0 -F "$1" | grep --line-buffered -aE "$2"' sh $log "$pat"
+	[ -r $log ] && cat /var/log/auth.log $log 2>/dev/null | grep -aE "$pat"
+	[ $f ] && [ -r $log ] && exec sh -c 'tail -q -n 0 -F /var/log/auth.log "$1" | grep --line-buffered -aE "$2"' sh $log "$pat"
 	:
 }
 
