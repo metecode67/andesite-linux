@@ -1,6 +1,6 @@
 name=util-linux
 version=2.42.4
-release=1
+release=2
 summary="Disk, file system, terminal and process utilities"
 url="https://github.com/util-linux/util-linux"
 license="GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause"
@@ -27,8 +27,12 @@ build() {
 package() {
 	make DESTDIR="$PKG" install
 	rm -rf "$PKG/usr/share/doc"
+	chmod g-s "$PKG/usr/bin/wall"
 }
 package_util_linux_libs() {
 	mkdir -p "$SUBPKG/usr/lib"
-	mv "$PKG"/usr/lib/lib*.so.* "$SUBPKG/usr/lib/"
+	mv "$PKG"/usr/lib/lib*.so* "$SUBPKG/usr/lib/"
+	# The development files go along: gio-2.0.pc needs mount.pc, so everything built on GLib does too.
+	mv "$PKG"/usr/lib/pkgconfig "$SUBPKG/usr/lib/"
+	mv "$PKG"/usr/include "$SUBPKG/usr/"
 }

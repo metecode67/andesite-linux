@@ -9,7 +9,7 @@ sha256=("b7324cbe86e767b65f26f467ed8b12ad80e124e3ccb89076855c98e43a9eddd4")
 depends=(musl)
 
 build() {
-	./configure --prefix=/usr
+	CFLAGS="$CFLAGS -std=gnu17" ./configure --prefix=/usr
 	make -j"$JOBS"
 }
 
