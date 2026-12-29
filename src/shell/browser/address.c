@@ -36,35 +36,53 @@ static gboolean valid_host(const char *host, gsize len)
     return len > 0;
 }
 
-/* "example.org/x", "localhost:8000", "192.168.0.1", "[::1]" but not "3.14" or "node.js tutorial". */
-static gboolean looks_like_host(const char *text)
+/* Default to HTTP only for a local address, never for a DNS name with a
+ * similar prefix. Do not look up names while the user is typing. */
+static const char *host_scheme(const char *text)
 {
-    gsize len = strcspn(text, "/?#");
-    if (*text == '[')
-        return memchr(text, ']', len) != NULL;
-    const char *at = memchr(text, '@', len);
-    if (at)
-        return FALSE;
-    const char *colon = memchr(text, ':', len);
-    gsize host = colon ? (gsize)(colon - text) : len;
-    if (colon) {
-        const char *p = colon + 1;
-        if (p == text + len)
-            return FALSE;
-        for (; p < text + len; p++)
-            if (!g_ascii_isdigit(*p))
-                return FALSE;
+    const char *end = text + strcspn(text, "/?#");
+    gboolean bracketed = *text == '[';
+    const char *start = text + bracketed;
+    const char *stop = memchr(start, bracketed ? ']' : ':', end - start);
+    if (!stop) {
+        if (bracketed)
+            return NULL;
+        stop = end;
     }
-    if (!valid_host(text, host))
-        return FALSE;
-    g_autofree char *name = g_strndup(text, host);
-    if (g_ascii_strcasecmp(name, "localhost") == 0 || g_hostname_is_ip_address(name))
-        return TRUE;
+    const char *port = stop + bracketed;
+    if (port < end) {
+        if (*port != ':' || port + 1 == end)
+            return NULL;
+        guint value = 0;
+        for (const char *p = port + 1; p < end; p++) {
+            if (!g_ascii_isdigit(*p))
+                return NULL;
+            value = value * 10 + (*p - '0');
+            if (value > 65535)
+                return NULL;
+        }
+    }
+    if (!bracketed && !valid_host(start, stop - start))
+        return NULL;
+    g_autofree char *name = g_strndup(start, stop - start);
+    g_autoptr(GInetAddress) ip = g_inet_address_new_from_string(name);
+    if (bracketed && (!ip || g_inet_address_get_family(ip) != G_SOCKET_FAMILY_IPV6))
+        return NULL;
+    if (ip) {
+        gboolean unique_local = bracketed && (g_inet_address_to_bytes(ip)[0] & 0xfe) == 0xfc;
+        gboolean local = unique_local || g_inet_address_get_is_loopback(ip) ||
+                         g_inet_address_get_is_link_local(ip) || g_inet_address_get_is_site_local(ip);
+        return local ? "http://" : "https://";
+    }
+    if (g_ascii_strcasecmp(name, "localhost") == 0 || g_ascii_strcasecmp(name, "localhost.") == 0)
+        return "http://";
     const char *dot = strrchr(name, '.');
-    if (dot && !dot[1]) /* "example.org." */
-        return host > 2;
-    /* The last label has a letter: a number with a point is no address. */
-    return (dot && strlen(dot + 1) >= 2 && !g_ascii_isdigit(dot[1])) || (colon && !dot);
+    if (!dot)
+        return port < end ? "https://" : NULL; /* nas:8080 */
+    if (!dot[1])
+        return stop - start > 2 ? "https://" : NULL;
+    /* A number with a decimal point is not a web address. */
+    return dot[2] && !g_ascii_isdigit(dot[1]) ? "https://" : NULL;
 }
 
 char *address_from_input(const char *text, const char *search)
@@ -79,11 +97,9 @@ char *address_from_input(const char *text, const char *search)
         /* javascript: typed or pasted is how people are tricked; it becomes a search. */
         if (scheme && address_is_web(t) && (strstr(t, "://") || g_ascii_strcasecmp(scheme, "about") == 0))
             return g_strdup(t);
-        if (looks_like_host(t)) {
-            gboolean local = g_str_has_prefix(t, "localhost") || g_str_has_prefix(t, "127.") || g_str_has_prefix(t, "[") || g_str_has_prefix(t, "192.168.") ||
-                             g_str_has_prefix(t, "10.");
-            return g_strconcat(local ? "http://" : "https://", t, NULL);
-        }
+        const char *prefix = host_scheme(t);
+        if (prefix)
+            return g_strconcat(prefix, t, NULL);
     }
     g_autofree char *query = g_uri_escape_string(t, NULL, FALSE);
     const char *slot = strstr(search, "%s");

@@ -242,9 +242,8 @@ char *origin_of(const char *uri)
     g_autoptr(GUri) u = uri ? g_uri_parse(uri, G_URI_FLAGS_NON_DNS, NULL) : NULL;
     if (!u || !g_uri_get_host(u) || !*g_uri_get_host(u))
         return NULL;
-    int port = g_uri_get_port(u);
-    return port > 0 ? g_strdup_printf("%s://%s:%d", g_uri_get_scheme(u), g_uri_get_host(u), port)
-                    : g_strdup_printf("%s://%s", g_uri_get_scheme(u), g_uri_get_host(u));
+    return g_uri_join(G_URI_FLAGS_NONE, g_uri_get_scheme(u), NULL, g_uri_get_host(u),
+                      g_uri_get_port(u), "", NULL, NULL);
 }
 
 /* "[" and "]" cannot be in a group name; IPv6 addresses go without a memory. */

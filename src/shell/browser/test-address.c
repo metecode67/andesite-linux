@@ -11,6 +11,13 @@ int main(void)
     static const char *const input[][2] = {
         { "example.org", "https://example.org" }, { " example.org/a?b ", "https://example.org/a?b" }, { "http://x.y/", "http://x.y/" },
         { "localhost:8000/x", "http://localhost:8000/x" }, { "192.168.1.1", "http://192.168.1.1" }, { "[::1]:80", "http://[::1]:80" },
+        { "LocalHost:3000", "http://LocalHost:3000" }, { "localhost.example.org", "https://localhost.example.org" },
+        { "10.example.org", "https://10.example.org" }, { "192.168.example.org", "https://192.168.example.org" },
+        { "172.16.4.1:81/", "http://172.16.4.1:81/" }, { "172.32.4.1", "https://172.32.4.1" },
+        { "10.2.3.4", "http://10.2.3.4" }, { "127.0.0.1", "http://127.0.0.1" },
+        { "[2001:db8::1]:8443/x", "https://[2001:db8::1]:8443/x" }, { "[fd00::1]", "http://[fd00::1]" },
+        { "[notes]", Q("%5Bnotes%5D") }, { "[::1]oops", Q("%5B%3A%3A1%5Doops") },
+        { "https://localhost:8080", "https://localhost:8080" }, { "example.org:65536", Q("example.org%3A65536") },
         { "nas:8080", "https://nas:8080" }, { "3.14", Q("3.14") }, { "hello", Q("hello") }, { "node.js tutorial", Q("node.js%20tutorial") },
         { "a&b=c", Q("a%26b%3Dc") }, { "javascript:alert(1)", Q("javascript%3Aalert%281%29") }, { "me@example.org", Q("me%40example.org") },
         { "about:blank", "about:blank" }, { "münchen.de", "https://münchen.de" }, { "what is example.org", Q("what%20is%20example.org") },
