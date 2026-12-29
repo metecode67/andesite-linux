@@ -4,7 +4,7 @@ B := $(if $(ANDESITE_BUILD),$(ANDESITE_BUILD),build)
 QUARRY = $(B)/host/bin/quarry
 PKGS ?=
 
-.PHONY: help bootstrap host packages repo iso run test lint clean distclean
+.PHONY: help bootstrap host packages repo iso run test test-tools lint clean distclean
 
 help:
 	@echo 'Andesite Linux build'
@@ -14,11 +14,12 @@ help:
 	@echo '  make repo        rebuild, sign and check the repository index'
 	@echo '  make iso         live and installer image in build/images'
 	@echo '  make run         boot the image in QEMU'
-	@echo '  make test        recipe lint, shellcheck, quarry tests; boot tests if there is an image'
+	@echo '  make test-tools  exercise package planning and cache checks without root'
+	@echo '  make test        lint, build tools and quarry tests, plus daemon and boot tests when available'
 	@echo '  make clean       remove work directories and images; keeps sources, seed and packages'
 	@echo '  make distclean   remove build/ altogether'
 	@echo
-	@echo 'Everything but `make test` needs root. Single packages: tools/mkpkg <name>.'
+	@echo 'Root is needed for bootstrap, packages and images. Single packages: tools/mkpkg <name>.'
 
 host: $(QUARRY)
 
@@ -53,6 +54,11 @@ test: lint
 	@if [ $$(id -u) = 0 ]; then tests/daemon/run.sh; else echo 'not root: andesited tests skipped'; fi
 	@if compgen -G '$(B)/images/*.iso' >/dev/null && [ -x tests/boot/run ]; then tests/boot/run; \
 	else echo 'no image in build/images: boot tests skipped'; fi
+
+test: test-tools
+
+test-tools:
+	python3 -B -m unittest discover -s tests/tools
 
 clean:
 	rm -rf $(B)/work $(B)/images $(B)/test $(B)/host

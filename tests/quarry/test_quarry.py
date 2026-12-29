@@ -260,6 +260,21 @@ class Basics(Base):
         self.r("install", "y")
         self.assertIn("mta-a", self.installed())
 
+    def test_build_index_agrees_with_quarry_on_providers(self):
+        self.pkg("early", "9.0-1", provide=["mail", "other=8"])
+        self.pkg("legacy", provide="mail=1.0")
+        self.pkg("modern", provide="mail=2.0-3")
+        self.pkg("mail", "1.5-1")
+        self.index()
+        index = andesite.Index(self.repo / "andesite.db")
+        for dep, name in [("mail", "mail"), ("mail<1.5", "legacy"), ("mail>=2", "modern"),
+                          ("mail=2.0", "modern"), ("mail>2.0-3", None), ("mail<=0.9", None)]:
+            with self.subTest(dep=dep):
+                self.assertEqual(index.find(dep), name)
+                self.r("--download-only", "install", dep, ok=name is not None)
+                if name:
+                    self.assertIn(f"  {name}-", self.out)
+
     def test_conflicts_and_replaces(self):
         self.pkg("a", conflict="b")
         self.pkg("b")

@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install tools
         run: |
           sudo apt-get update -q
@@ -22,17 +22,20 @@ jobs:
             libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
       - name: Recipes and shell scripts
         run: make lint
+      - name: Package build tools
+        run: |
+          make test-tools
+          tools/buildall --dry-run
       - name: quarry
         run: sudo tests/quarry/run.sh
       - name: andesited
-        run: |
-          sudo git config --global --add safe.directory "$PWD"
-          sudo tests/daemon/run.sh
+        run: sudo tests/daemon/run.sh
+
   desktop:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install desktop build dependencies
         run: |
           sudo apt-get update -q
@@ -51,6 +54,7 @@ jobs:
       - name: Build and test desktop programs
         run: |
           export PKG_CONFIG_PATH="$PWD/build/layer/lib/pkgconfig"
-          meson setup build/desktop src/shell --werror -Ddaemon=false
+          meson setup build/desktop src/shell --werror -Ddaemon=false --wrap-mode=nodownload
           meson compile -C build/desktop
+          test -x build/desktop/browser/andesite-browser
           meson test -C build/desktop --print-errorlogs

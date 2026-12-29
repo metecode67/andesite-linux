@@ -376,33 +376,63 @@ def read_pkginfo(qpk):
     return read_meta(qpk, ".PKGINFO")
 
 
-class Index:
+class PackageNames:
+    """Resolve a dependency to its recipe (build plan) or package (repository)."""
+
+    def __init__(self):
+        self.packages = {}
+        self.providers = {}
+
+    def add(self, name, version, provides, owner):
+        if name in self.packages:
+            raise Error(f"{owner}: duplicate package {name} (already in {self.packages[name][1]})")
+        self.packages[name] = version, owner
+        for value in provides:
+            m = DEP_RE.fullmatch(value)
+            if not m:
+                raise Error(f"{name}: bad provide {value!r}")
+            self.providers.setdefault(m[1], []).append((name, m[3] if m[2] == "=" else None))
+
+    def add_recipe(self, recipe):
+        self.add(recipe.name, recipe.fullversion, recipe.vars["provides"], recipe.name)
+        for sub in recipe.subpackages:
+            self.add(sub, recipe.fullversion, recipe.sub("provides", sub) or [], recipe.name)
+
+    def find(self, dep):
+        m = DEP_RE.fullmatch(dep)
+        if not m:
+            raise Error(f"bad dependency {dep!r}")
+        name, op, ver = m.groups()
+        if name in self.packages:
+            have, owner = self.packages[name]
+            if not op or vercmp_op(have, op, ver):
+                return owner
+        # A bare provide satisfies only an unversioned request. Compare the
+        # declared version, not that of the package supplying the capability.
+        possible = [n for n, v in self.providers.get(name, ())
+                    if not op or (v is not None and vercmp_op(v, op, ver))]
+        if possible:
+            return self.packages[min(possible)][1]
+        return None
+
+
+class Index(PackageNames):
     """The packages in build/repo, by name."""
 
     def __init__(self, path=None):
+        super().__init__()
         self.pkgs = {}
         path = path or REPO / DB
+        self.directory = path.parent
         if path.exists():
             for block in path.read_text().split("\n\n"):
                 info = parse_info(block)
                 if "name" in info:
                     self.pkgs[info["name"][0]] = info
-        self.providers = {}
         for n, i in self.pkgs.items():
-            for p in i.get("provide", []):
-                self.providers.setdefault(DEP_RE.match(p)[1], []).append(n)
-
-    def find(self, dep):
-        m = DEP_RE.match(dep)
-        if not m:
-            raise Error(f"bad dependency {dep!r}")
-        name, op, ver = m.groups()
-        if name in self.pkgs:
-            have = self.pkgs[name]["version"][0]
-            if not op or vercmp_op(have, op, ver):
-                return name
-        prov = self.providers.get(name)
-        return sorted(prov)[0] if prov else None
+            if not i.get("version"):
+                raise Error(f"{path}: {n} has no version")
+            self.add(n, i["version"][0], i.get("provide", []), n)
 
     def closure(self, deps):
         """(names in dependency-first order, [(missing, wanted by or None)])"""
@@ -848,8 +878,8 @@ class Builder:
             (self.w / "subpkg" / p).mkdir()
         ok = False
         try:
-            self.log(f"{r.name} {r.fullversion}, recipe {r.hash[:12]}")
             self.recipe_hash = r.hash
+            self.log(f"{r.name} {r.fullversion}, recipe {self.recipe_hash[:12]}")
             self.index = Index()
             if r.is_meta:
                 self.closure = []
@@ -1323,8 +1353,22 @@ def merge_tree(src, dst):
 
 
 def is_built(recipe, index):
+    # A cache restore can leave the index intact but omit or truncate a package.
+    # Check every output before hashing the source tree once for the whole recipe.
     names = [recipe.name] + recipe.subpackages
-    return all(n in index.pkgs and index.pkgs[n].get("recipehash", [""])[0] == recipe.hash for n in names)
+    for name in names:
+        info = index.pkgs.get(name)
+        if not info or info.get("version") != [recipe.fullversion]:
+            return False
+        try:
+            archive = index.directory / info["file"][0]
+            st = archive.stat()
+        except (KeyError, FileNotFoundError):
+            return False
+        if not stat.S_ISREG(st.st_mode) or info.get("csize") != [str(st.st_size)]:
+            return False
+    digest = recipe.hash
+    return all(index.pkgs[n].get("recipehash") == [digest] for n in names)
 
 
 if __name__ == "__main__":
