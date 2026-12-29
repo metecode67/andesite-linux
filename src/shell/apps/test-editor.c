@@ -26,8 +26,9 @@ static void test_reload(void)
   Editor *e = editor_new(GTK_APPLICATION(app));
   Doc *d = doc_new(e);
   gtk_window_present(GTK_WINDOW(e->window));
-  g_autofree char *path = g_build_filename(g_get_user_cache_dir(), "editor.txt", NULL);
-  g_assert_cmpint(g_mkdir_with_parents(g_get_user_cache_dir(), 0700), ==, 0);
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "editor.txt", NULL);
   g_assert_true(g_file_set_contents(path, "first\n", -1, NULL));
   g_autoptr(GFile) file = g_file_new_for_path(path);
   load(d, file);
@@ -84,11 +85,13 @@ static void test_reload(void)
   g_assert_null(other->page);
   g_assert_true(current(e) == d);
   gtk_window_close(GTK_WINDOW(e->window));
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 int main(int argc, char **argv)
 {
-  g_test_init(&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
+  g_test_init(&argc, &argv, NULL);
   adw_init();
   gtk_source_init();
   g_test_add_func("/editor/reload", test_reload);
