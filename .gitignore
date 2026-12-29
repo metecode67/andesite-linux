@@ -3,3 +3,4 @@
 *.o
 *.qpk
 *.iso
+__pycache__/

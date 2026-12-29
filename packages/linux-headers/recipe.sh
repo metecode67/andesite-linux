@@ -9,6 +9,9 @@ sha256=("d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536")
 depends=()
 
 package() {
-	make ARCH=x86_64 INSTALL_HDR_PATH="$PKG/usr" headers_install
-	find "$PKG" -name '.*' -type f -delete
+	# headers_install does the same with rsync, which is not in the build root.
+	make ARCH=x86_64 headers
+	find usr/include -type f ! -name '*.h' -delete
+	mkdir -p "$PKG/usr"
+	cp -r usr/include "$PKG/usr/"
 }
