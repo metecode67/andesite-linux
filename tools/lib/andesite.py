@@ -1367,6 +1367,11 @@ def is_built(recipe, index):
             return False
         if not stat.S_ISREG(st.st_mode) or info.get("csize") != [str(st.st_size)]:
             return False
+        # Size alone cannot detect an interrupted or tampered cache restore.
+        # The index already records the package digest, so verify it before
+        # allowing buildall to skip the recipe.
+        if info.get("sha256") != [sha256_file(archive)]:
+            return False
     digest = recipe.hash
     return all(index.pkgs[n].get("recipehash") == [digest] for n in names)
 
