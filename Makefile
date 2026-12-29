@@ -48,7 +48,11 @@ lint:
 	tools/lint
 	git ls-files -z | xargs -0 grep -lZE '^#!/bin/(ba)?sh|^#!/usr/bin/env (ba)?sh' | xargs -0r shellcheck -S warning -e SC1090
 
-test: lint
+.PHONY: test-installer
+test-installer:
+	python3 -B tests/installer/test_installer.py
+
+test: lint test-installer
 	tests/quarry/run.sh
 	@if [ $$(id -u) = 0 ]; then tests/daemon/run.sh; else echo 'not root: andesited tests skipped'; fi
 	@if compgen -G '$(B)/images/*.iso' >/dev/null && [ -x tests/boot/run ]; then tests/boot/run; \

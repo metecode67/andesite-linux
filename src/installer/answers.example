@@ -27,7 +27,9 @@ KERNEL_OPTIONS=
 # reboot, poweroff or nothing
 FINISH=nothing
 #
-# Instead of MODE=disk, install on partitions that exist:
+# To use existing partitions, replace MODE=disk and DISK above with the
+# following lines. The swap partition must already contain swap. Only use
+# swap:mkswap if you intend to erase that partition and create new swap.
 #MODE=manual
 #MOUNTS=/dev/sda2:/:ext4 /dev/sda1:/boot/efi:keep /dev/sda3:/home:keep /dev/sda4:swap:keep
 #BOOT_DISK=/dev/sda
