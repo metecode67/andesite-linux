@@ -177,6 +177,10 @@ mount_root() {
 	while ! wait_for "$root" "$rootdelay"; do
 		rescue "The root device $root was not found."
 	done
+	case $dev in /dev/dm-*) # /dev/mapper/NAME says more in /proc/mounts
+		m=/dev/mapper/$(cat "/sys/class/block/${dev##*/}/dm/name" 2>/dev/null)
+		[ -b "$m" ] && dev=$m ;;
+	esac
 	type=$rootfstype
 	[ -n "$type" ] || type=$(blkid "$dev" 2>/dev/null | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
 	# Without a type, mount tries every file system the kernel has loaded.
