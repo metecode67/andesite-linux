@@ -190,7 +190,7 @@ validate_layout() { # Check the whole plan before formatting any device.
 				vfat) ;;
 				keep) [[ $(blkid -s TYPE -o value "$dev") == vfat ]] ||
 					echo "$dev must be a FAT file system for /boot/efi" ;;
-				*) echo "$dev must use vfat for /boot/efi" ;;
+				*) echo "$dev must be a FAT file system for /boot/efi" ;;
 				esac
 			elif [[ $act == keep ]]; then
 				type=$(blkid -s TYPE -o value "$dev")
