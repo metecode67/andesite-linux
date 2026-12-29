@@ -2,6 +2,7 @@
 
 Standard library only. Needs on the host: bash, curl, tar, patch, zstd, unshare.
 """
+import collections
 import contextlib
 import ctypes
 import fcntl
@@ -630,20 +631,28 @@ def mount(src, dst, fstype=None, flags=0, data=None):
         raise Error(f"mount {src} on {dst}: {os.strerror(e)}")
 
 
+def overlay_options(lower, writable):
+    """The old mount API has a page-sized limit for all layer paths together."""
+    if any(c in str(p) for p in [*lower, writable] for c in (",", ":", "\\")):
+        raise Error("overlay paths cannot contain commas, colons or backslashes")
+    opts = f"lowerdir={':'.join(lower)},upperdir={writable}/upper,workdir={writable}/ovl"
+    if len(os.fsencode(opts)) >= os.sysconf("SC_PAGE_SIZE"):
+        raise Error("too many dependency layers for one overlay mount")
+    return opts
+
+
 def enter_main(cfg_file):
     """Runs as PID 1 of the new namespaces: assemble the root and run the driver."""
     cfg = json.loads(Path(cfg_file).read_text())
     w = Path(cfg["work"])
     root = w / "root"
-    shutil.rmtree(w / "ovl", ignore_errors=True)
-    for d in (root, w / "upper", w / "ovl"):
+    writable = Path(cfg["writable"])
+    shutil.rmtree(writable / "ovl", ignore_errors=True)
+    for d in (root, writable / "upper", writable / "ovl"):
         d.mkdir(exist_ok=True)
     # Relative lower paths keep the option string under the kernel's one page limit.
     os.chdir(LAYERS)
-    opts = f"lowerdir={':'.join(cfg['lower'])},upperdir={w}/upper,workdir={w}/ovl"
-    if len(opts) >= 4096:
-        raise Error("too many dependency layers for one overlay mount")
-    mount("overlay", root, "overlay", 0, opts)
+    mount("overlay", root, "overlay", 0, overlay_options(cfg["lower"], writable))
     for d in ("proc", "sys", "dev", "tmp", "run", "build", "etc", "usr/bin", "usr/lib", "var/tmp", "root"):
         (root / d).mkdir(parents=True, exist_ok=True)
     for link, target in MERGED:
@@ -851,6 +860,7 @@ class Builder:
         started = time.time()
         self.logf = open(LOGS / f"{r.name}.log", "w", errors="replace")
         self.w = Path(tempfile.mkdtemp(prefix=f"{r.name}.", dir=WORK))
+        self.writable = self.w
         self.w.chmod(0o755)
         for d in ("src", "pkg", "subpkg", "meta"):
             (self.w / d).mkdir()
@@ -858,12 +868,20 @@ class Builder:
             (self.w / "subpkg" / p).mkdir()
         ok = False
         try:
-            self.log(f"{r.name} {r.fullversion}, recipe {r.hash[:12]}")
             self.recipe_hash = r.hash
+            self.log(f"{r.name} {r.fullversion}, recipe {self.recipe_hash[:12]}")
             self.index = Index()
             if r.is_meta:
                 self.closure = []
             else:
+                # On a nested overlay, put only the writable layer on a
+                # separate filesystem. Keep it across the build and strip runs.
+                parent = os.environ.get("ANDESITE_OVERLAY_WORK")
+                if parent:
+                    try:
+                        self.writable = Path(tempfile.mkdtemp(prefix=f"{r.name}.", dir=Path(parent).resolve()))
+                    except OSError as e:
+                        raise Error(f"cannot create overlay in {parent}: {e.strerror}") from None
                 self.prepare_sources()
                 self.prepare_root()
                 if self.shell:
@@ -885,6 +903,11 @@ class Builder:
                 say(f"work directory: {self.w}")
             else:
                 shutil.rmtree(self.w, ignore_errors=True)
+            if self.writable != self.w:
+                if self.keep:
+                    say(f"overlay directory: {self.writable}")
+                else:
+                    shutil.rmtree(self.writable, ignore_errors=True)
             self.logf.close()
 
     def prepare_sources(self):
@@ -981,7 +1004,7 @@ class Builder:
 
     def run(self, cmd, interactive=False):
         cfg = {"work": str(self.w), "lower": self._lower, "recipe": str(self.r.dir), "net": "net" in self.r.options,
-               "cmd": cmd, "env": self.env}
+               "cmd": cmd, "env": self.env, "writable": str(self.writable)}
         (self.w / "enter.json").write_text(json.dumps(cfg))
         ns = ["unshare", "--mount", "--pid", "--ipc", "--uts", "--fork", "--kill-child=KILL",
               "--propagation", "private"]
@@ -1010,8 +1033,9 @@ class Builder:
         if rc:
             tail = ""
             if not self.verbose:
-                lines = Path(self.logf.name).read_text(errors="replace").splitlines()[-40:]
-                tail = "\n".join("  | " + x[:300] for x in lines) + "\n"
+                with open(self.logf.name, errors="replace") as log:
+                    lines = collections.deque(log, maxlen=40)
+                tail = "\n".join("  | " + x.rstrip()[:300] for x in lines) + "\n"
             raise Error(f"{self.r.name}: build failed (exit {rc})\n{tail}  full log: {self.logf.name}"
                         + ("" if self.keep else "\n  use --keep to keep the tree, --shell for a shell in the build root"))
         return 0
