@@ -1,6 +1,6 @@
 name=busybox-static
 version=1.38.0
-release=1
+release=2
 summary="Static busybox for the initramfs and rescue"
 url="https://busybox.net/"
 license="GPL-2.0-only"
@@ -11,6 +11,7 @@ makedepends=(musl linux-headers perl)
 
 set_opt() { sed -i "/^\(# \)\?CONFIG_$1[ =]/d" .config; echo "$2" >>.config; }
 build() {
+	local o
 	make defconfig
 	set_opt STATIC 'CONFIG_STATIC=y'
 	set_opt PIE '# CONFIG_PIE is not set'
@@ -21,9 +22,17 @@ build() {
 	set_opt FEATURE_UTMP '# CONFIG_FEATURE_UTMP is not set'
 	set_opt FEATURE_WTMP '# CONFIG_FEATURE_WTMP is not set'
 	set_opt FEATURE_PREFER_APPLETS '# CONFIG_FEATURE_PREFER_APPLETS is not set'
+	# The small modprobe of the default configuration takes only one module and no
+	# -a, with which the initramfs loads the drivers of all devices.
+	set_opt MODPROBE_SMALL '# CONFIG_MODPROBE_SMALL is not set'
+	for o in MODPROBE INSMOD RMMOD LSMOD MODINFO DEPMOD FEATURE_MODPROBE_BLACKLIST \
+		FEATURE_LSMOD_PRETTY_2_6_OUTPUT FEATURE_MODUTILS_ALIAS FEATURE_MODUTILS_SYMBOLS; do
+		set_opt $o "CONFIG_$o=y"
+	done
 	set_opt EXTRA_CFLAGS "CONFIG_EXTRA_CFLAGS=\"$CFLAGS\""
 	yes '' | make oldconfig >/dev/null || true
 	make
 	./busybox --list | wc -l
+	grep -q '^CONFIG_MODPROBE=y' .config
 }
 package() { install -Dm755 busybox "$PKG/usr/bin/busybox"; }
