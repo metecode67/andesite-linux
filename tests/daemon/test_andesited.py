@@ -52,10 +52,16 @@ class CallError(Exception):
 
 
 class Client:
-    def __init__(self, uid, address, script):
-        self.p = subprocess.Popen(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-I", script, address],
+    def __init__(self, uid, address):
+        # The test users need access to the bus, not to the checkout under the runner's home.
+        code = (HERE / "client.py").read_text()
+        self.p = subprocess.Popen(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-Ic", code, address],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.name = json.loads(self.p.stdout.readline())
+        hello = self.p.stdout.readline()
+        if not hello:
+            self.close()
+            raise RuntimeError(f"bus client for uid {uid} exited before connecting (status {self.p.returncode})")
+        self.name = json.loads(hello)
 
     def _do(self, *a):
         self.p.stdin.write(json.dumps(a) + "\n")
@@ -98,10 +104,6 @@ class Base(unittest.TestCase):
         self.t = Path(tempfile.mkdtemp(prefix="andesited-test."))
         self.t.chmod(0o755)
         self.addCleanup(shutil.rmtree, self.t, True)
-        # The other UIDs cannot traverse a private checkout (including on CI).
-        self.client_script = self.t / "client.py"
-        shutil.copyfile(HERE / "client.py", self.client_script)
-        self.client_script.chmod(0o644)
         self.root, self.bin = self.t / "root", self.t / "bin"
         self.bin.mkdir()
         self.make_root()
@@ -149,7 +151,7 @@ class Base(unittest.TestCase):
         return p
 
     def client(self, uid):
-        c = Client(uid, self.address, self.client_script)
+        c = Client(uid, self.address)
         self.addCleanup(c.close)
         return c
 

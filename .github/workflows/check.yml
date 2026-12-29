@@ -1,4 +1,4 @@
-# Quick checks that do not require building the distribution.
+# Quick checks of everything that does not need the distribution to be built.
 name: Checks
 on:
   push:
@@ -10,27 +10,23 @@ concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  checks:
+  installer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
-      - name: Install tools
+      - name: Test installer answers and device selection
+        run: |
+          make test-installer
+          sudo tests/installer/check-loop.sh
+      - name: Exercise QEMU and the boot test harness
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends shellcheck meson ninja-build pkg-config zstd curl patch \
-            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
-      - name: Recipes and shell scripts
-        run: make lint
-      - name: Installer preflight
-        run: make test-installer
-      - name: quarry
-        run: sudo tests/quarry/run.sh
-      - name: andesited
-        run: sudo tests/daemon/run.sh
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86 ovmf
+          make test-boot-tools
 
-  desktop:
-    # 24.04 lacks gtk4-layer-shell with session lock support.
+  desktop-current:
+    # Check current GTK APIs as well as the minimum supported versions on 24.04.
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -44,7 +40,53 @@ jobs:
             libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev
       - name: Build desktop programs
         run: |
-          meson setup build/shell src/shell --werror
+          meson setup build/shell src/shell --werror --wrap-mode=nodownload
           ninja -C build/shell -k 0
+          test -x build/shell/browser/andesite-browser
       - name: Test desktop programs
         run: meson test -C build/shell --print-errorlogs
+
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends shellcheck meson ninja-build pkg-config zstd curl patch \
+            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
+      - name: Recipes and shell scripts
+        run: make lint
+      - name: quarry
+        run: sudo tests/quarry/run.sh
+      - name: andesited
+        run: sudo tests/daemon/run.sh
+
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install desktop build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config curl \
+            libgtk-4-dev libadwaita-1-dev libwireplumber-0.4-dev libgtksourceview-5-dev \
+            libwebkitgtk-6.0-dev libsqlite3-dev libcrypt-dev libwayland-dev wayland-protocols
+      - name: Build the pinned GTK 4 layer shell library
+        run: |
+          # Ubuntu 24.04 lacks the GTK 4 package. Use the distro's verified source.
+          tools/fetch gtk4-layer-shell
+          mkdir -p build/layer-src
+          tar -xf build/sources/gtk4-layer-shell-*.tar.gz -C build/layer-src --strip-components=1
+          meson setup build/layer-build build/layer-src --prefix="$PWD/build/layer" --libdir=lib \
+            --wrap-mode=nodownload -Dexamples=false -Ddocs=false -Dtests=false -Dintrospection=false -Dvapi=false
+          meson install -C build/layer-build
+      - name: Build and test desktop programs
+        run: |
+          export PKG_CONFIG_PATH="$PWD/build/layer/lib/pkgconfig"
+          meson setup build/desktop src/shell --werror -Ddaemon=false --wrap-mode=nodownload
+          meson compile -C build/desktop
+          test -x build/desktop/browser/andesite-browser
+          meson test -C build/desktop --print-errorlogs

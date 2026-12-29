@@ -52,8 +52,11 @@ def check(ok, text):
 class Context:
     def __init__(self, iso, port):
         self.iso, self.port = iso, port
-        listing = subprocess.run(["xorriso", "-indev", iso, "-find", "/andesite/repo", "-name", "*.qpk"],
-                                 capture_output=True, text=True).stdout
+        result = subprocess.run(["xorriso", "-indev", iso, "-find", "/andesite/repo", "-name", "*.qpk"],
+                                capture_output=True, text=True)
+        if result.returncode or ".qpk" not in result.stdout:
+            raise Failure(f"cannot read the package repository on {iso}: {result.stderr[-500:]}")
+        listing = result.stdout
         self.desktop = "andesite-shell" in listing
         # What a text-mode installation takes from this image.
         self.text = "standard" if "/iwd-" in listing else "minimal"
@@ -164,10 +167,15 @@ def check_installed(ctx, vm):
 
 def check_package(ctx, vm):
     """Install and remove a package from a repository on the network."""
+    def installed():
+        return ctx.package in vm.run("quarry list | cut -d' ' -f1").split()
+
+    check(not installed(), f"{ctx.package} is already installed. Pick another package with --package.")
     vm.run(f"doas quarry --yes --repo http://10.0.2.2:{ctx.port}/repo install {ctx.package}", 180)
-    vm.run(f"quarry list | grep -q '^{ctx.package} '")
+    check(installed(), f"{ctx.package} missing after install")
     vm.run(f"quarry verify {ctx.package}")
     vm.run(f"doas quarry --yes remove {ctx.package}", 120)
+    check(not installed(), f"{ctx.package} still installed after removal")
     say(f"{vm.name}: installed and removed {ctx.package}")
 
 
@@ -311,16 +319,24 @@ def main():
     ap.add_argument("iso", nargs="?")
     ap.add_argument("-k", default="", help="only tests whose name contains this")
     ap.add_argument("-j", type=int, default=2, help="machines at once (default 2)")
-    ap.add_argument("--package", default="tree", help="package to install over the network")
+    # tree is part of base. Use a package that can be installed and removed.
+    ap.add_argument("--package", default="bc", help="uninstalled package to test over the network (default: bc)")
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
+    names = [n for n in TESTS if a.k in n]
+    if not names:
+        ap.error(f"no tests match {a.k!r}")
+    if a.j < 1:
+        ap.error("-j must be positive")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9+._-]*", a.package):
+        ap.error("invalid package name")
     if a.list:
-        print("\n".join(TESTS))
+        print("\n".join(names))
         return 0
     isos = sorted((BUILD / "images").glob("*.iso"), key=lambda p: p.stat().st_mtime)
     iso = Path(a.iso).resolve() if a.iso else isos[-1] if isos else None
-    if not iso:
-        print("no image in build/images (run: make iso)", file=sys.stderr)
+    if not iso or not iso.is_file():
+        print(f"no such image: {iso}" if iso else "no image in build/images (run: make iso)", file=sys.stderr)
         return 1
     for t in ("qemu-system-x86_64", "qemu-img", "xorriso"):
         if not shutil.which(t):
@@ -328,8 +344,13 @@ def main():
             return 1
     OUT.mkdir(parents=True, exist_ok=True)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    try:
+        ctx = Context(str(iso), server.server_port)
+    except Failure as e:
+        server.server_close()
+        print(e, file=sys.stderr)
+        return 1
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    ctx = Context(str(iso), server.server_port)
     ctx.package = a.package
     say(f"testing {iso}")
 
@@ -347,13 +368,17 @@ def main():
             say(f"FAIL {name}: {type(e).__name__}: {e}")
             return name, False, time.time() - t
 
-    names = [n for n in TESTS if a.k in n]
-    with concurrent.futures.ThreadPoolExecutor(a.j) as pool:
-        results = list(pool.map(one, names))
+    try:
+        with concurrent.futures.ThreadPoolExecutor(a.j) as pool:
+            results = list(pool.map(one, names))
+    finally:
+        server.shutdown()
+        server.server_close()
     print()
     for name, ok, t in results:
         print(f"{'skip (no desktop on the image)' if ok is None else 'PASS' if ok else 'FAIL'}  {name}  {t:.0f} s")
     return any(ok is False for _, ok, _ in results)
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())
