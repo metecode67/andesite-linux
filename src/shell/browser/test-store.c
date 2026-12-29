@@ -64,10 +64,22 @@ static void test_suggestions(void)
     store_close();
 }
 
+static void test_origins(void)
+{
+    g_autofree char *a = origin_of("https://[2001:db8::1]:8443/path?q=2");
+    g_autofree char *b = origin_of("https://example.org:0/path");
+    g_autofree char *c = origin_of("https://example.org/path");
+    g_assert_cmpstr(a, ==, "https://[2001:db8::1]:8443");
+    g_assert_cmpstr(b, ==, "https://example.org:0");
+    g_assert_cmpstr(c, ==, "https://example.org");
+    g_assert_null(origin_of("about:blank"));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
     g_test_add_func("/browser/restore", test_restore);
     g_test_add_func("/browser/suggestions", test_suggestions);
+    g_test_add_func("/browser/origins", test_origins);
     return g_test_run();
 }
