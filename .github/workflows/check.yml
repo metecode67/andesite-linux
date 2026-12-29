@@ -17,49 +17,47 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the build plan and boot splash
+        run: |
+          tools/buildall --dry-run
+          make -C src/splash
+          src/splash/andesite-splash --help
       - name: Install tools
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends shellcheck meson ninja-build pkg-config zstd curl patch \
             libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
-      - name: Recipes, dependency plan and shell scripts
-        run: |
-          make lint
-          tools/buildall --dry-run
-      - name: Boot splash
-        run: |
-          make -C src/splash
-          src/splash/andesite-splash --help
+      - name: Recipes and shell scripts
+        run: make lint
       - name: quarry
         run: sudo tests/quarry/run.sh
       - name: andesited
-        run: sudo tests/daemon/run.sh
-
+        run: |
+          sudo git config --global --add safe.directory "$PWD"
+          sudo tests/daemon/run.sh
   desktop:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install desktop dependencies
+      - uses: actions/checkout@v4
+      - name: Install desktop build dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config curl libcrypt-dev \
-            libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.4-dev libwayland-dev wayland-protocols \
-            libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev
-      - name: Build GTK4 Layer Shell from the pinned recipe source
+          sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config curl \
+            libgtk-4-dev libadwaita-1-dev libwireplumber-0.4-dev libgtksourceview-5-dev \
+            libwebkitgtk-6.0-dev libsqlite3-dev libcrypt-dev libwayland-dev wayland-protocols
+      - name: Build the pinned GTK 4 layer shell library
         run: |
+          # Ubuntu 24.04 lacks the GTK 4 package. Use the distro's verified source.
           tools/fetch gtk4-layer-shell
-          mkdir "$RUNNER_TEMP/layer-src"
-          tar -xf build/sources/gtk4-layer-shell-*.tar.gz -C "$RUNNER_TEMP/layer-src" --strip-components=1
-          meson setup "$RUNNER_TEMP/layer-build" "$RUNNER_TEMP/layer-src" \
-            --prefix="$RUNNER_TEMP/layer" --libdir=lib --wrap-mode=nodownload -Dintrospection=false -Dvapi=false
-          meson install -C "$RUNNER_TEMP/layer-build"
-          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/layer/lib/pkgconfig" >> "$GITHUB_ENV"
-      - name: Compile desktop programs and run their tests
+          mkdir -p build/layer-src
+          tar -xf build/sources/gtk4-layer-shell-*.tar.gz -C build/layer-src --strip-components=1
+          meson setup build/layer-build build/layer-src --prefix="$PWD/build/layer" --libdir=lib \
+            --wrap-mode=nodownload -Dexamples=false -Ddocs=false -Dtests=false -Dintrospection=false -Dvapi=false
+          meson install -C build/layer-build
+      - name: Build and test desktop programs
         run: |
-          meson setup build/shell src/shell --werror -Ddaemon=false --wrap-mode=nodownload
-          ninja -C build/shell browser/andesite-browser
-          ninja -C build/shell
-          meson test -C build/shell --print-errorlogs
+          export PKG_CONFIG_PATH="$PWD/build/layer/lib/pkgconfig"
+          meson setup build/desktop src/shell --werror -Ddaemon=false
+          meson compile -C build/desktop
+          meson test -C build/desktop --print-errorlogs

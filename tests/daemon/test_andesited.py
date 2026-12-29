@@ -53,12 +53,15 @@ class CallError(Exception):
 
 class Client:
     def __init__(self, uid, address):
-        # The caller may not be able to traverse the checkout (e.g. a private home).
-        # Read the helper as the test runner, then run it under the requested UID.
-        client = (HERE / "client.py").read_text()
-        self.p = subprocess.Popen(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-Ic", client, address],
+        # The test users need access to the bus, not to the checkout under the runner's home.
+        code = (HERE / "client.py").read_text()
+        self.p = subprocess.Popen(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-Ic", code, address],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.name = json.loads(self.p.stdout.readline())
+        hello = self.p.stdout.readline()
+        if not hello:
+            self.close()
+            raise RuntimeError(f"bus client for uid {uid} exited before connecting (status {self.p.returncode})")
+        self.name = json.loads(hello)
 
     def _do(self, *a):
         self.p.stdin.write(json.dumps(a) + "\n")
