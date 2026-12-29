@@ -144,6 +144,11 @@ check_device() { # device, use, live disk. On success REPLY is the kernel device
 	REPLY=$name
 }
 
+# The shared keyboard table includes paths such as colemak/en-latin9.
+valid_keymap() {
+	[[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$ ]]
+}
+
 valid_mount() {
 	[[ $1 == / || ( $1 =~ ^(/[A-Za-z0-9._-]+)+$ && ! $1 =~ (^|/)\.\.?(/|$) ) ]]
 }
@@ -202,7 +207,7 @@ validate() { # prints what is wrong
 	[[ $SWAP == auto || $SWAP =~ ^[0-9]+$ ]] || echo "SWAP must be auto or a number of MiB"
 	valid_hostname "$HOSTNAME" || echo "\"$HOSTNAME\" is not a valid host name"
 	[[ $TIMEZONE != *..* && -f /usr/share/zoneinfo/$TIMEZONE ]] || echo "unknown time zone $TIMEZONE"
-	[[ -z $KEYMAP || $KEYMAP =~ ^[A-Za-z0-9._-]+$ ]] || echo "bad keymap name $KEYMAP"
+	[[ -z $KEYMAP ]] || valid_keymap "$KEYMAP" || echo "bad keymap name $KEYMAP"
 	if [[ $PROFILE != @(minimal|standard|desktop) ]]; then echo "PROFILE must be minimal, standard or desktop"
 	elif ! profile_available "$PROFILE"; then echo "this medium does not have the packages of the $PROFILE profile"; fi
 	[[ -z $USER_NAME ]] || valid_user "$USER_NAME" || echo "\"$USER_NAME\" cannot be used as a user name"
@@ -401,7 +406,7 @@ configure_system() {
 	ln -sfn "../usr/share/zoneinfo/$TIMEZONE" "$T/etc/localtime"
 	if [[ -z $XKB_LAYOUT && -n $KEYMAP ]]; then
 		IFS='|' read -r XKB_LAYOUT XKB_VARIANT < <(grep -v '^#' /usr/share/andesite/keyboards |
-			awk -F '\t' -v k="$KEYMAP" '{n = split($4, p, "/")} p[n] == k {print $2 "|" $3; exit}')
+			awk -F '\t' -v k="${KEYMAP##*/}" '{n = split($4, p, "/")} p[n] == k {print $2 "|" $3; exit}')
 	fi
 	sed -i -e "s/^KEYMAP=.*/KEYMAP=${KEYMAP##*/}/" -e "s/^XKBLAYOUT=.*/XKBLAYOUT=${XKB_LAYOUT:-us}/" \
 		-e "s/^XKBVARIANT=.*/XKBVARIANT=$XKB_VARIANT/" "$T/etc/vconsole.conf"

@@ -37,7 +37,7 @@ jobs:
           sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config \
             libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.5-dev \
             libgtk4-layer-shell-dev libgtk4-session-lock-dev libwayland-dev wayland-protocols \
-            libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev
+            libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev xvfb xauth dbus-daemon
       - name: Build desktop programs
         run: |
           meson setup build/shell src/shell --werror --wrap-mode=nodownload
@@ -45,6 +45,8 @@ jobs:
           test -x build/shell/browser/andesite-browser
       - name: Test desktop programs
         run: meson test -C build/shell --print-errorlogs
+      - name: Test graphical installer recovery
+        run: xvfb-run -a dbus-run-session -- python3 -B tests/installer/check-frontend.py build/shell
 
   checks:
     runs-on: ubuntu-24.04

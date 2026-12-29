@@ -122,6 +122,18 @@ class Storage(unittest.TestCase):
             self.assertIn("mounted", self.plan("/dev/data1:/:ext4", f"BUSY='{mounted}'"))
         self.assertIn("cannot check mounts", self.plan("/dev/data1:/:ext4", "lsblk() { [[ $2 == NAME ]]; }"))
 
+    def test_console_keymaps(self):
+        catalog = LIB.parents[1] / "packages/andesite-base/files/keyboards"
+        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB))
+        rows = [line.split("\t")[-1] for line in catalog.read_text().splitlines() if line and line[0] != "#"]
+        self.assertIn("colemak/en-latin9", rows)
+        self.assertIn("trq", rows)
+        cmd = STUBS + 'for key in "$@"; do valid_keymap "$key" || echo "$key"; done'
+        bad = ["../map", "a/../map", "/tmp/map", "-a", "a//b", "."]
+        result = subprocess.run(["bash", "-c", cmd, "test", *rows, *bad], env=env, text=True,
+                                capture_output=True, check=True, timeout=5)
+        self.assertEqual(result.stdout.splitlines(), bad)
+
     def test_disk_mode(self):
         cmd = "MODE=disk; PROFILE=desktop; DISK=/dev/data; "
         self.assertEqual(self.shell(cmd + "validate_layout"), "")

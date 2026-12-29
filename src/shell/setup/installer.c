@@ -16,9 +16,13 @@ static const char *backend(void)
 
 static GtkWidget *disk_group, *disk_status, *crypt_row, *pass1, *pass2, *disk_note;
 static GPtrArray *disk_rows;
+static GSubprocess *scan;
 
 static void disk_check(Flow *f)
 {
+	/* A scan can finish after Back has taken us to another page. */
+	if (!g_str_equal(f->pages[f->at].id, "disk"))
+		return;
 	const char *a = gtk_editable_get_text(GTK_EDITABLE(pass1)), *b = gtk_editable_get_text(GTK_EDITABLE(pass2)), *note = "";
 	f->a.encrypt = adw_expander_row_get_enable_expansion(ADW_EXPANDER_ROW(crypt_row));
 	gboolean ok = f->a.disk != NULL;
@@ -48,26 +52,26 @@ static void disks_listed(GObject *o, GAsyncResult *r, gpointer data)
 	g_autoptr(GError) e = NULL;
 	GtkWidget *first = NULL;
 	guint n = 0;
-	if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(o), r, &out, NULL, &e)) {
-		if (!g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-			gtk_label_set_text(GTK_LABEL(disk_status), e->message);
+	gboolean read_ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(o), r, &out, NULL, &e);
+	g_clear_object(&scan);
+	if (g_cancellable_is_cancelled(f->cancel))
+		return;
+	gtk_widget_set_sensitive(disk_group, TRUE);
+	if (!read_ok || !g_subprocess_get_successful(G_SUBPROCESS(o))) {
+		gtk_label_set_text(GTK_LABEL(disk_status), e ? e->message : _("Could not list disks. Try refreshing the list."));
 		return;
 	}
-	for (guint i = 0; i < disk_rows->len; i++)
-		adw_preferences_group_remove(ADW_PREFERENCES_GROUP(disk_group), disk_rows->pdata[i]);
-	g_ptr_array_set_size(disk_rows, 0);
-	g_clear_pointer(&f->a.disk, g_free);
 	g_auto(GStrv) lines = g_strsplit(out ? out : "", "\n", -1);
 	for (char **l = lines; *l; l++) {
 		g_auto(GStrv) v = g_strsplit(*l, "\t", 4);
 		if (g_strv_length(v) < 4)
 			continue;
 		gint64 size = g_ascii_strtoll(v[1], NULL, 10);
-		g_autofree char *human = g_format_size(size), *title = NULL, *sub = NULL;
+		g_autofree char *human = g_format_size_full(size, G_FORMAT_SIZE_IEC_UNITS), *title = NULL, *sub = NULL;
 		g_strstrip(v[2]);
 		title = g_strdup_printf("%s, %s", *v[2] ? v[2] : _("Disk"), human);
 		if (size < MIN_BYTES)
-			sub = g_strdup(_("Too small: 8 GB are needed"));
+			sub = g_strdup(_("Too small: 8 GiB are needed"));
 		else
 			sub = g_strdup_printf("%s: %s", v[0], *v[3] ? v[3] : _("empty"));
 		GtkWidget *row = adw_action_row_new(), *c = gtk_check_button_new();
@@ -106,13 +110,23 @@ static void disk_enter(Flow *f)
 		disk_check(f);
 		return;
 	}
-	g_autoptr(GError) e = NULL;
-	g_autoptr(GSubprocess) p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &e, backend(), "--disks", NULL);
 	flow_set_ready(f, FALSE);
-	if (p)
-		g_subprocess_communicate_utf8_async(p, NULL, f->cancel, disks_listed, f);
-	else
+	if (scan)
+		return;
+	g_clear_pointer(&f->a.disk_title, g_free);
+	for (guint i = 0; i < disk_rows->len; i++)
+		adw_preferences_group_remove(ADW_PREFERENCES_GROUP(disk_group), disk_rows->pdata[i]);
+	g_ptr_array_set_size(disk_rows, 0);
+	gtk_widget_set_visible(disk_status, TRUE);
+	g_autoptr(GError) e = NULL;
+	scan = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &e, backend(), "--disks", NULL);
+	if (scan) {
+		gtk_label_set_text(GTK_LABEL(disk_status), _("Looking for disks…"));
+		gtk_widget_set_sensitive(disk_group, FALSE);
+		g_subprocess_communicate_utf8_async(scan, NULL, f->cancel, disks_listed, f);
+	} else {
 		gtk_label_set_text(GTK_LABEL(disk_status), e->message);
+	}
 }
 
 static void rescan(GtkButton *b, Flow *f)
@@ -231,7 +245,7 @@ static GDataInputStream *lines;
 static GSubprocess *job;
 static char *failure;
 static gboolean done;
-static guint tip_at;
+static guint tip_at, tips_timer, glide_timer;
 static double shown, target;
 
 static const char *const tips[] = {
@@ -259,34 +273,48 @@ static gboolean glide(gpointer data)
 static void exited(GObject *o, GAsyncResult *r, gpointer data)
 {
 	Flow *f = data;
-	g_subprocess_wait_finish(G_SUBPROCESS(o), r, NULL);
-	if (done && !failure) {
+	g_autoptr(GError) e = NULL;
+	gboolean success = g_subprocess_wait_check_finish(G_SUBPROCESS(o), r, &e);
+	g_clear_handle_id(&tips_timer, g_source_remove);
+	g_clear_handle_id(&glide_timer, g_source_remove);
+	g_clear_object(&lines);
+	g_clear_object(&job);
+	if (success && done && !failure) {
+		gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), 1);
 		flow_go(f, f->at + 1);
 		return;
 	}
-	gtk_label_set_text(GTK_LABEL(bar_text), _("The installation did not finish."));
-	gtk_label_set_text(GTK_LABEL(tip), "");
-	target = 0;
-	g_autofree char *text = g_strdup_printf(_("%s\n\nDetails are in /var/log/andesite-install.log. You can go back and try again."),
-						failure ? failure : _("The installer ended without a reason."));
-	flow_alert(f, _("Something went wrong"), text);
+	const char *reason = failure ? failure : e ? e->message : _("The installer stopped before confirming completion.");
+	g_autofree char *text = g_strdup_printf(_("%s\n\nCheck the disk and try again. The installation log is in /var/log/andesite-install.log."), reason);
 	g_clear_pointer(&failure, g_free);
 	g_clear_pointer(&f->a.disk, g_free);
-	flow_go(f, f->at - 1);
-	flow_set_ready(f, FALSE);
+	/* A failed installation may have changed the disk layout. Rescan before
+	 * showing another summary or allowing another erase confirmation. */
+	for (guint i = 0; i < f->n; i++)
+		if (g_str_equal(f->pages[i].id, "disk")) {
+			flow_go(f, i);
+			break;
+		}
+	flow_alert(f, _("The installation did not finish"), text);
 }
 
 static void line_read(GObject *o, GAsyncResult *r, gpointer data)
 {
-	g_autofree char *l = g_data_input_stream_read_line_finish_utf8(G_DATA_INPUT_STREAM(o), r, NULL, NULL);
+	g_autoptr(GError) e = NULL;
+	g_autofree char *l = g_data_input_stream_read_line_finish_utf8(G_DATA_INPUT_STREAM(o), r, NULL, &e);
 	if (!l) {
-		g_subprocess_wait_async(job, NULL, exited, data);
+		if (e && !failure)
+			failure = g_strdup(e->message);
+		g_subprocess_wait_check_async(job, NULL, exited, data);
 		return;
 	}
 	if (g_str_has_prefix(l, "PROGRESS ")) {
 		char *rest;
-		target = g_ascii_strtoll(l + 9, &rest, 10) / 100.0;
-		gtk_label_set_text(GTK_LABEL(bar_text), g_strstrip(rest));
+		gint64 percent = g_ascii_strtoll(l + 9, &rest, 10);
+		if (rest != l + 9 && *rest == ' ' && percent >= 0 && percent <= 100) {
+			target = percent / 100.0;
+			gtk_label_set_text(GTK_LABEL(bar_text), g_strstrip(rest));
+		}
 	} else if (g_str_has_prefix(l, "ERROR ")) {
 		g_free(failure);
 		failure = g_strdup(l + 6);
@@ -334,14 +362,22 @@ static void install_enter(Flow *f)
 	g_clear_object(&lines);
 	job = g_subprocess_newv(as_root ? root : plain, G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE, &e);
 	if (!job) {
+		explicit_bzero(s->str, s->len);
 		flow_alert(f, _("The installer could not be started"), e->message);
 		flow_go(f, f->at - 1);
 		return;
 	}
 	GOutputStream *in = g_subprocess_get_stdin_pipe(job);
-	g_output_stream_write_all(in, s->str, s->len, NULL, NULL, NULL);
-	g_output_stream_close(in, NULL, NULL);
+	g_output_stream_write_all(in, s->str, s->len, NULL, NULL, &e);
 	explicit_bzero(s->str, s->len);
+	g_output_stream_close(in, NULL, e ? NULL : &e);
+	if (e)
+		failure = g_strdup(e->message);
+	gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), 0);
+	gtk_label_set_text(GTK_LABEL(bar_text), _("Starting the installer…"));
+	next_tip(NULL);
+	tips_timer = g_timeout_add_seconds(9, next_tip, NULL);
+	glide_timer = g_timeout_add(50, glide, NULL);
 	lines = g_data_input_stream_new(g_subprocess_get_stdout_pipe(job));
 	g_data_input_stream_read_line_async(lines, G_PRIORITY_DEFAULT, NULL, line_read, f);
 }
@@ -363,9 +399,6 @@ static GtkWidget *page_progress(Flow *f)
 	gtk_box_append(GTK_BOX(box), bar_text);
 	gtk_box_append(GTK_BOX(box), bar);
 	gtk_box_append(GTK_BOX(box), tip);
-	next_tip(NULL);
-	g_timeout_add_seconds(9, next_tip, NULL);
-	g_timeout_add(50, glide, NULL);
 	return box;
 }
 
