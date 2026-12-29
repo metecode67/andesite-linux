@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -55,7 +57,7 @@ gboolean session_is_dark(void)
 
 /* --- Children ------------------------------------------------------------- */
 
-typedef struct { const char *name; const char *const *argv; gint64 started; int quick_deaths; } Service;
+typedef struct { const char *name; const char *const *argv; gboolean needs_pipewire; gint64 started; int quick_deaths, waited; GPid pid; } Service;
 
 static void child_setup(gpointer data)
 {
@@ -64,12 +66,25 @@ static void child_setup(gpointer data)
 }
 
 static gboolean service_start(gpointer data);
+static Service *pulse_service; /* does not notice that PipeWire was started anew */
+
+static gboolean pipewire_answers(void)
+{
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    g_snprintf(a.sun_path, sizeof a.sun_path, "%s/pipewire-0", g_get_user_runtime_dir());
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    gboolean ok = fd >= 0 && !connect(fd, (struct sockaddr *)&a, sizeof a);
+    if (fd >= 0)
+        close(fd);
+    return ok;
+}
 
 static void service_exited(GPid pid, int status, gpointer data)
 {
     Service *s = data;
     const char *compositor = g_getenv("LABWC_PID");
     g_spawn_close_pid(pid);
+    s->pid = 0;
     if (compositor && kill(atoi(compositor), 0) && errno == ESRCH) { /* logging out */
         g_main_loop_quit(loop);
         return;
@@ -79,6 +94,8 @@ static void service_exited(GPid pid, int status, gpointer data)
     g_warning("%s ended (%s %d); starting it again in %u ms", s->name, WIFSIGNALED(status) ? "signal" : "status",
               WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status), wait);
     g_timeout_add(wait, service_start, s);
+    if (g_str_equal(s->name, "pipewire") && pulse_service && pulse_service->pid)
+        kill(pulse_service->pid, SIGTERM);
 }
 
 static gboolean service_start(gpointer data)
@@ -89,11 +106,17 @@ static gboolean service_start(gpointer data)
     g_autofree char *found = g_find_program_in_path(s->argv[0]);
     if (!found)
         return G_SOURCE_REMOVE; /* not installed: sound is optional */
+    if (s->needs_pipewire && !pipewire_answers() && s->waited++ < 300) {
+        g_timeout_add(100, service_start, s);
+        return G_SOURCE_REMOVE;
+    }
+    s->waited = 0;
     s->started = g_get_monotonic_time();
     if (!g_spawn_async(NULL, (char **)s->argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD, child_setup, NULL, &pid, &error)) {
         g_warning("%s: %s", s->name, error->message);
         return G_SOURCE_REMOVE;
     }
+    s->pid = pid;
     g_child_watch_add(pid, service_exited, s);
     return G_SOURCE_REMOVE;
 }
@@ -247,9 +270,10 @@ static int inside(void)
 
     static const char *const pipewire[] = { "pipewire", NULL }, *const wireplumber[] = { "wireplumber", NULL },
         *const pulse[] = { "pipewire-pulse", NULL }, *const shell[] = { "andesite-shell", NULL };
-    static Service services[] = { { "pipewire", pipewire }, { "wireplumber", wireplumber }, { "pipewire-pulse", pulse }, { "andesite-shell", shell } };
+    static Service services[] = { { "pipewire", pipewire }, { "wireplumber", wireplumber, TRUE }, { "pipewire-pulse", pulse, TRUE }, { "andesite-shell", shell } };
     for (gsize i = 0; i < G_N_ELEMENTS(services); i++)
         service_start(&services[i]);
+    pulse_service = &services[2];
     g_bus_watch_name_on_connection(bus, "org.andesite.Shell1", G_BUS_NAME_WATCHER_FLAGS_NONE, on_shell, NULL, NULL, NULL);
     g_unix_signal_add(SIGTERM, on_term, NULL);
     g_unix_signal_add(SIGINT, on_term, NULL);
