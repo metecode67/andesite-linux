@@ -311,7 +311,7 @@ def main():
     ap.add_argument("iso", nargs="?")
     ap.add_argument("-k", default="", help="only tests whose name contains this")
     ap.add_argument("-j", type=int, default=2, help="machines at once (default 2)")
-    ap.add_argument("--package", default="tree", help="package to install over the network")
+    ap.add_argument("--package", default="bc", help="package to install over the network")
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
     if a.list:
