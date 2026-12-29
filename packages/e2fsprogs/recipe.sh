@@ -7,7 +7,7 @@ license="GPL-2.0-only LGPL-2.0-only MIT BSD-3-Clause"
 sources=("https://cdn.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$version/e2fsprogs-$version.tar.xz")
 sha256=("fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b")
 depends=(musl util-linux-libs)
-makedepends=(pkgconf)
+makedepends=(util-linux pkgconf)
 conffiles=(/etc/mke2fs.conf)
 
 build() {

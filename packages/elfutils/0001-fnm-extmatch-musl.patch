@@ -1,0 +1,18 @@
+musl's fnmatch has no FNM_EXTMATCH (ksh patterns such as "@(a|b)"). eu-strip
+then matches the section names of --keep-section and --remove-section as plain
+wildcards. Written for Andesite.
+--- a/lib/system.h
++++ b/lib/system.h
+@@ -76,6 +76,12 @@
+     exit (EXIT_FAILURE); \
+   } while (0)
+ 
++/* musl has no ksh patterns; match plain wildcards there.  */
++#include <fnmatch.h>
++#ifndef FNM_EXTMATCH
++# define FNM_EXTMATCH 0
++#endif
++
+ #if BYTE_ORDER == LITTLE_ENDIAN
+ # define LE32(n)	(n)
+ # define LE64(n)	(n)
