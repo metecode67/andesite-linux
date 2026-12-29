@@ -1,5 +1,6 @@
 /* One search for everything. Each source reports by itself, so the quick ones do not wait. */
 #include "shell.h"
+#include "../apps/calc.h"
 
 void search_result_free(SearchResult *r)
 {
@@ -128,12 +129,10 @@ static GPtrArray *search_settings(const char *needle)
 static GPtrArray *search_calc(const char *text)
 {
     GPtrArray *out = results_new();
-    double v;
-    if (calc_evaluate(text, &v)) {
-        char buffer[G_ASCII_DTOSTR_BUF_SIZE];
-        g_ascii_formatd(buffer, sizeof buffer, "%.12g", v);
+    g_autofree char *answer = calc_search(text);
+    if (answer) {
         g_autoptr(GIcon) icon = g_themed_icon_new("org.andesite.Calculator");
-        result_add(out, RESULT_CALC, buffer, text, buffer, icon, 200);
+        result_add(out, RESULT_CALC, answer, text, answer, icon, 200);
     }
     return out;
 }
