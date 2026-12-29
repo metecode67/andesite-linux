@@ -108,6 +108,12 @@ class Storage(unittest.TestCase):
         self.assertIn("assigned to /", self.plan("/dev/data1:/home:keep"))
         self.assertIn("unknown action", self.plan("/dev/data1:/:mkswap"))
 
+    def test_efi_partition_requires_fat(self):
+        for action in ("ext4", "keep"):
+            with self.subTest(action=action):
+                error = self.plan(f"/dev/data1:/boot/efi:{action} /dev/data3:/:ext4")
+                self.assertIn("FAT file system", error)
+
     def test_duplicate_assignments(self):
         for other in ("/dev/data1:/home:keep", "/dev/by-id/root:/boot:ext4", "/dev/data3:/:ext4"):
             with self.subTest(other=other):
