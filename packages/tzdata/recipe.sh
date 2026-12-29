@@ -10,10 +10,10 @@ sources=(
 )
 sha256=("5a18da01393679ef2559214dc687563f7f3d05691f6f58b7fbc0166f3e796cd6"
 	"01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d")
-depends=()
+depends=(musl)
 
 # Both archives unpack without a top-level directory.
-build() { cd "$SRC"; make VERSION="$version" CC=cc CFLAGS="$CFLAGS -DHAVE_GETTEXT=0" LDFLAGS="$LDFLAGS" zic zdump; }
+build() { cd "$SRC"; make VERSION="$version" CC=cc CFLAGS="$CFLAGS -DHAVE_GETTEXT=0" LDFLAGS="$LDFLAGS" zic zdump tzdata.zi; }
 
 package() {
 	cd "$SRC"
