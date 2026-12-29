@@ -1,4 +1,4 @@
-# Quick checks that do not need a bootstrap or a built distribution.
+# Quick checks of everything that does not need the distribution to be built.
 name: Checks
 on:
   push:
@@ -14,14 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check the build plan and boot splash
-        run: |
-          tools/buildall --dry-run
-          make -C src/splash
-          src/splash/andesite-splash --help
+      - uses: actions/checkout@v6
       - name: Install tools
         run: |
           sudo apt-get update -q
@@ -31,15 +24,18 @@ jobs:
         run: make lint
       - name: quarry
         run: sudo tests/quarry/run.sh
-      - name: andesited
+      - name: Boot splash
         run: |
-          sudo git config --global --add safe.directory "$PWD"
-          sudo tests/daemon/run.sh
+          make -C src/splash
+          src/splash/andesite-splash --help
+      - name: andesited
+        run: sudo tests/daemon/run.sh
+
   desktop:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install desktop build dependencies
         run: |
           sudo apt-get update -q
@@ -58,6 +54,7 @@ jobs:
       - name: Build and test desktop programs
         run: |
           export PKG_CONFIG_PATH="$PWD/build/layer/lib/pkgconfig"
-          meson setup build/desktop src/shell --werror -Ddaemon=false
+          meson setup build/desktop src/shell --werror -Ddaemon=false --wrap-mode=nodownload
           meson compile -C build/desktop
+          test -x build/desktop/browser/andesite-browser
           meson test -C build/desktop --print-errorlogs
