@@ -1,6 +1,6 @@
 name=grub
 version=2.14
-release=2
+release=3
 summary="Boot loader for BIOS and UEFI"
 url="https://www.gnu.org/software/grub/"
 license="GPL-3.0-or-later"

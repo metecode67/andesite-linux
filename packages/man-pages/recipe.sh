@@ -1,6 +1,6 @@
 name=man-pages
 version=6.21
-release=1
+release=2
 summary="Manual pages of the Linux kernel and C library interfaces"
 url="https://www.kernel.org/doc/man-pages/"
 license="GPL-2.0-or-later"
@@ -13,5 +13,5 @@ package() {
 	cd "$PKG/usr/share/man"
 	# glibc's programs, or documented better by the packages that ship them.
 	rm -f man1/{getent,iconv,ldd,locale,localedef,memusage,memusagestat,mtrace,pldd,sprof}.1 \
-		man5/{passwd,nscd.conf}.5 man8/{ld.so,ldconfig,iconvconfig,nscd,sln,tzselect,zdump,zic}.8
+		man5/{passwd,nscd.conf}.5 man7/man.7 man8/{ld.so,ldconfig,iconvconfig,nscd,sln,tzselect,zdump,zic}.8
 }
