@@ -25,9 +25,7 @@ jobs:
       - name: quarry
         run: sudo tests/quarry/run.sh
       - name: andesited
-        run: |
-          sudo git config --global --add safe.directory "$PWD"
-          sudo tests/daemon/run.sh
+        run: sudo tests/daemon/run.sh
 
   desktop:
     # 24.04 lacks gtk4-layer-shell with session lock support.
@@ -45,6 +43,6 @@ jobs:
       - name: Build desktop programs
         run: |
           meson setup build/shell src/shell --werror
-          meson compile -C build/shell
+          ninja -C build/shell -k 0
       - name: Test desktop programs
         run: meson test -C build/shell --print-errorlogs

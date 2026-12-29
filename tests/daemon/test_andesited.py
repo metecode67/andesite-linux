@@ -52,8 +52,8 @@ class CallError(Exception):
 
 
 class Client:
-    def __init__(self, uid, address):
-        self.p = subprocess.Popen(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-I", str(HERE / "client.py"), address],
+    def __init__(self, uid, address, script):
+        self.p = subprocess.Popen(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-I", script, address],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.name = json.loads(self.p.stdout.readline())
 
@@ -98,6 +98,10 @@ class Base(unittest.TestCase):
         self.t = Path(tempfile.mkdtemp(prefix="andesited-test."))
         self.t.chmod(0o755)
         self.addCleanup(shutil.rmtree, self.t, True)
+        # The other UIDs cannot traverse a private checkout (including on CI).
+        self.client_script = self.t / "client.py"
+        shutil.copyfile(HERE / "client.py", self.client_script)
+        self.client_script.chmod(0o644)
         self.root, self.bin = self.t / "root", self.t / "bin"
         self.bin.mkdir()
         self.make_root()
@@ -145,7 +149,7 @@ class Base(unittest.TestCase):
         return p
 
     def client(self, uid):
-        c = Client(uid, self.address)
+        c = Client(uid, self.address, self.client_script)
         self.addCleanup(c.close)
         return c
 
