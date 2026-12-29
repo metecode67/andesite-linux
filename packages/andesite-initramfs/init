@@ -30,6 +30,14 @@ parse_cmdline() {
 	# while splitting them, and assign only the options understood by init.
 	set -f
 	for w in $(cat "$1"); do
+		case $w in
+		ro|rw) ro=$w; continue ;;
+		quiet) quiet=1; continue ;;
+		splash) splash=1; continue ;;
+		nosplash) nosplash=1; continue ;;
+		copytoram) copytoram=1; continue ;;
+		break) break=premount; continue ;;
+		esac
 		key=\${w%%=*} value=\${w#*=}
 		case $key in
 		root) root=$value ;;
@@ -41,12 +49,6 @@ parse_cmdline() {
 		break) break=$value ;;
 		cryptdevice) cryptdevice=$value ;;
 		modules) modules=$value ;;
-		ro|rw) ro=$key ;;
-		quiet) quiet=1 ;;
-		splash) splash=1 ;;
-		nosplash) nosplash=1 ;;
-		copytoram) copytoram=1 ;;
-		break) break=premount ;;
 		esac
 	done
 	set +f

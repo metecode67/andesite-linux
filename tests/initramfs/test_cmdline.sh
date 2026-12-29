@@ -17,6 +17,9 @@ ro
 quiet
 copytoram
 splash
+nosplash
+break
+break=mount
 EOF
 parse_cmdline cmdline
 [ "$root" = '/dev/sda;touch-pwned' ]
@@ -27,4 +30,6 @@ parse_cmdline cmdline
 [ "$quiet" = 1 ]
 [ "$copytoram" = 1 ]
 [ "$splash" = 1 ]
+[ "$nosplash" = 1 ]
+[ "$break" = mount ]
 [ ! -e pwned ]
