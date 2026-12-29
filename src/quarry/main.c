@@ -415,12 +415,11 @@ int main(int argc, char **argv)
 		bool ex = !strcmp(args.v[0], "explicit");
 		if (!ex && strcmp(args.v[0], "dependency"))
 			die("mark explicit or mark dependency, not '%s'", args.v[0]);
-		for (size_t i = 1; i < args.n; i++) {
-			pkg *p = db_find(args.v[i]);
-			if (!p)
+		for (size_t i = 1; i < args.n; i++)
+			if (!db_find(args.v[i]))
 				die("%s is not installed", args.v[i]);
-			db_set_reason(p, ex);
-		}
+		for (size_t i = 1; i < args.n; i++)
+			db_set_reason(db_find(args.v[i]), ex);
 		return 0;
 	}
 	if (!strcmp(cmd, "remove") || !strcmp(cmd, "autoremove")) {

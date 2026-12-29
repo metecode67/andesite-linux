@@ -669,13 +669,25 @@ static bool confirm(void)
 	return line[0] == '\n' || line[0] == 'y' || line[0] == 'Y';
 }
 
+static void promote_requested(const plan *t)
+{
+	for (size_t i = 0; i < t->promote.n; i++) {
+		const char *name = t->promote.v[i];
+		db_set_reason(db_find(name), true);
+		note("marked %s as explicitly installed", name);
+	}
+}
+
 int transaction_run(plan *t)
 {
 	buf add = { 0 }, up = { 0 }, re = { 0 }, del = { 0 };
 	size_t nadd = 0, nup = 0, nre = 0;
 	uint64_t download = 0, new_size = 0, old_size = 0;
 	if (!t->nadd && !t->ndel) {
-		note("nothing to do");
+		if (t->promote.n && !opt.download_only)
+			promote_requested(t);
+		else
+			note("nothing to do");
 		return 0;
 	}
 	for (size_t i = 0; i < t->nadd; i++) {
@@ -749,6 +761,8 @@ int transaction_run(plan *t)
 		sofar += 100000;
 		remove_one(t->del[i]);
 	}
+	if (!interrupted)
+		promote_requested(t);
 	progress(99, false, "Finishing");
 	int failed = pending_run();
 	flush_disk();

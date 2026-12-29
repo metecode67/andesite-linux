@@ -331,6 +331,58 @@ class Basics(Base):
         self.r("--reinstall", "install", "a")
         self.q("verify")
 
+    def test_install_reason_unchanged_until_commit(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.pkg("extra")
+        self.install("app")
+        before = self.read("var/lib/quarry/installed/lib/info")
+        self.r("--download-only", "install", "lib")
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.r("--download-only", "install", "lib", "extra")
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.r("install", "lib", "missing", ok=False)
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.q("--root", self.root, "--repo", self.repo, "--key", self.t / "k.pub", "install",
+               "lib", "extra", root=False, stdin="n\n", ok=False)
+        self.assertIn("cancelled", self.out)
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        (self.root / "usr/bin/extra").write_text("mine")
+        self.r("install", "lib", "extra", ok=False)
+        self.assertIn("file conflicts", self.out)
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.q("remove", "--autoremove", "app")
+        self.assertEqual(self.installed(), {})
+
+    def test_promote_dependency(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.pkg("extra")
+        self.install("app")
+        self.r("install", "lib")
+        self.assertIn("lib", self.q("list", "-e"))
+        self.q("mark", "dependency", "lib")
+        self.r("install", "lib", "extra")
+        self.q("remove", "--autoremove", "app")
+        self.assertEqual(set(self.installed()), {"lib", "extra"})
+
+    def test_promote_replaced_dependency(self):
+        self.pkg("old")
+        self.pkg("app", depend="old")
+        self.install("app")
+        self.pkg("replacement", replace="old", provide="old")
+        self.pkg("extra", depend="replacement")
+        self.install("old", "extra")
+        self.assertNotIn("old", self.installed())
+        self.assertIn("replacement", self.q("list", "-e"))
+        self.assert_clean()
+
+    def test_mark_validates_all_targets(self):
+        self.pkg("app")
+        self.install("app")
+        self.q("mark", "dependency", "app", "missing", ok=False)
+        self.assertIn("app", self.q("list", "-e"))
+
     def test_verify(self):
         self.pkg("a", files={"usr/bin/a": F("a", 0o755), "usr/bin/b": L("a"), "etc/a": F("a")}, conffile="/etc/a")
         self.install("a")
