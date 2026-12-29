@@ -104,6 +104,43 @@ def check_network(vm, port):
     say(f"{vm.name}: network works")
 
 
+def check_defaults(vm):
+    """What somebody who knows Linux looks at first."""
+    out = vm.run("doas find / -xdev -perm -2 ! -type l ! -type s ! -type c ! -perm -1000; doas find /usr /etc -xdev ! -user root", 120)
+    check(not out, f"{vm.name}: world-writable files or files with a strange owner:\n{out}")
+    modes = vm.run("doas stat -c '%a %U %n' /etc/shadow /etc/gshadow /etc/doas.conf /root /var/log/messages /var/log/auth.log")
+    check([m.split()[0] for m in modes.splitlines()] == ["600", "600", "600", "750", "640", "640"], f"{vm.name}: wrong modes:\n{modes}")
+    out = vm.run("doas ss -Htuln")
+    ports = [x.split()[4] for x in out.splitlines() if not re.search(r"(127\.0\.0\.1|\[::1\]):|:(68|546)$", x.split()[4])]
+    check(not ports, f"{vm.name}: open ports: {ports}")
+    check("reboot(8)" in vm.run("man -k reboot"), f"{vm.name}: no manual pages")
+    vm.run("man 1 ls | grep -q 'list directory contents'; test $(sysctl -n kernel.kptr_restrict) = 2")
+    vm.run("bash -lic 'complete -p doas >/dev/null; alias ls' 2>/dev/null | grep -q color; command -v $EDITOR")
+    vm.run(". /etc/os-release; test $ID = andesite; . /usr/lib/os-release; test -n \"$PRETTY_NAME\"")
+    out = vm.run("doas quarry verify | grep -v 'configuration file'", check=False)
+    check("0 problems" in out, f"{vm.name}: {out}")
+    say(f"{vm.name}: permissions, ports, manual pages and package files are in order")
+
+
+def check_ssh(vm):
+    vm.run("doas service enable --now sshd", 90)
+    vm.run("ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519 </dev/null && cp ~/.ssh/id_ed25519.pub ~/.ssh/authorized_keys", 60)
+    out = vm.run("for i in 1 2 3 4 5 6; do ssh -n -o StrictHostKeyChecking=no localhost 'id -un; echo $0' && break; sleep 2; done", 90)
+    check("tess" in out, f"{vm.name}: ssh: {out}")
+    vm.run("doas service disable --now sshd", 60)
+    say(f"{vm.name}: ssh works")
+
+
+def check_kernel_upgrade(ctx, vm):
+    """Installing the kernel again takes the same way as an upgrade."""
+    before = vm.run("stat -c %Y /boot/initramfs-*.img /boot/grub/grub.cfg")
+    vm.run(f"doas quarry --yes --reinstall --repo http://10.0.2.2:{ctx.port}/repo install linux", 600)
+    after = vm.run("stat -c %Y /boot/initramfs-*.img /boot/grub/grub.cfg")
+    check(all(int(b) > int(a) for a, b in zip(before.split(), after.split())), f"{vm.name}: not made again: {before} {after}")
+    vm.run("doas grep -q \"vmlinuz-$(uname -r)\" /boot/grub/grub.cfg")
+    say(f"{vm.name}: the kernel package renewed the initramfs and the boot menu")
+
+
 def power_off(vm, cmd="doas poweroff"):
     vm.send(cmd + "\n")
     vm.wait_off(90)
@@ -165,6 +202,9 @@ def check_installed(ctx, vm):
 def check_package(ctx, vm):
     """Install and remove a package from a repository on the network."""
     vm.run(f"doas quarry --yes --repo http://10.0.2.2:{ctx.port}/repo install {ctx.package}", 180)
+    for bad, text in ("badindex", "BAD SIGNATURE"), ("badpackage", "does not match"):
+        out = vm.run(f"doas quarry clean; doas quarry --yes --repo http://10.0.2.2:{ctx.port}/{bad} --reinstall install {ctx.package}; test $? != 0", 180)
+        check(text in out, f"{vm.name}: a repository with a {bad} was not refused as expected:\n{out}")
     vm.run(f"quarry list | grep -q '^{ctx.package} '")
     vm.run(f"quarry verify {ctx.package}")
     vm.run(f"doas quarry --yes remove {ctx.package}", 120)
@@ -182,7 +222,31 @@ def live_bios(ctx, work):
         check_services(vm)
         check_network(vm, ctx.port)
         vm.run("quarry list | head -n 3 && command -v andesite-install")
-        power_off(vm)
+        check_defaults(vm)
+        power_off(vm, "doas reboot")
+
+
+@test()
+def live_splash(ctx, work):
+    """The first entry of the menu, as most people see it."""
+    with VM(work, "live-splash", iso=ctx.iso, log=say) as vm:
+        vm.wait_picture("grub", 60)
+        vm.key("ret")
+        time.sleep(2 * SLOW)
+        for i in range(20 * SLOW):
+            if vm.colors("probe") >= 200:
+                vm.screenshot("splash")
+            elif i > 5 * SLOW:
+                break
+            time.sleep(1)
+        time.sleep(5 * SLOW)
+        vm.screenshot("console")
+        vm.type("doas sh -c 'service list; echo shell-works' >/tmp/out; doas cp /tmp/out /dev/ttyS0\n")
+        vm.expect("shell-works", 30)
+        vm.type("doas poweroff\n")
+        time.sleep(1 * SLOW)
+        vm.screenshot("shutdown")
+        vm.wait_off(90)
 
 
 @test()
@@ -212,7 +276,10 @@ def install_bios(ctx, work):
                 check("recovering journal" not in vm.run("doas dmesg; doas cat /run/fsck-root.log 2>/dev/null; true"), "the file system was not unmounted")
             else:
                 check_network(vm, ctx.port)
+                check_defaults(vm)
                 check_package(ctx, vm)
+                check_ssh(vm)
+                check_kernel_upgrade(ctx, vm)
             power_off(vm)
 
 
@@ -237,6 +304,64 @@ def install_uefi_encrypted(ctx, work):
             check("/dev/mapper/cryptroot" in vm.run("findmnt -no SOURCE /"), "the root is not encrypted")
             check_installed(ctx, vm)
             power_off(vm)
+
+
+@test()
+def install_interactive(ctx, work):
+    """The dialogs, with the keyboard; UEFI, without a serial console."""
+    disk = ctx.disk("install-interactive")
+
+    def step(text, name=None, wait=0.7):
+        vm.type(text)
+        time.sleep(wait * SLOW)
+        if name:
+            vm.screenshot(name)
+
+    with VM(work, "dialogs", uefi=True, iso=ctx.iso, disks=[disk], log=say) as vm:
+        live_shell(vm)
+        step("andesite-install\n", "1-welcome", 1.5)
+        step("\n", None, 1.5)
+        step("german", "2-keyboard")
+        vm.key("ctrl", "u")
+        step("us\n", None, 1.5)
+        step("istanbul", "3-time-zone")
+        step("\n", "4-disk", 1.5)
+        step("\n", "5-encryption")
+        step("\n", "6-software")
+        step("\n", "7-remote-login")
+        step("\n")
+        vm.key("ctrl", "u")
+        step("columns\n")
+        step("Tess Tester\n", "8-user")
+        step("\n")
+        step(PASSWORD + "\n")
+        step(PASSWORD + "\n")
+        step("\n", "9-summary", 1)
+        vm.key("left")
+        step("\n")
+        step("erase\n", "10-progress", 10)
+        end = time.time() + 900 * SLOW
+        while not vm.proc.poll() and time.time() < end:  # "Restart now" is the default; keys are ignored before
+            step("\n", None, 5)
+            if vm.proc.poll() is not None:
+                break
+        check(vm.proc.poll() is not None, "the installer did not restart the computer")
+    with VM(work, "columns", uefi=True, disks=[disk], log=say) as vm:
+        vm.wait_picture("grub", 60)
+        time.sleep(30 * SLOW)
+        vm.screenshot("login")
+        step("tess\n", None, 2)
+        step(PASSWORD + "\n", None, 3)
+        step("andesite-fetch\n", "shell", 2)
+        step("doas sh -c 'cat /etc/hostname /etc/vconsole.conf; id tess; echo mode=$(cat /proc/cmdline) >&2' >/tmp/out 2>&1\n", None, 1)
+        step(PASSWORD + "\n", None, 1)
+        step("doas cp /tmp/out /dev/ttyS0\n", None, 1)
+        out = vm.expect(r"(?s)columns(.*)mode=(.*)", 30)
+        check("KEYMAP=us" in out[1] and "10(wheel)" in out[1], f"wrong settings: {out[0]}")
+        vm.type("doas poweroff\n")
+        time.sleep(1 * SLOW)
+        vm.screenshot("shutdown")
+        vm.wait_off(90)
 
 
 @test("desktop")
@@ -298,9 +423,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         else:
             super().do_GET()
 
+    def copyfile(self, source, outputfile):
+        # /badindex and /badpackage are the repository after somebody changed it.
+        name = os.path.basename(self.path)
+        if (self.path.startswith("/badindex/") and name == "andesite.db") or (self.path.startswith("/badpackage/") and name.endswith(".qpk")):
+            data = bytearray(source.read())
+            data[len(data) // 2] ^= 1
+            outputfile.write(data)
+        else:
+            super().copyfile(source, outputfile)
+
     def translate_path(self, path):
         name = os.path.basename(path)
-        return str(BUILD / "repo" / name) if path.startswith("/repo/") else "/nonexistent"
+        return str(BUILD / "repo" / name) if re.match(r"/(repo|badindex|badpackage)/", path) else "/nonexistent"
 
     def log_message(self, *_):
         pass
