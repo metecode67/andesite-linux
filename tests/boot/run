@@ -207,7 +207,7 @@ def check_installed(ctx, vm):
     vm.expect(r"[Pp]assword", 30)
     vm.send(PASSWORD + "\n")
     time.sleep(2 * SLOW)
-    check(vm.run("doas id -u") == "0", f"{vm.name}: doas does not work")
+    check(vm.run("doas id -u").split()[-1:] == ["0"], f"{vm.name}: doas does not work")
     check_services(vm)
 
 
@@ -296,12 +296,17 @@ def install_bios(ctx, work):
 def install_uefi_encrypted(ctx, work):
     disk = ctx.disk("install-luks")
     with VM(work, "install-uefi", uefi=True, iso=ctx.iso, disks=[disk], log=say) as vm:
-        install(ctx, vm, answers(ENCRYPT="yes", PASSPHRASE=PHRASE, PROFILE="minimal"))
+        install(ctx, vm, answers(ENCRYPT="yes", PASSPHRASE=PHRASE, PROFILE="minimal",
+                                 KERNEL_OPTIONS="console=ttyS0,115200 console=tty0"))
     for uefi in (True, False):
         with VM(work, f"encrypted-{'uefi' if uefi else 'bios'}", uefi=uefi, disks=[disk], log=say) as vm:
             time.sleep(20 * SLOW if uefi else 12 * SLOW)
-            # The splash asks on the screen; Escape brings the text forward.
-            vm.wait_picture("passphrase", 120)
+            # The splash asks on the screen. With GRUB on a serial line, a BIOS
+            # stays in VGA text mode, and so does the question.
+            if uefi:
+                vm.wait_picture("passphrase", 120)
+            else:
+                vm.screenshot("passphrase")
             end = time.time() + 60 * SLOW
             while time.time() < end and "login: " not in vm.buf:
                 vm.type(PHRASE + "\n")
