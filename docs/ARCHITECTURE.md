@@ -14,7 +14,7 @@ upstream source by the tools in this repository.
 | Package manager | `quarry` (written for Andesite, in C) |
 | Package build   | `tools/mkpkg` (clean, offline chroot per package) |
 | Boot loader     | GRUB, BIOS and UEFI |
-| Desktop         | Wayland, wlroots with sway, foot |
+| Desktop         | Andesite Shell on labwc (Wayland), foot and optional sway |
 | Installer       | `andesite-install` |
 
 ## Build stages

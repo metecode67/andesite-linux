@@ -15,7 +15,17 @@ recipes, init setup, installer and images are all in this repository.
 | Init/services   | dinit |
 | Package manager | `quarry`, written for Andesite in C |
 | Boot loader     | GRUB, for BIOS and UEFI |
-| Desktop         | Wayland, with sway and foot |
+| Desktop         | Andesite Shell on Wayland with labwc and foot, optional sway session |
+
+## Getting started
+
+[Build and test Andesite](docs/building.md) covers host requirements, local
+signing keys and QEMU. To inspect the package build order without root or
+downloads, run `tools/buildall --dry-run` from the repository root.
+
+- [Package recipes](docs/packaging.md)
+- [Quarry commands](docs/quarry.md)
+- [Installation](docs/installation.md) and [desktop shortcuts](docs/desktop.md)
 
 ## How it is built
 
