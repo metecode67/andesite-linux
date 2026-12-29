@@ -94,7 +94,7 @@ static void on_choice(GtkButton *b, gpointer data)
 static void on_opened(gpointer p)
 {
     gtk_widget_set_visible(suspend, andesite_get_bool("Power", "CanSuspend", FALSE));
-    gtk_widget_add_css_class(GTK_WIDGET(panel_window(menu)), "dimmed");
+    gtk_widget_add_css_class(GTK_WIDGET(panel_window(menu)), "shade-behind");
     gtk_widget_grab_focus(first);
 }
 

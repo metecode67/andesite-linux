@@ -91,7 +91,7 @@ static gboolean on_key(GtkEventControllerKey *c, guint key, guint code, GdkModif
 static void build(void)
 {
     window = layer_window_new("auth", GTK_LAYER_SHELL_LAYER_OVERLAY, NULL);
-    gtk_widget_add_css_class(GTK_WIDGET(window), "dimmed");
+    gtk_widget_add_css_class(GTK_WIDGET(window), "shade-behind");
     for (int e = 0; e < GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; e++)
         gtk_layer_set_anchor(window, e, TRUE);
     gtk_layer_set_exclusive_zone(window, -1);
