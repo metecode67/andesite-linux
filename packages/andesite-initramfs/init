@@ -87,7 +87,8 @@ wait_for() { # device seconds: sets $dev
 	done
 }
 
-[ -n "$splash" ] && andesite-splash daemon
+if [ -n "$splash" ]; then andesite-splash daemon
+elif [ -n "$quiet" ]; then (. /etc/initrd-release; echo; echo "  Starting $PRETTY_NAME"; echo); fi
 say "loading drivers"
 for m in $MODULES_LOAD $(echo "$modules" | tr , ' '); do modprobe -q -b "$m"; done
 coldplug
@@ -198,6 +199,7 @@ at init
 
 # Leave with the kernel file systems in place, and forward the arguments the
 # kernel did not know ("single" and the like).
+if [ -n "$quiet" ] && [ "$init" = /usr/bin/init ]; then set -- --quiet --console-level error "$@"; fi
 for m in dev proc sys run; do mkdir -p /root/$m 2>/dev/null; mount --move /$m /root/$m; done
 exec switch_root /root "$init" "$@"
 rescue "switch_root failed"
