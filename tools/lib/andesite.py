@@ -952,6 +952,8 @@ class Builder:
             "LC_ALL": "C.UTF-8", "TZ": "UTC", "CFLAGS": c["ANDESITE_CFLAGS"], "CXXFLAGS": c["ANDESITE_CFLAGS"],
             "LDFLAGS": c["ANDESITE_LDFLAGS"], "MAKEFLAGS": f"-j{jobs}" + (f" -l{self.load}" if jobs > 1 else ""),
             "SOURCE_DATE_EPOCH": c["SOURCE_DATE_EPOCH"], "JOBS": str(jobs), "TARGET": c["DISTRO_TARGET"],
+            # Autoconf's config.guess would say x86_64-pc-linux-musl.
+            "build_alias": c["DISTRO_TARGET"],
             "SRC": "/build/src", "PKG": "/build/pkg", "RECIPE": "/build/recipe",
             "FORCE_UNSAFE_CONFIGURE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONHASHSEED": "0",
             "CARGO_BUILD_JOBS": str(jobs), "CMAKE_BUILD_PARALLEL_LEVEL": str(jobs), "NINJAFLAGS": f"-j{jobs}",
