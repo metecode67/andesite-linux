@@ -1,2 +1,2 @@
 # The base system, a kernel and the boot loader.
-base linux grub efibootmgr intel-ucode linux-firmware
+base linux grub efibootmgr intel-ucode linux-firmware andesite-splash wireless-regdb
