@@ -25,18 +25,33 @@ mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /run
 
 . /etc/initramfs.conf
 root= rootfstype= rootflags= rootdelay=30 ro=ro init=/usr/bin/init live= copytoram= break= quiet= cryptdevice= modules= splash=
-for w in $(cat /proc/cmdline); do
-	case $w in
-	root=*|rootfstype=*|rootflags=*|rootdelay=*|init=*|live=*|break=*|cryptdevice=*|modules=*)
-		eval "${w%%=*}=\${w#*=}" ;;
-	ro|rw) ro=$w ;;
-	quiet) quiet=1 ;;
-	splash) splash=1 ;;
-	nosplash) nosplash=1 ;;
-	copytoram) copytoram=1 ;;
-	break) break=premount ;;
-	esac
-done
+parse_cmdline() {
+	# Kernel command lines are whitespace separated. Disable pathname expansion
+	# while splitting them, and assign only the options understood by init.
+	set -f
+	for w in $(cat "$1"); do
+		key=\${w%%=*} value=\${w#*=}
+		case $key in
+		root) root=$value ;;
+		rootfstype) rootfstype=$value ;;
+		rootflags) rootflags=$value ;;
+		rootdelay) rootdelay=$value ;;
+		init) init=$value ;;
+		live) live=$value ;;
+		break) break=$value ;;
+		cryptdevice) cryptdevice=$value ;;
+		modules) modules=$value ;;
+		ro|rw) ro=$key ;;
+		quiet) quiet=1 ;;
+		splash) splash=1 ;;
+		nosplash) nosplash=1 ;;
+		copytoram) copytoram=1 ;;
+		break) break=premount ;;
+		esac
+	done
+	set +f
+}
+parse_cmdline /proc/cmdline
 
 [ -n "${nosplash-}" ] && splash=
 [ -x /bin/andesite-splash ] || splash=

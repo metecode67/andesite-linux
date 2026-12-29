@@ -60,6 +60,8 @@ jobs:
             libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
       - name: Recipes and shell scripts
         run: make lint
+      - name: initramfs parser
+        run: make test-initramfs
       - name: quarry
         run: sudo tests/quarry/run.sh
       - name: andesited
