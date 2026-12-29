@@ -19,6 +19,8 @@ build() {
 
 package() {
 	make DESTDIR="$PKG" install
+	# There is no group netdev here; dbus-daemon would complain at every start.
+	sed -i '/<policy group="netdev">/,/<\/policy>/d' "$PKG/usr/share/dbus-1/system.d/iwd-dbus.conf"
 	install -Dm 644 "$SRC/main.conf" "$PKG/etc/iwd/main.conf"
 	install -Dm 644 "$SRC/iwd.service" "$PKG/usr/lib/dinit.d/iwd"
 	install -d -m 700 "$PKG/var/lib/iwd"

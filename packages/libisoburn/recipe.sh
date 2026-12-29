@@ -6,7 +6,7 @@ url="https://www.gnu.org/software/xorriso/"
 license="GPL-3.0-or-later"
 sources=("https://ftp.gnu.org/gnu/xorriso/xorriso-$version.tar.gz")
 sha256=("b1455ecafbf0692ddafe1d71002a96f2ce2d77f4deae602678261ce033f97bc8")
-depends=(musl)
+depends=(musl zlib)
 provides=(xorriso)
 
 build() {

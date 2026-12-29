@@ -23,6 +23,7 @@ build() {
 package() {
 	make DESTDIR="$PKG" STRIP=true install
 	ln -s vim "$PKG/usr/bin/vi"
+	rm "$PKG/usr/share/applications/gvim.desktop" # there is no gvim
 	install -Dm644 ../vimrc "$PKG/etc/vimrc"
 	# translations of the tutor and menus are useless without message catalogues
 	rm -rf "$PKG"/usr/share/man/??  "$PKG"/usr/share/man/??.* "$PKG"/usr/share/man/??_??

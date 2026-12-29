@@ -7,6 +7,7 @@ license="MIT"
 sources=("https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/$version/fontconfig-$version.tar.gz")
 sha256=("cecf4125622ed674d5630b6deaeff43e3695afe197bdcc560363a1820d858112")
 depends=(freetype expat)
+conffiles=(/etc/fonts/fonts.conf /etc/fonts/conf.d/README)
 makedepends=(meson gperf)
 
 build() {

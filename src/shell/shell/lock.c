@@ -159,7 +159,7 @@ static void on_monitor(GtkSessionLockInstance *instance, GdkMonitor *monitor, gp
     gtk_widget_add_css_class(f->date, "lock-date");
     gtk_box_append(GTK_BOX(column), f->time);
     gtk_box_append(GTK_BOX(column), f->date);
-    GtkWidget *avatar = adw_avatar_new(80, g_get_real_name(), TRUE), *name = gtk_label_new(g_get_user_name());
+    GtkWidget *avatar = adw_avatar_new(80, g_get_user_name(), TRUE), *name = gtk_label_new(g_get_user_name());
     gtk_widget_set_margin_top(avatar, 48);
     gtk_widget_add_css_class(name, "title-3");
     g_object_set_data(G_OBJECT(avatar), "name", name);

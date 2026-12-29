@@ -8,7 +8,7 @@ sources=("https://user-dirs.freedesktop.org/releases/xdg-user-dirs-$version.tar.
 sha256=("b8e34286278f4fef3e1bfe9685c395ccc0eb50c14d3a2fb4953dd00fbfd3af39")
 depends=(musl)
 makedepends=(meson ninja gettext)
-conffiles=(/etc/xdg/user-dirs.conf /etc/xdg/user-dirs.defaults)
+conffiles=(/etc/xdg/autostart/xdg-user-dirs.desktop /etc/xdg/user-dirs.conf /etc/xdg/user-dirs.defaults)
 
 build() {
 	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --buildtype=plain --wrap-mode=nodownload -Ddocs=false
