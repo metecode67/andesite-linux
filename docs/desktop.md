@@ -50,6 +50,16 @@ calls and protected (DRM) video do not work, and a video inside a page that was 
 disk stays empty (open the video itself, with the media player). Dillo is a much smaller browser
 without scripts.
 
+Press Ctrl+Shift+P to open a private window. Its address bar suggests
+bookmarks without drawing on regular browsing history. Private windows
+share cookies and a download list until the last private window closes.
+Downloaded files and bookmarks remain on disk. The browser omits private
+downloads from Recent Files and leaves their names out of notifications.
+
+To start with a fresh window, turn off **Open the last tabs again** in
+Preferences. This also removes the saved list of regular tabs. Use the
+History window to clear past visits separately.
+
 ## The tiling session
 
 `quarry install desktop-tiling` adds a second session, "Andesite Tiling", with

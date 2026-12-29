@@ -5,7 +5,7 @@ struct _BrowserWindow {
     AdwApplicationWindow parent;
     gboolean private, quiet, closing;
     AdwTabView *tabs;
-    GtkWidget *view, *back, *forward, *reload, *entry, *star, *zoom;
+    GtkWidget *view, *back, *forward, *reload, *entry, *star, *zoom, *downloads;
     GtkWidget *popover, *list;       /* suggestions */
     GtkWidget *info;                 /* site information popover */
     GSList *closed;                  /* addresses of closed tabs */
@@ -379,7 +379,7 @@ static void show_info(BrowserWindow *self)
             : "The connection is not encrypted. Others on the network can read and change it. Do not enter passwords.");
     }
     gtk_box_append(GTK_BOX(box), group);
-    if (origin && g_str_has_prefix(uri, "http")) {
+    if (origin && !browser_tab_is_private(tab) && g_str_has_prefix(uri, "http")) {
         GtkWidget *site_group = adw_preferences_group_new(), *block = adw_switch_row_new();
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(block), "Block ads and trackers");
         adw_switch_row_set_active(ADW_SWITCH_ROW(block), browser_tab_blocking(tab));
@@ -422,7 +422,7 @@ static void set_zoom(BrowserWindow *self, double level)
         return;
     level = CLAMP(level, 0.3, 5);
     webkit_web_view_set_zoom_level(browser_tab_view(tab), level);
-    if (!self->private) {
+    if (!browser_tab_is_private(tab)) {
         char text[G_ASCII_DTOSTR_BUF_SIZE];
         g_autofree char *origin = origin_of(browser_tab_uri(tab));
         g_ascii_formatd(text, sizeof text, "%.2f", level);
@@ -610,7 +610,8 @@ static void browser_window_init(BrowserWindow *self)
     gtk_actionable_set_action_name(GTK_ACTIONABLE(self->zoom), "win.zoom-reset");
     gtk_widget_set_tooltip_text(self->zoom, "Back to 100%");
     adw_header_bar_pack_end(ADW_HEADER_BAR(bar), more);
-    adw_header_bar_pack_end(ADW_HEADER_BAR(bar), downloads_button());
+    self->downloads = gtk_menu_button_new();
+    adw_header_bar_pack_end(ADW_HEADER_BAR(bar), self->downloads);
     adw_header_bar_pack_end(ADW_HEADER_BAR(bar), button("tab-new-symbolic", "New tab", "win.new-tab"));
     adw_header_bar_pack_end(ADW_HEADER_BAR(bar), self->star);
     adw_header_bar_pack_end(ADW_HEADER_BAR(bar), self->zoom);
@@ -639,6 +640,7 @@ BrowserWindow *browser_window_new(gboolean private)
 {
     BrowserWindow *self = g_object_new(BROWSER_TYPE_WINDOW, "application", browser_app(), NULL);
     self->private = private;
+    downloads_bind(GTK_MENU_BUTTON(self->downloads), browser_session(private));
     if (private)
         gtk_widget_add_css_class(GTK_WIDGET(self), "private");
     return self;

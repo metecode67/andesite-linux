@@ -52,7 +52,6 @@ AdwTabView *browser_window_tabs(BrowserWindow *self);
 
 /* --- downloads.c, library.c, prefs.c --------------------------------------- */
 void downloads_watch(WebKitNetworkSession *session);
-GtkWidget *downloads_button(void);
-gboolean downloads_active(void);
+void downloads_bind(GtkMenuButton *button, WebKitNetworkSession *session);
 void library_show(BrowserWindow *window, const char *page);      /* "history", "bookmarks" */
 void prefs_show(BrowserWindow *window);

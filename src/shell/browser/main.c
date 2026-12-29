@@ -32,8 +32,6 @@ const char *browser_search_url(void)
     return search_engines[0].url;
 }
 
-static void on_hidden_gone(gpointer data, GObject *session) { hidden = NULL; }
-
 /* The private session lives as long as a private window uses it. */
 WebKitNetworkSession *browser_session(gboolean private)
 {
@@ -43,8 +41,6 @@ WebKitNetworkSession *browser_session(gboolean private)
         hidden = webkit_network_session_new_ephemeral();
         downloads_watch(hidden);
         webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(hidden), TRUE);
-        g_object_weak_ref(G_OBJECT(hidden), on_hidden_gone, NULL);
-        g_object_set_data_full(G_OBJECT(gtk_application_get_active_window(GTK_APPLICATION(app))), "session", hidden, g_object_unref);
     }
     return hidden;
 }
@@ -171,7 +167,7 @@ static gboolean restore_session(void)
 static BrowserWindow *new_window(gboolean private)
 {
     BrowserWindow *w = browser_window_new(private);
-    gtk_window_present(GTK_WINDOW(w)); /* first: the private session belongs to the window */
+    gtk_window_present(GTK_WINDOW(w));
     browser_window_open(w, NULL, TRUE);
     return w;
 }
@@ -272,7 +268,18 @@ static int on_command_line(GApplication *a, GApplicationCommandLine *line, gpoin
 
 static void on_window_removed(GtkApplication *a, GtkWindow *w, gpointer data)
 {
-    /* Closing the last window ends the session as it was; closing one of several forgets it. */
+    if (!BROWSER_IS_WINDOW(w))
+        return;
+    if (browser_window_is_private(BROWSER_WINDOW(w))) {
+        /* Even if a download keeps WebKit alive, the next private window
+         * starts with fresh cookies and an empty list of downloads. */
+        for (GList *l = gtk_application_get_windows(a); l; l = l->next)
+            if (l->data != w && BROWSER_IS_WINDOW(l->data) && browser_window_is_private(l->data))
+                return;
+        g_clear_object(&hidden);
+        return;
+    }
+    /* Closing the last regular window preserves the session as it was. */
     gboolean last = TRUE;
     for (GList *l = gtk_application_get_windows(a); l; l = l->next)
         last &= !(BROWSER_IS_WINDOW(l->data) && !browser_window_is_private(l->data));
