@@ -155,7 +155,7 @@ void browser_window_go(BrowserWindow *self, const char *uri)
 static gboolean on_close_page(AdwTabView *v, AdwTabPage *page, BrowserWindow *self)
 {
     BrowserTab *tab = BROWSER_TAB(adw_tab_page_get_child(page));
-    if (!browser_tab_is_start(tab))
+    if (!browser_tab_is_start(tab) && browser_tab_is_private(tab) == self->private)
         self->closed = g_slist_prepend(self->closed, g_strdup(browser_tab_uri(tab)));
     adw_tab_view_close_page_finish(v, page, TRUE);
     if (adw_tab_view_get_n_pages(v) == 0 && !self->closing)
@@ -251,7 +251,7 @@ static void on_typed(GtkEditable *e, BrowserWindow *self)
         hide_suggestions(self);
         return;
     }
-    g_autoptr(GPtrArray) found = store_suggest(text, 7);
+    g_autoptr(GPtrArray) found = store_suggest(text, 7, !self->private);
     for (guint i = 0; i < found->len; i++) {
         Entry *s = found->pdata[i];
         g_autofree char *shown = address_for_display(s->uri);

@@ -1,0 +1,31 @@
+#pragma once
+#include <gio/gio.h>
+
+/* --- store.c: history, bookmarks, site choices, preferences ---------------- */
+typedef struct { char *uri, *title; gint64 time; } Entry;
+void entry_free(Entry *e);
+void store_init(void);
+void store_close(void);
+void store_visit(const char *uri, const char *title);
+void store_title(const char *uri, const char *title);
+GPtrArray *store_history(const char *text, int limit);     /* newest first */
+GPtrArray *store_top(int limit);                           /* most visited */
+GPtrArray *store_suggest(const char *text, int limit, gboolean include_history);
+void store_forget(const char *uri);
+void store_forget_since(gint64 since);                     /* seconds; 0: everything */
+GPtrArray *store_bookmarks(const char *text);
+gboolean store_is_bookmark(const char *uri);
+void store_set_bookmark(const char *uri, const char *title, gboolean on);
+/* Per site ("https://example.org") choices. "" when nothing was chosen. */
+char *store_site(const char *origin, const char *key);
+void store_set_site(const char *origin, const char *key, const char *value);  /* NULL forgets */
+void store_forget_sites(void);
+char *origin_of(const char *uri);                          /* NULL if none */
+/* Preferences: "search", "restore", "block", "https". */
+char *pref_get(const char *key, const char *fallback);
+gboolean pref_bool(const char *key, gboolean fallback);
+void pref_set(const char *key, const char *value);
+
+/* Previous regular windows. No session is kept while restoration is off. */
+GKeyFile *store_load_session(void);
+void store_save_session(GKeyFile *windows);
