@@ -48,7 +48,8 @@
 #pragma GCC diagnostic pop
 
 #define SOCKET_DIR "/run/andesite"
-#define SOCKET SOCKET_DIR "/splash"
+#define SOCKET_NAME "splash"
+#define SOCKET SOCKET_DIR "/" SOCKET_NAME
 #define EMBER 0xf0883e
 #define TEXT 0xd5dbe5
 #define MUTED 0x8893a6
@@ -75,6 +76,7 @@ typedef struct {
 
 static Output outs[8];
 static int nouts, card = -1;
+static int dev_dir = -1, run_dir = -1;
 static char card_path[64];
 static int tty = -1;
 static struct termios tty_saved;
@@ -387,14 +389,15 @@ static bool set_output(int fd, struct drm_mode_card_res *res, uint32_t *crtcs, u
 
 static bool open_card(void)
 {
-	DIR *d = opendir("/dev/dri");
+	int dri = openat(dev_dir, "dri", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	DIR *d = dri < 0 ? NULL : fdopendir(dri);
 	struct dirent *e;
 	while (d && !nouts && (e = readdir(d))) {
 		uint32_t crtcs[32], conns[64], encs[64], fbs[1], used = 0;
 		if (strncmp(e->d_name, "card", 4))
 			continue;
-		snprintf(card_path, sizeof card_path, "/dev/dri/%.40s", e->d_name);
-		int fd = open(card_path, O_RDWR | O_CLOEXEC);
+		snprintf(card_path, sizeof card_path, "dri/%.40s", e->d_name);
+		int fd = openat(dev_dir, card_path, O_RDWR | O_CLOEXEC);
 		if (fd < 0)
 			continue;
 		card = fd;
@@ -427,28 +430,56 @@ static bool open_card(void)
 }
 
 /* The firmware's frame buffer goes away when the real driver starts. */
+/* When a real driver replaces the framebuffer of the firmware, writing to the old
+ * picture raises SIGBUS until card_lost() notices. Let those writes go nowhere. */
+static void bus_error(int sig, siginfo_t *si, void *ctx)
+{
+	(void)sig, (void)ctx;
+	for (int i = 0; i < nouts; i++) {
+		char *a = si->si_addr, *m = (char *)outs[i].map;
+		if (m && a >= m && a < m + outs[i].size &&
+		    mmap(m, outs[i].size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == m)
+			return;
+	}
+	_exit(1);
+}
+
 static bool card_lost(void)
 {
 	struct drm_mode_card_res r = { 0 };
 	struct stat a, b;
-	return xioctl(card, DRM_IOCTL_MODE_GETRESOURCES, &r) || stat(card_path, &a) || fstat(card, &b) || a.st_rdev != b.st_rdev;
+	return xioctl(card, DRM_IOCTL_MODE_GETRESOURCES, &r) || fstatat(dev_dir, card_path, &a, 0) || fstat(card, &b) || a.st_rdev != b.st_rdev;
 }
 
 /* --- keyboard ----------------------------------------------------------------- */
 
 static void tty_open(void)
 {
-	tty = open("/dev/tty1", O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
-	if (tty < 0 || tcgetattr(tty, &tty_saved))
+	static bool saved;
+	tty = openat(dev_dir, "tty1", O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
+	if (tty < 0 || (!saved && tcgetattr(tty, &tty_saved)))
 		return;
+	saved = true;
 	struct termios t = tty_saved;
 	cfmakeraw(&t);
 	t.c_oflag |= OPOST | ONLCR;
 	tty_raw = !tcsetattr(tty, TCSAFLUSH, &t);
 }
 
+/* A service that had the console as its terminal hangs it up when it ends;
+ * then our descriptor is dead as well. */
+static void tty_check(void)
+{
+	int mode;
+	if (tty >= 0 && ioctl(tty, KDGETMODE, &mode)) {
+		close(tty);
+		tty_open();
+	}
+}
+
 static void tty_mode(bool graphics)
 {
+	tty_check();
 	if (tty >= 0)
 		ioctl(tty, KDSETMODE, graphics ? KD_GRAPHICS : KD_TEXT);
 }
@@ -611,7 +642,7 @@ static void command(int fd)
 			xioctl(card, DRM_IOCTL_DROP_MASTER, NULL);
 			retained = true;
 		}
-		unlink(SOCKET);
+		unlinkat(run_dir, SOCKET_NAME, 0);
 		if (send(fd, "ok\n", 3, MSG_NOSIGNAL) < 0) {}
 		close(fd);
 		if (keep)
@@ -640,6 +671,12 @@ static int daemon_main(void)
 	}
 	if (!stbtt_InitFont(&font, font_data, 0))
 		return 1;
+	/* The program outlives the initramfs: after switch_root its "/" is empty,
+	 * but these directories stay reachable through descriptors. */
+	dev_dir = open("/dev", O_PATH | O_DIRECTORY | O_CLOEXEC);
+	run_dir = open(SOCKET_DIR, O_PATH | O_DIRECTORY | O_CLOEXEC);
+	struct sigaction bus = { .sa_sigaction = bus_error, .sa_flags = SA_SIGINFO };
+	sigaction(SIGBUS, &bus, NULL);
 	/* shutdown(8) sends SIGTERM to everything; stay until SIGKILL. */
 	signal(SIGTERM, SIG_IGN);
 	signal(SIGHUP, SIG_IGN);
@@ -676,6 +713,7 @@ static int daemon_main(void)
 			answer(false);
 		if (now() - checked > .4) {
 			checked = now();
+			tty_check();
 			if (nouts && !hidden && card_lost())
 				close_card();
 			if (!nouts && !hidden && !text_only && open_card())
@@ -693,8 +731,13 @@ static int client(int argc, char **argv)
 	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = SOCKET };
 	char b[512] = "";
 	int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-	if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof a))
+	if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof a)) {
+		if (!strcmp(argv[0], "quit") && !unlink(SOCKET)) { /* it died: bring the text back in its place */
+			int t = open("/dev/tty1", O_RDWR | O_NOCTTY | O_CLOEXEC);
+			ioctl(t, KDSETMODE, KD_TEXT);
+		}
 		return 3; /* none is running */
+	}
 	for (int i = 0; i < argc; i++)
 		snprintf(b + strlen(b), sizeof b - strlen(b), "%s%s", i ? " " : "", argv[i]);
 	for (char *p = b; *p; p++)
