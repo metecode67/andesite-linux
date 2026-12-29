@@ -149,6 +149,18 @@ def power_off(vm, cmd="doas poweroff"):
     say(f"{vm.name}: turned off cleanly")
 
 
+def power_off_seen(vm):
+    """Turn off from the keyboard, with a picture of it if there is time."""
+    vm.type("doas poweroff\n")
+    try:
+        for i in range(9):
+            time.sleep(0.5)
+            vm.screenshot(f"shutdown-{i}")
+    except (Failure, OSError, ValueError):
+        pass
+    vm.wait_off(90)
+
+
 def log_in(vm, user, password):
     vm.expect(r"login: ", 300)
     vm.send(user + "\n")
@@ -232,21 +244,18 @@ def live_splash(ctx, work):
     with VM(work, "live-splash", iso=ctx.iso, log=say) as vm:
         vm.wait_picture("grub", 60)
         vm.key("ret")
-        time.sleep(2 * SLOW)
-        for i in range(20 * SLOW):
+        seen = 0
+        for i in range(9 * SLOW):
             if vm.colors("probe") >= 200:
+                seen += 1
                 vm.screenshot("splash")
-            elif i > 5 * SLOW:
-                break
             time.sleep(1)
-        time.sleep(5 * SLOW)
+        check(seen >= 5, "the splash did not stay until the login")
         vm.screenshot("console")
+        check(vm.colors("probe") > 3, "the text console did not come back")
         vm.type("doas sh -c 'service list; echo shell-works' >/tmp/out; doas cp /tmp/out /dev/ttyS0\n")
         vm.expect("shell-works", 30)
-        vm.type("doas poweroff\n")
-        time.sleep(1 * SLOW)
-        vm.screenshot("shutdown")
-        vm.wait_off(90)
+        power_off_seen(vm)
 
 
 @test()
@@ -358,10 +367,7 @@ def install_interactive(ctx, work):
         step("doas cp /tmp/out /dev/ttyS0\n", None, 1)
         out = vm.expect(r"(?s)columns(.*)mode=(.*)", 30)
         check("KEYMAP=us" in out[1] and "10(wheel)" in out[1], f"wrong settings: {out[0]}")
-        vm.type("doas poweroff\n")
-        time.sleep(1 * SLOW)
-        vm.screenshot("shutdown")
-        vm.wait_off(90)
+        power_off_seen(vm)
 
 
 @test("desktop")
