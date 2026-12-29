@@ -60,7 +60,7 @@ package() {
 	find "$fw" -xtype l -delete
 	find "$fw" -xtype l -delete
 	find "$fw" -type d -empty -delete
-	install -Dm 644 -t "$PKG/usr/share/licenses/linux-firmware" WHENCE LICEN[CS]E.* LICENSES/*
+	install -Dm 644 -t "$PKG/usr/share/licenses/linux-firmware" WHENCE LICENSE LICENSES/*
 }
 
 move() { # package class
