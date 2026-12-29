@@ -1,6 +1,5 @@
 /* org.andesite.Browser: application, WebKit set-up, session. */
 #include "browser.h"
-#include <glib/gstdio.h>
 
 const struct SearchEngine search_engines[] = {
     { "duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s" },
@@ -93,15 +92,15 @@ static void set_up_webkit(void)
 
 /* --- Session -------------------------------------------------------------- */
 
-static char *session_path(void) { return g_build_filename(g_get_user_state_dir(), "andesite", "browser-session", NULL); }
+static BrowserWindow *current(void);
 
 static gboolean save_session(gpointer data)
 {
     g_autoptr(GKeyFile) file = g_key_file_new();
-    g_autofree char *path = session_path(), *dir = g_path_get_dirname(path);
     int n = 0;
     save_id = 0;
-    if (quitting)
+    /* A private-only launch must leave the last regular session untouched. */
+    if (quitting || !current() || !pref_bool("restore", TRUE))
         return G_SOURCE_REMOVE;
     for (GList *l = gtk_application_get_windows(GTK_APPLICATION(app)); l; l = l->next) {
         if (!BROWSER_IS_WINDOW(l->data) || browser_window_is_private(l->data))
@@ -112,7 +111,7 @@ static gboolean save_session(gpointer data)
         for (int i = 0; i < adw_tab_view_get_n_pages(tabs); i++) {
             AdwTabPage *page = adw_tab_view_get_nth_page(tabs, i);
             BrowserTab *tab = BROWSER_TAB(adw_tab_page_get_child(page));
-            if (browser_tab_is_start(tab) || g_str_equal(browser_tab_uri(tab), "about:blank"))
+            if (browser_tab_is_private(tab) || browser_tab_is_start(tab) || g_str_equal(browser_tab_uri(tab), "about:blank"))
                 continue;
             if (page == adw_tab_view_get_selected_page(tabs))
                 selected = uris->len;
@@ -124,8 +123,7 @@ static gboolean save_session(gpointer data)
         g_key_file_set_string_list(file, group, "tabs", (const char *const *)uris->pdata, uris->len);
         g_key_file_set_integer(file, group, "selected", selected);
     }
-    g_mkdir_with_parents(dir, 0700);
-    g_key_file_save_to_file(file, path, NULL);
+    store_save_session(file);
     return G_SOURCE_REMOVE;
 }
 
@@ -145,10 +143,9 @@ void session_flush(void)
 
 static gboolean restore_session(void)
 {
-    g_autoptr(GKeyFile) file = g_key_file_new();
-    g_autofree char *path = session_path();
+    g_autoptr(GKeyFile) file = store_load_session();
     gboolean any = FALSE;
-    if (!pref_bool("restore", TRUE) || !g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, NULL))
+    if (!file)
         return FALSE;
     g_auto(GStrv) groups = g_key_file_get_groups(file, NULL);
     for (char **g = groups; *g; g++) {
@@ -300,5 +297,7 @@ int main(int argc, char **argv)
     g_signal_connect(app, "command-line", G_CALLBACK(on_command_line), NULL);
     g_signal_connect(app, "window-added", G_CALLBACK(on_window_added), NULL);
     g_signal_connect(app, "window-removed", G_CALLBACK(on_window_removed), NULL);
-    return g_application_run(G_APPLICATION(app), argc, argv);
+    int status = g_application_run(G_APPLICATION(app), argc, argv);
+    store_close();
+    return status;
 }
