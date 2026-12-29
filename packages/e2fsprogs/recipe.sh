@@ -8,7 +8,7 @@ sources=("https://cdn.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$versi
 sha256=("fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b")
 depends=(musl util-linux-libs)
 makedepends=(util-linux pkgconf)
-conffiles=(/etc/mke2fs.conf)
+conffiles=(/etc/e2scrub.conf /etc/mke2fs.conf)
 
 build() {
 	./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib \

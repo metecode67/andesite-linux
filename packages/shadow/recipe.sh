@@ -7,7 +7,7 @@ license="BSD-3-Clause"
 sources=("https://github.com/shadow-maint/shadow/releases/download/$version/shadow-$version.tar.xz")
 sha256=("152995040083fff50aab77be76e674efe1dab32958e03deb37f8cbd06efb0e5a")
 depends=(musl)
-conffiles=(/etc/login.defs /etc/default/useradd)
+conffiles=(/etc/limits /etc/login.access /etc/login.defs /etc/default/useradd)
 
 build() {
 	./configure --prefix=/usr --bindir=/usr/bin --sbindir=/usr/bin --libdir=/usr/lib \

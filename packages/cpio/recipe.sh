@@ -13,4 +13,7 @@ build() {
 	make
 }
 check() { make check; }
-package() { make DESTDIR="$PKG" install; }
+package() {
+	make DESTDIR="$PKG" install
+	rm -r "$PKG/usr/libexec" "$PKG/usr/share/man/man8" # rmt, which tar has too
+}
