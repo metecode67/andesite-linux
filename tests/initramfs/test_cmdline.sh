@@ -1,7 +1,8 @@
 #!/bin/sh
+# shellcheck disable=SC2154
 # Regression test for the initramfs kernel command-line parser.
 set -eu
-TOP=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+TOP=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 sed -n '/^parse_cmdline() {$/,/^}$/p' "$TOP/packages/andesite-initramfs/init" >"$TMP/parser"
