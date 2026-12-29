@@ -34,11 +34,13 @@ for w in $(cat /proc/cmdline); do
 	splash) splash=1 ;;
 	nosplash) nosplash=1 ;;
 	copytoram) copytoram=1 ;;
+	console=tty[0-9]*) serial= ;;
+	console=*) serial=1 ;; # the last one is where people look and type
 	break) break=premount ;;
 	esac
 done
 
-[ -n "${nosplash-}" ] && splash=
+[ -n "${nosplash-}${serial-}" ] && splash=
 [ -x /bin/andesite-splash ] || splash=
 splash() { [ -n "$splash" ] && [ -S /run/andesite/splash ] && andesite-splash "$@" 2>/dev/null; }
 say() { [ -n "$quiet" ] || echo ":: $*"; }
