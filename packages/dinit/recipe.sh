@@ -1,6 +1,6 @@
 name=dinit
 version=0.23.0
-release=1
+release=2
 summary="Service manager and init with dependencies and supervision"
 url="https://davmac.org/projects/dinit/"
 license="Apache-2.0"

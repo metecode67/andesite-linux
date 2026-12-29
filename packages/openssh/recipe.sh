@@ -1,6 +1,6 @@
 name=openssh
 version=10.6p2
-release=1
+release=2
 summary="SSH client, server and tools"
 url="https://www.openssh.com/portable.html"
 license="BSD-2-Clause"

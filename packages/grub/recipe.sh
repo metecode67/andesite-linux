@@ -1,6 +1,6 @@
 name=grub
 version=2.14
-release=1
+release=2
 summary="Boot loader for BIOS and UEFI"
 url="https://www.gnu.org/software/grub/"
 license="GPL-3.0-or-later"
@@ -14,6 +14,12 @@ sha256=("bc8d3c73535b8838d8c8e2654d73edc4e6ae8c8acdb45d5df5dc9a1547446d43"
 depends=(musl lvm2 xz freetype bash grep sed coreutils)
 makedepends=(bison flex pkgconf gzip font-inter python bsd-compat-headers)
 conffiles=(/etc/default/grub /etc/grub.d/{00_header,10_linux,25_bli,30_uefi-firmware,40_custom,41_custom})
+
+prepare() {
+	# Menu entries say "Andesite Linux", not "Andesite Linux GNU/Linux".
+	sed -i 's|OS="${GRUB_DISTRIBUTOR} GNU/Linux"|OS="${GRUB_DISTRIBUTOR}"|' util/grub.d/10_linux.in
+	grep -q 'OS="${GRUB_DISTRIBUTOR}"$' util/grub.d/10_linux.in
+}
 
 build() {
 	# The boot loader runs without an operating system; it sets its own flags.
