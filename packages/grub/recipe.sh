@@ -12,7 +12,7 @@ sources=(
 sha256=("bc8d3c73535b8838d8c8e2654d73edc4e6ae8c8acdb45d5df5dc9a1547446d43"
 	"6e8f2a3aa591d84a2f0196e754cb9cc6e877f5bf7ef0191a1ab1c8f7ab5d9f26")
 depends=(musl lvm2 xz freetype bash grep sed coreutils)
-makedepends=(bison flex pkgconf gzip font-inter python)
+makedepends=(bison flex pkgconf gzip font-inter python bsd-compat-headers)
 conffiles=(/etc/default/grub /etc/grub.d/40_custom)
 
 build() {
