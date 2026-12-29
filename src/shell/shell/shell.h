@@ -124,10 +124,7 @@ void notify_send(const char *tag, const char *icon, const char *summary, const c
                  const char *const *actions, gboolean urgent, NotifyFunc fn, gpointer data, GDestroyNotify destroy);
 GPtrArray *notify_lock_summary(void);            /* "Mail: 2 notifications"; free it */
 
-/* --- calc.c, search.c ----------------------------------------------------- */
-/* The value of an expression such as "3*(2+4)^2 / 7%"; FALSE when it is not one. */
-gboolean calc_evaluate(const char *text, double *result);
-
+/* --- search.c ------------------------------------------------------------- */
 typedef enum { RESULT_APP, RESULT_SETTING, RESULT_CALC, RESULT_FILE, RESULT_PACKAGE, RESULT_COMMAND } ResultKind;
 typedef struct {
     ResultKind kind;

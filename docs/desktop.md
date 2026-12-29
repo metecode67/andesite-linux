@@ -33,6 +33,19 @@ Super is the key with the Windows or Command logo.
 
 Screenshots go to `~/Pictures/Screenshots` and to the clipboard.
 
+## Calculate in Start
+
+Press Super and type an expression. Select the result to copy it. Start and
+Calculator use the same arithmetic, including relative percentages
+(`200 + 10%` gives `220`), powers (`2^3`), factorials (`5!`) and binary or
+hexadecimal numbers (`0b101`, `0xff`). Start uses degrees, like Calculator
+when it opens. Use Calculator for radians or to reuse the last answer with
+`ans`.
+
+Start waits for closing parentheses and ignores a number on its own, so
+searching for a year still finds files. Prefix a number with `=` to show it
+as a calculation.
+
 ## Settings
 
 The Settings app changes everything at once: shell, apps, title bars, terminal.

@@ -34,6 +34,11 @@ static void test_errors(void)
   bad("tan(90)"); bad("0^-1"); bad("hello world"); bad("$5"); bad("averyveryverylongname(1)"); bad(")("); bad("asin(2)"); bad("0b12");
   g_autofree char *deep = g_strnfill(100000, '('), *minus = g_strnfill(100000, '-');
   bad(deep); bad(minus);
+  g_autoptr(GString) roots = g_string_new(NULL);
+  for (int i = 0; i < 10000; i++)
+    g_string_append(roots, "√");
+  g_string_append_c(roots, '1');
+  bad(roots->str);
 }
 static void test_format(void)
 {
