@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Build packages in dependency order, skipping those already up to date."""
+"""Build packages in dependency order, skipping those already up to date.
+
+While it runs, a package that failed is tried again as soon as its recipe is changed."""
 import argparse
 import os
 import subprocess
@@ -57,16 +59,27 @@ def load_graph(targets):
 
 def order(graph):
     """Topological order; cycles are broken at run-time-only dependencies."""
-    done, result, edges = set(), [], {n: set(h | s) for n, (h, s) in graph.items()}
+    done, result, edges = set(), [], {n: (h | s) & graph.keys() for n, (h, s) in graph.items()}
+
+    def reach(n):
+        seen, todo = set(), [n]
+        while todo:
+            for d in edges[todo.pop()] - done - seen:
+                seen.add(d)
+                todo.append(d)
+        return seen
     while len(done) < len(graph):
-        ready = sorted(n for n in graph if n not in done and not (edges[n] & graph.keys()) - done)
+        ready = sorted(n for n in graph if n not in done and not edges[n] - done)
         if not ready:
-            stuck = [n for n in graph if n not in done]
-            loose = [n for n in stuck if not (graph[n][0] & graph.keys()) - done]
+            # Look only at a cycle that waits for nothing outside itself: packages
+            # that merely depend on a cycle must wait for it, not be built without it.
+            reaches = {n: reach(n) for n in graph if n not in done}
+            cycle = min((r for r in reaches.values()), key=lambda r: (len(r), sorted(r)))
+            loose = [n for n in cycle if not (graph[n][0] & graph.keys()) - done]
             if not loose:
-                raise andesite.Error("dependency cycle through makedepends among: " + " ".join(sorted(stuck)))
-            pick = min(loose, key=lambda n: (len((edges[n] & graph.keys()) - done), n))
-            cut = (edges[pick] & graph.keys()) - done
+                raise andesite.Error("dependency cycle through makedepends among: " + " ".join(sorted(cycle)))
+            pick = min(loose, key=lambda n: (len(edges[n] - done), n))
+            cut = edges[pick] - done
             andesite.warn(f"dependency cycle: building {pick} before {' '.join(sorted(cut))}")
             edges[pick] -= cut
             ready = [pick]
@@ -75,8 +88,35 @@ def order(graph):
     return result, edges
 
 
+def survey(targets):
+    recipes, graph, bad = load_graph(targets)
+    seq, edges = order(graph)
+    index = andesite.Index()
+    return recipes, graph, bad, seq, edges, {n for n in seq if andesite.is_built(recipes[n], index)}
+
+
+def queue(targets, recipes, edges, seq, built):
+    """What is to be built. The needs of targets named first go first, so that a long build can start early."""
+    rank = {}
+    for i, t in enumerate(targets):
+        todo = [n for n in edges if n == t or t in recipes[n].subpackages]
+        while todo:
+            n = todo.pop()
+            if n not in rank:
+                rank[n] = i
+                todo += edges[n]
+    return sorted((n for n in seq if n not in built), key=lambda n: rank.get(n, len(targets)))
+
+
+def changed(name, old):
+    try:
+        return andesite.Recipe(name).hash != old
+    except andesite.Error:
+        return False
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__.replace("\n\n", " "))
     ap.add_argument("name", nargs="*", help="packages to build with everything they need (default: all)")
     ap.add_argument("-n", "--dry-run", action="store_true", help="print the order and what would be built")
     ap.add_argument("-p", "--parallel", type=int, default=2, help="packages to build at once (default 2)")
@@ -87,20 +127,18 @@ def main():
                     help="start no further package after this time and exit with status 3 (for CI)")
     a = ap.parse_args()
     andesite.make_dirs()
-    recipes, graph, bad = load_graph(a.name)
-    seq, edges = order(graph)
-    index = andesite.Index()
-    built = {n for n in seq if andesite.is_built(recipes[n], index)}
+    recipes, graph, bad, seq, edges, built = survey(a.name)
     if a.dry_run:
         for n in seq:
             print(f"{'ok   ' if n in built else 'build'} {n} {recipes[n].fullversion}")
         for e in bad.values():
             print("bad  ", e)
         return bool(bad)
-    pending = [n for n in seq if n not in built]
+    pending = queue(a.name, recipes, edges, seq, built)
     andesite.say(f"{len(seq)} packages, {len(built)} up to date, {len(pending)} to build")
     failed, skipped, running, start = dict(bad), {}, {}, time.time()
     done, ok, late = set(built), [], False
+    broken_recipe, hashes, looked = {}, {}, start       # hash of the recipe that failed
     try:
         while pending or running:
             for n in list(running):
@@ -113,6 +151,17 @@ def main():
                     ok.append(n)
                 else:
                     failed[n] = f"see build/logs/{n}.log"
+                    broken_recipe[n] = hashes[n]
+            # A failed package whose recipe was changed meanwhile gets another try.
+            if broken_recipe and time.time() - looked > 5:
+                looked = time.time()
+                if any(changed(n, h) for n, h in broken_recipe.items()):
+                    recipes, graph, bad, seq, edges, built = survey(a.name)
+                    broken_recipe = {n: h for n, h in broken_recipe.items() if n in recipes and recipes[n].hash == h}
+                    failed = {**bad, **{n: failed[n] for n in broken_recipe}}
+                    skipped, done = {}, built - running.keys()
+                    pending = [n for n in queue(a.name, recipes, edges, seq, built)
+                               if n not in failed and n not in running]
             for n in list(pending):
                 broken = sorted(d for d in edges[n] if d in failed or d in skipped)
                 if broken:
@@ -129,6 +178,7 @@ def main():
                 pending.remove(n)
                 andesite.say(f"[{len(done) + len(failed) + len(skipped) + len(running) + 1}/{len(seq)}] building {n}")
                 cmd = [sys.executable, os.path.join(HERE, "mkpkg"), "--if-needed", "--ignore-missing", n]
+                hashes[n] = recipes[n].hash
                 running[n] = subprocess.Popen(cmd + (["--check"] if a.check else []))
                 break
             time.sleep(0.5)

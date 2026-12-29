@@ -8,10 +8,13 @@ sources=("https://sourceware.org/pub/bzip2/bzip2-$version.tar.gz")
 sha256=("ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269")
 depends=(musl)
 
-prepare() { sed -i 's/^CFLAGS=.*/CFLAGS+= -D_FILE_OFFSET_BITS=64/' Makefile Makefile-libbz2_so; }
+prepare() {
+	sed -i 's/^CFLAGS=.*/CFLAGS+= -D_FILE_OFFSET_BITS=64/' Makefile
+	sed -i 's/^CFLAGS=.*/CFLAGS+= -fPIC -D_FILE_OFFSET_BITS=64/; s/\$(CC) -shared/$(CC) $(LDFLAGS) -shared/' Makefile-libbz2_so
+}
 build() {
 	make -f Makefile-libbz2_so
-	make clean
+	make clean # leaves the shared library
 	make bzip2 bzip2recover libbz2.a
 }
 check() { make test; }
@@ -19,7 +22,6 @@ package() {
 	make PREFIX="$PKG/usr" install
 	rm -rf "$PKG/usr/man" "$PKG"/usr/bin/bz{cmp,egrep,fgrep,less}
 	install -Dm644 -t "$PKG/usr/share/man/man1" bzip2.1 bzdiff.1 bzgrep.1 bzmore.1
-	make -f Makefile-libbz2_so
 	install -m755 "libbz2.so.$version" "$PKG/usr/lib/"
 	ln -s "libbz2.so.$version" "$PKG/usr/lib/libbz2.so.1.0"
 	ln -s "libbz2.so.$version" "$PKG/usr/lib/libbz2.so.1"
