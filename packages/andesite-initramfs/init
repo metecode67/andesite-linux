@@ -38,7 +38,7 @@ parse_cmdline() {
 		copytoram) copytoram=1; continue ;;
 		break) break=premount; continue ;;
 		esac
-		key=\${w%%=*} value=\${w#*=}
+		key=${w%%=*} value=${w#*=}
 		case $key in
 		root) root=$value ;;
 		rootfstype) rootfstype=$value ;;
