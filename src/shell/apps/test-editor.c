@@ -84,6 +84,36 @@ static void test_reload(void)
   wait_for_io(other);
   g_assert_null(other->page);
   g_assert_true(current(e) == d);
+
+  /* A close requested during an in-progress save waits for that save. */
+  Doc *copy = doc_new(e);
+  g_autoptr(GtkWidget) saved_root = g_object_ref(copy->root);
+  g_autofree char *dest = g_build_filename(dir, "copy.txt", NULL);
+  g_autoptr(GFile) target = g_file_new_for_path(dest);
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(copy->buffer), "copy", -1);
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(copy->buffer), TRUE);
+  g_autoptr(GFile) invalid = g_file_get_child(file, "not-a-directory");
+  write_file(copy, invalid, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
+  adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), copy->page);
+  wait_for_io(copy);
+  g_assert_nonnull(copy->page);
+  g_assert_false(copy->close_after);
+  g_assert_true(modified(copy));
+  check_text(copy, "copy");
+  g_assert_true(gtk_text_view_get_editable(GTK_TEXT_VIEW(copy->view)));
+  error = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  g_assert_true(ADW_IS_ALERT_DIALOG(error));
+  adw_dialog_force_close(error);
+
+  write_file(copy, target, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
+  adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), copy->page);
+  g_assert_nonnull(copy->page);
+  wait_for_io(copy);
+  g_assert_null(copy->page);
+  g_autofree char *contents = NULL;
+  g_assert_true(g_file_get_contents(dest, &contents, NULL, NULL));
+  g_assert_cmpstr(contents, ==, "copy\n");
+  g_assert_cmpint(g_unlink(dest), ==, 0);
   gtk_window_close(GTK_WINDOW(e->window));
   g_assert_cmpint(g_unlink(path), ==, 0);
   g_assert_cmpint(g_rmdir(dir), ==, 0);

@@ -40,6 +40,13 @@ The values are in `~/.config/glib-2.0/settings/keyfile`. The configuration of
 labwc and foot is generated from them in `$XDG_RUNTIME_DIR/andesite`; your own
 `~/.config/foot/foot.ini` is used instead when it exists.
 
+## Text Editor
+
+When another program changes an open file, **Reload** reads the new version
+from disk. If you have edits, the editor asks before replacing them. Cancel
+to keep working, or use Ctrl+Shift+S to save a separate copy. A failed reload
+leaves the open document and its undo history in place.
+
 ## Web browser
 
 Web Browser (`andesite-browser`) is built on WebKitGTK. Web pages run in

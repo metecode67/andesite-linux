@@ -401,9 +401,10 @@ static void on_close_answer(AdwAlertDialog *a, const char *response, gpointer da
     d->close_after = TRUE;
     save(d);
   } else if (!strcmp(response, "discard")) {
+    gboolean quitting = e->quitting;
     gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
     adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), d->page);
-    if (e->quitting)
+    if (quitting)
       gtk_window_close(GTK_WINDOW(e->window));
   } else {
     e->quitting = FALSE;
@@ -421,6 +422,8 @@ static gboolean on_close_page(AdwTabView *t, AdwTabPage *p, gpointer data)
     return GDK_EVENT_STOP;
   }
   adw_tab_view_close_page_finish(t, p, FALSE);
+  if (d->saving)
+    d->close_after = TRUE;
   if (d->saving || d->loading)
     return GDK_EVENT_STOP;
   g_autofree char *name = doc_name(d);
@@ -648,9 +651,13 @@ static void act_replace_all(GSimpleAction *x, GVariant *p, gpointer data)
 /* --- Actions ------------------------------------------------------------- */
 
 static void act_new(GSimpleAction *a, GVariant *p, gpointer e) { doc_new(e); }
-static void on_open_done(GObject *source, GAsyncResult *res, gpointer e)
+static void on_open_done(GObject *source, GAsyncResult *res, gpointer data)
 {
+  g_autoptr(GtkWindow) window = data;
   g_autoptr(GListModel) files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(source), res, NULL);
+  if (!gtk_window_get_application(window))
+    return;
+  Editor *e = g_object_get_data(G_OBJECT(window), "editor");
   for (guint i = 0; files && i < g_list_model_get_n_items(files); i++) {
     g_autoptr(GFile) f = g_list_model_get_item(files, i);
     open_file(e, f);
@@ -665,7 +672,7 @@ static void act_open(GSimpleAction *a, GVariant *p, gpointer data)
   g_autoptr(GFile) dir = f ? g_file_get_parent(f) : NULL;
   if (dir)
     gtk_file_dialog_set_initial_folder(d, dir);
-  gtk_file_dialog_open_multiple(d, GTK_WINDOW(e->window), NULL, on_open_done, e);
+  gtk_file_dialog_open_multiple(d, GTK_WINDOW(e->window), NULL, on_open_done, g_object_ref(e->window));
 }
 static void act_save(GSimpleAction *a, GVariant *p, gpointer e) { if (current(e)) save(current(e)); }
 static void act_save_as(GSimpleAction *a, GVariant *p, gpointer e) { if (current(e)) save_as(current(e)); }
