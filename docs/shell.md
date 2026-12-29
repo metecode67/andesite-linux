@@ -95,3 +95,27 @@ generated from them with `gdbus-codegen`.
 
 App IDs are `org.andesite.<Name>`. Every subdirectory has its own `meson.build`, included from the top
 one when it exists, so that nobody's unfinished work breaks another's build.
+
+## Test the desktop on a development host
+
+From the repository root, configure a separate build directory. This leaves
+the desktop running on the host alone.
+
+```sh
+meson setup build/desktop src/shell -Ddaemon=false --werror --wrap-mode=nodownload
+meson compile -C build/desktop
+meson test -C build/desktop --print-errorlogs
+```
+
+For a smaller build, add `-Dparts=apps,browser` to the setup command. The apps
+need GtkSourceView 5.10 or later. SQLite enables the browser storage tests.
+WebKitGTK 6.0 and SQLite together enable the browser itself. The address bar
+tests need neither. The full shell also needs Wayland, its protocols and
+GTK4 Layer Shell. See the [desktop CI job](../.github/workflows/check.yml)
+for a working Ubuntu setup.
+
+With `xvfb-run`, `xauth` and `dbus-run-session` installed at setup time, Meson
+also runs the Text Editor test. It uses a temporary home, session bus and
+display to exercise reload, save and tab closure. Run it on its own with
+`meson test -C build/desktop editor --print-errorlogs`. These tests do not
+require root or an Andesite image.
