@@ -3,9 +3,9 @@
 **Super+Alt+S turns the screen reader on and off**, in the desktop, on the login
 and lock screens, in the first-start assistant and in the live system, where the
 installer is. The reader is [Orca](https://orca.gnome.org), and its voice is
-eSpeak NG. There is also a switch in Settings, under Look. What the installer was
-used with stays on in the installed system: at its login screen and for the first
-user.
+eSpeak NG, in the language of the system. There is also a switch in Settings, under
+Look. What the installer was used with stays on in the installed system: at its login
+screen and for the first user.
 
 Orca's own commands start with Insert: with H to try out keys, with T for the time,
 with S to be silent, with Space for its preferences. On a keyboard without that key,
