@@ -191,6 +191,16 @@ class SerialGetty(unittest.TestCase):
                 for port in ("ttyS0", "hvc0"):
                     self.assertEqual(len(self.sessions(port)), 2)
                 ctl("stop", "serial-getty")
+
+                # A system shutdown also has to stop live port instances. Use
+                # the remaining terminal to exercise another activation/logout.
+                self.cmdline.write_text("console=hvc0\n")
+                ctl("start", "serial-getty")
+                wait_for(lambda: len(self.sessions("hvc0")) >= 4)
+                live_pid = self.sessions("hvc0")[-1]["pid"]
+                ctl("shutdown")
+                self.assertEqual(manager.wait(timeout=8), 0, logfile.read_text())
+                self.assertFalse(Path(f"/proc/{live_pid}").exists())
             finally:
                 if manager.poll() is None:
                     try:

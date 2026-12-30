@@ -25,6 +25,49 @@ jobs:
           sudo apt-get install -qy --no-install-recommends qemu-system-x86 ovmf
           make test-boot-tools
 
+  serial-login:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test serial login lifecycle with the packaged dinit
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          # Build just the two unprivileged programs needed for the private
+          # user service manager, using the same source pin as the package.
+          version=$(sed -nE 's/^version=([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' packages/dinit/recipe.sh)
+          checksum=$(sed -nE 's/^sha256=\("([a-f0-9]{64})"\)$/\1/p' packages/dinit/recipe.sh)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $checksum =~ ^[a-f0-9]{64}$ ]]
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          archive=$work/dinit.tar.xz
+          curl -fLS --retry 3 --connect-timeout 15 --max-time 120 -o "$archive" \
+            "https://github.com/davmac314/dinit/releases/download/v$version/dinit-$version.tar.xz"
+          printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check -
+          tar -xf "$archive" --no-same-owner -C "$work"
+          src=$work/dinit-$version
+          for p in packages/dinit/*.patch; do patch -d "$src" -p1 < "$p"; done
+          (
+            cd "$src"
+            ./configure --enable-cgroups --disable-capabilities --disable-strip
+            make -C build
+            make -C src -j2 dinit dinitctl
+          )
+          export ANDESITE_TEST_DINIT=$src/src/dinit ANDESITE_TEST_DINITCTL=$src/src/dinitctl
+          test -x "$ANDESITE_TEST_DINIT"
+          test -x "$ANDESITE_TEST_DINITCTL"
+          # Treat a skipped integration test as a failed required check.
+          python3 -B - <<'PY'
+          import runpy, unittest
+          ns = runpy.run_path("tests/boot/test_serial_getty.py")
+          suite = unittest.TestSuite([ns["SerialGetty"]("test_dinit_restart_and_stop")])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 1 and not result.skipped else 1)
+          PY
+
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
