@@ -6,7 +6,7 @@ url="https://curl.se/docs/caextract.html"
 license="MPL-2.0"
 sources=("https://curl.se/ca/cacert-${version:0:4}-${version:4:2}-${version:6:2}.pem" update-ca-certificates)
 sha256=("e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12")
-depends=(coreutils grep)
+depends=(musl bash coreutils grep)
 
 package() {
 	install -Dm 644 cacert-*.pem "$PKG/usr/share/ca-certificates/mozilla.pem"
