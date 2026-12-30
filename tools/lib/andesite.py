@@ -388,9 +388,13 @@ class Index:
                 if "name" in info:
                     self.pkgs[info["name"][0]] = info
         self.providers = {}
-        for n, i in self.pkgs.items():
+        for n, i in sorted(self.pkgs.items()):
             for p in i.get("provide", []):
-                self.providers.setdefault(DEP_RE.match(p)[1], []).append(n)
+                m = DEP_RE.match(p)
+                if not m:
+                    raise Error(f"{n}: bad provide {p!r}")
+                # Quarry only uses an exact provide as a versioned capability.
+                self.providers.setdefault(m[1], []).append((n, m[3] if m[2] == "=" else None))
 
     def find(self, dep):
         m = DEP_RE.match(dep)
@@ -401,8 +405,10 @@ class Index:
             have = self.pkgs[name]["version"][0]
             if not op or vercmp_op(have, op, ver):
                 return name
-        prov = self.providers.get(name)
-        return sorted(prov)[0] if prov else None
+        for provider, provided_version in self.providers.get(name, ()):
+            if not op or (provided_version is not None and vercmp_op(provided_version, op, ver)):
+                return provider
+        return None
 
     def closure(self, deps):
         """(names in dependency-first order, [(missing, wanted by or None)])"""
