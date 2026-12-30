@@ -388,6 +388,14 @@ static void accent_clicked(GtkButton *b, Flow *f)
 	mark_accent(f);
 }
 
+static void style_toggled(GtkToggleButton *b, Flow *f)
+{
+	if (!gtk_toggle_button_get_active(b))
+		return;
+	set(&f->a.style, g_object_get_data(G_OBJECT(b), "style"));
+	g_settings_set_string(andesite_settings(), "desktop-style", f->a.style);
+}
+
 /* A little picture of a desktop. */
 static void draw_scheme(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
 {
@@ -429,7 +437,7 @@ static void draw_scheme(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointe
 
 GtkWidget *page_look(Flow *f)
 {
-	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 26), *cards = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 20);
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 18), *cards = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 20);
 	const char *ids[] = { "dark", "light" }, *names[] = { _("Dark"), _("Light") };
 	GtkWidget *first = NULL;
 	gtk_widget_set_halign(cards, GTK_ALIGN_CENTER);
@@ -474,7 +482,28 @@ GtkWidget *page_look(Flow *f)
 	gtk_css_provider_load_from_string(p, css->str);
 	gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(p), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
 	mark_accent(f);
+	/* The two styles as in Settings > Look, which has pictures of them. */
+	const char *styles[] = { "taskbar", "dock" }, *style_names[] = { _("Taskbar"), _("Menu bar and dock") };
+	GtkWidget *style = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0), *style_title = gtk_label_new(_("Desktop"));
+	gtk_widget_add_css_class(style_title, "heading");
+	gtk_widget_add_css_class(style, "linked");
+	gtk_widget_set_halign(style, GTK_ALIGN_CENTER);
+	first = NULL;
+	for (int i = 0; i < 2; i++) {
+		GtkWidget *b = gtk_toggle_button_new_with_label(style_names[i]);
+		gtk_widget_set_size_request(b, 170, -1);
+		g_object_set_data(G_OBJECT(b), "style", (gpointer)styles[i]);
+		if (first)
+			gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(b), GTK_TOGGLE_BUTTON(first));
+		else
+			first = b;
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(b), g_str_equal(styles[i], f->a.style));
+		g_signal_connect(b, "toggled", G_CALLBACK(style_toggled), f);
+		gtk_box_append(GTK_BOX(style), b);
+	}
 	gtk_box_append(GTK_BOX(box), cards);
+	gtk_box_append(GTK_BOX(box), style_title);
+	gtk_box_append(GTK_BOX(box), style);
 	gtk_box_append(GTK_BOX(box), l);
 	gtk_box_append(GTK_BOX(box), row);
 	return box;

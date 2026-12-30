@@ -36,6 +36,11 @@ top of it. Three rules make it so:
   "Install", and the installer is graphical.
 * Taskbar at the bottom: Start, pinned and running apps with window previews or
   lists, tray area (network, volume, battery), clock, notification count, show-desktop corner.
+* Or, chosen in Settings (`desktop-style`): a menu bar at the top, a dock, all apps on the whole
+  screen and window buttons on the left. `taskbar.c` draws both bars from the same
+  buttons, `status.c` the icons and the clock for either, `menubar.c` the rest. Panels ask
+  `andesite_is_dock_style()` where to open; `lib/style.c` and `data/style/dock.css`
+  change the apps, `session-config.c` the compositor.
 * Start (Super): pinned apps, all apps, one search for apps, settings pages,
   files, a calculator, and software that is not installed yet, with an install button.
   Right click on an app: pin, app info, uninstall.

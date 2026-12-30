@@ -86,6 +86,60 @@ GtkWindow *layer_window_new(const char *name, const char *title, GtkLayerShellLa
     return w;
 }
 
+/* --- Menus ---------------------------------------------------------------- */
+
+static gboolean unparent(gpointer w)
+{
+    gtk_widget_unparent(w);
+    return G_SOURCE_REMOVE;
+}
+
+static GtkWidget *open_menu;
+
+static void on_menu_closed(GtkPopover *p, gpointer data)
+{
+    if (open_menu == GTK_WIDGET(p))
+        open_menu = NULL;
+    g_idle_add(unparent, p);
+}
+
+/* GTK names the entries of its menus after a label that screen readers do not see, so they have no name. */
+static void name_entries(GtkWidget *w)
+{
+    if (g_str_equal(G_OBJECT_TYPE_NAME(w), "GtkModelButton")) {
+        g_autofree char *text = NULL;
+        g_object_get(w, "text", &text, NULL);
+        if (text && *text) {
+            gtk_accessible_reset_relation(GTK_ACCESSIBLE(w), GTK_ACCESSIBLE_RELATION_LABELLED_BY);
+            andesite_label(w, text);
+        }
+    }
+    for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c))
+        name_entries(c);
+}
+
+/* At a point of the widget, or with x < 0 below its left edge. */
+GtkWidget *menu_popup(GtkWidget *widget, GMenuModel *menu, const char *prefix, GActionGroup *actions, double x, double y)
+{
+    GtkWidget *popover = gtk_popover_menu_new_from_model(menu);
+    gtk_widget_insert_action_group(popover, prefix, actions);
+    gtk_widget_set_parent(popover, widget);
+    gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+    if (x < 0) {
+        gtk_widget_set_halign(popover, GTK_ALIGN_START);
+        gtk_popover_set_position(GTK_POPOVER(popover), GTK_POS_BOTTOM);
+    } else {
+        gtk_popover_set_pointing_to(GTK_POPOVER(popover), &(GdkRectangle){ (int)x, (int)y, 1, 1 });
+    }
+    g_signal_connect(popover, "closed", G_CALLBACK(on_menu_closed), NULL);
+    if (open_menu)
+        gtk_popover_popdown(GTK_POPOVER(open_menu));
+    open_menu = popover;
+    gtk_popover_popup(GTK_POPOVER(popover));
+    name_entries(popover);
+    return popover;
+}
+
 /* --- Panels --------------------------------------------------------------- */
 
 struct Panel {
@@ -105,6 +159,10 @@ static void on_outside(GtkGestureClick *g, int n, double x, double y, Panel *p)
 {
     GtkWidget *root = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
     GtkWidget *hit = gtk_widget_pick(root, x, y, GTK_PICK_DEFAULT);
+    /* A card as large as the screen closes on a click beside its buttons. */
+    if (gtk_widget_get_halign(p->card) == GTK_ALIGN_FILL)
+        while (hit && hit != p->card && !GTK_IS_BUTTON(hit) && !GTK_IS_EDITABLE(hit) && !GTK_IS_RANGE(hit))
+            hit = gtk_widget_get_parent(hit) == p->card ? NULL : gtk_widget_get_parent(hit);
     if (!hit || !(hit == p->card || gtk_widget_is_ancestor(hit, p->card)))
         panel_close(p);
 }
@@ -144,7 +202,11 @@ static void panel_build(Panel *p, GdkMonitor *monitor)
     p->card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(p->card, "shell-card");
     gtk_widget_set_halign(p->card, p->halign);
-    gtk_widget_set_valign(p->card, p->valign);
+    /* Quick settings and the calendar hang from the menu bar when there is one. */
+    gboolean top = p->valign == GTK_ALIGN_END && andesite_is_dock_style();
+    gtk_widget_set_valign(p->card, top ? GTK_ALIGN_START : p->valign);
+    if (top)
+        gtk_widget_add_css_class(p->card, "from-top");
     gtk_widget_set_overflow(p->card, GTK_OVERFLOW_HIDDEN);
     gtk_box_append(GTK_BOX(p->card), p->content);
     gtk_window_set_child(p->window, p->card);
@@ -171,6 +233,8 @@ void panel_open(Panel *p, GdkMonitor *monitor)
     if (p->open)
         return;
     panels_close_all();
+    if (open_menu)
+        gtk_popover_popdown(GTK_POPOVER(open_menu));
     g_clear_handle_id(&p->hide_id, g_source_remove);
     if (p->window) {
         gtk_box_remove(GTK_BOX(p->card), p->content);

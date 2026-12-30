@@ -11,6 +11,7 @@
 
 /* --- main.c --------------------------------------------------------------- */
 #define TASKBAR_HEIGHT 48
+#define MENUBAR_HEIGHT 28
 GtkApplication *shell_app(void);
 void shell_set_locked(gboolean locked);          /* D-Bus property */
 GDBusConnection *shell_bus(void);
@@ -75,11 +76,17 @@ typedef void (*MonitorFunc)(GdkMonitor *monitor);
 void monitors_each(MonitorFunc fn);
 
 /* --- Parts ---------------------------------------------------------------- */
-void taskbar_init(void);
+void taskbar_init(void);                         /* or the dock */
+void menubar_init(void);                         /* above, on the desktop with a dock */
+int dock_zone(void);                             /* what windows leave free for it, in pixels */
+/* Network, sound, battery and clock, which open their cards. `compact`: on one line. */
+GtkWidget *status_new(GdkMonitor *monitor, gboolean compact);
 void start_init(void);
-void start_toggle(GdkMonitor *monitor);
+void start_toggle(GdkMonitor *monitor);          /* on the desktop with a dock: all programs */
+void start_search(GdkMonitor *monitor);          /* there: only the search field */
 void start_run(void);
 gboolean start_is_open(void);
+gboolean start_covers_screen(void);              /* menu bar and dock have to be above it then */
 void quick_init(void);
 void quick_toggle(GdkMonitor *monitor);
 gboolean quick_is_open(void);
@@ -90,7 +97,11 @@ void desktop_init(void);                         /* wallpaper */
 char *desktop_wallpaper(gboolean dim);           /* path; free it */
 void osd_show(const char *kind, double value, const char *text);
 void power_menu(void);
-void power_log_out(void);
+/* Each asks first when windows are open. */
+typedef enum { POWER_LOG_OUT, POWER_RESTART, POWER_OFF } PowerAction;
+void power_ask(PowerAction action);
+void power_suspend(void);
+GtkWidget *menu_popup(GtkWidget *widget, GMenuModel *menu, const char *prefix, GActionGroup *actions, double x, double y);
 void lock_init(void);                            /* locks again after a crash */
 void lock_screen(void);
 gboolean lock_is_locked(void);

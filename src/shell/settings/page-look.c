@@ -1,5 +1,74 @@
 #include "settings.h"
 
+/* --- Taskbar, or menu bar and dock ----------------------------------------- */
+
+static void rounded(cairo_t *cr, double x, double y, double w, double h, double r)
+{
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -G_PI / 2, 0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0, G_PI / 2);
+    cairo_arc(cr, x + r, y + h - r, r, G_PI / 2, G_PI);
+    cairo_arc(cr, x + r, y + r, r, G_PI, 1.5 * G_PI);
+    cairo_close_path(cr);
+}
+
+static void draw_style(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
+{
+    gboolean dock = g_str_equal(data, "dock"), dark = adw_style_manager_get_dark(adw_style_manager_get_default());
+    static const double lights[][3] = { { 0.957, 0.384, 0.353 }, { 0.953, 0.725, 0.235 }, { 0.298, 0.749, 0.337 } };
+    double bg = dark ? 0.17 : 0.98, bar = dark ? 0.12 : 0.93, text = dark ? 0.85 : 0.25;
+    GdkRGBA accent;
+    gdk_rgba_parse(&accent, andesite_accent_hex());
+    cairo_pattern_t *sky = cairo_pattern_create_linear(0, 0, 0, h);
+    if (dock) {
+        cairo_pattern_add_color_stop_rgb(sky, 0, dark ? 0.14 : 0.48, dark ? 0.12 : 0.68, dark ? 0.26 : 0.90);
+        cairo_pattern_add_color_stop_rgb(sky, 1, dark ? 0.62 : 0.97, dark ? 0.32 : 0.80, dark ? 0.36 : 0.68);
+    } else {
+        cairo_pattern_add_color_stop_rgb(sky, 0, dark ? 0.12 : 0.80, dark ? 0.14 : 0.85, dark ? 0.18 : 0.90);
+        cairo_pattern_add_color_stop_rgb(sky, 1, dark ? 0.26 : 0.66, dark ? 0.28 : 0.70, dark ? 0.33 : 0.76);
+    }
+    cairo_set_source(cr, sky);
+    cairo_paint(cr);
+    cairo_pattern_destroy(sky);
+
+    /* a window */
+    double x = w * 0.20, y = h * 0.21, ww = w * 0.60, wh = h * 0.50;
+    rounded(cr, x, y, ww, wh, 6);
+    cairo_set_source_rgb(cr, bg, bg, bg * 1.01);
+    cairo_fill(cr);
+    for (int i = 0; i < 3; i++) {
+        cairo_arc(cr, dock ? x + 9 + i * 8 : x + ww - 9 - i * 8, y + 9, 2.6, 0, 2 * G_PI);
+        if (dock) cairo_set_source_rgb(cr, lights[i][0], lights[i][1], lights[i][2]);
+        else cairo_set_source_rgba(cr, text, text, text, 0.6);
+        cairo_fill(cr);
+        rounded(cr, x + 10, y + 22 + i * 10, ww * (0.62 - i * 0.12), 4, 2);
+        cairo_set_source_rgba(cr, text, text, text, 0.28);
+        cairo_fill(cr);
+    }
+
+    /* the bars */
+    double size = 8, step = 13, iw = 5 * step - 5, ix = (w - iw) / 2, iy = dock ? h - 17 : h - 11.5;
+    if (dock) {
+        cairo_rectangle(cr, 0, 0, w, 8);
+        cairo_set_source_rgba(cr, bar, bar, bar, 0.88);
+        cairo_fill(cr);
+        rounded(cr, ix - 6, iy - 4, iw + 12, size + 8, 5);
+    } else {
+        cairo_rectangle(cr, 0, h - 15, w, 15);
+    }
+    cairo_set_source_rgba(cr, bar, bar, bar, dock ? 0.72 : 0.96);
+    cairo_fill(cr);
+    for (int i = 0; i < 5; i++) {
+        rounded(cr, ix + i * step, iy, size, size, 2.2);
+        if (i) cairo_set_source_rgba(cr, text, text, text, 0.62);
+        else gdk_cairo_set_source_rgba(cr, &accent);
+        cairo_fill(cr);
+    }
+    cairo_rectangle(cr, w - 26, dock ? 3 : h - 9, 19, 2.5);
+    cairo_set_source_rgba(cr, text, text, text, 0.7);
+    cairo_fill(cr);
+}
+
 /* --- Dark and light ------------------------------------------------------- */
 
 static void draw_scheme(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
@@ -39,11 +108,14 @@ static void draw_scheme(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointe
     }
 }
 
-static void on_scheme(GtkButton *button, const char *nick) { g_settings_set_string(andesite_settings(), "color-scheme", nick); }
-
-static void mark_scheme(GtkWidget *box)
+static void on_choice(GtkButton *button, const char *nick)
 {
-    g_autofree char *now = g_settings_get_string(andesite_settings(), "color-scheme");
+    g_settings_set_string(andesite_settings(), g_object_get_data(G_OBJECT(button), "key"), nick);
+}
+
+static void mark_choice(GtkWidget *box)
+{
+    g_autofree char *now = g_settings_get_string(andesite_settings(), g_object_get_data(G_OBJECT(box), "key"));
     for (GtkWidget *b = gtk_widget_get_first_child(box); b; b = gtk_widget_get_next_sibling(b)) {
         GtkWidget *preview = g_object_get_data(G_OBJECT(b), "preview");
         andesite_option_mark(b, g_str_equal(g_object_get_data(G_OBJECT(b), "nick"), now), preview);
@@ -51,12 +123,13 @@ static void mark_scheme(GtkWidget *box)
     }
 }
 
-static void add_scheme(GtkWidget *box, const char *nick, const char *title)
+/* A picture to choose `nick` for the setting `key`. */
+static void add_choice(GtkWidget *box, const char *key, GtkDrawingAreaDrawFunc draw, const char *nick, const char *title)
 {
     GtkWidget *button = andesite_option_new(title), *inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8), *area = gtk_drawing_area_new();
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 170);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 108);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_scheme, (gpointer)nick, NULL);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw, (gpointer)nick, NULL);
     gtk_widget_add_css_class(area, "andesite-preview");
     gtk_widget_set_overflow(area, GTK_OVERFLOW_HIDDEN);
     gtk_box_append(GTK_BOX(inner), area);
@@ -65,8 +138,31 @@ static void add_scheme(GtkWidget *box, const char *nick, const char *title)
     gtk_widget_add_css_class(button, "flat");
     g_object_set_data(G_OBJECT(button), "nick", (gpointer)nick);
     g_object_set_data(G_OBJECT(button), "preview", area);
-    g_signal_connect(button, "clicked", G_CALLBACK(on_scheme), (gpointer)nick);
+    g_object_set_data(G_OBJECT(button), "key", (gpointer)key);
+    g_signal_connect(button, "clicked", G_CALLBACK(on_choice), (gpointer)nick);
     gtk_box_append(GTK_BOX(box), button);
+}
+
+static GtkWidget *choices_new(const char *key)
+{
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
+    g_object_set_data(G_OBJECT(box), "key", (gpointer)key);
+    return box;
+}
+
+/* The pictures show each other's settings too. */
+static void on_shown_setting(GSettings *s, const char *key, GtkWidget *box)
+{
+    if (g_str_equal(key, "desktop-style") || g_str_equal(key, "color-scheme") || g_str_equal(key, "accent"))
+        mark_choice(box);
+}
+
+static void choices_add(AdwPreferencesGroup *group, GtkWidget *box)
+{
+    g_signal_connect_object(andesite_settings(), "changed", G_CALLBACK(on_shown_setting), box, G_CONNECT_AFTER);
+    mark_choice(box);
+    adw_preferences_group_add(group, box);
 }
 
 /* --- Accent --------------------------------------------------------------- */
@@ -180,6 +276,7 @@ static void on_choose(GtkButton *button, gpointer flow)
 
 static gboolean fill_wallpapers(gpointer flow)
 {
+    gtk_flow_box_remove_all(GTK_FLOW_BOX(flow));
     const char *dir = ANDESITE_DATADIR "/backgrounds/andesite";
     g_autoptr(GDir) d = g_dir_open(dir, 0, NULL);
     g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
@@ -190,8 +287,10 @@ static gboolean fill_wallpapers(gpointer flow)
     g_ptr_array_sort_values(names, (GCompareFunc)strcmp);
     for (guint i = 0; i < names->len; i++) {
         g_autofree char *path = g_build_filename(dir, names->pdata[i], NULL);
-        gboolean standard = g_str_has_prefix(names->pdata[i], "default-");
-        if (!standard || g_str_has_prefix(names->pdata[i], "default-dark"))
+        /* "Changes with dark and light" is of two pictures in each desktop style; the other two can be chosen too. */
+        gboolean dark = g_str_has_suffix(names->pdata[i], "-dark.png"), pair = dark || g_str_has_suffix(names->pdata[i], "-light.png");
+        gboolean standard = pair && g_str_has_prefix(names->pdata[i], andesite_is_dock_style() ? "dock-" : "default-");
+        if (!standard || dark)
             add_wallpaper(flow, standard ? "" : path, path);
     }
     g_autofree char *now = g_settings_get_string(andesite_settings(), "wallpaper");
@@ -201,19 +300,22 @@ static gboolean fill_wallpapers(gpointer flow)
     return G_SOURCE_REMOVE;
 }
 
+static void on_style(GSettings *s, const char *key, gpointer flow)
+{
+    g_idle_add_full(G_PRIORITY_LOW, fill_wallpapers, g_object_ref(flow), g_object_unref);
+}
+
 GtkWidget *page_look_new(void)
 {
     AdwPreferencesPage *page = page_new();
-    AdwPreferencesGroup *style = group_new(page, "Style", NULL);
-    GtkWidget *schemes = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    gtk_widget_set_halign(schemes, GTK_ALIGN_CENTER);
-    add_scheme(schemes, "light", "Light");
-    add_scheme(schemes, "dark", "Dark");
-    add_scheme(schemes, "auto", "By time of day");
-    g_signal_connect_object(andesite_settings(), "changed::color-scheme", G_CALLBACK(mark_scheme), schemes, G_CONNECT_SWAPPED);
-    g_signal_connect_object(andesite_settings(), "changed::accent", G_CALLBACK(mark_scheme), schemes, G_CONNECT_SWAPPED);
-    mark_scheme(schemes);
-    adw_preferences_group_add(style, schemes);
+    GtkWidget *styles = choices_new("desktop-style"), *schemes = choices_new("color-scheme");
+    add_choice(styles, "desktop-style", draw_style, "taskbar", "Taskbar");
+    add_choice(styles, "desktop-style", draw_style, "dock", "Menu bar and dock");
+    choices_add(group_new(page, "Desktop", "Everything in one bar at the bottom, or a menu bar at the top and a dock, with the window buttons on the left."), styles);
+    add_choice(schemes, "color-scheme", draw_scheme, "light", "Light");
+    add_choice(schemes, "color-scheme", draw_scheme, "dark", "Dark");
+    add_choice(schemes, "color-scheme", draw_scheme, "auto", "By time of day");
+    choices_add(group_new(page, "Style", NULL), schemes);
     AdwPreferencesGroup *accent = group_new(page, NULL, NULL);
     adw_preferences_group_add(accent, accent_row());
 
@@ -227,7 +329,8 @@ GtkWidget *page_look_new(void)
     g_signal_connect_object(andesite_settings(), "changed::wallpaper", G_CALLBACK(mark_wallpaper), flow, G_CONNECT_SWAPPED);
     adw_preferences_group_set_header_suffix(paper, choose);
     adw_preferences_group_add(paper, flow);
-    g_idle_add_full(G_PRIORITY_LOW, fill_wallpapers, g_object_ref(flow), g_object_unref);
+    on_style(NULL, NULL, flow);
+    g_signal_connect_object(andesite_settings(), "changed::desktop-style", G_CALLBACK(on_style), flow, 0);
     AdwPreferencesGroup *fit = group_new(page, NULL, NULL);
     row_choice(fit, "Picture size", NULL, "wallpaper-fit", (const char *[]){ "fill", "fit", "center", "tile", NULL },
                (const char *[]){ "Fill the screen", "Show the whole picture", "Original size", "Repeat", NULL });
@@ -240,6 +343,6 @@ GtkWidget *page_look_new(void)
     if (orca)
         row_switch(reading, "Screen reader", "Says what is on the screen. Super+Alt+S turns it on and off, also on the login screen.", "screen-reader");
     row_switch(reading, "Animations", NULL, "animations");
-    row_switch(reading, "Transparent taskbar and menus", NULL, "transparency");
+    row_switch(reading, "Transparent bars", NULL, "transparency");
     return GTK_WIDGET(page);
 }

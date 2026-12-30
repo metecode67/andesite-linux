@@ -11,7 +11,7 @@ typedef struct {
 	char *timezone;
 	char *full_name, *user, *password, *hostname;
 	gboolean autologin;
-	char *scheme, *accent;
+	char *scheme, *accent, *style; /* values of the settings color-scheme, accent and desktop-style */
 	/* installer */
 	char *disk, *disk_title, *passphrase;
 	gboolean encrypt;

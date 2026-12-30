@@ -5,6 +5,8 @@
     <property name="Locked" type="b" access="read"/>
     <property name="DoNotDisturb" type="b" access="readwrite"/>
     <method name="ToggleStart"/>
+    <!-- a search field alone, on the desktop with a dock; Start otherwise -->
+    <method name="ToggleSearch"/>
     <method name="ToggleQuickSettings"/>
     <method name="ToggleNotifications"/>
     <method name="ShowRun"/>

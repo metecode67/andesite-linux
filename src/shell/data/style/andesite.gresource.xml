@@ -2,5 +2,6 @@
 <gresources>
   <gresource prefix="/org/andesite/style">
     <file compressed="true">style.css</file>
+    <file compressed="true">dock.css</file>
   </gresource>
 </gresources>

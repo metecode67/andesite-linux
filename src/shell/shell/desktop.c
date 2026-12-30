@@ -52,7 +52,10 @@ char *desktop_wallpaper(gboolean dim)
     gboolean dark = adw_style_manager_get_dark(adw_style_manager_get_default());
     if (*own && g_file_test(own, G_FILE_TEST_IS_REGULAR))
         return g_strdup(own);
-    return g_strdup(dim ? DIMMED : dark ? WALLPAPERS "default-dark.png" : WALLPAPERS "default-light.png");
+    if (dim)
+        return g_strdup(DIMMED);
+    const char *set = andesite_is_dock_style() ? "dock" : "default";
+    return g_strdup_printf(WALLPAPERS "%s-%s.png", set, dark ? "dark" : "light");
 }
 
 static void redraw(void)
@@ -98,7 +101,7 @@ static void load(void)
 
 static void on_setting(GSettings *s, const char *key, gpointer data)
 {
-    if (g_str_equal(key, "wallpaper")) load();
+    if (g_str_equal(key, "wallpaper") || g_str_equal(key, "desktop-style")) load();
     else if (g_str_equal(key, "wallpaper-fit")) redraw();
 }
 
@@ -112,9 +115,6 @@ static void act(GSimpleAction *a, GVariant *v, gpointer data)
     else andesite_open_settings(what);
 }
 
-static gboolean unparent(gpointer w) { gtk_widget_unparent(w); return G_SOURCE_REMOVE; }
-static void on_menu_closed(GtkPopover *p, gpointer data) { g_idle_add(unparent, p); }
-
 static void on_menu(GtkGestureClick *g, int n, double x, double y, gpointer data)
 {
     GtkWidget *w = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
@@ -123,20 +123,13 @@ static void on_menu(GtkGestureClick *g, int n, double x, double y, gpointer data
     g_menu_append(open, "Terminal", "desk.open::terminal");
     g_menu_append(change, "Change wallpaper…", "desk.open::look");
     g_menu_append(change, "Display settings", "desk.open::display");
-    g_menu_append(change, "Taskbar settings", "desk.open::taskbar");
+    g_menu_append(change, andesite_is_dock_style() ? "Dock settings" : "Taskbar settings", "desk.open::taskbar");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(open));
     g_menu_append_section(menu, NULL, G_MENU_MODEL(change));
     static const GActionEntry entries[] = { { "open", act, "s" } };
     g_autoptr(GSimpleActionGroup) group = g_simple_action_group_new();
     g_action_map_add_action_entries(G_ACTION_MAP(group), entries, 1, NULL);
-    GtkWidget *popover = gtk_popover_menu_new_from_model(G_MENU_MODEL(menu));
-    gtk_widget_insert_action_group(popover, "desk", G_ACTION_GROUP(group));
-    gtk_widget_set_parent(popover, w);
-    gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
-    gtk_widget_set_halign(popover, GTK_ALIGN_START);
-    gtk_popover_set_pointing_to(GTK_POPOVER(popover), &(GdkRectangle){ (int)x, (int)y, 1, 1 });
-    g_signal_connect(popover, "closed", G_CALLBACK(on_menu_closed), NULL);
-    gtk_popover_popup(GTK_POPOVER(popover));
+    menu_popup(w, G_MENU_MODEL(menu), "desk", G_ACTION_GROUP(group), x, y);
 }
 
 static void on_press(GtkGestureClick *g, int n, double x, double y, gpointer data) { panels_close_all(); }

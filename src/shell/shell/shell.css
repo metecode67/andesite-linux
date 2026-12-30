@@ -13,6 +13,7 @@ window.shell-surface, window.shell-surface button, window.shell-surface label { 
   box-shadow: 0 6px 18px alpha(black, 0.32);
 }
 window.panel .shell-card { opacity: 0; transform: translateY(14px); transition: opacity 120ms ease-out, transform 140ms ease-out; }
+window.panel .shell-card.from-top { transform: translateY(-14px); }
 window.panel .shell-card.open { opacity: 1; transform: none; }
 /* Not `dimmed`: libadwaita has a class of that name, which makes the widget itself translucent. */
 window.shade-behind { background-color: alpha(#07090c, 0.55); }
@@ -36,7 +37,7 @@ window.taskbar button.status:hover { background-color: alpha(@window_fg_color, 0
 window.taskbar button.status.open { background-color: alpha(@window_fg_color, 0.13); }
 window.taskbar .time { font-weight: 600; font-size: 0.95em; font-feature-settings: "tnum"; }
 window.taskbar .date { font-size: 0.82em; opacity: 0.72; }
-window.taskbar .badge { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 99px; min-width: 18px; min-height: 18px; padding: 0 3px; font-size: 0.76em; font-weight: 700; }
+window.taskbar .badge, window.menubar .badge { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 99px; min-width: 18px; min-height: 18px; padding: 0 3px; font-size: 0.76em; font-weight: 700; }
 window.taskbar button.corner { min-width: 7px; padding: 0; margin: 0 0 0 4px; border-radius: 0; border-left: 1px solid alpha(@window_fg_color, 0.12); }
 popover.previews > contents { padding: 6px; }
 button.preview { padding: 9px 10px; border-radius: 10px; }
@@ -44,6 +45,51 @@ button.preview.active { background-color: alpha(@popover_fg_color, 0.08); }
 button.preview label { font-weight: 500; }
 button.preview picture { border-radius: 6px; }
 button.preview-close { min-width: 24px; min-height: 24px; padding: 0; margin: 5px; }
+
+/* --- Dock: the shelf is at the bottom of a window with room for growing icons --- */
+window.dock .shelf {
+  background-color: alpha(@popover_bg_color, 0.72); border: 1px solid alpha(@popover_fg_color, 0.16); border-radius: 20px;
+  margin: 0 0 6px 0; padding: 3px 7px; box-shadow: inset 0 1px 0 alpha(white, 0.10);
+}
+window.dock.opaque .shelf { background-color: @popover_bg_color; }
+window.dock separator { margin: 9px 5px; background-color: alpha(@popover_fg_color, 0.22); }
+window.dock button.task { padding: 5px 3px 6px 3px; min-width: 0; min-height: 0; background: none; box-shadow: none; }
+window.dock button.task .icon { transition: transform 110ms ease-out, filter 110ms; transform-origin: 50% 100%; }
+window.dock.magnify button.task:hover .icon { transform: scale(1.34); }
+window.dock.magnify button.task:hover + button.task .icon, window.dock.magnify button.task.near .icon { transform: scale(1.13); }
+window.dock button.task:active .icon { filter: brightness(0.72); }
+window.dock button.task.launching .icon { animation: hop 620ms ease-in-out infinite alternate; }
+@keyframes hop { from { transform: none; } to { transform: translateY(-20px); } }
+window.dock .mark { min-width: 4px; min-height: 4px; margin-bottom: -5px; border-radius: 4px; background-color: transparent; }
+window.dock .running .mark { background-color: alpha(@popover_fg_color, 0.78); }
+popover.dock-label > contents { padding: 4px 11px; border-radius: 8px; font-weight: 500; font-size: 0.95em; }
+
+/* --- Menu bar --- */
+window.menubar button, window.dock button { outline: none; } /* they never have the keyboard */
+window.menubar { background-color: alpha(@window_bg_color, 0.80); color: @window_fg_color; }
+window.menubar.opaque { background-color: @window_bg_color; }
+window.menubar button { min-height: 22px; padding: 0 9px; margin: 2px 1px; border-radius: 6px; font-weight: 500; font-size: 0.95em; }
+window.menubar centerbox { padding: 0 6px; }
+window.menubar button:hover { background-color: alpha(@window_fg_color, 0.10); }
+window.menubar button.open { background-color: alpha(@window_fg_color, 0.18); }
+window.menubar .program { font-weight: 700; }
+window.menubar .time, window.menubar .date { font-feature-settings: "tnum"; }
+
+/* --- The launcher: every program on the whole screen. White on dark with any colour scheme. --- */
+window.launcher { background-color: alpha(#101014, 0.93); }
+window.launcher .shell-card { background: none; border: none; box-shadow: none; margin: 0; border-radius: 0; color: white; transform: scale(1.04); }
+window.launcher .shell-card.open { transform: none; }
+window.launcher .start-body { padding: 34px 40px 0 40px; border-spacing: 30px; }
+window.launcher .start-body > entry { min-height: 32px; background-color: alpha(white, 0.13); color: white; font-size: 1em; }
+window.launcher button.tile, window.launcher button.result { color: white; background: none; font-size: 1em; }
+window.launcher button.tile:hover, window.launcher button.result:hover { background-color: alpha(white, 0.10); }
+window.launcher button.result.first { background-color: alpha(white, 0.17); }
+
+/* --- The search field alone --- */
+window.spotlight .shell-card { margin-top: 110px; border-radius: 18px; transform: scale(0.98); }
+window.spotlight .shell-card.open { transform: none; }
+window.spotlight .start-body { padding: 10px; border-spacing: 8px; }
+window.spotlight .start-body > entry { min-height: 48px; font-size: 1.35em; background: none; outline: none; box-shadow: none; }
 
 /* --- Start --- */
 .start-body { padding: 20px 22px 12px 22px; }
@@ -76,6 +122,9 @@ list.choices row { border-radius: 10px; padding: 9px 11px; }
 .notification.urgent { border-color: @error_color; }
 .notification.urgent .round-icon { background-color: alpha(@error_color, 0.22); color: @error_color; }
 window.popups .shell-card { margin: 0 12px 12px 12px; animation: arrive 180ms ease-out; }
+window.popups.from-top .shell-card { margin: 12px 12px 0 12px; box-shadow: 0 2px 7px alpha(black, 0.26); }
+window.popups.from-top box { margin-bottom: 10px; }
+window.popups.from-top box box { margin-bottom: 0; }
 @keyframes arrive { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: none; } }
 .center-body { padding: 14px 14px 10px 16px; }
 list.history { background: none; }

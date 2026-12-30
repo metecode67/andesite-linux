@@ -25,6 +25,9 @@ GSettings *andesite_settings(void);
 /* "#rrggbb" of the current accent. */
 const char *andesite_accent_hex(void);
 
+/* The desktop has a menu bar and a dock, and window buttons on the left. */
+gboolean andesite_is_dock_style(void);
+
 /* --- andesited ------------------------------------------------------------ */
 
 /* Shared proxy for one interface: "Network", "Power", ... NULL only

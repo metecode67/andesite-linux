@@ -7,7 +7,7 @@
  *
  *   users                         -> ok, then for each user: name, full name, uid, picture, "password" or "none"
  *   login NAME PASSWORD SESSION   -> ok; the session starts when the client has exited
- *   setup-done NAME PASSWORD SCHEME ACCENT READER -> as login, after ending the first-start mode
+ *   setup-done NAME PASSWORD SCHEME ACCENT STYLE READER -> as login, after ending the first-start mode
  *   status                        -> ok, message about the last session (may be empty), last user, last session
  *   poweroff | reboot | suspend   -> ok
  */

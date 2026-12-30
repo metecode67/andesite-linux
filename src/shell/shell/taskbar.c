@@ -1,4 +1,5 @@
-/* The taskbar: Start, pinned and running programs, status, clock, show desktop. */
+/* The taskbar: Start, pinned and running programs, status, clock, show desktop.
+ * And the dock, which has the same programs without the rest; the menu bar has that. */
 #include "shell.h"
 
 typedef struct Bar Bar;
@@ -11,19 +12,26 @@ typedef struct {
     GPtrArray *windows;        /* ShellWindow */
     GtkWidget *preview;        /* popover while open */
     GCancellable *cancel;
-    guint hover_id;
+    guint hover_id, launch_id;
+    gboolean label;            /* the popover has only the name */
 } Task;
 
 struct Bar {
     GtkWindow *window;
     GdkMonitor *monitor;
-    GtkWidget *box, *start, *tasks, *status, *clock_button, *time, *date, *badge;
-    GtkWidget *network, *volume, *battery, *battery_text, *dnd;
+    GtkWidget *box, *start, *tasks;
     GHashTable *by_key;        /* key -> Task */
+    gboolean dock, fullscreen; /* fullscreen: a window is */
+    int height;                /* of the window */
     guint reveal_id;
 };
 
 static GPtrArray *bars;
+
+/* The dock's window is higher than what is drawn, so that icons can grow out of it. */
+enum { DOCK_ROOM = 30, DOCK_EDGES = 28 };
+static int dock_size(void) { return g_settings_get_int(andesite_settings(), "dock-size"); }
+int dock_zone(void) { return dock_size() + DOCK_EDGES; }
 
 /* --- Window previews ------------------------------------------------------ */
 
@@ -91,8 +99,14 @@ static void on_thumbnail(GdkTexture *texture, gpointer data)
     gtk_box_append(GTK_BOX(data), picture);
 }
 
+static const char *task_name(Task *t) { return t->app ? g_app_info_get_display_name(G_APP_INFO(t->app)) : t->key; }
+
 static void preview_fill(Task *t)
 {
+    if (t->label) {
+        gtk_popover_set_child(GTK_POPOVER(t->preview), gtk_label_new(task_name(t)));
+        return;
+    }
     GtkWidget *row = gtk_box_new(t->windows->len > 5 ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL, 6);
     g_autoptr(GCancellable) old = t->cancel;
     if (old)
@@ -130,18 +144,19 @@ static void preview_fill(Task *t)
     gtk_popover_set_child(GTK_POPOVER(t->preview), row);
 }
 
-static void preview_open(Task *t)
+static void preview_open(Task *t, gboolean label)
 {
     g_clear_handle_id(&t->hover_id, g_source_remove);
-    if (t->preview || !t->windows->len)
+    if (t->preview || (!t->windows->len && !label))
         return;
     preview_close_others(t);
+    t->label = label;
     t->preview = gtk_popover_new();
-    gtk_widget_add_css_class(t->preview, "previews");
+    gtk_widget_add_css_class(t->preview, label ? "dock-label" : "previews");
     gtk_popover_set_autohide(GTK_POPOVER(t->preview), FALSE);
     gtk_popover_set_has_arrow(GTK_POPOVER(t->preview), FALSE);
     gtk_popover_set_position(GTK_POPOVER(t->preview), GTK_POS_TOP);
-    gtk_popover_set_offset(GTK_POPOVER(t->preview), 0, -6);
+    gtk_popover_set_offset(GTK_POPOVER(t->preview), 0, t->bar->dock ? -DOCK_ROOM / 2 : -6);
     gtk_widget_set_parent(t->preview, t->button);
     preview_fill(t);
     GtkEventController *motion = gtk_event_controller_motion_new();
@@ -156,33 +171,51 @@ static gboolean on_hover_timeout(gpointer data)
     Task *t = data;
     t->hover_id = 0;
     if (!start_is_open() && !quick_is_open() && !center_is_open())
-        preview_open(t);
+        preview_open(t, t->bar->dock);
     return G_SOURCE_REMOVE;
 }
 
 static void on_enter(GtkEventControllerMotion *c, double x, double y, Task *t)
 {
     g_clear_handle_id(&t->hover_id, g_source_remove);
-    if (!t->preview && t->windows->len)
-        t->hover_id = g_timeout_add(420, on_hover_timeout, t);
+    if (!t->preview && (t->windows->len || t->bar->dock))
+        t->hover_id = g_timeout_add(t->bar->dock ? 60 : 420, on_hover_timeout, t);
 }
 
 /* --- Programs ------------------------------------------------------------- */
+
+static gboolean launch_over(gpointer data)
+{
+    Task *t = data;
+    t->launch_id = 0;
+    gtk_widget_remove_css_class(t->button, "launching");
+    return G_SOURCE_REMOVE;
+}
+
+/* The icon hops in the dock until there is a window. */
+static void launch(Task *t)
+{
+    if (!t->app)
+        return;
+    g_clear_handle_id(&t->launch_id, g_source_remove);
+    gtk_widget_add_css_class(t->button, "launching");
+    t->launch_id = g_timeout_add_seconds(8, launch_over, t);
+    apps_launch(t->app, NULL);
+}
 
 static void on_task(GtkButton *b, Task *t)
 {
     g_clear_handle_id(&t->hover_id, g_source_remove);
     panels_close_all();
     if (!t->windows->len) {
-        if (t->app)
-            apps_launch(t->app, NULL);
+        launch(t);
         return;
     }
     if (t->windows->len > 1) {
-        if (t->preview)
-            preview_close(t);
-        else
-            preview_open(t);
+        gboolean open = t->preview && !t->label;
+        preview_close(t);
+        if (!open)
+            preview_open(t, FALSE);
         return;
     }
     preview_close(t);
@@ -251,7 +284,10 @@ static void task_free(gpointer data)
 {
     Task *t = data;
     preview_close(t);
-    gtk_box_remove(GTK_BOX(t->bar->tasks), t->button);
+    g_clear_handle_id(&t->launch_id, g_source_remove);
+    if (gtk_widget_get_parent(t->button)) /* else its window is closing */
+        gtk_box_remove(GTK_BOX(gtk_widget_get_parent(t->button)), t->button);
+    g_object_unref(t->button);
     g_ptr_array_unref(t->windows);
     g_clear_object(&t->app);
     g_free(t->key);
@@ -272,12 +308,13 @@ static Task *task_new(Bar *bar, const char *key, GDesktopAppInfo *app)
     t->bar = bar;
     t->key = g_strdup(key);
     t->windows = g_ptr_array_new_with_free_func(g_object_unref);
-    t->button = gtk_button_new();
+    t->button = g_object_ref_sink(gtk_button_new());
     gtk_widget_add_css_class(t->button, "task");
     gtk_widget_add_css_class(t->button, "flat");
     GtkWidget *overlay = gtk_overlay_new();
     t->image = gtk_image_new();
-    gtk_image_set_pixel_size(GTK_IMAGE(t->image), 28);
+    gtk_image_set_pixel_size(GTK_IMAGE(t->image), bar->dock ? dock_size() : 28);
+    gtk_widget_add_css_class(t->image, "icon");
     t->mark = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_add_css_class(t->mark, "mark");
     gtk_widget_set_halign(t->mark, GTK_ALIGN_CENTER);
@@ -315,19 +352,23 @@ static void task_update(Task *t, GDesktopAppInfo *app)
     gboolean active = FALSE;
     g_set_object(&t->app, app);
     apps_set_image(GTK_IMAGE(t->image), t->app);
+    if (t->windows->len && t->launch_id) {
+        g_source_remove(t->launch_id);
+        launch_over(t);
+    }
     for (guint i = 0; i < t->windows->len; i++)
         active |= shell_window_is_active(t->windows->pdata[i]);
     set_class(t->button, "running", t->windows->len > 0);
     set_class(t->button, "several", t->windows->len > 1);
     set_class(t->button, "active", active);
-    const char *name = t->app ? g_app_info_get_display_name(G_APP_INFO(t->app)) : t->key;
-    if (!t->windows->len)
+    const char *name = task_name(t);
+    if (!t->windows->len && !t->bar->dock)
         gtk_widget_set_tooltip_text(t->button, name);
     else
         gtk_widget_set_has_tooltip(t->button, FALSE);
     gtk_accessible_update_property(GTK_ACCESSIBLE(t->button), GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
     if (t->preview) {
-        if (t->windows->len) preview_fill(t);
+        if (t->windows->len || t->label) preview_fill(t);
         else preview_close(t);
     }
 }
@@ -346,6 +387,12 @@ static Task *bar_task(Bar *bar, GHashTable *seen, const char *key, GDesktopAppIn
         *last = t->button;
     }
     return t;
+}
+
+static void set_layer(Bar *bar)
+{
+    gtk_layer_set_layer(bar->window, start_covers_screen() ? GTK_LAYER_SHELL_LAYER_OVERLAY
+                                     : bar->fullscreen ? GTK_LAYER_SHELL_LAYER_BOTTOM : GTK_LAYER_SHELL_LAYER_TOP);
 }
 
 static void update_tasks(gpointer data)
@@ -378,116 +425,32 @@ static void update_tasks(gpointer data)
         else
             g_hash_table_iter_remove(&it);
     }
-    gtk_layer_set_layer(bar->window, fullscreen ? GTK_LAYER_SHELL_LAYER_BOTTOM : GTK_LAYER_SHELL_LAYER_TOP);
-}
-
-/* --- Status and clock ----------------------------------------------------- */
-
-static const char *network_icon(void)
-{
-    g_autofree char *state = andesite_get_string("Network", "State", "offline");
-    g_autofree char *type = andesite_get_string("Network", "PrimaryType", "");
-    if (g_str_equal(state, "connecting"))
-        return "network-wireless-acquiring-symbolic";
-    if (g_str_equal(type, "ethernet"))
-        return g_str_equal(state, "limited") ? "network-wired-no-route-symbolic" : "network-wired-symbolic";
-    if (g_str_equal(type, "wifi"))
-        return andesite_wifi_icon((guint)andesite_get_int("Network", "Strength", 0), TRUE);
-    return "network-offline-symbolic";
-}
-
-static void update_status(gpointer data)
-{
-    Bar *bar = data;
-    gtk_image_set_from_icon_name(GTK_IMAGE(bar->network), network_icon());
-
-    AndesiteAudioNode out;
-    gboolean sound = andesite_audio_get_default(andesite_audio_get(), ANDESITE_AUDIO_OUTPUT, &out);
-    gtk_widget_set_visible(bar->volume, sound);
-    if (sound)
-        gtk_image_set_from_icon_name(GTK_IMAGE(bar->volume), andesite_volume_icon(out.volume, out.muted));
-
-    gboolean battery = andesite_get_bool("Power", "BatteryPresent", FALSE);
-    gtk_widget_set_visible(bar->battery, battery);
-    gtk_widget_set_visible(bar->battery_text, battery && g_settings_get_boolean(andesite_settings(), "show-battery-percent"));
-    if (battery) {
-        double percent = andesite_get_double("Power", "BatteryPercent", 0);
-        g_autofree char *state = andesite_get_string("Power", "BatteryState", "unknown");
-        g_autofree char *text = g_strdup_printf("%.0f%%", percent);
-        gtk_image_set_from_icon_name(GTK_IMAGE(bar->battery), andesite_battery_icon(percent, state));
-        gtk_label_set_text(GTK_LABEL(bar->battery_text), text);
-        gboolean low = percent <= 10 && g_str_equal(state, "discharging");
-        set_class(bar->battery, "error", low);
-        set_class(bar->battery_text, "error", low);
-    }
-}
-
-static void update_badge(gpointer data)
-{
-    Bar *bar = data;
-    guint n = notify_unread();
-    g_autofree char *text = n > 99 ? g_strdup("99+") : g_strdup_printf("%u", n);
-    gtk_label_set_text(GTK_LABEL(bar->badge), text);
-    gtk_widget_set_visible(bar->badge, n > 0);
-    gtk_widget_set_visible(bar->dnd, g_settings_get_boolean(andesite_settings(), "do-not-disturb"));
-}
-
-static void update_clock(Bar *bar)
-{
-    g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    gboolean h24 = g_settings_get_boolean(andesite_settings(), "clock-24h");
-    gboolean seconds = g_settings_get_boolean(andesite_settings(), "clock-seconds");
-    g_autofree char *time = g_date_time_format(now, h24 ? (seconds ? "%H:%M:%S" : "%H:%M") : (seconds ? "%-I:%M:%S %p" : "%-I:%M %p"));
-    g_autofree char *date = g_date_time_format(now, "%a %-d %b");
-    g_autofree char *full = g_date_time_format(now, "%A, %-d %B %Y");
-    gtk_label_set_text(GTK_LABEL(bar->time), time);
-    gtk_label_set_text(GTK_LABEL(bar->date), date);
-    gtk_widget_set_tooltip_text(bar->clock_button, full);
-}
-
-/* Sleep until the next minute (or second) starts. */
-static gboolean on_clock(gpointer data)
-{
-    for (guint i = 0; i < bars->len; i++)
-        update_clock(bars->pdata[i]);
-    g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    guint ms = 1000 - g_date_time_get_microsecond(now) / 1000 + 5;
-    if (!g_settings_get_boolean(andesite_settings(), "clock-seconds"))
-        ms += (59 - g_date_time_get_second(now)) * 1000;
-    static guint id;
-    if (data) /* called for a changed setting: replace the pending timer */
-        g_clear_handle_id(&id, g_source_remove);
-    id = g_timeout_add(MIN(ms, 60000), on_clock, NULL);
-    return G_SOURCE_REMOVE;
+    bar->fullscreen = fullscreen;
+    set_layer(bar);
+    if (bar->dock) /* as wide as it needs, also with fewer programs than before */
+        gtk_window_set_default_size(bar->window, 1, bar->height);
 }
 
 /* --- The bar -------------------------------------------------------------- */
 
 static void on_start(GtkButton *b, Bar *bar) { start_toggle(bar->monitor); }
-static void on_status(GtkButton *b, Bar *bar) { quick_toggle(bar->monitor); }
-static void on_clock_button(GtkButton *b, Bar *bar) { center_toggle(bar->monitor); }
 static void on_corner(GtkButton *b, Bar *bar) { windows_show_desktop(); }
+static void on_trash(GtkButton *b, Bar *bar) { panels_close_all(); andesite_launch("org.andesite.Files.desktop", "trash:///"); }
 static void on_empty(GtkGestureClick *g, int n, double x, double y, Bar *bar) { panels_close_all(); }
-
-static gboolean on_volume_scroll(GtkEventControllerScroll *c, double dx, double dy, Bar *bar)
-{
-    AndesiteAudioNode out;
-    if (!andesite_audio_get_default(andesite_audio_get(), ANDESITE_AUDIO_OUTPUT, &out))
-        return FALSE;
-    andesite_audio_set_volume(andesite_audio_get(), out.id, CLAMP(out.volume - dy * 0.05, 0, 1));
-    return TRUE;
-}
 
 static void update_open(gpointer data)
 {
     Bar *bar = data;
     set_class(bar->start, "open", start_is_open());
-    set_class(bar->status, "open", quick_is_open());
-    set_class(bar->clock_button, "open", center_is_open());
+    set_layer(bar);
 }
 
 static void layout(Bar *bar)
 {
+    set_class(GTK_WIDGET(bar->window), "opaque", !g_settings_get_boolean(andesite_settings(), "transparency"));
+    set_class(GTK_WIDGET(bar->window), "magnify", g_settings_get_boolean(andesite_settings(), "dock-magnify"));
+    if (bar->dock)
+        return;
     g_autofree char *align = g_settings_get_string(andesite_settings(), "taskbar-align");
     gboolean center = g_str_equal(align, "center");
     GtkWidget *middle = gtk_widget_get_parent(bar->tasks);
@@ -497,14 +460,13 @@ static void layout(Bar *bar)
     if (center) gtk_center_box_set_center_widget(GTK_CENTER_BOX(bar->box), middle);
     else gtk_center_box_set_start_widget(GTK_CENTER_BOX(bar->box), middle);
     g_object_unref(middle);
-    set_class(GTK_WIDGET(bar->window), "opaque", !g_settings_get_boolean(andesite_settings(), "transparency"));
 }
 
 /* --- Automatic hiding: the bar slides below the edge and leaves two pixels --- */
 
 static void set_hidden(Bar *bar, gboolean hidden)
 {
-    gtk_layer_set_margin(bar->window, GTK_LAYER_SHELL_EDGE_BOTTOM, hidden ? -(TASKBAR_HEIGHT - 2) : 0);
+    gtk_layer_set_margin(bar->window, GTK_LAYER_SHELL_EDGE_BOTTOM, hidden ? -(bar->height - 2) : 0);
 }
 
 static gboolean hide_now(gpointer data)
@@ -533,17 +495,29 @@ static void on_bar_leave(GtkEventControllerMotion *c, Bar *bar)
 static void autohide(Bar *bar)
 {
     gboolean hide = g_settings_get_boolean(andesite_settings(), "taskbar-autohide");
-    gtk_layer_set_exclusive_zone(bar->window, hide ? 0 : TASKBAR_HEIGHT);
+    gtk_layer_set_exclusive_zone(bar->window, hide ? 0 : bar->dock ? dock_zone() : bar->height);
     set_hidden(bar, hide);
 }
+
+/* The icon before the one under the pointer; what comes after it, the stylesheet finds by itself. */
+static void on_shelf_motion(GtkEventControllerMotion *c, double x, double y, Bar *bar)
+{
+    GtkWidget *hit = gtk_widget_pick(bar->box, x, y, GTK_PICK_DEFAULT), *before = NULL;
+    while (hit && !gtk_widget_has_css_class(hit, "task"))
+        hit = gtk_widget_get_parent(hit);
+    if (hit)
+        before = gtk_widget_get_prev_sibling(hit);
+    for (GtkWidget *b = gtk_widget_get_first_child(bar->tasks); b; b = gtk_widget_get_next_sibling(b))
+        set_class(b, "near", b == before);
+}
+
+static void on_shelf_leave(GtkEventControllerMotion *c, Bar *bar) { on_shelf_motion(c, -1, -1, bar); }
 
 static void on_setting(GSettings *s, const char *key, Bar *bar)
 {
     if (g_str_equal(key, "taskbar-pins")) update_tasks(bar);
-    else if (g_str_equal(key, "taskbar-align") || g_str_equal(key, "transparency")) layout(bar);
+    else if (g_str_equal(key, "taskbar-align") || g_str_equal(key, "transparency") || g_str_equal(key, "dock-magnify")) layout(bar);
     else if (g_str_equal(key, "taskbar-autohide")) autohide(bar);
-    else if (g_str_equal(key, "show-battery-percent")) update_status(bar);
-    else if (g_str_equal(key, "do-not-disturb")) update_badge(bar);
 }
 
 static void bar_free(gpointer data, GObject *window)
@@ -557,97 +531,116 @@ static void bar_free(gpointer data, GObject *window)
 static void on_window_destroy(GtkWidget *w, Bar *bar)
 {
     g_signal_handlers_disconnect_by_data(andesite_settings(), bar);
-    g_signal_handlers_disconnect_by_data(andesite_audio_get(), bar);
     g_hash_table_remove_all(bar->by_key);
 }
 
-static GtkWidget *status_icon(GtkWidget *box)
+/* The dock names its icons above them: a tooltip would lie on the icon and take the click. */
+static GtkWidget *side_label;
+
+static void on_side_leave(GtkEventControllerMotion *c, gpointer data)
 {
-    GtkWidget *i = gtk_image_new();
-    gtk_image_set_pixel_size(GTK_IMAGE(i), 16);
-    gtk_box_append(GTK_BOX(box), i);
-    return i;
+    GtkWidget *p = g_steal_pointer(&side_label);
+    if (p)
+        gtk_widget_unparent(p);
+}
+
+static void on_side_unmap(GtkWidget *button, gpointer data)
+{
+    if (side_label && gtk_widget_get_parent(side_label) == button)
+        on_side_leave(NULL, NULL);
+}
+
+static void on_side_enter(GtkEventControllerMotion *c, double x, double y, const char *name)
+{
+    on_side_leave(NULL, NULL);
+    preview_close_others(NULL);
+    side_label = gtk_popover_new();
+    gtk_widget_add_css_class(side_label, "dock-label");
+    gtk_popover_set_child(GTK_POPOVER(side_label), gtk_label_new(name));
+    gtk_popover_set_autohide(GTK_POPOVER(side_label), FALSE);
+    gtk_popover_set_has_arrow(GTK_POPOVER(side_label), FALSE);
+    gtk_popover_set_position(GTK_POPOVER(side_label), GTK_POS_TOP);
+    gtk_popover_set_offset(GTK_POPOVER(side_label), 0, -DOCK_ROOM / 2);
+    gtk_widget_set_parent(side_label, gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(c)));
+    gtk_popover_popup(GTK_POPOVER(side_label));
+}
+
+static GtkWidget *side_button(Bar *bar, const char *icon, const char *name, GCallback clicked)
+{
+    GtkWidget *b = gtk_button_new(), *image = gtk_image_new_from_icon_name(icon);
+    gtk_image_set_pixel_size(GTK_IMAGE(image), bar->dock ? dock_size() : 28);
+    gtk_widget_add_css_class(image, "icon");
+    gtk_button_set_child(GTK_BUTTON(b), image);
+    gtk_widget_add_css_class(b, "flat");
+    gtk_widget_add_css_class(b, "task");
+    if (bar->dock) {
+        GtkEventController *motion = gtk_event_controller_motion_new();
+        g_signal_connect(motion, "enter", G_CALLBACK(on_side_enter), (gpointer)name);
+        g_signal_connect(motion, "leave", G_CALLBACK(on_side_leave), NULL);
+        gtk_widget_add_controller(b, motion);
+        g_signal_connect(b, "unmap", G_CALLBACK(on_side_unmap), NULL);
+    } else {
+        gtk_widget_set_tooltip_text(b, name);
+    }
+    andesite_label(b, name);
+    g_signal_connect(b, "clicked", clicked, bar);
+    return b;
+}
+
+static void taskbar_fill(Bar *bar)
+{
+    gtk_layer_set_anchor(bar->window, GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+    gtk_layer_set_anchor(bar->window, GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+    bar->height = TASKBAR_HEIGHT;
+    bar->box = gtk_center_box_new();
+    GtkWidget *middle = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    bar->start = side_button(bar, "org.andesite.Start", "Start", G_CALLBACK(on_start));
+    gtk_widget_add_css_class(bar->start, "start-button");
+    bar->tasks = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_box_append(GTK_BOX(middle), bar->start);
+    gtk_box_append(GTK_BOX(middle), bar->tasks);
+    gtk_center_box_set_center_widget(GTK_CENTER_BOX(bar->box), middle);
+
+    GtkWidget *end = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2), *corner = gtk_button_new();
+    gtk_widget_add_css_class(corner, "flat");
+    gtk_widget_add_css_class(corner, "corner");
+    gtk_widget_set_tooltip_text(corner, "Show desktop");
+    g_signal_connect(corner, "clicked", G_CALLBACK(on_corner), bar);
+    gtk_box_append(GTK_BOX(end), status_new(bar->monitor, FALSE));
+    gtk_box_append(GTK_BOX(end), corner);
+    gtk_center_box_set_end_widget(GTK_CENTER_BOX(bar->box), end);
+}
+
+static void dock_fill(Bar *bar)
+{
+    bar->height = dock_zone() + DOCK_ROOM;
+    bar->box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(bar->box, "shelf");
+    gtk_widget_set_valign(bar->box, GTK_ALIGN_END);
+    bar->start = side_button(bar, "org.andesite.Launcher", "All apps", G_CALLBACK(on_start));
+    bar->tasks = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_box_append(GTK_BOX(bar->box), bar->start);
+    gtk_box_append(GTK_BOX(bar->box), bar->tasks);
+    gtk_box_append(GTK_BOX(bar->box), gtk_separator_new(GTK_ORIENTATION_VERTICAL));
+    gtk_box_append(GTK_BOX(bar->box), side_button(bar, "user-trash", "Trash", G_CALLBACK(on_trash)));
+    GtkEventController *motion = gtk_event_controller_motion_new();
+    g_signal_connect(motion, "enter", G_CALLBACK(on_shelf_motion), bar);
+    g_signal_connect(motion, "motion", G_CALLBACK(on_shelf_motion), bar);
+    g_signal_connect(motion, "leave", G_CALLBACK(on_shelf_leave), bar);
+    gtk_widget_add_controller(bar->box, motion);
 }
 
 static void bar_new(GdkMonitor *monitor)
 {
     Bar *bar = g_new0(Bar, 1);
     bar->monitor = monitor;
+    bar->dock = andesite_is_dock_style();
     bar->by_key = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, task_free);
-    bar->window = layer_window_new("taskbar", "Taskbar", GTK_LAYER_SHELL_LAYER_TOP, monitor);
+    bar->window = layer_window_new(bar->dock ? "dock" : "taskbar", bar->dock ? "Dock" : "Taskbar", GTK_LAYER_SHELL_LAYER_TOP, monitor);
     gtk_layer_set_anchor(bar->window, GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
-    gtk_layer_set_anchor(bar->window, GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
-    gtk_layer_set_anchor(bar->window, GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
-    gtk_widget_set_size_request(GTK_WIDGET(bar->window), -1, TASKBAR_HEIGHT);
-
-    bar->box = gtk_center_box_new();
-    GtkWidget *middle = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-    bar->start = gtk_button_new();
-    GtkWidget *logo = gtk_image_new_from_icon_name("org.andesite.Start");
-    gtk_image_set_pixel_size(GTK_IMAGE(logo), 28);
-    gtk_button_set_child(GTK_BUTTON(bar->start), logo);
-    gtk_widget_add_css_class(bar->start, "flat");
-    gtk_widget_add_css_class(bar->start, "task");
-    gtk_widget_add_css_class(bar->start, "start-button");
-    gtk_widget_set_tooltip_text(bar->start, "Start");
-    g_signal_connect(bar->start, "clicked", G_CALLBACK(on_start), bar);
-    bar->tasks = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-    gtk_box_append(GTK_BOX(middle), bar->start);
-    gtk_box_append(GTK_BOX(middle), bar->tasks);
-    gtk_center_box_set_center_widget(GTK_CENTER_BOX(bar->box), middle);
-
-    GtkWidget *end = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-    GtkWidget *icons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-    bar->network = status_icon(icons);
-    bar->volume = status_icon(icons);
-    GtkWidget *power = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-    bar->battery = status_icon(power);
-    bar->battery_text = gtk_label_new(NULL);
-    gtk_widget_add_css_class(bar->battery_text, "numeric");
-    gtk_box_append(GTK_BOX(power), bar->battery_text);
-    gtk_box_append(GTK_BOX(icons), power);
-    bar->status = gtk_button_new();
-    gtk_button_set_child(GTK_BUTTON(bar->status), icons);
-    gtk_widget_add_css_class(bar->status, "flat");
-    gtk_widget_add_css_class(bar->status, "status");
-    gtk_accessible_update_property(GTK_ACCESSIBLE(bar->status), GTK_ACCESSIBLE_PROPERTY_LABEL, "Quick settings", -1);
-    g_signal_connect(bar->status, "clicked", G_CALLBACK(on_status), bar);
-    GtkEventController *scroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
-    g_signal_connect(scroll, "scroll", G_CALLBACK(on_volume_scroll), bar);
-    gtk_widget_add_controller(bar->status, scroll);
-
-    GtkWidget *clock = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8), *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    bar->time = gtk_label_new(NULL);
-    bar->date = gtk_label_new(NULL);
-    gtk_label_set_xalign(GTK_LABEL(bar->time), 1);
-    gtk_label_set_xalign(GTK_LABEL(bar->date), 1);
-    gtk_widget_add_css_class(bar->time, "time");
-    gtk_widget_add_css_class(bar->date, "date");
-    gtk_box_append(GTK_BOX(texts), bar->time);
-    gtk_box_append(GTK_BOX(texts), bar->date);
-    gtk_widget_set_valign(texts, GTK_ALIGN_CENTER);
-    bar->dnd = gtk_image_new_from_icon_name("notifications-disabled-symbolic");
-    bar->badge = gtk_label_new(NULL);
-    gtk_widget_add_css_class(bar->badge, "badge");
-    gtk_widget_set_valign(bar->badge, GTK_ALIGN_CENTER);
-    gtk_box_append(GTK_BOX(clock), texts);
-    gtk_box_append(GTK_BOX(clock), bar->dnd);
-    gtk_box_append(GTK_BOX(clock), bar->badge);
-    bar->clock_button = gtk_button_new();
-    gtk_button_set_child(GTK_BUTTON(bar->clock_button), clock);
-    gtk_widget_add_css_class(bar->clock_button, "flat");
-    gtk_widget_add_css_class(bar->clock_button, "status");
-    g_signal_connect(bar->clock_button, "clicked", G_CALLBACK(on_clock_button), bar);
-
-    GtkWidget *corner = gtk_button_new();
-    gtk_widget_add_css_class(corner, "flat");
-    gtk_widget_add_css_class(corner, "corner");
-    gtk_widget_set_tooltip_text(corner, "Show desktop");
-    g_signal_connect(corner, "clicked", G_CALLBACK(on_corner), bar);
-    gtk_box_append(GTK_BOX(end), bar->status);
-    gtk_box_append(GTK_BOX(end), bar->clock_button);
-    gtk_box_append(GTK_BOX(end), corner);
-    gtk_center_box_set_end_widget(GTK_CENTER_BOX(bar->box), end);
+    if (bar->dock) dock_fill(bar);
+    else taskbar_fill(bar);
+    gtk_widget_set_size_request(GTK_WIDGET(bar->window), -1, bar->height);
     gtk_window_set_child(bar->window, bar->box);
     add_click(GTK_WIDGET(bar->window), GDK_BUTTON_PRIMARY, G_CALLBACK(on_empty), bar);
 
@@ -664,25 +657,46 @@ static void bar_new(GdkMonitor *monitor)
     g_signal_connect(andesite_settings(), "changed", G_CALLBACK(on_setting), bar);
     windows_watch(bar->window, update_tasks, bar);
     apps_watch(bar->window, update_tasks, bar);
-    andesite_watch("Network", bar->window, update_status, bar);
-    andesite_watch("Power", bar->window, update_status, bar);
-    g_signal_connect_swapped(andesite_audio_get(), "changed", G_CALLBACK(update_status), bar);
-    notify_watch(bar->window, update_badge, bar);
     panels_watch(bar->window, update_open, bar);
-    update_clock(bar);
     gtk_window_present(bar->window);
 }
 
-static void on_clock_setting(GSettings *s, const char *key, gpointer data)
+/* Another style, or another size of the dock: new bars on the same screens. */
+static void rebuild(void)
 {
-    if (g_str_has_prefix(key, "clock-"))
-        on_clock(s);
+    g_autoptr(GPtrArray) old = g_ptr_array_new();
+    for (guint i = 0; i < bars->len; i++)
+        g_ptr_array_add(old, ((Bar *)bars->pdata[i])->window);
+    for (guint i = 0; i < old->len; i++)
+        gtk_window_destroy(old->pdata[i]);
+    GListModel *monitors = gdk_display_get_monitors(gdk_display_get_default());
+    for (guint i = 0; i < g_list_model_get_n_items(monitors); i++) {
+        g_autoptr(GdkMonitor) m = g_list_model_get_item(monitors, i);
+        bar_new(m);
+    }
+}
+
+static void on_style(GSettings *s, const char *key, gpointer data) { rebuild(); }
+
+static gboolean on_size_settled(gpointer id)
+{
+    *(guint *)id = 0;
+    if (andesite_is_dock_style())
+        rebuild();
+    return G_SOURCE_REMOVE;
+}
+
+static void on_size(GSettings *s, const char *key, gpointer data)
+{
+    static guint id; /* a slider sends many */
+    g_clear_handle_id(&id, g_source_remove);
+    id = g_timeout_add(150, on_size_settled, &id);
 }
 
 void taskbar_init(void)
 {
     bars = g_ptr_array_new_with_free_func(g_free);
     monitors_each(bar_new);
-    g_signal_connect(andesite_settings(), "changed", G_CALLBACK(on_clock_setting), NULL);
-    on_clock(NULL);
+    g_signal_connect(andesite_settings(), "changed::desktop-style", G_CALLBACK(on_style), NULL);
+    g_signal_connect(andesite_settings(), "changed::dock-size", G_CALLBACK(on_size), NULL);
 }
