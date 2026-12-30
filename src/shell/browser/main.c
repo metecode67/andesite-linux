@@ -67,6 +67,10 @@ static void set_up_webkit(void)
     g_autofree char *cache = g_build_filename(g_get_user_cache_dir(), "andesite-browser", NULL);
     g_autofree char *filters = g_build_filename(cache, "filters", NULL), *cookies = g_build_filename(data, "cookies.db", NULL);
     context = webkit_web_context_new();
+    /* Sound: WebKit's sandbox knows PulseAudio's socket, not PipeWire's. It has to exist now, or no page starts. */
+    g_autofree char *pipewire = g_build_filename(g_get_user_runtime_dir(), "pipewire-0", NULL);
+    if (g_file_test(pipewire, G_FILE_TEST_EXISTS))
+        webkit_web_context_add_path_to_sandbox(context, pipewire, FALSE);
     webkit_web_context_set_cache_model(context, WEBKIT_CACHE_MODEL_WEB_BROWSER);
     normal = webkit_network_session_new(data, cache);
     webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(normal), cookies, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
