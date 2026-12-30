@@ -148,7 +148,11 @@ doas andesite-install --answers ./answers --check
 | `REPO` | package repository, a URL or directory | the medium |
 | `FINISH` | `reboot`, `poweroff` or `nothing` | `nothing` |
 
-An example is in `/usr/share/doc/andesite-install/answers.example`.
+An example is in `/usr/share/doc/andesite-install/answers.example`. For a local
+repository (a directory or a `file:///` URL), the installer checks that it can
+verify the index signature and find the profile's listed packages before preparing
+the disk. This does not check individual package archives. Remote HTTP(S)
+repositories are not contacted by `--check`.
 
 For a computer without a screen, add `sshd=PASSWORD` to the kernel command line of
 the live system: it sets the password of the user `live` and starts the SSH
@@ -156,13 +160,12 @@ server.
 
 ## Afterwards
 
-```
-doas quarry upgrade                   update everything
-doas quarry install NAME              add a program
-doas nano /etc/default/grub           change the boot menu, then
-doas grub-mkconfig -o /boot/grub/grub.cfg
-doas mkinitramfs                      after a change to /etc/mkinitramfs.conf
-```
+* Run `doas quarry upgrade` to update all packages. To add one, give its name,
+  for example `doas quarry install vim`. See [Quarry](quarry.md) for more.
+* To change the boot menu, edit `/etc/default/grub` as root and run
+  `doas grub-mkconfig -o /boot/grub/grub.cfg`.
+* After changing `/etc/mkinitramfs.conf`, run `doas mkinitramfs` to rebuild the
+  initramfs for each installed kernel.
 
 [services.md](services.md) explains how to turn services on and off.
 
@@ -173,11 +176,61 @@ doas mkinitramfs                      after a change to /etc/mkinitramfs.conf
   the disks. A missing driver goes into `MODULES_ADD` in `/etc/mkinitramfs.conf`.
 * The computer does not show the disk: start the medium in the mode (BIOS or UEFI)
   that you installed in, or choose the disk in the firmware's boot menu.
-* To repair an installed system from the live system, mount it and enter it:
 
+### Repair from the live system
+
+Boot the live medium. Start a root shell with its own mount namespace, so that
+its mounts stay separate from the live session:
+
+```sh
+doas unshare --mount --propagation private bash
+```
+
+In that shell, identify the installed disk by its model and size. Do not use
+the live medium. Substitute your own UUIDs below and stop if any command fails.
+
+```sh
+lsblk -o NAME,SIZE,MODEL,FSTYPE,LABEL,UUID,MOUNTPOINTS
+target=$(mktemp -d)
+```
+
+Choose **one** way to mount the installed root:
+
+* **Unencrypted:** mount the root filesystem with
+  `mount UUID=ROOT_UUID "$target"`. The automatic installer labels it `andesite`.
+* **Encrypted:** the automatic installer puts `andesite-boot` on partition 3
+  and the LUKS container on partition 4. Open the container using its existing
+  passphrase, then mount the filesystem inside it:
+
+  ```sh
+  cryptsetup open /dev/disk/by-uuid/LUKS_UUID andesite-rescue &&
+    mount /dev/mapper/andesite-rescue "$target"
   ```
-  doas mount /dev/sda3 /mnt
-  doas mount /dev/sda2 /mnt/boot/efi
-  for d in dev proc sys run; do doas mount --rbind /$d /mnt/$d; done
-  doas chroot /mnt
-  ```
+
+Run `cat "$target/etc/fstab"` and compare its UUIDs with `lsblk -f`. If this
+is not the installation you want, stop. Mount any separate filesystems needed
+for the repair at their installed paths. In particular:
+
+* If `fstab` lists a separate `/boot`, run `mount UUID=BOOT_UUID "$target/boot"`
+  **first**. Otherwise a new kernel or initramfs can end up hidden beneath it.
+* If it lists an EFI system partition at `/boot/efi`, run
+  `mount UUID=EFI_UUID "$target/boot/efi"`. For a manual layout, use the mount
+  point recorded in that system's `fstab`. Do not mount the BIOS boot partition.
+
+Check the mounted tree with `findmnt -R "$target"`. Then prepare the system
+filesystems and enter the installation:
+
+```sh
+mount -t proc proc "$target/proc" &&
+mount --rbind /dev "$target/dev" &&
+mount --rbind /sys "$target/sys" &&
+mount -t tmpfs -o mode=0755 tmpfs "$target/run" &&
+mkdir -p "$target/run/udev" &&
+mount --bind /run/udev "$target/run/udev" &&
+chroot "$target" /bin/bash
+```
+
+After the repair, type `exit` to leave the chroot. In the rescue shell, `cd /`
+and run `umount -R "$target"`; if it reports a busy mount, stop and close anything
+still using it. After unmounting, run `cryptsetup close andesite-rescue` only
+if you opened that mapping, then `rmdir "$target"` and `exit`.

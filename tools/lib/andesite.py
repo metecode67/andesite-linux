@@ -259,8 +259,10 @@ def candidate_urls(url):
     return urls
 
 
-def download(url, dest):
+def download(url, dest, want=None):
     part = dest.with_name(f".{dest.name}.{os.getpid()}.part")
+    bad = dest.with_name(dest.name + ".mismatch")
+    mismatched = False
     try:
         for u in candidate_urls(url):
             say(f"fetching {u}")
@@ -271,8 +273,14 @@ def download(url, dest):
                                     "-w", "%{http_code}", "-o", str(part), "--", u],
                                    capture_output=True, text=True)
                 if r.returncode == 0:
-                    os.rename(part, dest)
-                    return
+                    got = sha256_file(part)
+                    if want is not None and got != want:
+                        part.replace(bad)
+                        mismatched = True
+                        warn(f"{u}: sha256 mismatch (expected {want}, got {got})")
+                        break
+                    part.replace(dest)
+                    return got
                 if r.stdout.strip() == "429":
                     say("rate limited (429), waiting a minute")
                     time.sleep(60)
@@ -280,7 +288,11 @@ def download(url, dest):
                     break
                 elif attempt >= 2:
                     break
-            warn(f"{u}: {r.stderr.strip()}")
+            if r.returncode:
+                warn(f"{u}: {r.stderr.strip()}")
+        if mismatched:
+            raise Error(f"cannot download a verified source for {url}: sha256 mismatch; "
+                        f"last invalid download kept as {bad.name}")
         raise Error(f"cannot download {url}")
     finally:
         part.unlink(missing_ok=True)
@@ -295,17 +307,14 @@ def fetch(recipe, verify=True):
             continue
         dest = SOURCES / fn
         with lock("src." + fn, wait_msg=f"waiting for another download of {fn}"):
-            if dest.exists() and verify and sha256_file(dest) != want:
+            got = sha256_file(dest) if dest.exists() else None
+            if got is not None and verify and got != want:
                 bad = dest.with_name(dest.name + ".mismatch")
                 dest.rename(bad)
                 warn(f"{fn} in build/sources has the wrong sha256; moved to {bad.name}, fetching again")
-            if not dest.exists():
-                download(url, dest)
-            got = sha256_file(dest)
-            if verify and got != want:
-                dest.rename(dest.with_name(dest.name + ".mismatch"))
-                raise Error(f"{recipe.name}: sha256 mismatch for {url}\n  expected {want}\n  got      {got}\n"
-                            f"  the file was kept as {dest.name}.mismatch")
+                got = None
+            if got is None:
+                got = download(url, dest, want if verify else None)
         result.append((dest, got))
     return result
 
@@ -388,9 +397,13 @@ class Index:
                 if "name" in info:
                     self.pkgs[info["name"][0]] = info
         self.providers = {}
-        for n, i in self.pkgs.items():
+        for n, i in sorted(self.pkgs.items()):
             for p in i.get("provide", []):
-                self.providers.setdefault(DEP_RE.match(p)[1], []).append(n)
+                m = DEP_RE.match(p)
+                if not m:
+                    raise Error(f"{n}: bad provide {p!r}")
+                # Quarry only uses an exact provide as a versioned capability.
+                self.providers.setdefault(m[1], []).append((n, m[3] if m[2] == "=" else None))
 
     def find(self, dep):
         m = DEP_RE.match(dep)
@@ -401,8 +414,10 @@ class Index:
             have = self.pkgs[name]["version"][0]
             if not op or vercmp_op(have, op, ver):
                 return name
-        prov = self.providers.get(name)
-        return sorted(prov)[0] if prov else None
+        for provider, provided_version in self.providers.get(name, ()):
+            if not op or (provided_version is not None and vercmp_op(provided_version, op, ver)):
+                return provider
+        return None
 
     def closure(self, deps):
         """(names in dependency-first order, [(missing, wanted by or None)])"""

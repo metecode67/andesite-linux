@@ -16,7 +16,8 @@ help:
 	@echo '  make run         boot the image in QEMU'
 	@echo '  make test        lint, image planning, installer, initramfs, VM tools and quarry'
 	@echo '                   also boot tests if there is an image and daemon tests as root'
-	@echo '  make test-image test-installer test-initramfs test-boot-tools    quick checks without root or an ISO'
+	@echo '  Quick checks without root or an ISO'
+	@echo '  make test-image test-installer test-installer-ui test-initramfs test-boot-tools'
 	@echo '  make clean       remove work directories and images; keeps sources, seed and packages'
 	@echo '  make distclean   remove build/ altogether'
 	@echo
@@ -59,13 +60,19 @@ test: test-installer-ui
 test-installer-ui:
 	python3 -B tests/installer/test_text_ui.py
 
+.PHONY: test-installer-repo
+test: test-installer-repo
+
+test-installer-repo: $(QUARRY)
+	bash tests/installer/check-local-repo.sh "$(abspath $(QUARRY))"
+
 lint:
 	tools/lint
 	git ls-files -z | xargs -0 grep -lZE '^#!/bin/(ba)?sh|^#!/usr/bin/env (ba)?sh' | xargs -0r shellcheck -S warning -e SC1090
 	shellcheck -S warning packages/andesite-initramfs/init
 
 .PHONY: test-installer test-boot-tools test-initramfs
-test-installer: test-installer-ui
+test-installer:
 	python3 -B tests/installer/test_installer.py
 
 test-boot-tools:

@@ -2,10 +2,14 @@
 # Rebuild /etc/ssl/certs/ca-certificates.crt from Mozilla's list plus the
 # administrator's own authorities (PEM files) in /etc/ca-certificates/*.crt.
 set -eu
-out=/etc/ssl/certs/ca-certificates.crt
-tmp=$out.tmp
+dir=/etc/ssl/certs
+out=$dir/ca-certificates.crt
 umask 022
-mkdir -p /etc/ssl/certs
+mkdir -p "$dir"
+# Each writer stages its own complete bundle on the destination filesystem.
+tmp=$(mktemp "$dir/.ca-certificates.XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 cat /usr/share/ca-certificates/mozilla.pem >"$tmp"
 for crt in /etc/ca-certificates/*.crt; do
 	[ -f "$crt" ] || continue
@@ -15,4 +19,6 @@ for crt in /etc/ca-certificates/*.crt; do
 	fi
 	{ printf '\n# %s\n' "$crt"; cat "$crt"; echo; } >>"$tmp"
 done
-mv "$tmp" "$out"
+chmod 0644 "$tmp"
+mv -fT "$tmp" "$out"
+trap - EXIT
