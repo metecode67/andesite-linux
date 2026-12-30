@@ -15,6 +15,6 @@ build() {
 	ninja -C build -j"$JOBS"
 }
 
-check() { ctest --test-dir build; }
+check() { ctest --test-dir build -E json_parse_cli; } # that is the program left out by BUILD_APPS=OFF
 
 package() { DESTDIR="$PKG" ninja -C build install; }
