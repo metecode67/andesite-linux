@@ -143,8 +143,13 @@ jobs:
         # The longest build, the web engine, takes two hours and may start just before the limit.
         run: |
           sudo tar -C build -I zstd -xf stage1.tar.zst && rm stage1.tar.zst
+          build() {
+            local left=$((200 - SECONDS / 60))
+            sudo --preserve-env=ANDESITE_UNSIGNED,ANDESITE_JOBS tools/buildall --time-limit $((left > 0 ? left : 1)) "$@"
+          }
           rc=0
-          sudo --preserve-env=ANDESITE_UNSIGNED,ANDESITE_JOBS tools/buildall --self-host --time-limit 200 || rc=$?
+          # The compiler and its tools first: only what is built before them has to be built twice.
+          { build base-devel && build --self-host; } || rc=$?
           # 3: out of time, the next part goes on.
           [ $rc = 0 ] || [ $rc = 3 ] || exit $rc
       - if: always()
