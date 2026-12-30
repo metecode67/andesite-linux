@@ -19,6 +19,11 @@ quarry verify                   # has anything been changed or damaged
 `-y` answers the question in advance. `quarry list -e` shows what was installed
 on request, which together with `/etc` describes a system.
 
+Requesting an already installed dependency with `quarry install` marks it as
+explicit, so `autoremove` will keep it. Download-only, declined and rejected
+requests leave the reason unchanged. Use `quarry mark dependency <name>` to
+let `autoremove` manage it again.
+
 After an upgrade, look for `*.new` files in `/etc`: they are new defaults for
 configuration you have changed. Merge what you want and delete them.
 

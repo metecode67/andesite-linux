@@ -16,25 +16,23 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 
 def load_graph(targets):
     """recipes, and for each the recipes it needs: {name: (hard, soft)}"""
-    recipes, owner, bad = {}, {}, {}
+    recipes, names, bad = {}, andesite.PackageNames(), {}
     for n in andesite.all_recipes():
         try:
-            r = recipes[n] = andesite.Recipe(n)
+            recipes[n] = andesite.Recipe(n)
         except andesite.Error as e:
             bad[n] = str(e)
             continue
-        for p in r.vars["provides"] + [x for s in r.subpackages for x in r.sub("provides", s) or []]:
-            owner.setdefault(andesite.DEP_RE.match(p)[1], n)
-    for n, r in recipes.items():
-        for p in r.subpackages:
-            owner[p] = n
-    for n in recipes:
-        owner[n] = n
-    graph, todo = {}, list(targets or recipes)
-    unknown = [t for t in todo if t not in owner and t not in bad]
+        names.add_recipe(recipes[n])
+    graph, todo, unknown = {}, [], []
+    for target in targets or recipes:
+        owner = names.find(target)
+        if owner:
+            todo.append(owner)
+        elif target not in bad:
+            unknown.append(target)
     if unknown:
         raise andesite.Error("no recipe for: " + " ".join(unknown))
-    todo = [owner.get(t, t) for t in todo]
     while todo:
         n = todo.pop()
         if n in graph or n in bad:
@@ -44,11 +42,11 @@ def load_graph(targets):
         def resolve(deps):
             out = set()
             for d in deps:
-                m = andesite.DEP_RE.match(d)
-                if not m or m[1] not in owner:
-                    bad.setdefault(n, f"{n}: dependency {d} has no recipe")
-                elif owner[m[1]] != n:
-                    out.add(owner[m[1]])
+                owner = names.find(d)
+                if owner is None:
+                    bad.setdefault(n, f"{n}: no recipe satisfies dependency {d}")
+                elif owner != n:
+                    out.add(owner)
             return out
         hard = resolve(r.makedepends)
         soft = resolve(r.depends + [x for s in r.subpackages for x in r.sub("depends", s) or []]) - hard
@@ -128,6 +126,8 @@ def main():
     ap.add_argument("--self-host", action="store_true",
                     help="at the end, build again what the stage1 seed had to compile, now on Andesite's own packages")
     a = ap.parse_args()
+    if a.parallel < 1:
+        ap.error("--parallel must be at least 1")
     andesite.make_dirs()
     recipes, graph, bad, seq, edges, built = survey(a.name)
     if a.dry_run:
@@ -136,7 +136,7 @@ def main():
         for e in bad.values():
             print("bad  ", e)
         return bool(bad)
-    pending = queue(a.name, recipes, edges, seq, built)
+    pending = queue(a.name, recipes, edges, seq, built | bad.keys())
     andesite.say(f"{len(seq)} packages, {len(built)} up to date, {len(pending)} to build")
     failed, skipped, running, start = dict(bad), {}, {}, time.time()
     done, ok, late = set(built), [], False

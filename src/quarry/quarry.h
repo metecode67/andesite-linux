@@ -157,6 +157,7 @@ void db_reload(void);
 typedef struct {
 	pkg **add; size_t nadd;    /* in dependency-first order */
 	pkg **del; size_t ndel;    /* dependents first */
+	list promote;               /* unchanged dependencies now explicitly requested */
 } plan;
 plan resolve_install(const list *targets);
 plan resolve_upgrade(const list *names);

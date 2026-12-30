@@ -36,6 +36,11 @@ these checks do not boot or install the system.
 
 ## How it is built
 
+See [Building and testing Andesite](docs/building.md) for local builds and
+QEMU tests. Run `tools/buildall --dry-run` to inspect the package plan without
+root or downloads. See [packaging](docs/packaging.md) for recipe changes and
+[Quarry](docs/quarry.md) for installing and upgrading packages.
+
 1. **stage0**: a cross toolchain is built with the host's compiler.
 2. **stage1**: stage0 compiles a small seed system.
 3. **packages**: every shipped package is compiled natively in a clean, offline

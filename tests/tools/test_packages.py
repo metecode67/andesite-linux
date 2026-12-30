@@ -1,0 +1,124 @@
+"""Exercise the build tools on small local recipes, without a seed or root."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOP = Path(__file__).resolve().parents[2]
+
+
+class Recipes(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.packages = Path(tmp.name) / "packages"
+        self.build = Path(tmp.name) / "build"
+
+    def recipe(self, name, body="", version="1"):
+        directory = self.packages / name
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "recipe.sh").write_text(
+            f"name={name}\nversion={version}\nrelease=1\nsummary=Example\n"
+            f"url=https://example.org/\nlicense=MIT\n{body}\n")
+
+    def tool(self, command, *args, status=0):
+        return self.run_command(TOP / "tools" / command, *args, status=status)
+
+    def run_command(self, *args, status=0):
+        env = dict(os.environ, ANDESITE_PACKAGES=str(self.packages), ANDESITE_BUILD=str(self.build))
+        result = subprocess.run(args, text=True, capture_output=True, env=env,
+                                cwd=TOP, timeout=10)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, status, output)
+        self.assertNotIn("Traceback", output)
+        return output
+
+    def test_versioned_subpackage_provider(self):
+        self.recipe("old", "provides=(backend)", version="9")
+        self.recipe("suite", "subpackages=(driver-lib)\nprovides_driver_lib=(backend=2)\npackage_driver_lib() { :; }")
+        self.recipe("frontend", "makedepends=('backend>=2')")
+        self.tool("lint")
+        plan = self.tool("buildall", "-n", "frontend")
+        self.assertEqual(plan.splitlines(), ["build suite 1-1", "build frontend 1-1"])
+        self.assertEqual(self.tool("buildall", "-n", "driver-lib"), "build suite 1-1\n")
+
+    def test_unavailable_version(self):
+        self.recipe("runtime", "provides=(api=1)")
+        for dep in ("runtime>=2", "api>=2"):
+            with self.subTest(dep=dep):
+                self.recipe("app", f"depends=('{dep}')")
+                self.assertIn(dep, self.tool("lint", "app", status=1))
+                self.assertIn(dep, self.tool("buildall", "-n", "app", status=1))
+
+    def test_bad_provide_is_a_recipe_error(self):
+        self.recipe("suite", "subpackages=(driver)\nprovides_driver=('bad==2')\npackage_driver() { :; }")
+        self.assertIn("bad==2", self.tool("lint", status=1))
+        self.assertIn("bad==2", self.tool("buildall", "-n", status=1))
+
+    def test_duplicate_output(self):
+        self.recipe("suite", "subpackages=(driver)\npackage_driver() { :; }")
+        self.recipe("driver")
+        self.assertIn("duplicate package driver", self.tool("lint", status=1))
+        self.assertIn("duplicate package driver", self.tool("buildall", "-n", status=1))
+
+    def test_invalid_parallelism(self):
+        self.recipe("app")
+        for n in ("0", "-1"):
+            self.assertIn("--parallel", self.tool("buildall", "-p", n, "-n", status=2))
+
+    def test_metapackage_needs_no_seed_rebuild(self):
+        self.recipe("base", "depends=(runtime)")
+        self.recipe("runtime")
+        # A former compiled package can become a metapackage. Keep other
+        # entries in the order needed for the self-hosted rebuild.
+        seeded = self.build / "repo/.seed-built"
+        seeded.parent.mkdir(parents=True)
+        seeded.write_text("runtime\nbase\ntoolchain\n")
+        self.run_command(sys.executable, "-B", "-c",
+                         "from tools.lib import andesite as a; a.Builder(a.Recipe('base')).build()")
+        self.assertEqual(seeded.read_text(), "runtime\ntoolchain\n")
+        self.assertIn("ok    base 1-1", self.tool("buildall", "--self-host", "-n", "base"))
+
+    def test_incomplete_cache(self):
+        # Build a real metapackage. No chroot or upstream sources are needed.
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        self.assertEqual(self.tool("buildall", "-n"), "ok    app 1-1\n")
+        archive, = (self.build / "repo").glob("*.qpk")
+        archive.write_bytes(b"short")
+        self.assertEqual(self.tool("buildall", "-n"), "build app 1-1\n")
+        archive.unlink()
+        self.assertEqual(self.tool("buildall", "-n"), "build app 1-1\n")
+
+        self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        original = archive.read_bytes()
+        archive.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+        self.assertEqual(self.tool("buildall", "-n"), "build app 1-1\n")
+
+    def test_index_cache_detects_atomic_replacement(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        archive, = (self.build / "repo").glob("*.qpk")
+        cache = self.build / "repo/.cache.json"
+        before = cache.read_text()
+        stat = archive.stat()
+        replacement = archive.with_name(".replacement.qpk")
+        replacement.write_bytes(archive.read_bytes())
+        os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        os.replace(replacement, archive)
+        os.utime(archive, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.update_index()")
+        self.assertNotEqual(cache.read_text(), before)
+
+    def test_ties_use_output_name_and_real_packages_win(self):
+        self.recipe("bundle", "subpackages=(zzz)\nprovides_zzz=(api)\npackage_zzz() { :; }")
+        self.recipe("lib", "provides=(api)")
+        self.assertEqual(self.tool("buildall", "-n", "api"), "build lib 1-1\n")
+        self.recipe("api")
+        self.assertEqual(self.tool("buildall", "-n", "api"), "build api 1-1\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -42,7 +42,7 @@ fetch() (
 	printf '%s  %s\n' "$sum" "$part" | sha256sum --check --status ||
 		die "$file does not match its pinned sha256"
 	chmod 0644 "$part"
-	mv -f -- "$part" "$dest"
+	mv -fT -- "$part" "$dest"
 )
 
 # srcfile <name>: the file of sources.list which starts with "<name>-<digit>"

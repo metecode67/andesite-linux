@@ -257,14 +257,18 @@ ui_msg() { # title text
 	ui_buttons 0 OK
 	return 0
 }
-ui_yesno() { # [-n] title text [yes label] [no label]: 0 yes, 1 no or Escape
+ui_ask_bool() { # [-n] title text [yes label] [no label]: REPLY=yes/no, 1 on Escape
 	local def=0
 	[[ $1 == -n ]] && { def=1; shift; }
-	ui_frame 'Left/Right: move   Enter: choose'
+	ui_frame 'Left/Right: move   Enter: choose   Esc: back'
 	ui_wrap "$2" 58
 	ui_box 64 $((${#UI_TEXT[@]} + 6)) "$1"
 	ui_text $Y
-	ui_buttons $def "${3:-Yes}" "${4:-No}" && ((REPLY == 0))
+	ui_buttons $def "${3:-Yes}" "${4:-No}" || { REPLY=; return 1; }
+	if ((REPLY == 0)); then REPLY=yes; else REPLY=no; fi
+}
+ui_yesno() { # confirmations: both No and Escape decline the action
+	ui_ask_bool "$@" && [[ $REPLY == yes ]]
 }
 
 # Progress: ui_progress_start title step...; ui_progress index [percent]

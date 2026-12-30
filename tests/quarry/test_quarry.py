@@ -350,6 +350,21 @@ class Basics(Base):
         self.assertEqual(idx.find("api>2.0-3"), "e-good")
         self.assertIsNone(idx.find("api>3.0"))
 
+    def test_build_index_agrees_with_quarry_on_providers(self):
+        self.pkg("early", "9.0-1", provide=["mail", "other=8"])
+        self.pkg("legacy", provide="mail=1.0")
+        self.pkg("modern", provide="mail=2.0-3")
+        self.pkg("mail", "1.5-1")
+        self.index()
+        index = andesite.Index(self.repo / "andesite.db")
+        for dep, name in [("mail", "mail"), ("mail<1.5", "legacy"), ("mail>=2", "modern"),
+                          ("mail=2.0", "modern"), ("mail>2.0-3", None), ("mail<=0.9", None)]:
+            with self.subTest(dep=dep):
+                self.assertEqual(index.find(dep), name)
+                self.r("--download-only", "install", dep, ok=name is not None)
+                if name:
+                    self.assertIn(f"  {name}-", self.out)
+
     def test_conflicts_and_replaces(self):
         self.pkg("a", conflict="b")
         self.pkg("b")
@@ -420,6 +435,58 @@ class Basics(Base):
         self.assertIn("contents differ", self.q("verify", ok=False))
         self.r("--reinstall", "install", "a")
         self.q("verify")
+
+    def test_install_reason_unchanged_until_commit(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.pkg("extra")
+        self.install("app")
+        before = self.read("var/lib/quarry/installed/lib/info")
+        self.r("--download-only", "install", "lib")
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.r("--download-only", "install", "lib", "extra")
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.r("install", "lib", "missing", ok=False)
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.q("--root", self.root, "--repo", self.repo, "--key", self.t / "k.pub", "install",
+               "lib", "extra", root=False, stdin="n\n", ok=False)
+        self.assertIn("cancelled", self.out)
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        (self.root / "usr/bin/extra").write_text("mine")
+        self.r("install", "lib", "extra", ok=False)
+        self.assertIn("file conflicts", self.out)
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.q("remove", "--autoremove", "app")
+        self.assertEqual(self.installed(), {})
+
+    def test_promote_dependency(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.pkg("extra")
+        self.install("app")
+        self.r("install", "lib")
+        self.assertIn("lib", self.q("list", "-e"))
+        self.q("mark", "dependency", "lib")
+        self.r("install", "lib", "extra")
+        self.q("remove", "--autoremove", "app")
+        self.assertEqual(set(self.installed()), {"lib", "extra"})
+
+    def test_promote_replaced_dependency(self):
+        self.pkg("old")
+        self.pkg("app", depend="old")
+        self.install("app")
+        self.pkg("replacement", replace="old", provide="old")
+        self.pkg("extra", depend="replacement")
+        self.install("old", "extra")
+        self.assertNotIn("old", self.installed())
+        self.assertIn("replacement", self.q("list", "-e"))
+        self.assert_clean()
+
+    def test_mark_validates_all_targets(self):
+        self.pkg("app")
+        self.install("app")
+        self.q("mark", "dependency", "app", "missing", ok=False)
+        self.assertIn("app", self.q("list", "-e"))
 
     def test_verify(self):
         self.pkg("a", files={"usr/bin/a": F("a", 0o755), "usr/bin/b": L("a"), "etc/a": F("a")}, conffile="/etc/a")
