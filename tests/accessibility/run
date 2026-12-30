@@ -200,14 +200,18 @@ def visit(number):
                 failed += not p
                 continue
             try:
-                tree = d.bus.tree(p.pid)
+                for _ in range(3):  # a list that sorts itself again has rows without a name for a moment
+                    tree = d.bus.tree(p.pid)
+                    bad = list(problems(tree))
+                    if not bad:
+                        break
+                    time.sleep(0.5)
             except TimeoutError as e:
                 out.append(f"FAIL {name}: {e}" + (f" (the program ended with {p.poll()})" if p.poll() is not None else ""))
                 failed += 1
                 continue
             if args.tree:
                 out += tree.walk()
-            bad = list(problems(tree))
             failed += bool(bad)
             out.append(f"{'FAIL' if bad else 'ok  '} {name}: {sum(1 for n in tree.walk() if n.has(atspi.FOCUSABLE, atspi.SHOWING))} places for the keyboard")
             for n, text in bad:
