@@ -182,6 +182,7 @@ jobs:
           if grep -v '^ok ' plan; then echo '::error::not every package is built'; exit 1; fi
           [ ! -s build/repo/.seed-built ] || { cat build/repo/.seed-built; exit 1; }
       - name: Sign the packages and build the images
+        id: build_images
         env:
           SIGNING_KEY: ${{ secrets.ANDESITE_SIGNING_KEY }}
           PUBLISH: ${{ inputs.publish }}
@@ -189,6 +190,8 @@ jobs:
       - name: Boot and install, the graphical image
         run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh desktop
       - name: Boot and install, the text image
+        # Even if graphical boot failed, collect independent text-boot evidence.
+        if: ${{ !cancelled() && steps.build_images.outcome == 'success' }}
         run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh standard
       - if: always()
         run: sudo chown -R "$USER" build
