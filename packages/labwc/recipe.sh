@@ -1,6 +1,6 @@
 name=labwc
 version=0.20.3
-release=1
+release=2
 summary="Stacking Wayland compositor"
 url="https://labwc.github.io/"
 license="GPL-2.0-only"
