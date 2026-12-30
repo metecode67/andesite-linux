@@ -67,6 +67,17 @@ test: lint
 	@if compgen -G '$(B)/images/*.iso' >/dev/null && [ -x tests/boot/run ]; then tests/boot/run; \
 	else echo 'no image in build/images: boot tests skipped'; fi
 
+# Fast regression suites exercise the real commands with temporary fixtures.
+.PHONY: test-tool-regressions test-ca-certificates
+test: test-tool-regressions test-ca-certificates
+
+test-tool-regressions:
+	python3 -B -m unittest discover -s tests/tools
+
+# Bubblewrap isolates the trust-store paths from the host.
+test-ca-certificates:
+	tests/ca-certificates/run.sh
+
 clean:
 	rm -rf $(B)/work $(B)/images $(B)/test $(B)/host
 

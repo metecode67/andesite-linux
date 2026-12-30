@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends shellcheck meson ninja-build pkg-config zstd curl patch \
-            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
+            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl bubblewrap
       - name: Recipes, shell scripts and image planning
         run: make lint test-image
       - name: Text installer dialogs
@@ -30,6 +30,12 @@ jobs:
         run: |
           sudo git config --global --add safe.directory "$PWD"
           sudo tests/daemon/run.sh
+      - name: Source downloads and package repository checks
+        run: make test-tool-regressions
+      - name: CA certificate bundle updates
+        # Ubuntu restricts unprivileged user namespaces. Bubblewrap runs the
+        # test in private mounts; it never writes to the host trust store.
+        run: sudo make test-ca-certificates
 
   desktop:
     runs-on: ubuntu-26.04   # 24.04 has no gtk4-layer-shell
