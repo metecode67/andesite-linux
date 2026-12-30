@@ -98,12 +98,25 @@ live_disk() { # the disk the live system runs from
 	d=$(lsblk -nso NAME,TYPE "$d" 2>/dev/null | awk '$2 == "disk" || $2 == "rom" {print $1}' | tr -cd 'a-z0-9\n' | tail -n 1)
 	echo "/dev/$d"
 }
-profile_available() { # does the medium have the packages? A repository elsewhere is asked later
-	local p
-	[[ -r $LIB/profiles/$1 ]] || return 1
+check_profile() { # Print why this profile cannot be installed. "verify" also checks the signature.
+	local p index
+	[[ -r $LIB/profiles/$1 ]] || { echo "cannot read the $1 profile"; return 1; }
 	find_repo
-	[[ -r $REPO/andesite.db ]] || return 0
-	for p in $(sed 's/#.*//' "$LIB/profiles/$1"); do grep -qxF "name = $p" "$REPO/andesite.db" || return 1; done
+	case $REPO in
+	''|http://*|https://*) return 0 ;; # No local index to inspect.
+	*://*) echo "REPO must be a local directory, a file:/// path or an HTTP(S) URL"; return 1 ;;
+	esac
+	index=$REPO/andesite.db
+	[[ -f $index && -r $index ]] || { echo "cannot read local package index: $index"; return 1; }
+	if [[ ${2-} == verify ]]; then
+		[[ -f $index.sig && -r $index.sig ]] || { echo "cannot read local package index signature: $index.sig"; return 1; }
+		quarry check-signature "$index" "$index.sig" >/dev/null 2>&1 ||
+			{ echo "cannot verify local package index signature: $index.sig"; return 1; }
+	fi
+	for p in $(sed 's/#.*//' "$LIB/profiles/$1"); do
+		grep -qxF "name = $p" "$index" || { echo "the local repository lacks $p for the $1 profile"; return 1; }
+	done
+	return 0
 }
 min_mib() { case $PROFILE in minimal) echo 2048 ;; standard) echo 3072 ;; *) echo 6144 ;; esac; }
 validate() { # prints what is wrong
@@ -138,7 +151,7 @@ validate() { # prints what is wrong
 	[[ $TIMEZONE != *..* && -f /usr/share/zoneinfo/$TIMEZONE ]] || echo "unknown time zone $TIMEZONE"
 	[[ -z $KEYMAP || $KEYMAP =~ ^[A-Za-z0-9._-]+$ ]] || echo "bad keymap name $KEYMAP"
 	if [[ $PROFILE != @(minimal|standard|desktop) ]]; then echo "PROFILE must be minimal, standard or desktop"
-	elif ! profile_available "$PROFILE"; then echo "this medium does not have the packages of the $PROFILE profile"; fi
+	else check_profile "$PROFILE" verify; fi
 	[[ -z $USER_NAME ]] || valid_user "$USER_NAME" || echo "\"$USER_NAME\" cannot be used as a user name"
 	[[ -z $USER_NAME || -n $USER_PASSWORD ]] || echo "the user $USER_NAME needs a password"
 	[[ -n $USER_NAME || -n $ROOT_PASSWORD || $PROFILE == desktop ]] || echo "set ROOT_PASSWORD or USER_NAME, or nobody can log in"
@@ -272,8 +285,11 @@ make_swap() {
 }
 
 find_repo() {
-	[[ -n $REPO ]] && return
-	[[ -r /run/live/medium/andesite/repo/andesite.db ]] && REPO=/run/live/medium/andesite/repo
+	if [[ -z $REPO && -d /run/live/medium/andesite/repo ]]; then
+		REPO=/run/live/medium/andesite/repo
+	elif [[ $REPO == file:///* ]]; then
+		REPO=${REPO#file://}
+	fi
 	return 0
 }
 install_packages() {
@@ -550,8 +566,8 @@ ask_manual() {
 }
 ask_profile() {
 	local -a items=(minimal "Minimal    the base system and nothing else")
-	profile_available standard && items+=(standard "Standard   text mode with editors, network and hardware tools")
-	profile_available desktop && items+=(desktop "Desktop    the Andesite desktop on Wayland, with a terminal, browser and sound")
+	check_profile standard >/dev/null && items+=(standard "Standard   text mode with editors, network and hardware tools")
+	check_profile desktop >/dev/null && items+=(desktop "Desktop    the Andesite desktop on Wayland, with a terminal, browser and sound")
 	ui_menu -d "$PROFILE" "Software" "What should be installed? You can add packages later with quarry." "${items[@]}" || return 1
 	PROFILE=$REPLY
 	ui_ask_bool -n "Remote login" "Start the SSH server, so that you can log in over the network?" || return 1
@@ -653,6 +669,8 @@ print_disks() {
 			"$(lsblk -nro FSTYPE,LABEL "$name" | awk '$1 != "" {printf "%s%s", s, ($2 != "" ? $2 " (" $1 ")" : $1); s = ", "}')"
 	done < <(list_disks)
 }
+# Allow the installer tests to exercise the same functions without starting an installation.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 while (($#)); do
 	case $1 in
 	--answers) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; answers=$2; shift 2 ;;
