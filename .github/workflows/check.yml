@@ -41,7 +41,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config curl \
             libgtk-4-dev libadwaita-1-dev libwireplumber-0.4-dev libgtksourceview-5-dev \
-            libwebkitgtk-6.0-dev libsqlite3-dev libcrypt-dev libwayland-dev wayland-protocols
+            libwebkitgtk-6.0-dev libsqlite3-dev libcrypt-dev libgbm-dev libwayland-dev wayland-protocols
       - name: Build the pinned GTK 4 layer shell library
         run: |
           # Ubuntu 24.04 lacks the GTK 4 package. Use the distro's verified source.
