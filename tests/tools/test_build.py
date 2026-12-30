@@ -60,6 +60,10 @@ url=https://example.org
 
 build() {
     test -e /proc/1/stat && test -c /dev/null
+    # GCC's install uses the shell's pwd inside a recursive make.
+    mkdir obj
+    printf 'all:\\n\\t@test "$$(pwd)" = "$(CURDIR)"\\n' >obj/Makefile
+    make -C obj
     printf '#include <stdio.h>\\nint main(void) { puts("hello"); }\\n' | gcc -g -x c -o hello -
 }
 check() { test "$(./hello)" = hello; }

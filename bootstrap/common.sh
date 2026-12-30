@@ -9,12 +9,16 @@ TOP=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 
 TARGET=$DISTRO_TARGET
 BUILD_TRIPLE=x86_64-pc-linux-gnu
-SOURCES=$TOP/build/sources
-LOGS=$TOP/build/logs
-STAGE0=$TOP/build/stage0
+BUILD=$(realpath -m "${ANDESITE_BUILD:-$TOP/build}")
+# Nested calls to bootstrap/enter run from a different working directory.
+export ANDESITE_BUILD=$BUILD
+SOURCES=$BUILD/sources
+LOGS=$BUILD/logs
+STAGE0=$BUILD/stage0
 SYSROOT=$STAGE0/sysroot
-STAGE1=$TOP/build/stage1
-CPUS=$(nproc)
+STAGE1=$BUILD/stage1
+CPUS=${ANDESITE_JOBS:-$(nproc)}
+[[ $CPUS =~ ^[1-9][0-9]*$ ]] || { echo "error: ANDESITE_JOBS must be a positive integer" >&2; exit 1; }
 export MAKEFLAGS=${MAKEFLAGS:--j$CPUS -l$((CPUS * 3 / 2))}
 export LC_ALL=C TZ=UTC0 SOURCE_DATE_EPOCH
 unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CC CXX CONFIG_SITE PKG_CONFIG_PATH
