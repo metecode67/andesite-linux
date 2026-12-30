@@ -9,33 +9,60 @@ while getopts s:w:g:m o; do
   case $o in s) shot=$(realpath -m "$OPTARG");; w) wait=$OPTARG;; g) geometry=$OPTARG;; m) compositor=0;; *) exit 2;; esac
 done
 shift $((OPTIND - 1))
+if (( $# < 2 )); then
+  sed -n '3,4s/^# *//p' "$0" >&2
+  exit 2
+fi
 build=$(realpath "$1"); shift
+[[ -d $build ]] || { echo "no such desktop build: $build" >&2; exit 2; }
 here=$(dirname "$(realpath "$0")")
-tmp=$(mktemp -d); pids=()
-cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$tmp"; }
+# The D-Bus and Wayland sockets must fit in a Unix socket path even when
+# TMPDIR points at a long build directory.
+tmp=$(mktemp -d /tmp/andesite-mock.XXXXXXXX); pids=()
+cleanup() {
+  for ((i=${#pids[@]}-1; i>=0; i--)); do kill "${pids[i]}" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  rm -rf "$tmp"
+}
 trap cleanup EXIT
-mkdir -m 700 "$tmp/run" "$tmp/home" "$tmp/schemas"
+mkdir -m 700 "$tmp/run" "$tmp/home" "$tmp/schemas" "$tmp/applications"
+# Look up uninstalled programs just as the desktop entries do. The app
+# launchers are split between data/applications and the individual parts.
+for part in apps browser files greeter settings setup shell software; do
+  [[ -d $build/$part ]] || continue
+  PATH=$build/$part:$PATH
+  for file in "$here/../../src/shell/$part"/org.andesite.*.desktop; do
+    if [[ -f $file ]]; then ln -s "$file" "$tmp/applications/"; fi
+  done
+done
 cp "$here/../../src/shell/data/"*.gschema.xml "$tmp/schemas/"
 for x in org.gnome.desktop.interface org.gnome.desktop.enums; do
   for f in /usr/share/glib-2.0/schemas/$x*.xml; do [ -e "$f" ] && cp "$f" "$tmp/schemas/"; done
 done
 glib-compile-schemas "$tmp/schemas"
-export XDG_RUNTIME_DIR=$tmp/run HOME=${MOCK_HOME:-$tmp/home} XDG_CONFIG_HOME=${MOCK_HOME:-$tmp/home}/.config
+export XDG_RUNTIME_DIR=$tmp/run HOME=${MOCK_HOME:-$tmp/home}
+export ANDESITE_MOCK_BUILD=$build
+export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache XDG_STATE_HOME=$HOME/.local/state
 export GSETTINGS_SCHEMA_DIR=$tmp/schemas GSETTINGS_BACKEND=keyfile GSK_RENDERER=cairo GDK_BACKEND=wayland
-export XDG_DATA_DIRS=$here/../../src/shell/data:$build/data:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+export XDG_DATA_DIRS=$tmp:$here/../../src/shell/data:$build/data:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+export GTK_A11Y=${GTK_A11Y:-none}
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 LIBSEAT_BACKEND=noop XDG_CURRENT_DESKTOP=Andesite
-unset DISPLAY WAYLAND_DISPLAY
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET PIPEWIRE_RUNTIME_DIR PIPEWIRE_FD PIPEWIRE_REMOTE PULSE_SERVER
 for b in system session; do
   dbus-daemon --session --nofork --address="unix:path=$tmp/run/$b" --print-address >"$tmp/$b.addr" 2>"$tmp/$b.log" & pids+=($!)
 done
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/run/system DBUS_SESSION_BUS_ADDRESS=unix:path=$tmp/run/session
 for _ in {1..50}; do [ -S "$tmp/run/system" ] && [ -S "$tmp/run/session" ] && break; sleep 0.05; done
+if [[ ! -S $tmp/run/system || ! -S $tmp/run/session ]]; then
+  cat "$tmp/system.log" "$tmp/session.log" >&2
+  exit 1
+fi
 "$here/andesited-mock" & pids+=($!)
 gdbus wait --system --timeout 10 org.andesite.System1 || { echo "mock service did not start" >&2; exit 1; }
 if ((compositor)); then
   mkdir -p "$tmp/labwc"; [ -d "${LABWC_CONFIG:-}" ] && cp -R "$LABWC_CONFIG/." "$tmp/labwc/"
   labwc -C "$tmp/labwc" >"$tmp/labwc.log" 2>&1 & pids+=($!)
-  for _ in {1..100}; do s=$(find "$tmp/run" -name 'wayland-*' ! -name '*.lock' -printf '%f\n' | head -1); [ -n "$s" ] && break; sleep 0.05; done
+  for _ in {1..100}; do s=$(find "$tmp/run" -type s -name 'wayland-*' -printf '%f\n' -quit); [ -n "$s" ] && break; sleep 0.05; done
   [ -n "$s" ] || { cat "$tmp/labwc.log" >&2; exit 1; }
   export WAYLAND_DISPLAY=$s
   command -v wlr-randr >/dev/null && wlr-randr --output HEADLESS-1 --custom-mode "$geometry" 2>/dev/null || true

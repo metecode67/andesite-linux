@@ -1,0 +1,67 @@
+#!/bin/bash
+# In a private headless session, exercise the shell API and start the main apps.
+# Usage: MOCK_LIVE=1 tests/mock/run BUILD tests/mock/smoke OUTPUT_DIR
+set -euo pipefail
+[[ -n ${ANDESITE_MOCK_BUILD:-} && ${DBUS_SYSTEM_BUS_ADDRESS-} == "unix:path=${XDG_RUNTIME_DIR-}/system" ]] ||
+    { echo "run this with tests/mock/run" >&2; exit 2; }
+[[ $# == 1 ]] || { echo "expected a screenshot directory" >&2; exit 2; }
+shots=$1
+mkdir -p "$shots"
+export G_DEBUG=fatal-criticals
+pids=()
+cleanup() {
+    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+    wait 2>/dev/null || true
+}
+trap cleanup EXIT
+
+launch() {
+    local program=$ANDESITE_MOCK_BUILD/$1
+    [[ -x $program ]] || { echo "missing desktop program: $program" >&2; exit 1; }
+    "$program" & pids+=($!)
+    gdbus wait --session --timeout=10 "org.andesite.$2" || { echo "$1 did not start" >&2; exit 1; }
+}
+
+check_app() {
+    local name=$1
+    # A D-Bus name is claimed before startup. A round trip checks the main loop.
+    gdbus call --session --timeout=10 -d "org.andesite.$name" -o "/org/andesite/$name" \
+        -m org.freedesktop.DBus.Peer.Ping >/dev/null
+    for pid in "${pids[@]}"; do kill -0 "$pid"; done
+}
+
+shot() {
+    sleep 0.5
+    check_app "$1"
+    grim "$shots/$2.png"
+    echo "ok: $2"
+}
+
+shell_call() {
+    gdbus call --session --timeout=10 -d org.andesite.Shell1 -o /org/andesite/Shell1 \
+        -m "org.andesite.Shell1.$1" "${@:2}" >/dev/null
+}
+
+launch shell/andesite-shell Shell1
+check_app Shell1
+# Wait for the shell's own interface as well as GApplication.
+for _ in {1..50}; do
+    if gdbus call --session --timeout=3 -d org.andesite.Shell1 -o /org/andesite/Shell1 \
+        -m org.freedesktop.DBus.Properties.Get org.andesite.Shell1 Locked 2>/dev/null | grep -q false; then break; fi
+    sleep 0.1
+done
+shell_call ToggleStart
+shot Shell1 start
+shell_call ToggleStart
+shell_call ToggleQuickSettings
+shot Shell1 quick-settings
+shell_call ToggleQuickSettings
+shell_call AdjustVolume 0.02
+
+for name in Files Settings Software Installer; do
+    part=${name,,}
+    if [[ $name == Installer ]]; then part=setup; fi
+    launch "$part/andesite-${name,,}" "$name"
+    shot "$name" "${name,,}"
+done
+check_app Shell1
