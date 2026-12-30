@@ -1,0 +1,27 @@
+Without an accessibility bus GTK uses its test context, which has no announce(): gtk_accessible_announce() then
+called a null pointer. Do nothing instead, as for the other calls.
+
+--- a/gtk/gtkatcontext.c
++++ b/gtk/gtkatcontext.c
+@@ -205,6 +205,13 @@
+ }
+ 
+ static void
++gtk_at_context_real_announce (GtkATContext                      *self,
++                              const char                        *message,
++                              GtkAccessibleAnnouncementPriority  priority)
++{
++}
++
++static void
+ gtk_at_context_real_update_caret_position (GtkATContext *self)
+ {
+ }
+@@ -238,6 +245,7 @@
+   klass->platform_change = gtk_at_context_real_platform_change;
+   klass->bounds_change = gtk_at_context_real_bounds_change;
+   klass->child_change = gtk_at_context_real_child_change;
++  klass->announce = gtk_at_context_real_announce;
+   klass->update_caret_position = gtk_at_context_real_update_caret_position;
+   klass->update_selection_bound = gtk_at_context_real_update_selection_bound;
+   klass->update_text_contents = gtk_at_context_real_update_text_contents;
