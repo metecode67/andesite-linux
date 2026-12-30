@@ -28,8 +28,11 @@ def lint(name, known):
     for fn, url, sha in srcs:
         if url is None:
             continue
-        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        if not re.fullmatch(r"(content:)?[0-9a-f]{64}", sha):
             err.append(f"bad sha256 for {fn}")
+        elif sha.startswith("content:") != andesite.generated(url):
+            err.append(f"{fn}: \"content:\" is for archives that GitLab generates (/-/archive/), and they need it; "
+                       "see tools/fetch --hash")
         if not url.startswith("https://"):
             wrn.append(f"source is not https: {url}")
         if re.fullmatch(r"v?[0-9.]+\.(tar\.\w+|tgz|zip)|(master|main|cacert)\..*", fn):

@@ -129,7 +129,11 @@ answers are read from standard input.
 | `REPO` | package repository, a URL or directory | the medium |
 | `FINISH` | `reboot`, `poweroff` or `nothing` | `nothing` |
 
-An example is in `/usr/share/doc/andesite-install/answers.example`.
+An example is in `/usr/share/doc/andesite-install/answers.example`. For a local
+repository (a directory or a `file:///` URL), the installer checks that it can
+verify the index signature and find the profile's listed packages before preparing
+the disk. This does not check individual package archives. Remote HTTP(S)
+repositories are not contacted by `--check`.
 
 For a computer without a screen, add `sshd=PASSWORD` to the kernel command line of
 the live system: it sets the password of the user `live` and starts the SSH

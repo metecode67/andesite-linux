@@ -5,7 +5,7 @@ summary="Session and policy manager for PipeWire"
 url="https://pipewire.pages.freedesktop.org/wireplumber/"
 license="MIT"
 sources=("https://gitlab.freedesktop.org/pipewire/wireplumber/-/archive/$version/wireplumber-$version.tar.gz")
-sha256=("163f8e49725a1d442c7223799fad4764b1e07b18fd8218d6a4f9b2ac3096f844")
+sha256=("content:82e1da0a9d1b2f4878605bddc25e6fd5a6b646df25368530a8694530025b17d9")
 depends=(pipewire glib lua)
 makedepends=(meson)
 

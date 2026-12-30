@@ -46,7 +46,11 @@ iso: $(QUARRY)
 test-image:
 	python3 tests/image/test_plan.py
 
-test: test-image
+test: test-image test-tools
+
+.PHONY: test-tools
+test-tools:
+	for t in tests/tools/test_*.py; do python3 -B $$t || exit 1; done
 
 run:
 	image/run
@@ -56,6 +60,12 @@ test: test-installer-ui
 
 test-installer-ui:
 	python3 -B tests/installer/test_text_ui.py
+
+.PHONY: test-installer-repo
+test: test-installer-repo
+
+test-installer-repo: $(QUARRY)
+	bash tests/installer/check-local-repo.sh "$(abspath $(QUARRY))"
 
 lint:
 	tools/lint
@@ -67,14 +77,10 @@ test: lint
 	@if compgen -G '$(B)/images/*.iso' >/dev/null && [ -x tests/boot/run ]; then tests/boot/run; \
 	else echo 'no image in build/images: boot tests skipped'; fi
 
-# Fast regression suites exercise the real commands with temporary fixtures.
-.PHONY: test-tool-regressions test-ca-certificates
-test: test-tool-regressions test-ca-certificates
-
-test-tool-regressions:
-	python3 -B -m unittest discover -s tests/tools
-
 # Bubblewrap isolates the trust-store paths from the host.
+.PHONY: test-ca-certificates
+test: test-ca-certificates
+
 test-ca-certificates:
 	tests/ca-certificates/run.sh
 
