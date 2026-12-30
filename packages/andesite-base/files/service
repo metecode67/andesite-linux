@@ -28,13 +28,14 @@ find_file() { # name: path of the description; a template "getty" serves "getty@
 	done
 	return 1
 }
-online() { [ -S /run/dinitctl ] && [ "$etc" = /etc/dinit.d ]; }
-need_online() { online || die "the service manager is not running"; }
-need_root() { [ "$(id -u)" = 0 ] || die "this needs root; try: doas service ..."; }
+online() { [ -w /run/dinitctl ] && [ "$etc" = /etc/dinit.d ]; }
+need_online() { [ -S /run/dinitctl ] && need_root; online || die "the service manager is not running"; }
+need_root() { [ "$(id -u)" = 0 ] || die "this needs root; try: doas service $ARGS"; }
 target() { t=$(sed -n 's/^@meta enable-via[ =:]*//p' "$1" | head -n1); echo "${t:-boot}"; }
 is_enabled() { for L in "$etc"/*.d/"$1"; do [ -L "$L" ] && return 0; done; return 1; }
 
 do_list() {
+	online || [ ! -S /run/dinitctl ] || [ ! -t 2 ] || echo "Only root can see which services run: doas service list" >&2
 	running=
 	online && running=$(dinitctl list 2>/dev/null)
 	printf '%-18s %-9s %-9s %s\n' SERVICE STATE "AT BOOT" DESCRIPTION
@@ -94,6 +95,7 @@ do_logs() {
 }
 
 [ $# -ge 1 ] || { usage; exit 2; }
+ARGS=$*
 case $1 in
 list|status|start|stop|restart|reload|enable|disable|logs|log|help|-h|--help) cmd=$1; shift ;;
 *)	[ $# -ge 2 ] || { usage >&2; exit 2; }
