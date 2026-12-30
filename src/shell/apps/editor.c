@@ -9,7 +9,7 @@ typedef struct _Editor Editor;
 typedef struct {
   Editor *editor;
   GtkWidget *root, *view, *banner;
-  GtkSourceBuffer *buffer;
+  GtkSourceBuffer *buffer, *incoming;
   GtkSourceFile *file;
   GtkSourceSearchContext *search;
   AdwTabPage *page;
@@ -180,6 +180,8 @@ static void watch(Doc *d)
 
 /* --- Loading ------------------------------------------------------------- */
 
+static void connect_buffer(Doc *d);
+
 /* A document can be closed while its file is read or written; the root widget keeps it alive. */
 static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
 {
@@ -187,9 +189,27 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
   Doc *d = g_object_get_data(G_OBJECT(root), "doc");
   g_autoptr(GError) e = NULL;
   gboolean ok = gtk_source_file_loader_load_finish(GTK_SOURCE_FILE_LOADER(source), res, &e);
+  g_autoptr(GtkSourceBuffer) incoming = g_steal_pointer(&d->incoming);
   d->loading = FALSE;
-  if (d->page)
-    adw_tab_page_set_loading(d->page, FALSE);
+  if (!d->page)
+    return;
+  adw_tab_page_set_loading(d->page, FALSE);
+  if (incoming) {
+    /* Reload into a separate buffer. A failed or partial read must leave
+     * the text, undo history, selection and modified flag intact. */
+    if (!ok) {
+      gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), TRUE);
+      show_error(d, "Cannot reload the file", e->message);
+      return;
+    }
+    g_signal_handlers_disconnect_by_data(d->buffer, d);
+    g_signal_handlers_disconnect_by_data(d->search, d);
+    g_clear_object(&d->search);
+    g_set_object(&d->buffer, incoming);
+    gtk_text_view_set_buffer(GTK_TEXT_VIEW(d->view), GTK_TEXT_BUFFER(d->buffer));
+    connect_buffer(d);
+    apply_scheme(d);
+  }
   /* "conversion fallback" means that some bytes could not be decoded: saving would destroy them */
   gboolean lossy = g_error_matches(e, GTK_SOURCE_FILE_LOADER_ERROR, GTK_SOURCE_FILE_LOADER_ERROR_CONVERSION_FALLBACK);
   gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), !lossy);
@@ -201,11 +221,9 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
     adw_banner_set_button_label(ADW_BANNER(d->banner), NULL);
   } else if (!ok) {
     g_autofree char *name = doc_name(d), *heading = g_strdup_printf("Cannot open “%s”", name);
-    if (d->page) {
-      show_error(d, heading, e->message);
-      gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
-      adw_tab_view_close_page(ADW_TAB_VIEW(d->editor->tabs), d->page);
-    }
+    show_error(d, heading, e->message);
+    gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
+    adw_tab_view_close_page(ADW_TAB_VIEW(d->editor->tabs), d->page);
     return;
   }
   gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
@@ -221,21 +239,46 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
 
 static void load(Doc *d, GFile *f)
 {
-  gtk_source_file_set_location(d->file, f);
+  if (d->loading || d->saving)
+    return;
+  if (gtk_source_file_get_location(d->file))
+    d->incoming = gtk_source_buffer_new(NULL);
+  else
+    gtk_source_file_set_location(d->file, f);
   d->loading = TRUE;
   gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), FALSE);
   adw_tab_page_set_loading(d->page, TRUE);
-  g_autoptr(GtkSourceFileLoader) l = gtk_source_file_loader_new(d->buffer, d->file);
+  g_autoptr(GtkSourceFileLoader) l = gtk_source_file_loader_new(d->incoming ? d->incoming : d->buffer, d->file);
   gtk_source_file_loader_load_async(l, G_PRIORITY_DEFAULT, NULL, NULL, NULL, NULL, on_loaded, g_object_ref(d->root));
   g_autofree char *uri = g_file_get_uri(f);
   gtk_recent_manager_add_item(gtk_recent_manager_get_default(), uri);
   update_title(d);
 }
 
+static void on_reload_answer(AdwAlertDialog *a, const char *response, GtkWidget *root)
+{
+  Doc *d = g_object_get_data(G_OBJECT(root), "doc");
+  if (d->page && !strcmp(response, "reload"))
+    load(d, gtk_source_file_get_location(d->file));
+}
+
 static void on_reload(AdwBanner *b, gpointer data)
 {
   Doc *d = data;
-  load(d, gtk_source_file_get_location(d->file));
+  if (!d->page || d->saving || d->loading || !gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
+    return;
+  if (!modified(d)) {
+    load(d, gtk_source_file_get_location(d->file));
+    return;
+  }
+  AdwDialog *dialog = adw_alert_dialog_new("Discard your changes?", "Reloading replaces your edits with the version on disk.");
+  AdwAlertDialog *a = ADW_ALERT_DIALOG(dialog);
+  adw_alert_dialog_add_responses(a, "cancel", "_Cancel", "reload", "_Reload", NULL);
+  adw_alert_dialog_set_response_appearance(a, "reload", ADW_RESPONSE_DESTRUCTIVE);
+  adw_alert_dialog_set_default_response(a, "cancel");
+  adw_alert_dialog_set_close_response(a, "cancel");
+  g_signal_connect_object(a, "response", G_CALLBACK(on_reload_answer), d->root, 0);
+  adw_dialog_present(dialog, d->editor->window);
 }
 
 /* --- Saving -------------------------------------------------------------- */
@@ -260,8 +303,10 @@ static void on_saved(GObject *source, GAsyncResult *res, gpointer root)
   g_autoptr(GError) e = NULL;
   gboolean ok = gtk_source_file_saver_save_finish(GTK_SOURCE_FILE_SAVER(source), res, &e);
   d->saving = FALSE;
-  if (d->page)
-    adw_tab_page_set_loading(d->page, FALSE);
+  if (!d->page)
+    return;
+  adw_tab_page_set_loading(d->page, FALSE);
+  gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), TRUE);
   if (g_error_matches(e, GTK_SOURCE_FILE_SAVER_ERROR, GTK_SOURCE_FILE_SAVER_ERROR_EXTERNALLY_MODIFIED)) {
     AdwDialog *a = adw_alert_dialog_new("Overwrite the other changes?", "The file was changed by another program since it was opened. Saving replaces those changes with yours.");
     adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(a), "cancel", "_Cancel", "overwrite", "_Overwrite", NULL);
@@ -282,17 +327,20 @@ static void on_saved(GObject *source, GAsyncResult *res, gpointer root)
     guess_language(d);
   watch(d);
   update_title(d);
-  if (d->close_after && d->page)
+  gboolean quitting = ed->quitting;
+  if (d->close_after)
     adw_tab_view_close_page(ADW_TAB_VIEW(ed->tabs), d->page);
-  if (ed->quitting)
+  if (quitting)
     gtk_window_close(GTK_WINDOW(ed->window));
 }
 
 static void write_file(Doc *d, GFile *target, GtkSourceFileSaverFlags flags)
 {
-  if (d->saving || d->loading)
+  if (d->saving || d->loading || !gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
     return;
   d->saving = TRUE;
+  /* GtkSourceFileSaver reads the live buffer in chunks, then marks it clean. */
+  gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), FALSE);
   adw_tab_page_set_loading(d->page, TRUE);
   GFile *here = gtk_source_file_get_location(d->file);
   g_autoptr(GtkSourceFileSaver) s = here && g_file_equal(here, target) ? gtk_source_file_saver_new(d->buffer, d->file)
@@ -306,7 +354,9 @@ static void on_save_target(GObject *source, GAsyncResult *res, gpointer root)
   g_autoptr(GtkWidget) hold = root;
   Doc *d = g_object_get_data(G_OBJECT(root), "doc");
   g_autoptr(GFile) f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), res, NULL);
-  if (f && d->page)
+  if (!d->page)
+    return;
+  if (f)
     write_file(d, f, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
   else
     d->close_after = d->editor->quitting = FALSE;
@@ -314,6 +364,8 @@ static void on_save_target(GObject *source, GAsyncResult *res, gpointer root)
 
 static void save_as(Doc *d)
 {
+  if (!gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
+    return;
   g_autoptr(GtkFileDialog) dlg = gtk_file_dialog_new();
   GFile *f = gtk_source_file_get_location(d->file);
   if (f) {
@@ -349,9 +401,10 @@ static void on_close_answer(AdwAlertDialog *a, const char *response, gpointer da
     d->close_after = TRUE;
     save(d);
   } else if (!strcmp(response, "discard")) {
+    gboolean quitting = e->quitting;
     gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
     adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), d->page);
-    if (e->quitting)
+    if (quitting)
       gtk_window_close(GTK_WINDOW(e->window));
   } else {
     e->quitting = FALSE;
@@ -370,6 +423,8 @@ static gboolean on_close_page(AdwTabView *t, AdwTabPage *p, gpointer data)
   }
   adw_tab_view_close_page_finish(t, p, FALSE);
   if (d->saving)
+    d->close_after = TRUE;
+  if (d->saving || d->loading)
     return GDK_EVENT_STOP;
   g_autofree char *name = doc_name(d);
   adw_tab_view_set_selected_page(t, p);
@@ -392,12 +447,21 @@ static gboolean on_close_window(GtkWindow *w, gpointer data)
   for (int i = 0; i < adw_tab_view_get_n_pages(t); i++) {
     AdwTabPage *p = adw_tab_view_get_nth_page(t, i);
     Doc *d = page_doc(p);
+    if (d->incoming)
+      return TRUE;
     if (modified(d) || d->saving) {
       e->quitting = TRUE; /* continues after the answer */
       if (!d->saving)
         adw_tab_view_close_page(t, p);
       return TRUE;
     }
+  }
+  /* A load may finish after the whole window (including its tabs) is gone. */
+  e->quitting = TRUE;
+  for (int i = 0; i < adw_tab_view_get_n_pages(t); i++) {
+    Doc *d = page_doc(adw_tab_view_get_nth_page(t, i));
+    d->page = NULL;
+    g_clear_object(&d->monitor);
   }
   return FALSE;
 }
@@ -408,7 +472,10 @@ static void doc_free(gpointer data)
 {
   Doc *d = data;
   g_clear_object(&d->monitor);
+  g_signal_handlers_disconnect_by_data(d->search, d);
   g_clear_object(&d->search);
+  g_clear_object(&d->incoming);
+  g_signal_handlers_disconnect_by_data(d->buffer, d);
   g_object_unref(d->file);
   g_object_unref(d->buffer);
   g_free(d->untitled);
@@ -419,7 +486,7 @@ static void on_modified(GtkTextBuffer *b, gpointer d) { update_title(d); }
 static void on_cursor(GObject *b, GParamSpec *p, gpointer data)
 {
   Doc *d = data;
-  if (current(d->editor) == d)
+  if (d->page && current(d->editor) == d)
     update_position(d->editor);
 }
 
@@ -431,7 +498,22 @@ static void update_count(Editor *e)
   g_autofree char *s = !text || !*text ? g_strdup("") : n < 0 ? g_strdup("…") : n == 0 ? g_strdup("Not found") : g_strdup_printf("%d found", n);
   gtk_label_set_label(GTK_LABEL(e->count), s);
 }
-static void on_occurrences(GObject *o, GParamSpec *p, gpointer e) { update_count(e); }
+static void on_occurrences(GObject *o, GParamSpec *p, Doc *d)
+{
+  if (d->page)
+    update_count(d->editor);
+}
+
+static void connect_buffer(Doc *d)
+{
+  Editor *e = d->editor;
+  d->search = gtk_source_search_context_new(d->buffer, e->search_settings);
+  gtk_source_search_context_set_highlight(d->search, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
+  g_signal_connect(d->search, "notify::occurrences-count", G_CALLBACK(on_occurrences), d);
+  g_signal_connect(d->buffer, "modified-changed", G_CALLBACK(on_modified), d);
+  g_signal_connect(d->buffer, "notify::cursor-position", G_CALLBACK(on_cursor), d);
+  g_signal_connect(d->buffer, "notify::has-selection", G_CALLBACK(on_cursor), d);
+}
 
 static Doc *doc_new(Editor *e)
 {
@@ -443,6 +525,7 @@ static Doc *doc_new(Editor *e)
   d->buffer = gtk_source_buffer_new(NULL);
   d->view = gtk_source_view_new_with_buffer(d->buffer);
   gtk_widget_add_css_class(d->view, "editor-text");
+  andesite_label(d->view, "Text");
   gtk_text_view_set_monospace(GTK_TEXT_VIEW(d->view), TRUE);
   gtk_text_view_set_left_margin(GTK_TEXT_VIEW(d->view), 8);
   gtk_text_view_set_right_margin(GTK_TEXT_VIEW(d->view), 8);
@@ -451,9 +534,6 @@ static Doc *doc_new(Editor *e)
   gtk_source_view_set_auto_indent(GTK_SOURCE_VIEW(d->view), TRUE);
   gtk_source_view_set_tab_width(GTK_SOURCE_VIEW(d->view), 4);
   gtk_source_view_set_smart_home_end(GTK_SOURCE_VIEW(d->view), GTK_SOURCE_SMART_HOME_END_BEFORE);
-  d->search = gtk_source_search_context_new(d->buffer, e->search_settings);
-  gtk_source_search_context_set_highlight(d->search, FALSE);
-  g_signal_connect(d->search, "notify::occurrences-count", G_CALLBACK(on_occurrences), e);
   apply_scheme(d);
   apply_prefs(d);
   GtkWidget *scroll = gtk_scrolled_window_new();
@@ -465,9 +545,7 @@ static Doc *doc_new(Editor *e)
   gtk_box_append(GTK_BOX(d->root), d->banner);
   gtk_box_append(GTK_BOX(d->root), scroll);
   g_object_set_data_full(G_OBJECT(d->root), "doc", d, doc_free);
-  g_signal_connect(d->buffer, "modified-changed", G_CALLBACK(on_modified), d);
-  g_signal_connect(d->buffer, "notify::cursor-position", G_CALLBACK(on_cursor), d);
-  g_signal_connect(d->buffer, "notify::has-selection", G_CALLBACK(on_cursor), d);
+  connect_buffer(d);
   d->page = adw_tab_view_append(ADW_TAB_VIEW(e->tabs), d->root);
   adw_tab_view_set_selected_page(ADW_TAB_VIEW(e->tabs), d->page);
   update_title(d);
@@ -574,9 +652,13 @@ static void act_replace_all(GSimpleAction *x, GVariant *p, gpointer data)
 /* --- Actions ------------------------------------------------------------- */
 
 static void act_new(GSimpleAction *a, GVariant *p, gpointer e) { doc_new(e); }
-static void on_open_done(GObject *source, GAsyncResult *res, gpointer e)
+static void on_open_done(GObject *source, GAsyncResult *res, gpointer data)
 {
+  g_autoptr(GtkWindow) window = data;
   g_autoptr(GListModel) files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(source), res, NULL);
+  if (!gtk_window_get_application(window))
+    return;
+  Editor *e = g_object_get_data(G_OBJECT(window), "editor");
   for (guint i = 0; files && i < g_list_model_get_n_items(files); i++) {
     g_autoptr(GFile) f = g_list_model_get_item(files, i);
     open_file(e, f);
@@ -591,7 +673,7 @@ static void act_open(GSimpleAction *a, GVariant *p, gpointer data)
   g_autoptr(GFile) dir = f ? g_file_get_parent(f) : NULL;
   if (dir)
     gtk_file_dialog_set_initial_folder(d, dir);
-  gtk_file_dialog_open_multiple(d, GTK_WINDOW(e->window), NULL, on_open_done, e);
+  gtk_file_dialog_open_multiple(d, GTK_WINDOW(e->window), NULL, on_open_done, g_object_ref(e->window));
 }
 static void act_save(GSimpleAction *a, GVariant *p, gpointer e) { if (current(e)) save(current(e)); }
 static void act_save_as(GSimpleAction *a, GVariant *p, gpointer e) { if (current(e)) save_as(current(e)); }
@@ -785,6 +867,7 @@ static Editor *editor_new(GtkApplication *app)
   adw_header_bar_pack_end(ADW_HEADER_BAR(header), save_button);
 
   e->search = gtk_search_entry_new();
+  andesite_label(e->search, "Find");
   gtk_widget_set_size_request(e->search, 300, -1);
   g_signal_connect(e->search, "search-changed", G_CALLBACK(on_search_text), e);
   g_signal_connect(e->search, "activate", G_CALLBACK(on_search_enter), e);
@@ -799,6 +882,7 @@ static Editor *editor_new(GtkApplication *app)
   e->replace = gtk_entry_new();
   gtk_widget_set_size_request(e->replace, 300, -1);
   gtk_entry_set_placeholder_text(GTK_ENTRY(e->replace), "Replace with");
+  andesite_label(e->replace, "Replace with");
   e->replace_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
   GtkWidget *one = gtk_button_new_with_mnemonic("_Replace"), *every = gtk_button_new_with_mnemonic("Replace _All");
   gtk_actionable_set_action_name(GTK_ACTIONABLE(one), "win.replace-one");

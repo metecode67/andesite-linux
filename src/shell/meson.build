@@ -27,6 +27,10 @@ endif
 if get_option('desktop')
   gtk = dependency('gtk4', version: '>= 4.14')
   adw = dependency('libadwaita-1', version: '>= 1.5')
+  test_session = find_program('test-session')
+  desktop_tests = (find_program('xvfb-run', required: false).found() and
+                   find_program('dbus-run-session', required: false).found() and
+                   find_program('xauth', required: false).found())
   subdir('lib')
   foreach d : get_option('parts')
     if fs.exists(d / 'meson.build')

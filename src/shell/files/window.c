@@ -113,6 +113,7 @@ static GtkWidget *place(const char *path, const char *label, const char *icon, c
   gtk_box_append(GTK_BOX(box), gtk_image_new_from_icon_name(icon));
   gtk_box_append(GTK_BOX(box), l);
   gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+  andesite_label(row, label);
   gtk_widget_set_tooltip_text(row, path && strcmp(path, FILES_TRASH) ? path : NULL);
   g_object_set_data_full(G_OBJECT(row), "path", g_strdup(path), g_free);
   g_object_set_data(G_OBJECT(row), "section", (gpointer)section);
@@ -828,6 +829,7 @@ static void files_window_init(FilesWindow *w)
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(w->crumb_scroll), w->crumbs);
   gtk_widget_set_hexpand(w->crumb_scroll, TRUE);
   w->entry = gtk_entry_new();
+  andesite_label(w->entry, "Address");
   gtk_widget_set_hexpand(w->entry, TRUE);
   g_signal_connect(w->entry, "activate", G_CALLBACK(on_entry), w);
   GtkEventController *k = gtk_event_controller_key_new();
@@ -853,6 +855,7 @@ static void files_window_init(FilesWindow *w)
   /* content */
   w->search = gtk_search_entry_new();
   gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(w->search), "Search in this folder");
+  andesite_label(w->search, "Search in this folder");
   gtk_search_entry_set_search_delay(GTK_SEARCH_ENTRY(w->search), 250);
   gtk_widget_set_size_request(w->search, 360, -1);
   w->search_bar = gtk_search_bar_new();

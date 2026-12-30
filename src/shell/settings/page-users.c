@@ -251,6 +251,8 @@ static void fill(GtkWidget *owner, GVariant *list)
         adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), *full ? full : name);
         adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(row), subtitle);
+        andesite_label(row, *full ? full : name);
+        andesite_describe(row, subtitle);
         adw_expander_row_set_expanded(ADW_EXPANDER_ROW(row), own);
 
         GtkWidget *rename = adw_entry_row_new(), *password = row_button(NULL, "Change password", NULL, G_CALLBACK(on_password), NULL);

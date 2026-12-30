@@ -144,7 +144,7 @@ static void on_destroy(GtkWidget *w, gpointer data) { widgets = g_slist_remove(w
 
 static void window_for(GdkMonitor *monitor)
 {
-    GtkWindow *window = layer_window_new("wallpaper", GTK_LAYER_SHELL_LAYER_BACKGROUND, monitor);
+    GtkWindow *window = layer_window_new("wallpaper", "Desktop", GTK_LAYER_SHELL_LAYER_BACKGROUND, monitor);
     for (int e = 0; e < GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; e++)
         gtk_layer_set_anchor(window, e, TRUE);
     gtk_layer_set_exclusive_zone(window, -1);

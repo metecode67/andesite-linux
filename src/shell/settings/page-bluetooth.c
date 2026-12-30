@@ -106,6 +106,7 @@ static void ask(Bt *bt, GDBusMethodInvocation *invocation, const char *title, co
     if (with_entry) {
         GtkWidget *entry = gtk_entry_new();
         gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+        andesite_label(entry, title);
         adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), entry);
         g_object_set_data(G_OBJECT(dialog), "entry", entry);
     }

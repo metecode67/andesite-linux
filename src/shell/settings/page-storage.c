@@ -84,6 +84,8 @@ static void fill(GtkWidget *owner, GVariant *list)
         }
         adw_preferences_group_add(group, row);
     }
+    if (!groups->len)
+        g_ptr_array_add(groups, group_new(page, NULL, "No drives were found."));
 }
 
 static void reload(GVariant *params, gpointer page) { load_list(page, "Storage", "ListVolumes", fill); }

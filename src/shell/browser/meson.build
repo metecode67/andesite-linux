@@ -3,6 +3,10 @@ webkit = dependency('webkitgtk-6.0', version: '>= 2.44', required: false)
 sqlite = dependency('sqlite3', required: false)
 browser_test = executable('test-address', 'test-address.c', 'address.c', dependencies: gio)
 test('address', browser_test)
+if sqlite.found()
+  store_test = executable('test-store', 'test-store.c', 'store.c', dependencies: gio + [sqlite])
+  test('browser storage', store_test, protocol: 'tap')
+endif
 if webkit.found() and sqlite.found()
   browser_res = gnome.compile_resources('browser-resources', 'browser.gresource.xml', c_name: 'browser')
   executable('andesite-browser',

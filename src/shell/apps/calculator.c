@@ -65,6 +65,7 @@ static void equals(Calc *c)
   if (!calc_eval(text, degrees(c), c->ans, &v, &error)) {
     gtk_label_set_label(GTK_LABEL(c->result), error);
     gtk_widget_add_css_class(c->result, "error");
+    andesite_say(c->entry, error);
     return;
   }
   g_autofree char *shown = calc_format(v, TRUE), *plain = calc_format(v, FALSE);
@@ -81,6 +82,8 @@ static void equals(Calc *c)
     gtk_box_append(GTK_BOX(box), a);
     gtk_box_append(GTK_BOX(box), b);
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    g_autofree char *line = g_strdup_printf("%s = %s", text, shown);
+    andesite_label(row, line);
     g_object_set_data_full(G_OBJECT(row), "value", g_strdup(plain), g_free);
     gtk_list_box_append(GTK_LIST_BOX(c->history), row);
     if (gtk_list_box_get_row_at_index(GTK_LIST_BOX(c->history), 100))
@@ -90,6 +93,7 @@ static void equals(Calc *c)
   }
   set_text(c, plain);
   gtk_label_set_label(GTK_LABEL(c->result), shown);
+  andesite_say(c->entry, shown);
   c->fresh = TRUE;
 }
 

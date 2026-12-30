@@ -134,6 +134,7 @@ static void on_add(GtkButton *button, gpointer data)
         gtk_widget_set_margin_bottom(label, 9);
         gtk_widget_set_margin_start(label, 12);
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), label);
+        andesite_label(row, l->title);
         g_autofree char *both = g_strconcat(l->title, " ", l->id, NULL);
         g_object_set_data(G_OBJECT(row), "id", l->id);
         g_object_set_data_full(G_OBJECT(row), "fold", g_utf8_casefold(both, -1), g_free);
@@ -145,6 +146,7 @@ static void on_add(GtkButton *button, gpointer data)
     g_signal_connect(list, "row-activated", G_CALLBACK(on_layout_row), dialog);
     gtk_widget_set_hexpand(search, TRUE);
     gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), "Language or layout");
+    andesite_label(search, "Search language or layout");
     adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), search);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);

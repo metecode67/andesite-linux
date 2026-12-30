@@ -17,6 +17,7 @@ typedef struct {
   long double ans;
   const char *error;
   int depth;
+  gboolean search, expression;
 } Parser;
 
 static long double sum(Parser *s);
@@ -66,7 +67,9 @@ static long double clean(long double v) { return fabsl(v) < 1e-17L ? 0 : v; }
 
 static long double call(Parser *s, const char *name, long double v)
 {
-  long double in = s->degrees ? v * M_PIl / 180 : v, out = s->degrees ? 180 / M_PIl : 1;
+  const long double pi = acosl(-1.0L);
+  long double in = s->degrees ? v * pi / 180 : v, out = s->degrees ? 180 / pi : 1;
+  s->expression = TRUE;
   if (!strcmp(name, "sin")) return clean(sinl(in));
   if (!strcmp(name, "cos")) return clean(cosl(in));
   if (!strcmp(name, "tan")) return clean(cosl(in)) == 0 ? fail(s, "The tangent has no value here") : clean(tanl(in));
@@ -93,6 +96,7 @@ static long double number(Parser *s)
 {
   long double v = 0;
   if (s->p[0] == '0' && (s->p[1] == 'x' || s->p[1] == 'X' || s->p[1] == 'b' || s->p[1] == 'B') && g_ascii_isxdigit(s->p[2])) {
+    s->expression = TRUE;
     int base = s->p[1] == 'x' || s->p[1] == 'X' ? 16 : 2;
     for (s->p += 2; g_ascii_isxdigit(*s->p); s->p++) {
       if (g_ascii_xdigit_value(*s->p) >= base)
@@ -123,6 +127,7 @@ static long double number(Parser *s)
     return fail(s, "This is not a number");
   if ((*s->p == 'e' || *s->p == 'E') &&
       (g_ascii_isdigit(s->p[1]) || ((s->p[1] == '-' || s->p[1] == '+') && g_ascii_isdigit(s->p[2])))) {
+    s->expression = TRUE;
     g_string_append_c(digits, 'e');
     for (s->p++; g_ascii_isdigit(*s->p) || *s->p == '-' || *s->p == '+'; s->p++) {
       g_string_append_c(digits, *s->p);
@@ -143,21 +148,22 @@ static long double number(Parser *s)
 }
 
 static long double power(Parser *s);
+static long double atom(Parser *s);
 
-static long double atom(Parser *s)
+static long double parse_atom(Parser *s)
 {
   skip(s);
   if (take(s, "(")) {
     long double v = sum(s);
     skip(s);
-    if (*s->p && !take(s, ")")) /* a missing ")" at the very end is forgiven */
+    if ((*s->p || s->search) && !take(s, ")")) /* only Calculator auto-closes a final parenthesis */
       return fail(s, "A “)” is missing");
     return v;
   }
   if (take(s, "√"))
     return call(s, "sqrt", power(s));
   if (take(s, "π"))
-    return M_PIl;
+    return acosl(-1.0L);
   if (g_ascii_isdigit(*s->p) || *s->p == '.' || *s->p == ',')
     return number(s);
   if (g_ascii_isalpha(*s->p)) {
@@ -169,15 +175,36 @@ static long double atom(Parser *s)
         name[n++] = g_ascii_tolower(*s->p);
     if (s->p - start >= (ptrdiff_t)sizeof name)
       return fail(s, "Unknown name");
-    if (!strcmp(name, "pi")) return M_PIl;
-    if (!strcmp(name, "e")) return M_El;
-    if (!strcmp(name, "ans")) return s->ans;
+    if (!strcmp(name, "pi")) return acosl(-1.0L);
+    if (!strcmp(name, "e")) return expl(1.0L);
+    if (!strcmp(name, "ans") && !s->search) return s->ans;
     skip(s);
     if (*s->p != '(' && !g_ascii_isdigit(*s->p) && !g_str_has_prefix(s->p, "π"))
       return fail(s, "Unknown name");
     return call(s, name, atom(s));
   }
   return fail(s, *s->p ? "This cannot be calculated" : "Something is missing at the end");
+}
+
+/* Signs and exponents recurse through unary(), square roots through atom(). */
+static gboolean enter(Parser *s)
+{
+  if (s->depth < 200) {
+    s->depth++;
+    return TRUE;
+  }
+  s->p += strlen(s->p);
+  fail(s, "This is too deeply nested");
+  return FALSE;
+}
+
+static long double atom(Parser *s)
+{
+  if (!enter(s))
+    return 0;
+  long double v = parse_atom(s);
+  s->depth--;
+  return v;
 }
 
 static long double postfix(Parser *s)
@@ -188,6 +215,7 @@ static long double postfix(Parser *s)
     else if (take(s, "²")) v = v * v;
     else if (take(s, "³")) v = v * v * v;
     else return v;
+    s->expression = TRUE;
   }
 }
 
@@ -195,10 +223,8 @@ static gboolean is_minus(Parser *s) { return take(s, "-") || take(s, "−"); }
 
 static long double unary(Parser *s)
 {
-  if (++s->depth > 200) {
-    s->p += strlen(s->p);
-    return fail(s, "This is too deeply nested");
-  }
+  if (!enter(s))
+    return 0;
   long double v;
   if (is_minus(s)) v = -unary(s);
   else if (take(s, "+")) v = unary(s);
@@ -213,6 +239,7 @@ static long double power(Parser *s)
   long double base = postfix(s);
   if (!take(s, "^") && !take(s, "**"))
     return base;
+  s->expression = TRUE;
   long double e = unary(s);
   if (base == 0 && e < 0)
     return fail(s, "Dividing by zero is not possible");
@@ -261,6 +288,7 @@ static long double product(Parser *s, gboolean *percent)
     } else {
       return v;
     }
+    s->expression = TRUE;
     if (s->error)
       return 0;
   }
@@ -269,26 +297,23 @@ static long double product(Parser *s, gboolean *percent)
 static long double sum(Parser *s)
 {
   gboolean percent;
-  if (++s->depth > 200) {
-    s->p += strlen(s->p);
-    return fail(s, "This is too deeply nested");
-  }
   long double v = product(s, &percent);
   while (!s->error) {
     int sign = take(s, "+") ? 1 : is_minus(s) ? -1 : 0;
     if (!sign)
       break;
+    s->expression = TRUE;
     long double d = product(s, &percent);
     v += sign * (percent ? v * d : d); /* 200 + 10% is 220 */
   }
-  s->depth--;
   return v;
 }
 
-gboolean calc_eval(const char *text, gboolean degrees, long double ans, long double *result, const char **error)
+static gboolean evaluate(const char *text, gboolean degrees, long double ans, gboolean search,
+                         long double *result, const char **error)
 {
-  Parser s = { text, degrees, ans, NULL, 0 };
-  take(&s, "=");
+  Parser s = { .p = text, .degrees = degrees, .ans = ans, .search = search };
+  s.expression = take(&s, "=");
   long double v = sum(&s);
   skip(&s);
   if (!s.error && *s.p)
@@ -297,10 +322,21 @@ gboolean calc_eval(const char *text, gboolean degrees, long double ans, long dou
     fail(&s, "The result is too large");
   if (error)
     *error = s.error;
-  if (s.error)
+  if (s.error || (search && !s.expression))
     return FALSE;
   *result = v;
   return TRUE;
+}
+
+gboolean calc_eval(const char *text, gboolean degrees, long double ans, long double *result, const char **error)
+{
+  return evaluate(text, degrees, ans, FALSE, result, error);
+}
+
+char *calc_search(const char *text)
+{
+  long double v;
+  return evaluate(text, TRUE, 0, TRUE, &v, NULL) ? calc_format(v, FALSE) : NULL;
 }
 
 char *calc_format(long double v, gboolean group)

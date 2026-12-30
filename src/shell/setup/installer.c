@@ -151,6 +151,7 @@ static GtkWidget *page_disk(Flow *f)
 	crypt_row = adw_expander_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(crypt_row), _("Encrypt the disk"));
 	adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(crypt_row), _("Asks for a passphrase at every start. If it is lost, so are your files."));
+	andesite_label(crypt_row, _("Encrypt the disk"));
 	adw_expander_row_set_show_enable_switch(ADW_EXPANDER_ROW(crypt_row), TRUE);
 	adw_expander_row_set_enable_expansion(ADW_EXPANDER_ROW(crypt_row), FALSE);
 	pass1 = adw_password_entry_row_new(), pass2 = adw_password_entry_row_new();
@@ -210,6 +211,8 @@ static GtkWidget *page_summary(Flow *f)
 static void summary_enter(Flow *f)
 {
 	Answers *a = &f->a;
+	if (!a->disk || !a->user) /* started at this page, see flow_new() */
+		return;
 	g_autofree char *disk = g_strdup_printf("%s (%s)%s", a->disk_title, a->disk, a->encrypt ? _(", encrypted") : "");
 	g_autofree char *user = *a->full_name ? g_strdup_printf("%s (%s)", a->full_name, a->user) : g_strdup(a->user);
 	g_autofree char *lang = g_strdup_printf("%.5s, %s%s%s", a->language, a->layout, *a->variant ? " " : "", a->variant);

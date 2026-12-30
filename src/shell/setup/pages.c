@@ -128,6 +128,7 @@ GtkWidget *page_keyboard(Flow *f)
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10), *try = gtk_entry_new();
 	kb_list = choice_list(f, (const char *const *)kb_titles->pdata, NULL, keyboard_picked);
 	gtk_entry_set_placeholder_text(GTK_ENTRY(try), _("Type here to try the keyboard"));
+	andesite_label(try, _("Type here to try the keyboard"));
 	gtk_box_append(GTK_BOX(box), kb_list);
 	gtk_box_append(GTK_BOX(box), try);
 	return box;
@@ -377,10 +378,7 @@ static void scheme_toggled(GtkToggleButton *b, Flow *f)
 static void mark_accent(Flow *f)
 {
 	for (guint i = 0; i < G_N_ELEMENTS(accents); i++)
-		if (g_str_equal(accents[i].name, f->a.accent))
-			gtk_widget_add_css_class(swatches[i], "selected");
-		else
-			gtk_widget_remove_css_class(swatches[i], "selected");
+		andesite_option_mark(swatches[i], g_str_equal(accents[i].name, f->a.accent), NULL);
 }
 
 static void accent_clicked(GtkButton *b, Flow *f)
@@ -444,6 +442,7 @@ GtkWidget *page_look(Flow *f)
 		gtk_box_append(GTK_BOX(v), d);
 		gtk_box_append(GTK_BOX(v), gtk_label_new(names[i]));
 		gtk_button_set_child(GTK_BUTTON(b), v);
+		andesite_label(b, names[i]);
 		gtk_widget_add_css_class(b, "scheme-card");
 		gtk_widget_add_css_class(b, "flat");
 		g_object_set_data(G_OBJECT(b), "scheme", (gpointer)ids[i]);
@@ -461,7 +460,7 @@ GtkWidget *page_look(Flow *f)
 	gtk_widget_set_halign(row, GTK_ALIGN_CENTER);
 	g_autoptr(GString) css = g_string_new(NULL);
 	for (guint i = 0; i < G_N_ELEMENTS(accents); i++) {
-		GtkWidget *b = swatches[i] = gtk_button_new();
+		GtkWidget *b = swatches[i] = andesite_option_new(accents[i].name);
 		g_autofree char *cls = g_strdup_printf("swatch-%s", accents[i].name);
 		g_string_append_printf(css, "button.%s { background: %s; }\n", cls, accents[i].hex);
 		gtk_widget_add_css_class(b, "accent-swatch");

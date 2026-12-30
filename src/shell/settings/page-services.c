@@ -51,6 +51,7 @@ static void on_logs_ready(GObject *source, GAsyncResult *result, gpointer data)
     gtk_text_view_set_monospace(GTK_TEXT_VIEW(log), TRUE);
     gtk_text_view_set_left_margin(GTK_TEXT_VIEW(log), 12);
     gtk_text_view_set_top_margin(GTK_TEXT_VIEW(log), 12);
+    andesite_label(log, "Log");
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), log);
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), adw_header_bar_new());
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), scroll);

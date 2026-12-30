@@ -49,6 +49,7 @@ static void wifi_clicked(AdwActionRow *row, Flow *f)
 	GtkWidget *e = gtk_password_entry_new();
 	gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(e), TRUE);
 	g_object_set(e, "activates-default", TRUE, NULL);
+	andesite_label(e, title);
 	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(d), e);
 	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", _("Cancel"), "connect", _("Connect"), NULL);
 	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "connect", ADW_RESPONSE_SUGGESTED);
@@ -227,7 +228,9 @@ static const FlowPage pages[] = {
 static void activate(GApplication *app, gpointer data)
 {
 	setup_init_style();
-	gtk_window_present(flow_new(GTK_APPLICATION(app), pages, G_N_ELEMENTS(pages), TRUE)->window);
+	Flow *f = flow_new(GTK_APPLICATION(app), pages, G_N_ELEMENTS(pages), TRUE);
+	gtk_window_set_title(f->window, _("Set up Andesite"));
+	gtk_window_present(f->window);
 }
 
 int main(int argc, char **argv)

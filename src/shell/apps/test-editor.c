@@ -1,0 +1,129 @@
+/* Exercise the real tab and its asynchronous GtkSourceView callbacks without
+ * exporting private editor functions or creating a second application. */
+#define main editor_main
+#include "editor.c"
+#undef main
+#include <glib/gstdio.h>
+
+static void wait_for_io(Doc *d)
+{
+  while (d->saving || d->loading)
+    g_main_context_iteration(NULL, TRUE);
+}
+
+static void check_text(Doc *d, const char *want)
+{
+  GtkTextIter a, b;
+  gtk_text_buffer_get_bounds(GTK_TEXT_BUFFER(d->buffer), &a, &b);
+  g_autofree char *text = gtk_text_buffer_get_text(GTK_TEXT_BUFFER(d->buffer), &a, &b, TRUE);
+  g_assert_cmpstr(text, ==, want);
+}
+
+static void test_reload(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditor", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "editor.txt", NULL);
+  g_assert_true(g_file_set_contents(path, "first\n", -1, NULL));
+  g_autoptr(GFile) file = g_file_new_for_path(path);
+  load(d, file);
+  wait_for_io(d);
+  check_text(d, "first");
+  g_assert_false(modified(d));
+
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "unsaved", -1);
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), TRUE);
+  on_reload(ADW_BANNER(d->banner), d);
+  AdwDialog *question = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  g_assert_true(ADW_IS_ALERT_DIALOG(question));
+  g_assert_cmpstr(adw_alert_dialog_get_default_response(ADW_ALERT_DIALOG(question)), ==, "cancel");
+  adw_dialog_force_close(question);
+  g_assert_false(d->loading);
+  check_text(d, "unsaved");
+
+  /* The file goes away between pressing Reload and reading it. */
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_autoptr(GtkSourceBuffer) old = g_object_ref(d->buffer);
+  on_reload_answer(NULL, "reload", d->root);
+  wait_for_io(d);
+  g_assert_true(old == d->buffer);
+  g_assert_true(modified(d));
+  check_text(d, "unsaved");
+  g_assert_true(gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)));
+  AdwDialog *error = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  g_assert_true(ADW_IS_ALERT_DIALOG(error));
+  adw_dialog_force_close(error);
+
+  g_assert_true(g_file_set_contents(path, "updated\n", -1, NULL));
+  on_reload_answer(NULL, "reload", d->root);
+  wait_for_io(d);
+  check_text(d, "updated");
+  g_assert_false(modified(d));
+  g_assert_true(gtk_source_search_context_get_buffer(d->search) == d->buffer);
+  g_assert_true(gtk_text_view_get_buffer(GTK_TEXT_VIEW(d->view)) == GTK_TEXT_BUFFER(d->buffer));
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "saved", -1);
+  save(d);
+  g_assert_false(gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)));
+  wait_for_io(d);
+  g_assert_true(gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)));
+  g_assert_false(modified(d));
+  g_autofree char *saved = NULL;
+  g_assert_true(g_file_get_contents(path, &saved, NULL, NULL));
+  g_assert_cmpstr(saved, ==, "saved\n");
+
+  /* Closing the tab during a load must not update the next one. */
+  Doc *other = doc_new(e);
+  g_autoptr(GtkWidget) hold = g_object_ref(other->root);
+  load(other, file);
+  adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), other->page);
+  wait_for_io(other);
+  g_assert_null(other->page);
+  g_assert_true(current(e) == d);
+
+  /* A close requested during an in-progress save waits for that save. */
+  Doc *copy = doc_new(e);
+  g_autoptr(GtkWidget) saved_root = g_object_ref(copy->root);
+  g_autofree char *dest = g_build_filename(dir, "copy.txt", NULL);
+  g_autoptr(GFile) target = g_file_new_for_path(dest);
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(copy->buffer), "copy", -1);
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(copy->buffer), TRUE);
+  g_autoptr(GFile) invalid = g_file_get_child(file, "not-a-directory");
+  write_file(copy, invalid, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
+  adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), copy->page);
+  wait_for_io(copy);
+  g_assert_nonnull(copy->page);
+  g_assert_false(copy->close_after);
+  g_assert_true(modified(copy));
+  check_text(copy, "copy");
+  g_assert_true(gtk_text_view_get_editable(GTK_TEXT_VIEW(copy->view)));
+  error = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  g_assert_true(ADW_IS_ALERT_DIALOG(error));
+  adw_dialog_force_close(error);
+
+  write_file(copy, target, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
+  adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), copy->page);
+  g_assert_nonnull(copy->page);
+  wait_for_io(copy);
+  g_assert_null(copy->page);
+  g_autofree char *contents = NULL;
+  g_assert_true(g_file_get_contents(dest, &contents, NULL, NULL));
+  g_assert_cmpstr(contents, ==, "copy\n");
+  g_assert_cmpint(g_unlink(dest), ==, 0);
+  gtk_window_close(GTK_WINDOW(e->window));
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+int main(int argc, char **argv)
+{
+  g_test_init(&argc, &argv, NULL);
+  adw_init();
+  gtk_source_init();
+  g_test_add_func("/editor/reload", test_reload);
+  return g_test_run();
+}

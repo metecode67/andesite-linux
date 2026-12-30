@@ -1081,6 +1081,7 @@ static void ask_name(FilesView *v, const char *heading, const char *button, cons
   adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(a->dialog), "cancel");
   a->entry = gtk_entry_new();
   gtk_entry_set_activates_default(GTK_ENTRY(a->entry), TRUE);
+  andesite_label(a->entry, "Name");
   a->hint = gtk_label_new("");
   gtk_label_set_xalign(GTK_LABEL(a->hint), 0);
   gtk_label_set_wrap(GTK_LABEL(a->hint), TRUE);

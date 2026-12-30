@@ -140,6 +140,7 @@ static void create_window(GtkApplication *application)
     GtkWidget *side_view = adw_toolbar_view_new();
     app.search = GTK_SEARCH_ENTRY(gtk_search_entry_new());
     gtk_search_entry_set_placeholder_text(app.search, "Search settings");
+    andesite_label(app.search, "Search settings");
     gtk_widget_set_margin_start(GTK_WIDGET(app.search), 12);
     gtk_widget_set_margin_end(GTK_WIDGET(app.search), 12);
     gtk_widget_set_margin_bottom(GTK_WIDGET(app.search), 6);

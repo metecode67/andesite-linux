@@ -115,7 +115,7 @@ static GtkWidget *start_page(BrowserTab *self)
     gtk_widget_add_css_class(title, "andesite-hero");
     gtk_box_append(GTK_BOX(box), title);
     GtkWidget *text = gtk_label_new(self->private
-        ? "Pages you open here are not in the history, and cookies are gone when you close the window. Downloads and bookmarks stay. Your network and the sites can still see you."
+        ? "Private tabs stay out of history. Closing the last private window clears its cookies and download list. Files and bookmarks stay. Your network and the sites can still see you."
         : "Type an address or a search above.");
     gtk_label_set_wrap(GTK_LABEL(text), TRUE);
     gtk_label_set_justify(GTK_LABEL(text), GTK_JUSTIFY_CENTER);
@@ -321,7 +321,7 @@ static gboolean on_permission(WebKitWebView *v, WebKitPermissionRequest *request
         g_free(origin);
         return TRUE;
     }
-    if (g_str_equal(choice, "allow") && !g_str_equal(key, "screen")) {
+    if (!self->private && g_str_equal(choice, "allow") && !g_str_equal(key, "screen")) {
         webkit_permission_request_allow(request);
         g_free(origin);
         return TRUE;
@@ -662,6 +662,7 @@ BrowserTab *browser_tab_new(gboolean private, WebKitWebView *related)
     self->find_bar = gtk_search_bar_new();
     GtkWidget *find = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     self->find_entry = gtk_search_entry_new();
+    andesite_label(self->find_entry, "Find in page");
     gtk_widget_set_size_request(self->find_entry, 300, -1);
     self->find_count = gtk_label_new(NULL);
     gtk_label_set_width_chars(GTK_LABEL(self->find_count), 11);
