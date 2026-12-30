@@ -6,9 +6,7 @@ program=/usr/bin/andesite-greeter
 export XDG_CONFIG_HOME=/var/lib/greeter/config XDG_CACHE_HOME=/var/lib/greeter/cache
 export XCURSOR_THEME=Andesite XCURSOR_SIZE=24
 # Without a graphics processor, draw in software.
-gpu=
-for d in /dev/dri/renderD*; do [ -e "$d" ] && gpu=1; done
-if [ -z "$gpu" ]; then export WLR_RENDERER=pixman GSK_RENDERER=cairo WLR_NO_HARDWARE_CURSORS=1; fi
+if ! /usr/lib/andesite/gpu-check; then export WLR_RENDERER=pixman GSK_RENDERER=cairo WLR_NO_HARDWARE_CURSORS=1; fi
 # A copy, because the assistant changes the keyboard layout in it.
 mkdir -p "$XDG_CONFIG_HOME/labwc"
 cp /usr/share/andesite/greeter/labwc/* "$XDG_CONFIG_HOME/labwc/"

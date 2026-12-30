@@ -629,6 +629,7 @@ int main(int argc, char **argv)
 	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = SESSIOND_SOCKET };
 	mkdir("/run/andesite", 0755);
 	unlink(SESSIOND_SOCKET);
+	unlink("/run/andesite/greeter-failed");
 	listener = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
 	umask(077);
 	if (listener < 0 || bind(listener, (struct sockaddr *)&a, sizeof a) || listen(listener, 4) ||
@@ -679,6 +680,11 @@ int main(int argc, char **argv)
 			note(LOG_ERR, "the greeter does not start, giving up: %s", err);
 			reset_tty();
 			unlink(SESSIOND_SOCKET);
+			FILE *why = fopen("/run/andesite/greeter-failed", "we"); /* getty shows it */
+			if (why) {
+				fputs("The graphical login did not start. The reason is in /var/log/andesite/greeter.log.\n", why);
+				fclose(why);
+			}
 			return 1; /* the service hands the terminal to a text login */
 		}
 		sleep(1);

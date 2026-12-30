@@ -186,7 +186,9 @@ static bool curl(const char *url, int fd, const pkg *p, uint64_t done, uint64_t 
 		if (WIFEXITED(st) && WEXITSTATUS(st) == 0)
 			return true;
 		int rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-		if (rc == 127 || rc == 22 || rc < 0) /* no curl, HTTP error, interrupted: no point in retrying */
+		/* Only what may be better in a moment is tried again: the connection, a time limit, a broken transfer. */
+		static const char again[] = { 7, 18, 28, 35, 52, 55, 56, 92 };
+		if (rc < 0 || !memchr(again, rc, sizeof again))
 			return false;
 	}
 	return false;

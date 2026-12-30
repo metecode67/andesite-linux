@@ -22,39 +22,31 @@ jobs:
             libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
       - name: Recipes and shell scripts
         run: make lint
+      - name: quarry
+        run: sudo tests/quarry/run.sh
       - name: Package build tools
         run: |
           make test-tools
-          tools/buildall --dry-run
-      - name: quarry
-        run: sudo tests/quarry/run.sh
+          ANDESITE_BUILD="$RUNNER_TEMP/plan" tools/buildall --dry-run
       - name: andesited
-        run: sudo tests/daemon/run.sh
+        run: |
+          sudo git config --global --add safe.directory "$PWD"
+          sudo tests/daemon/run.sh
 
   desktop:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04   # 24.04 has no gtk4-layer-shell
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
-      - name: Install desktop build dependencies
+      - name: Install tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config curl \
-            libgtk-4-dev libadwaita-1-dev libwireplumber-0.4-dev libgtksourceview-5-dev \
-            libwebkitgtk-6.0-dev libsqlite3-dev libcrypt-dev libwayland-dev wayland-protocols
-      - name: Build the pinned GTK 4 layer shell library
+          sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config \
+            libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.5-dev \
+            libgtk4-layer-shell-dev libgtk4-session-lock-dev libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev \
+            libegl-dev libgles-dev libgbm-dev libwayland-dev wayland-protocols
+      - name: Desktop programs
         run: |
-          # Ubuntu 24.04 lacks the GTK 4 package. Use the distro's verified source.
-          tools/fetch gtk4-layer-shell
-          mkdir -p build/layer-src
-          tar -xf build/sources/gtk4-layer-shell-*.tar.gz -C build/layer-src --strip-components=1
-          meson setup build/layer-build build/layer-src --prefix="$PWD/build/layer" --libdir=lib \
-            --wrap-mode=nodownload -Dexamples=false -Ddocs=false -Dtests=false -Dintrospection=false -Dvapi=false
-          meson install -C build/layer-build
-      - name: Build and test desktop programs
-        run: |
-          export PKG_CONFIG_PATH="$PWD/build/layer/lib/pkgconfig"
-          meson setup build/desktop src/shell --werror -Ddaemon=false --wrap-mode=nodownload
-          meson compile -C build/desktop
-          test -x build/desktop/browser/andesite-browser
-          meson test -C build/desktop --print-errorlogs
+          meson setup /tmp/shell src/shell --werror
+          ninja -C /tmp/shell
+          meson test -C /tmp/shell --print-errorlogs

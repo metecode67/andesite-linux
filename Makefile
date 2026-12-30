@@ -1,4 +1,4 @@
-# Andesite Linux. Needs a Linux host with root; see docs/building.md or `make help`.
+# Andesite Linux. Needs a Linux host with root; see README.md or `make help`.
 SHELL = /bin/bash
 B := $(if $(ANDESITE_BUILD),$(ANDESITE_BUILD),build)
 QUARRY = $(B)/host/bin/quarry
@@ -10,12 +10,12 @@ help:
 	@echo 'Andesite Linux build'
 	@echo
 	@echo '  make bootstrap   cross toolchain and the stage1 seed (once)'
+	@echo '  make test-tools  exercise package planning and cache checks without root'
 	@echo '  make packages    build every package that is not up to date (PKGS="a b" for some)'
 	@echo '  make repo        rebuild, sign and check the repository index'
 	@echo '  make iso         live and installer image in build/images'
 	@echo '  make run         boot the image in QEMU'
-	@echo '  make test-tools  exercise package planning and cache checks without root'
-	@echo '  make test        lint, build tools and quarry tests, plus daemon and boot tests when available'
+	@echo '  make test        recipe lint, shellcheck, quarry tests; boot tests if there is an image'
 	@echo '  make clean       remove work directories and images; keeps sources, seed and packages'
 	@echo '  make distclean   remove build/ altogether'
 	@echo
@@ -45,6 +45,11 @@ iso: $(QUARRY)
 run:
 	image/run
 
+test: test-tools
+
+test-tools:
+	python3 -B -m unittest discover -s tests/tools
+
 lint:
 	tools/lint
 	git ls-files -z | xargs -0 grep -lZE '^#!/bin/(ba)?sh|^#!/usr/bin/env (ba)?sh' | xargs -0r shellcheck -S warning -e SC1090
@@ -54,11 +59,6 @@ test: lint
 	@if [ $$(id -u) = 0 ]; then tests/daemon/run.sh; else echo 'not root: andesited tests skipped'; fi
 	@if compgen -G '$(B)/images/*.iso' >/dev/null && [ -x tests/boot/run ]; then tests/boot/run; \
 	else echo 'no image in build/images: boot tests skipped'; fi
-
-test: test-tools
-
-test-tools:
-	python3 -B -m unittest discover -s tests/tools
 
 clean:
 	rm -rf $(B)/work $(B)/images $(B)/test $(B)/host

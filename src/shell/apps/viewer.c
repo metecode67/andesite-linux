@@ -3,6 +3,10 @@
 #include <math.h>
 #include <string.h>
 
+/* GdkPixbuf's animations are the only way to play a GIF without a sandboxed loader service (glycin), and are
+ * deprecated in its favour; they stay in the library. */
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+
 /* --- Canvas: draws one texture with zoom, pan and rotation ---------------- */
 
 #define TYPE_CANVAS (canvas_get_type())

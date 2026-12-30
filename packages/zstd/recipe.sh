@@ -11,10 +11,8 @@ depends=(musl zlib xz lz4)
 build() {
 	make PREFIX=/usr LIBDIR=/usr/lib lib-mt
 	make PREFIX=/usr LIBDIR=/usr/lib -C programs zstd
-	make PREFIX=/usr LIBDIR=/usr/lib -C contrib/pzstd pzstd
 }
 check() { make -C tests test-zstd; }
 package() {
 	make PREFIX=/usr LIBDIR=/usr/lib DESTDIR="$PKG" install
-	install -Dm755 contrib/pzstd/pzstd "$PKG/usr/bin/pzstd"
 }

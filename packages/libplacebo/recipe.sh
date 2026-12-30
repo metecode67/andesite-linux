@@ -7,7 +7,7 @@ license="LGPL-2.1-or-later"
 sources=("libplacebo-$version.tar.gz::https://github.com/haasn/libplacebo/archive/refs/tags/v$version.tar.gz")
 sha256=("f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5")
 depends=(gcc-libs)
-makedepends=(meson python-jinja)
+makedepends=(vulkan-headers meson python-jinja)
 
 build() {
 	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --localstatedir=/var --sbindir=bin --buildtype=plain --wrap-mode=nodownload \

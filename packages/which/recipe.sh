@@ -9,7 +9,8 @@ sha256=("758dc7d6fb44b9a2812a2884cacc6d19227dd3258d165357381a752cfa94f4b2")
 depends=(musl)
 
 build() {
-	./configure --prefix=/usr
+	# Its getopt.h declares getopt() without parameters, an error in C23.
+	./configure --prefix=/usr CFLAGS="$CFLAGS -std=gnu17"
 	make
 }
 package() { make DESTDIR="$PKG" install; }

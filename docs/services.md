@@ -20,7 +20,9 @@ service logs sshd            its messages; -f follows them
 service logs                 the system log, /var/log/messages
 ```
 
-`service sshd restart` works as well. Changing something needs root (`doas`).
+`service sshd restart` works as well. Changing something, and seeing which services
+run, needs root (`doas`). The logs can be read by root and the group `adm`, in which
+the installer puts administrators.
 `service list -a` also shows the parts of the boot sequence.
 
 ## How the system starts

@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Pack the source archives of every package for a release: tar files below GitHub's 2 GiB limit and a list."""
+import argparse
+import os
+import sys
+import tarfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+import andesite  # noqa: E402
+
+LIMIT = 1500 << 20
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("dir", type=Path, help="where the files go")
+    a = ap.parse_args()
+    a.dir.mkdir(parents=True, exist_ok=True)
+
+    def sources(name):
+        r = andesite.Recipe(name)
+        return r, andesite.fetch(r)
+    with ThreadPoolExecutor(4) as pool:
+        found = list(pool.map(sources, andesite.all_recipes()))
+    files, lines = {}, []
+    for r, got in found:
+        for path, sha in got:
+            if sha:  # the others are files of the recipe itself
+                files[path.name] = path
+                lines.append(f"{sha}  {path.name}  {r.name} {r.version}\n")
+    prefix = f"andesite-{andesite.distro_conf()['DISTRO_VERSION']}"
+    parts, size = [[]], 0
+    for n in sorted(files):
+        size += files[n].stat().st_size + 1024
+        if parts[-1] and size > LIMIT:
+            parts.append([])
+            size = files[n].stat().st_size
+        parts[-1].append(n)
+
+    def pack(i):
+        out = a.dir / f"{prefix}-sources-{i + 1}.tar"
+        with tarfile.open(out, "w") as t:
+            for n in parts[i]:
+                info = t.gettarinfo(files[n], f"sources/{n}")
+                info.uid = info.gid = 0
+                info.uname = info.gname = "root"
+                with open(files[n], "rb") as f:
+                    t.addfile(info, f)
+        return f"{out.name}: {len(parts[i])} archives, {out.stat().st_size >> 20} MiB"
+    with ThreadPoolExecutor(2) as pool:
+        for text in pool.map(pack, range(len(parts))):
+            andesite.say(text)
+    (a.dir / f"{prefix}-sources.txt").write_text(
+        "# SHA-256, file, and the package it is for. The recipes and patches are in packages/ of the\n"
+        "# Andesite repository, at the tag of this release.\n" + "".join(sorted(lines, key=lambda x: x.split()[2])))
+
+
+andesite.main(main)

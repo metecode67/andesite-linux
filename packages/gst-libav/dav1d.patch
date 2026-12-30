@@ -1,0 +1,28 @@
+--- a/ext/libav/gstavviddec.c
++++ b/ext/libav/gstavviddec.c
+@@ -2127,6 +2127,12 @@
+ 
+   pool = gst_video_decoder_get_buffer_pool (GST_VIDEO_DECODER (ffmpegdec));
+   if (G_UNLIKELY (output_frame->output_buffer == NULL)) {
++    /* dav1d has its own buffers and never asked for one, which is what
++     * otherwise shows that the frame is to be output */
++    if (!GST_BUFFER_FLAG_IS_SET (output_frame->input_buffer,
++            GST_BUFFER_FLAG_DECODE_ONLY))
++      GST_VIDEO_CODEC_FRAME_FLAG_UNSET (output_frame,
++          GST_VIDEO_CODEC_FRAME_FLAG_DECODE_ONLY);
+     *ret = get_output_buffer (ffmpegdec, output_frame);
+   } else if (G_UNLIKELY (output_frame->output_buffer->pool != pool)) {
+     GstBuffer *tmp = output_frame->output_buffer;
+@@ -3028,8 +3034,10 @@
+ 
+     /* No decoders depending on external libraries (we don't build them, but
+      * people who build against an external ffmpeg might have them.
+-     * We have native gstreamer plugins for all of those libraries anyway. */
+-    if (!strncmp (in_plugin->name, "lib", 3)) {
++     * We have native gstreamer plugins for all of those libraries anyway.
++     * All but dav1d, whose plugin is written in Rust: use it through ffmpeg. */
++    if (!strncmp (in_plugin->name, "lib", 3)
++        && strcmp (in_plugin->name, "libdav1d")) {
+       GST_DEBUG
+           ("Not using external library decoder %s. Use the gstreamer-native ones instead.",
+           in_plugin->name);

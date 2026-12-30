@@ -12,7 +12,10 @@ if [ -r /etc/locale.conf ]; then
 fi
 export LANG="${LANG:-C.UTF-8}"
 # musl reads its time zone from TZ or /etc/localtime.
-export PAGER="${PAGER:-less}" EDITOR="${EDITOR:-vi}" LESS="${LESS:--R}"
+if [ -z "${EDITOR-}" ]; then
+	for EDITOR in vim nano vi; do command -v "$EDITOR" >/dev/null && break; done
+fi
+export PAGER="${PAGER:-less}" EDITOR LESS="${LESS:--R}"
 
 for f in /etc/profile.d/*.sh; do
 	[ -r "$f" ] && . "$f"

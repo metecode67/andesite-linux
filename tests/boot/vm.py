@@ -13,13 +13,14 @@ OVMF = [("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
         ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
         ("/usr/share/edk2/x64/OVMF_CODE.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd"),
         ("/usr/share/edk2/ovmf/OVMF_CODE.fd", "/usr/share/edk2/ovmf/OVMF_VARS.fd")]
-KVM = os.access("/dev/kvm", os.W_OK)
+KVM = os.access("/dev/kvm", os.W_OK) and not os.environ.get("ANDESITE_NO_KVM")
 # Everything is many times slower without KVM.
 SLOW = 1 if KVM else 6
 KEYS = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", ".": "dot", ",": "comma", "/": "slash", ";": "semicolon",
         "'": "apostrophe", "\\": "backslash", "[": "bracket_left", "]": "bracket_right", "\t": "tab"}
 SHIFTED = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "&": "7", "*": "8", "(": "9", ")": "0", "_": "minus",
-           "+": "equal", ":": "semicolon", '"': "apostrophe", "?": "slash", ">": "dot", "<": "comma", "|": "backslash"}
+           "+": "equal", ":": "semicolon", '"': "apostrophe", "?": "slash", ">": "dot", "<": "comma", "|": "backslash", "{": "bracket_left",
+           "}": "bracket_right", "~": "grave_accent"}
 
 
 class Failure(Exception):
@@ -37,7 +38,8 @@ class VM:
         for s in (ser, qmp):
             s.unlink(missing_ok=True)
         cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", str(memory), "-smp", "2", "-display", "none", "-no-reboot",
-               "-cpu", "host" if KVM else "max", "-accel", "kvm" if KVM else "tcg,thread=multi",
+               # QEMU 8.2 emulates AVX2 gather loads wrongly now and then: Mesa's llvmpipe crashes, and with it pages with WebGL.
+               "-cpu", "host" if KVM else "max,avx2=off", "-accel", "kvm" if KVM else "tcg,thread=multi",
                "-vga", vga, "-serial", f"unix:{ser},server=on,wait=off", "-qmp", f"unix:{qmp},server=on,wait=off",
                "-device", "virtio-rng-pci", "-nic", "user,model=virtio-net-pci",
                "-device", "qemu-xhci", "-device", "usb-tablet"]
@@ -95,8 +97,11 @@ class VM:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-        for f in (self.ser, self.qmp, self.serial_log, self.err):
-            f.close()
+        for f in (self.qmp_file, self.ser, self.qmp, self.serial_log, self.err):
+            try:
+                f.close()
+            except OSError:  # the unsent rest of a command
+                pass
 
     # --- monitor ---
 
@@ -158,6 +163,29 @@ class VM:
         path.unlink()
         px = data[15:]
         return len({px[i:i + 3] for i in range(0, len(px) - 3, 3 * 97)})
+
+    def is_splash(self):
+        """The logo of the boot menu or the splash: orange, in the middle, at a known height."""
+        path = self.dir / "splash-probe.ppm"
+        self.command("screendump", filename=str(path))
+        data = path.read_bytes()
+        path.unlink()
+        w, h = map(int, data.split(None, 3)[1:3])
+        px = data[len(data) - w * h * 3:]
+        for y in (h * 105 // 800, h * 268 // 800):
+            r, g, b = px[(y * w + w // 2) * 3:][:3]
+            if r > 200 and 100 < g < 170 and b < 100:
+                return True
+        return False
+
+    def accent_at(self, x, y):
+        """Is there something in the accent colour of the desktop at this place of the 1280x800 screen?"""
+        path = self.dir / "accent-probe.ppm"
+        self.command("screendump", filename=str(path))
+        data = path.read_bytes()
+        path.unlink()
+        r, g, b = data[len(data) - 1280 * 800 * 3:][((y + 14) * 1280 + x) * 3:][:3]
+        return r > 190 and 80 < g < 150 and b < 70
 
     def wait_picture(self, name, timeout, at_least=200):
         end = time.time() + timeout * SLOW
@@ -226,7 +254,7 @@ class VM:
         """Run a command in the shell on the serial line; returns its output."""
         self.buf = ""
         self.send(cmd + "\necho \"@rc=$?@\"\n")
-        m = self.expect(r"(?s)(.*?)@rc=(\d+)@\n", timeout)
+        m = self.expect(r"(?s)\A(.*?)@rc=(\d+)@\n", timeout)
         out = m[1].replace("@@> ", "").strip("\n")
         if check and m[2] != "0":
             raise Failure(f"{self.name}: \"{cmd}\" failed ({m[2]}):\n{out[-1500:]}")

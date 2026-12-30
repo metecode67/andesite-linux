@@ -1,6 +1,6 @@
 name=dinit
 version=0.23.0
-release=1
+release=2
 summary="Service manager and init with dependencies and supervision"
 url="https://davmac.org/projects/dinit/"
 license="Apache-2.0"
@@ -10,6 +10,8 @@ depends=(musl gcc-libs)
 makedepends=(m4)
 
 build() {
+	# dinit uses std::allocator::construct, which C++20 (the default of GCC 16) removed.
+	CXXFLAGS+=" -std=gnu++17"
 	./configure --prefix=/usr --sbindir=/usr/bin --syscontrolsocket=/run/dinitctl \
 		--enable-shutdown --enable-cgroups --disable-capabilities --disable-strip
 	make

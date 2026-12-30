@@ -7,7 +7,7 @@ license="GPL-2.0-only LGPL-2.1-only"
 sources=("https://sourceware.org/pub/lvm2/LVM2.$version.tgz")
 sha256=("42f829927d2d459f5733fcdb38a5bf2455a8b84072193092450a9c69d6596eca")
 depends=(musl eudev util-linux-libs)
-makedepends=(pkgconf)
+makedepends=(util-linux pkgconf)
 provides=(device-mapper)
 
 build() {

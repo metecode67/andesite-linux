@@ -1,31 +1,16 @@
 name: Prepare a build host
-description: Free disk space, install the host tools, put the signing key in place and build quarry
-inputs:
-  signing-key:
-    description: Contents of keys/andesite.sec, may be empty
-    required: false
+description: Free disk space, install the host tools and build quarry
 runs:
   using: composite
   steps:
     - shell: bash
-      env:
-        SIGNING_KEY: ${{ inputs.signing-key }}
       run: |
         # The preinstalled SDKs take about 25 GB that the build needs.
         sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
         sudo apt-get update -q
         sudo apt-get install -qy --no-install-recommends build-essential bison flex gawk texinfo m4 perl python3 curl patch \
           xz-utils zstd bzip2 rsync libzstd-dev libgmp-dev libmpfr-dev libmpc-dev bc file \
-          xorriso squashfs-tools mtools dosfstools qemu-system-x86 ovmf expect
-        umask 077
-        if [ -n "$SIGNING_KEY" ]; then
-          printf '%s\n' "$SIGNING_KEY" >keys/andesite.sec
-        else
-          echo '::warning::No ANDESITE_SIGNING_KEY secret: using a throw-away key'
-          rm -f keys/andesite.pub
-        fi
-        umask 022
+          xorriso squashfs-tools mtools dosfstools qemu-system-x86 qemu-utils ovmf
         mkdir -p build
         make host
-        if [ ! -f keys/andesite.sec ]; then build/host/bin/quarry keygen keys/andesite.sec keys/andesite.pub; fi
         df -h .

@@ -98,7 +98,7 @@ Several `mkpkg` can run at the same time.
 `tools/buildall` builds everything that is not up to date, in dependency order
 and several at once; `tools/buildall andesite-shell` builds that and all it needs; `-n`
 only shows the plan. A recipe is up to date when its inputs and version
-match the index and every output file is present at its recorded size.
+match the index and every output file matches its recorded size and SHA-256.
 Dependents of a changed library are not rebuilt by themselves:
 raise their `release` when a soname changes. `tools/mkrepo --check` lists
 packages with missing dependencies or libraries, and files that two packages

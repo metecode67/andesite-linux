@@ -1,0 +1,13 @@
+Keep the owner and group of a log file, not only its mode, when it is rotated.
+
+--- a/src/syslogd.c
++++ b/src/syslogd.c
+@@ -2260,6 +2260,8 @@
+ 			ERR("Failed re-opening log file %s after rotation", f->f_un.f_fname);
+ 			return;
+ 		}
++		if (stp_or_null && fchown(f->f_file, stp_or_null->st_uid, stp_or_null->st_gid))
++			ERR("Failed setting the owner of %s", f->f_un.f_fname);
+ 
+ 		if (!TAILQ_EMPTY(&nothead))
+ 			notifier_invoke(f->f_un.f_fname);

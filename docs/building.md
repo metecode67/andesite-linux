@@ -55,13 +55,16 @@ public key, and the image builder checks the repository against it.
 
 ```sh
 sudo make bootstrap
-sudo make packages
+sudo make packages PKGS="--self-host"
 sudo make repo
 sudo make iso
 ```
 
 - Bootstrap builds the cross compiler and checks the native seed. After an
   interruption, rerun the same command to skip completed steps.
+- `--self-host` rebuilds the packages compiled with the stage1 seed using
+  Andesite's own packages. Check that `build/repo/.seed-built` is empty
+  before assembling the image.
 - Package logs are in `build/logs/<name>.log`. To work on one package and its
   dependencies, use `sudo make packages PKGS="quarry"`. Rerun the full
   package build before assembling the image.
@@ -85,5 +88,6 @@ Run `tests/boot/run` for the suite. It uses disposable guest disks and writes
 logs, screenshots and disk images under `build/test/boot/<test>/`. Copy any
 results you want to retain before rerunning that test or using `make clean`.
 
-See [packaging](packaging.md) for recipe changes and [installation](installation.md)
-for the live medium and installer.
+See [packaging](packaging.md) for recipe changes, [installation](installation.md)
+for the live medium and installer and [releasing](releasing.md) for the
+separate publishing workflow.

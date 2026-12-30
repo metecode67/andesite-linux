@@ -123,6 +123,8 @@ def main():
     ap.add_argument("--check", action="store_true", help="run check() of every recipe")
     ap.add_argument("--time-limit", type=float, metavar="MINUTES",
                     help="start no further package after this time and exit with status 3 (for CI)")
+    ap.add_argument("--self-host", action="store_true",
+                    help="at the end, build again what the stage1 seed had to compile, now on Andesite's own packages")
     a = ap.parse_args()
     if a.parallel < 1:
         ap.error("--parallel must be at least 1")
@@ -196,7 +198,21 @@ def main():
         print(f"skipped {n}: {why}")
     if failed or skipped:
         return 1
-    return 3 if pending else 0
+    if pending:
+        return 3
+    return rebuild_seeded(a, start, recipes) if a.self_host else 0
+
+
+def rebuild_seeded(a, start, recipes):
+    names = [n for n in andesite.seed_built() if n in recipes]
+    for i, n in enumerate(names, 1):
+        if a.time_limit and time.time() - start > a.time_limit * 60:
+            return 3
+        andesite.say(f"[{i}/{len(names)}] building {n} again, without the seed")
+        if subprocess.run([sys.executable, os.path.join(HERE, "mkpkg"), n]).returncode:
+            print(f"FAILED  {n}: see build/logs/{n}.log")
+            return 1
+    return 0
 
 
 andesite.main(main)

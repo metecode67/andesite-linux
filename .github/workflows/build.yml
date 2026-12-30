@@ -1,88 +1,151 @@
-# The whole distribution from source: toolchain, packages, ISO.
+# The whole distribution from source: toolchain, packages, images, boot tests, and
+# with "publish" ticked a public release. Started by hand; see docs/releasing.md.
 #
 # A job may run for 6 hours and the build takes longer, so the package stage is
-# a chain of jobs that hand build/ on through the cache; each goes on where the
-# one before stopped, and returns at once when nothing is left.
+# a chain of jobs that hand build/repo on through the cache; each goes on where the
+# one before stopped, and returns at once when nothing is left. A later run starts
+# from the packages of the one before.
 #
-# Secret ANDESITE_SIGNING_KEY: the contents of keys/andesite.sec. Without it the
-# result is signed with a throw-away key and the package repository is not published.
-name: Build
+# Secret ANDESITE_SIGNING_KEY: the contents of keys/andesite.sec. Only the steps that
+# check it and that sign the finished packages see it, never a job that builds one.
+name: Build and publish
+run-name: ${{ inputs.publish && format('Publish {0}', inputs.version) || 'Test build' }}
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the package repository
+        description: Publish the result for everyone. Without the tick this only builds and tests
         type: boolean
-        default: false
-  push:
-    tags: ['v*']
+        default: true
+      version:
+        description: Name of the release
+        default: 1.0-test1
+      test-version:
+        description: Mark it as a test version
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
   group: build
 env:
-  KEY: build-${{ github.run_id }}
+  ANDESITE_JOBS: 3
+  ANDESITE_UNSIGNED: 1
+  KEY: repo-${{ github.run_id }}
 
 jobs:
+  # Everything that can go wrong early goes wrong here, within minutes.
+  sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the name of the release
+        if: inputs.publish
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ $VERSION =~ ^[0-9][0-9A-Za-z.-]*$ ]]; then
+            echo "::error::The name of the release has to start with a digit and consist of letters, digits, dots and dashes."; exit 1
+          fi
+          if git ls-remote --exit-code origin "refs/tags/$VERSION"; then
+            echo "::error::There is a release $VERSION already. Choose another name."; exit 1
+          fi
+      - uses: ./.github/actions/prepare
+      - name: Check the signing key
+        if: inputs.publish
+        env:
+          SIGNING_KEY: ${{ secrets.ANDESITE_SIGNING_KEY }}
+        run: .github/scripts/check-key.sh
+      - name: Download the sources
+        run: |
+          for try in 1 2 3; do
+            if tools/fetch && bash -c '. bootstrap/common.sh; grep -oE "^[^# ]+" bootstrap/sources.list | while read -r f; do fetch "$f"; done'; then
+              exit 0
+            fi
+            sleep $((try * 60))
+          done
+          exit 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sources
+          path: build/sources
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
   bootstrap:
+    needs: sources
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/prepare
-        with: { signing-key: '${{ secrets.ANDESITE_SIGNING_KEY }}' }
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: stage1
         with:
           path: stage1.tar.zst
           key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf') }}
+      - if: steps.stage1.outputs.cache-hit != 'true'
+        uses: ./.github/actions/prepare
+      - if: steps.stage1.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v8
+        with: { name: sources, path: build/sources }
       - name: Build the toolchain and the seed
+        if: steps.stage1.outputs.cache-hit != 'true'
         run: |
-          if [ ! -f stage1.tar.zst ]; then
-            sudo make bootstrap
-            sudo tar -C build -I 'zstd -T0 -6' -cf stage1.tar.zst stage1
-          fi
+          sudo --preserve-env=ANDESITE_UNSIGNED make bootstrap
+          sudo tar -C build -I 'zstd -T0 -6' -cf stage1.tar.zst stage1
+          sudo chown "$USER" stage1.tar.zst
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-bootstrap-${{ github.run_attempt }}
+          path: build/logs
+          retention-days: 14
 
   packages:
     needs: bootstrap
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    timeout-minutes: 358
     strategy:
       max-parallel: 1
       fail-fast: true
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        part: [1, 2, 3, 4, 5, 6]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/prepare
-        with: { signing-key: '${{ secrets.ANDESITE_SIGNING_KEY }}' }
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: stage1.tar.zst
           key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf') }}
           fail-on-cache-miss: true
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: build/repo
           key: ${{ env.KEY }}-${{ matrix.part }}
           restore-keys: |
             ${{ env.KEY }}-
-            build-
+            repo-
+      - uses: actions/download-artifact@v8
+        with: { name: sources, path: build/sources }
       - name: Build packages
+        # The longest build, the web engine, takes two hours and may start just before the limit.
         run: |
           sudo tar -C build -I zstd -xf stage1.tar.zst && rm stage1.tar.zst
           rc=0
-          sudo tools/buildall --time-limit 270 || rc=$?
+          sudo --preserve-env=ANDESITE_UNSIGNED,ANDESITE_JOBS tools/buildall --self-host --time-limit 200 || rc=$?
           # 3: out of time, the next part goes on.
           [ $rc = 0 ] || [ $rc = 3 ] || exit $rc
       - if: always()
         run: sudo chown -R "$USER" build/repo build/logs
       - if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: build/repo
           key: ${{ env.KEY }}-${{ matrix.part }}-${{ github.run_attempt }}
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: logs-${{ matrix.part }}-${{ github.run_attempt }}
           path: build/logs
@@ -91,55 +154,78 @@ jobs:
   image:
     needs: packages
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      HAVE_KEY: ${{ secrets.ANDESITE_SIGNING_KEY != '' }}
+    timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/prepare
-        with: { signing-key: '${{ secrets.ANDESITE_SIGNING_KEY }}' }
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: build/repo
           key: ${{ env.KEY }}-image
           restore-keys: ${{ env.KEY }}-
           fail-on-cache-miss: true
-      - name: Check that every package is there
+      - name: Check that every package is there, built without the seed
         run: |
-          sudo tools/buildall --dry-run | tee plan
-          ! grep -v '^ok ' plan
-          sudo make repo
-      - name: Build the image
-        run: |
-          sudo make iso
-          sudo chown -R "$USER" build/repo build/images
-          cd build/images && sha256sum ./*.iso >SHA256SUMS
-      - uses: actions/upload-artifact@v4
+          tools/buildall --dry-run | tee plan
+          if grep -v '^ok ' plan; then echo '::error::not every package is built'; exit 1; fi
+          [ ! -s build/repo/.seed-built ] || { cat build/repo/.seed-built; exit 1; }
+      - name: Sign the packages and build the images
+        env:
+          SIGNING_KEY: ${{ secrets.ANDESITE_SIGNING_KEY }}
+          PUBLISH: ${{ inputs.publish }}
+        run: .github/scripts/images.sh
+      - name: Boot and install, the graphical image
+        run: sudo ANDESITE_NO_KVM=1 tests/boot/run build/images/andesite-[0-9]*.[0-9]-x86_64.iso
+      - name: Boot and install, the text image
+        run: sudo ANDESITE_NO_KVM=1 tests/boot/run build/images/andesite-*-standard-x86_64.iso
+      - if: always()
+        run: sudo chown -R "$USER" build
+      - if: always()
+        uses: actions/upload-artifact@v7
         with:
-          name: andesite-iso
+          name: boot-tests-${{ github.run_attempt }}
           path: |
-            build/images/*.iso
-            build/images/SHA256SUMS
+            build/test/boot/**/*.png
+            build/test/boot/**/*.log
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: images
+          path: build/images
           compression-level: 0
-      - name: Boot test
-        run: '[ ! -x tests/boot/run ] || sudo tests/boot/run'
-      - name: Publish the package repository
-        if: env.HAVE_KEY == 'true' && (inputs.publish || github.ref_type == 'tag')
-        run: |
-          gh release view packages >/dev/null 2>&1 || gh release create packages --latest=false \
-            --title 'Package repository' --notes 'Used by quarry. Install these with "quarry install", not by hand.'
-          gh release view packages --json assets --jq '.assets[].name' | sort >old
-          (cd build/repo && ls ./*.qpk | sed 's|^\./||' | sort) >new
-          # A file name stands for its contents (version and release), so only new names are uploaded.
-          comm -13 old new | (cd build/repo && xargs -r -n 20 gh release upload packages --repo "$GITHUB_REPOSITORY")
-          # The index last: until then clients see a complete older repository.
-          gh release upload packages build/repo/andesite.db build/repo/andesite.db.sig --clobber
-          comm -23 old new | grep '\.qpk$' | xargs -r -n 1 gh release delete-asset packages --yes || true
-      - name: Publish the release
-        if: github.ref_type == 'tag'
-        run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Andesite Linux $GITHUB_REF_NAME" --generate-notes \
-            build/images/*.iso build/images/SHA256SUMS
+          retention-days: 14
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: repo
+          path: |
+            build/repo/*.qpk
+            build/repo/andesite.db
+            build/repo/andesite.db.sig
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+  # The only job that may write to the repository. It builds nothing.
+  publish:
+    needs: image
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: images, path: build/images }
+      - uses: actions/download-artifact@v8
+        with: { name: repo, path: build/repo }
+      - uses: actions/download-artifact@v8
+        with: { name: sources, path: build/sources }
+      - run: tools/mksources build/release
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          TEST_VERSION: ${{ inputs.test-version }}
+        run: .github/scripts/publish.sh

@@ -62,6 +62,14 @@ GDesktopAppInfo *apps_for_window(const char *app_id)
     GDesktopAppInfo *found = apps_get(exact);
     if (found)
         return found;
+    /* Apps that do not appear in Start, such as the welcome window, have a name and an icon too. */
+    static GHashTable *hidden;
+    if (!hidden)
+        hidden = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+    if (!(found = g_hash_table_lookup(hidden, exact)) && (found = g_desktop_app_info_new(exact)))
+        g_hash_table_insert(hidden, g_strdup(exact), found);
+    if (found)
+        return found;
     for (guint i = 0; i < apps->len; i++) {
         GDesktopAppInfo *a = apps->pdata[i];
         const char *class = g_desktop_app_info_get_startup_wm_class(a);

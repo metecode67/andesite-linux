@@ -46,7 +46,8 @@ Web Browser (`andesite-browser`) is built on WebKitGTK. Web pages run in
 separate processes inside a bubblewrap sandbox. It blocks known advertising and
 tracking hosts (the list is `src/shell/browser/filters.json`); the lock in the
 address bar shows the certificate and has the choices for a single site. WebRTC
-calls and protected (DRM) video do not work. Dillo is a much smaller browser
+calls and protected (DRM) video do not work, and a video inside a page that was opened from the
+disk stays empty (open the video itself, with the media player). Dillo is a much smaller browser
 without scripts.
 
 ## The tiling session
@@ -59,9 +60,16 @@ the compositor sway. `Super+/` lists its keys. It has its own configuration in
 
 The desktop draws with the processor (the `pixman` renderer) when there is no usable
 GPU, for example in a virtual machine or with the boot-time frame buffer. This
-is what `andesite-session` picks when `/dev/dri/renderD128` does not exist. To force
+is what `andesite-session` picks when `/usr/lib/andesite/gpu-check` finds no card
+that really draws. To force
 it, set `WLR_RENDERER=pixman` before starting. In virtual machines the mouse
 cursor is drawn by software too; `WLR_NO_HARDWARE_CURSORS=0` turns that off.
+
+Mesa has the OpenGL drivers for Intel (iris, crocus, i915), AMD (radeonsi, r600,
+r300), NVIDIA (nouveau) and virtual cards (virgl, svga), and llvmpipe, which
+draws on the processor. `eglinfo -B` from the package `mesa-demos` tells which one is
+in use. Programs that use Vulkan pull in `vulkan-loader` and with it `mesa-vulkan`
+(Intel, AMD, virtual cards and the processor; there is no Vulkan for NVIDIA).
 
 ## Sound
 

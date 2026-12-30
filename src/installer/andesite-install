@@ -337,7 +337,7 @@ configure_system() {
 	if [[ -n $ROOT_PASSWORD ]]; then set_password root "$ROOT_PASSWORD"; fi
 	if [[ -n $USER_NAME ]]; then
 		g=
-		for f in $([[ $USER_ADMIN == yes ]] && echo wheel) video audio input render seat kvm dialout cdrom; do
+		for f in $([[ $USER_ADMIN == yes ]] && echo wheel adm) video audio render seat kvm dialout cdrom; do
 			grep -q "^$f:" "$T/etc/group" && g+=,$f
 		done
 		in_target useradd -m -s /bin/bash -c "$USER_FULLNAME" -G "${g#,}" "$USER_NAME" || fail "Cannot create the user $USER_NAME."
@@ -452,10 +452,15 @@ human() { numfmt --to=iec-i --suffix=B --format=%.0f "$1" 2>/dev/null || echo "$
 
 ask_keymap() {
 	local -a items=()
-	local k
-	while read -r k; do items+=("$k" "$k"); done < <(find /usr/share/kbd/keymaps -name '*.map.gz' -not -path '*/include/*' 2>/dev/null | sed 's/.*\///;s/\.map\.gz//' | sort -u)
+	local k name seen=' '
+	# Layouts with a name for people first, then every other keymap there is.
+	while IFS=$'\t' read -r name k; do
+		[[ -n $k && $seen != *" $k "* ]] || continue
+		seen+="$k "; items+=("$k" "$(printf '%-32s %s' "$name" "$k")")
+	done < <(awk -F '\t' '!/^#/ && $4 {n = split($4, p, "/"); print $1 "\t" p[n]}' /usr/share/andesite/keyboards)
+	while read -r k; do [[ $seen == *" $k "* ]] || items+=("$k" "$k"); done < <(find /usr/share/kbd/keymaps -name '*.map.gz' -not -path '*/include/*' 2>/dev/null | sed 's/.*\///;s/\.map\.gz//' | sort -u)
 	((${#items[@]})) || return 0
-	ui_menu -f -d "${KEYMAP:-us}" "Keyboard" "Which keyboard layout do you use? Common ones are us, uk, de, fr, es, it, br-abnt2, trq, trf, ru and jp106." "${items[@]}" || return 1
+	ui_menu -f -d "${KEYMAP:-us}" "Keyboard" "Which keyboard layout do you use? Type a few letters of its name." "${items[@]}" || return 1
 	KEYMAP=$REPLY
 	loadkeys -q "$KEYMAP" >/dev/null 2>&1
 	return 0
@@ -566,7 +571,7 @@ ask_users() {
 	done
 	ui_password "Your account" "Password for $USER_NAME:" || return 1
 	USER_PASSWORD=$REPLY USER_ADMIN=yes
-	if ui_yesno -n "Administrator" "$USER_NAME can do everything with \"doas\" and the own password. Do you want a separate password for root as well?"; then
+	if ui_yesno -n "Administrator" "$USER_NAME can do everything with \"doas\" and the password you just chose. Do you want a separate password for root as well?"; then
 		ui_password "Administrator" "Password for root:" || return 1
 		ROOT_PASSWORD=$REPLY
 	else ROOT_PASSWORD=; fi

@@ -6,8 +6,8 @@ url="https://sourceware.org/elfutils/"
 license="GPL-3.0-or-later LGPL-3.0-or-later GPL-2.0-or-later"
 sources=("https://sourceware.org/elfutils/ftp/$version/elfutils-$version.tar.bz2")
 sha256=("1fdf525f22dcf796d99a99ba3ea00a1f7b1ae5421bc62e8443a708920b99b904")
-depends=(musl zlib bzip2 xz zstd)
-makedepends=(argp-standalone musl-fts musl-obstack m4 pkgconf bsd-compat-headers)
+depends=(musl gcc-libs musl-fts musl-obstack zlib bzip2 xz zstd)
+makedepends=(argp-standalone m4 pkgconf bsd-compat-headers)
 
 build() {
 	./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib \

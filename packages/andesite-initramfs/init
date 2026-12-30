@@ -34,11 +34,13 @@ for w in $(cat /proc/cmdline); do
 	splash) splash=1 ;;
 	nosplash) nosplash=1 ;;
 	copytoram) copytoram=1 ;;
+	console=tty[0-9]*) serial= ;;
+	console=*) serial=1 ;; # the last one is where people look and type
 	break) break=premount ;;
 	esac
 done
 
-[ -n "${nosplash-}" ] && splash=
+[ -n "${nosplash-}${serial-}" ] && splash=
 [ -x /bin/andesite-splash ] || splash=
 splash() { [ -n "$splash" ] && [ -S /run/andesite/splash ] && andesite-splash "$@" 2>/dev/null; }
 say() { [ -n "$quiet" ] || echo ":: $*"; }
@@ -87,7 +89,8 @@ wait_for() { # device seconds: sets $dev
 	done
 }
 
-[ -n "$splash" ] && andesite-splash daemon
+if [ -n "$splash" ]; then andesite-splash daemon
+elif [ -n "$quiet" ]; then (. /etc/initrd-release; echo; echo "  Starting $PRETTY_NAME"; echo); fi
 say "loading drivers"
 for m in $MODULES_LOAD $(echo "$modules" | tr , ' '); do modprobe -q -b "$m"; done
 coldplug
@@ -162,7 +165,7 @@ mount_live() {
 	mount -t squashfs -o ro,loop "$img" $base/rootfs || { rescue "cannot mount $img"; }
 	mount -t tmpfs -o mode=0755,size=75% tmpfs $base/cow
 	mkdir -p $base/cow/upper $base/cow/work
-	mount -t overlay -o lowerdir=$base/rootfs,upperdir=$base/cow/upper,workdir=$base/cow/work overlay /root ||
+	mount -t overlay -o lowerdir=$base/rootfs,upperdir=$base/cow/upper,workdir=$base/cow/work,redirect_dir=on overlay /root ||
 		rescue "cannot mount the overlay"
 	mkdir -p /run/andesite
 	echo "$dev" >/run/andesite/live
@@ -176,6 +179,10 @@ mount_root() {
 	while ! wait_for "$root" "$rootdelay"; do
 		rescue "The root device $root was not found."
 	done
+	case $dev in /dev/dm-*) # /dev/mapper/NAME says more in /proc/mounts
+		m=/dev/mapper/$(cat "/sys/class/block/${dev##*/}/dm/name" 2>/dev/null)
+		[ -b "$m" ] && dev=$m ;;
+	esac
 	type=$rootfstype
 	[ -n "$type" ] || type=$(blkid "$dev" 2>/dev/null | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
 	# Without a type, mount tries every file system the kernel has loaded.
@@ -198,6 +205,7 @@ at init
 
 # Leave with the kernel file systems in place, and forward the arguments the
 # kernel did not know ("single" and the like).
+if [ -n "$quiet" ] && [ "$init" = /usr/bin/init ]; then set -- --quiet --console-level error "$@"; fi
 for m in dev proc sys run; do mkdir -p /root/$m 2>/dev/null; mount --move /$m /root/$m; done
 exec switch_root /root "$init" "$@"
 rescue "switch_root failed"

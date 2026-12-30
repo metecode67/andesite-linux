@@ -12,6 +12,7 @@ wheel:x:10:
 cdrom:x:11:
 tape:x:12:
 dialout:x:20:
+clock:x:21:
 utmp:x:22:
 audio:x:29:
 video:x:44:

@@ -1,6 +1,6 @@
 name=gst-libav
 version=1.28.10
-release=1
+release=2
 summary="GStreamer: the codecs of FFmpeg"
 url="https://gstreamer.freedesktop.org/"
 license="LGPL-2.1-or-later"

@@ -68,6 +68,19 @@ class Recipes(unittest.TestCase):
         for n in ("0", "-1"):
             self.assertIn("--parallel", self.tool("buildall", "-p", n, "-n", status=2))
 
+    def test_metapackage_needs_no_seed_rebuild(self):
+        self.recipe("base", "depends=(runtime)")
+        self.recipe("runtime")
+        # A former compiled package can become a metapackage. Keep other
+        # entries in the order needed for the self-hosted rebuild.
+        seeded = self.build / "repo/.seed-built"
+        seeded.parent.mkdir(parents=True)
+        seeded.write_text("runtime\nbase\ntoolchain\n")
+        self.run_command(sys.executable, "-B", "-c",
+                         "from tools.lib import andesite as a; a.Builder(a.Recipe('base')).build()")
+        self.assertEqual(seeded.read_text(), "runtime\ntoolchain\n")
+        self.assertIn("ok    base 1-1", self.tool("buildall", "--self-host", "-n", "base"))
+
     def test_incomplete_cache(self):
         # Build a real metapackage. No chroot or upstream sources are needed.
         self.recipe("app")

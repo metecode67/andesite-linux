@@ -166,6 +166,10 @@ static void connect_core(AndesiteAudio *self)
     if (!wp_core_connect(self->core)) { /* not running yet: on_socket() tries again */
         g_signal_handlers_disconnect_by_data(self->core, self);
         g_clear_object(&self->core);
+        /* On a busy computer the socket can be there well before the server answers. */
+        g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), "pipewire-0", NULL);
+        if (g_file_test(path, G_FILE_TEST_EXISTS) && !self->retry_id)
+            self->retry_id = g_timeout_add_seconds(2, on_retry, self);
         return;
     }
     self->nodes = wp_object_manager_new();

@@ -13,5 +13,6 @@ build() {
 		--disable-nls --without-selinux
 	make
 }
-check() { make check; }
+# musl reads the path that test-fstatat passes as a null pointer, which POSIX leaves undefined.
+check() { make -k check XFAIL_TESTS=test-fstatat; }
 package() { make DESTDIR="$PKG" install; }
