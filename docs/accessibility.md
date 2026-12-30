@@ -1,12 +1,28 @@
 # Accessibility
 
-**A screen reader does not run on Andesite yet**, so the desktop cannot be used
-without seeing it. Its own programs are ready for one: every control has a
-name and a role, and what happens away from the focus is announced. What is
-missing is below.
+**Super+Alt+S turns the screen reader on and off**, in the desktop, on the login
+and lock screens, in the first-start assistant and in the live system, where the
+installer is. The reader is [Orca](https://orca.gnome.org), and its voice is
+eSpeak NG. There is also a switch in Settings, under Look. What the installer was
+used with stays on in the installed system: at its login screen and for the first
+user.
 
-What helps today is in Settings: text size, pointer size and animations under
-Look, dark and light, and a zoom level per site in the browser.
+Orca's own commands start with Insert: with H to try out keys, with T for the time,
+with S to be silent, with Space for its preferences. On a keyboard without that key,
+open the preferences with Super+R and `orca --setup` and choose the laptop layout, in
+which Caps Lock takes its place.
+
+In Settings, under Look, there are also text size, pointer size and animations, and
+the browser remembers a zoom level per site.
+
+What does not work yet:
+
+* The terminal (foot) tells a screen reader nothing about its text.
+* While the screen is locked, Orca reads the fields but takes no commands, because it
+  would otherwise hear, and could say, the password that is typed there.
+* There is no braille output, and no reading of mathematics.
+* Nothing speaks before the login screen: not the boot menu, not the question for the
+  passphrase of an encrypted disk, and not the text consoles.
 
 ## What the programs do
 
@@ -30,33 +46,33 @@ anything that can be operated and has no name. `-k TEXT` picks screens and
 `--tree` prints what is read. It cannot tell whether a name is a good one, and
 it does not open dialogs or the lock screen.
 
-## What is missing for speech
+The part `reader` of the same test checks when `andesite-session` starts and stops
+the screen reader, with stand-ins for Orca and PipeWire. The boot test `screen_reader`
+presses the keys in the live system and listens to its sound card.
 
-[Orca](https://orca.gnome.org) is the screen reader for GTK programs. Version 50
-needs the following, and none of it is packaged yet unless noted:
+## How speech works
 
-| Part | Why |
-|------|-----|
-| at-spi2-core | the accessibility bus itself; without it GTK programs offer nothing. Built with introspection for Orca |
-| gobject-introspection, pygobject | Orca is written in Python and reaches these libraries through them. glib, pango, harfbuzz, gdk-pixbuf, graphene and gstreamer have to be built again with introspection, which their recipes turn off |
-| GTK 3 with ATK, pycairo | Orca's settings and what it draws |
-| speech-dispatcher with dotconf and libsndfile, espeak-ng | the voice |
-| dasbus, setproctitle, python-xdg | Python modules (Python itself is packaged) |
-| liblouis, brltty | only for braille |
+| Part | What it does |
+|------|--------------|
+| at-spi2-core | The accessibility bus. GTK and the web engine put what is on the screen there; it starts with the first program that asks for it |
+| orca | Reads that bus and decides what to say. Written in Python; its preferences are a GTK 3 window |
+| python-gobject, python-cairo, python-dasbus | How Orca reaches the libraries below |
+| gobject-introspection, gobject-typelibs | Descriptions of the libraries, from which python-gobject makes Python modules |
+| speech-dispatcher, espeak-ng, sonic | The voice, played through PipeWire |
 
-**The compositor** is the other half. On Wayland a program sees only the keys
-meant for it, and Orca needs its own from everywhere. It asks for them over D-Bus,
-through `org.freedesktop.a11y.Manager`. GNOME's Mutter answers there. labwc
-and wlroots do not, so Orca would read the focus aloud but not take commands.
-labwc needs a patch for this, or a small service of ours that uses a protocol
-labwc would have to add.
+`andesite-session` runs Orca while the setting `screen-reader` is on and starts it
+again if it crashes. When Orca ends by itself without an error, because it was told to quit, the setting goes off. On the
+login screen, `andesite-session greeter` does the same with the settings of the user
+`greeter`, and starts PipeWire there only for this.
 
-A sensible order:
+**The keys.** On Wayland a program sees only the keys that are for it, but Orca needs
+its commands from everywhere. It asks the compositor over D-Bus, through
+`org.freedesktop.a11y.Manager`, as GNOME's Mutter offers it. labwc has a patch for this
+in `packages/labwc`. The name is on the bus only while the screen reader is on, it
+answers only the program that has Orca's own name, and it passes nothing on while the
+screen is locked. Orca looks for it once, when it starts, so the session waits for it.
 
-1. at-spi2-core, started on demand from the session bus. The test above can
-   then run on Andesite itself.
-2. espeak-ng and speech-dispatcher, checked with `spd-say`.
-3. Introspection, pygobject, GTK 3 and Orca, with a switch in Settings, a
-   shortcut, and a way to start it on the login screen and in the installer.
-   That is where someone who cannot see the screen starts.
-4. The keys in labwc.
+**Introspection.** The recipes of glib, harfbuzz, pango and gdk-pixbuf turn
+introspection off, so that the base system does not need Python to be built.
+`gobject-typelibs` builds these four once more and keeps only the descriptions. It has to
+have the same versions; its build stops with a message when it does not.

@@ -30,6 +30,7 @@ Super is the key with the Windows or Command logo.
 | Print, Super+Shift+S, Alt+Print | Screenshot of the screen, an area, the window |
 | Ctrl+Shift+Esc | System monitor |
 | Super+L, Ctrl+Alt+Delete | Lock, power menu |
+| Super+Alt+S | Turn the [screen reader](accessibility.md) on or off, also on the login and lock screens |
 
 Screenshots go to `~/Pictures/Screenshots` and to the clipboard.
 
