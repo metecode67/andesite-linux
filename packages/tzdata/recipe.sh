@@ -1,6 +1,6 @@
 name=tzdata
 version=2026f
-release=1
+release=2
 summary="Time zone data"
 url="https://www.iana.org/time-zones"
 license="Public-Domain BSD-3-Clause"
@@ -19,7 +19,7 @@ package() {
 	cd "$SRC"
 	local z="$PKG/usr/share/zoneinfo"
 	./zic -b fat -d "$z" africa antarctica asia australasia europe northamerica southamerica etcetera backward factory
-	install -m 644 -t "$z" iso3166.tab zone.tab zone1970.tab tzdata.zi
+	install -m 644 -t "$z" iso3166.tab zone.tab zone1970.tab tzdata.zi leapseconds leap-seconds.list
 	install -Dm 755 -t "$PKG/usr/bin" zic zdump
 	install -Dm 755 tzselect.ksh "$PKG/usr/bin/tzselect"
 	install -Dm 644 LICENSE "$PKG/usr/share/licenses/tzdata/LICENSE"
