@@ -73,6 +73,13 @@ class BootstrapFetch(unittest.TestCase):
         self.upstream.write_bytes(self.archive)
         self.stage0(True)
 
+    def test_cache_directory_does_not_keep_a_partial_download(self):
+        self.cache.mkdir()
+        self.stage0(False)
+        self.assertTrue(self.cache.is_dir())
+        self.assertEqual(list(self.cache.iterdir()), [])
+        self.assertEqual(list(self.cache.parent.iterdir()), [self.cache])
+
     def test_failed_download_leaves_no_partial_file(self):
         self.upstream.unlink()
         self.stage0(False)
