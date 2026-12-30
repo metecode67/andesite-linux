@@ -27,6 +27,8 @@ defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with i
 
 2. `tools/fetch --hash which` downloads the source and prints the `sha256` line.
    Compare it with the checksum or signature upstream publishes, then paste it.
+   For archives that GitLab generates (`/-/archive/`) the line says `content:…`: it pins
+   the files in the archive, because the server packs them differently from time to time.
 3. `tools/lint which`
 4. `tools/mkpkg --check which` builds it (as root). The log is
    `build/logs/which.log`; heed the warnings.

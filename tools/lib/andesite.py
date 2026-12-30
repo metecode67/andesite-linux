@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import io
 import json
+import lzma
 import os
 import re
 import shlex
@@ -24,6 +25,7 @@ import time
 import types
 import urllib.parse
 import zipfile
+import zlib
 from pathlib import Path
 
 TOP = Path(__file__).resolve().parents[2]
@@ -259,6 +261,46 @@ def candidate_urls(url):
     return urls
 
 
+CONTENT = "content:"
+
+
+def generated(url):
+    """GitLab packs these archives on request, and the same commit does not always give the same bytes."""
+    return "/-/archive/" in url
+
+
+def content_hash(archive):
+    """Hash of what a source archive holds: names below its top directory, types, executable bits, data."""
+    entries, tops = [], set()
+    try:
+        with tarfile.open(archive) as t:
+            for m in t:
+                top, _, name = m.name.partition("/")
+                tops.add(top)
+                if m.isfile():
+                    h = hashlib.sha256()
+                    f = t.extractfile(m)
+                    while block := f.read(1 << 20):
+                        h.update(block)
+                    entries.append(("x" if m.mode & 0o100 else "f", name, h.hexdigest()))
+                elif m.issym():
+                    entries.append(("l", name, m.linkname))
+                elif m.isdir():
+                    entries.append(("d", name, ""))
+                else:
+                    return None
+    except (tarfile.TarError, EOFError, OSError, zlib.error, lzma.LZMAError):
+        return None
+    if len(tops) != 1 or tops & {"", ".", ".."}:
+        return None
+    return hashlib.sha256(repr(sorted(entries)).encode()).hexdigest()
+
+
+def source_hash(path, content):
+    """What a recipe's sha256 entry is compared with: of the file, or with "content:" of what is in it."""
+    return CONTENT + (content_hash(path) or "unreadable") if content else sha256_file(path)
+
+
 def download(url, dest, want=None):
     part = dest.with_name(f".{dest.name}.{os.getpid()}.part")
     bad = dest.with_name(dest.name + ".mismatch")
@@ -273,7 +315,7 @@ def download(url, dest, want=None):
                                     "-w", "%{http_code}", "-o", str(part), "--", u],
                                    capture_output=True, text=True)
                 if r.returncode == 0:
-                    got = sha256_file(part)
+                    got = source_hash(part, want.startswith(CONTENT) if want else generated(url))
                     if want is not None and got != want:
                         part.replace(bad)
                         mismatched = True
@@ -307,7 +349,7 @@ def fetch(recipe, verify=True):
             continue
         dest = SOURCES / fn
         with lock("src." + fn, wait_msg=f"waiting for another download of {fn}"):
-            got = sha256_file(dest) if dest.exists() else None
+            got = source_hash(dest, want.startswith(CONTENT) if verify else generated(url)) if dest.exists() else None
             if got is not None and verify and got != want:
                 bad = dest.with_name(dest.name + ".mismatch")
                 dest.rename(bad)
