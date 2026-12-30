@@ -270,6 +270,8 @@ GtkWidget *notify_card_new(ShellNotification *n, gboolean popup)
     gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
     gtk_widget_add_css_class(title, "heading");
     gtk_box_append(GTK_BOX(texts), title);
+    g_autoptr(GString) spoken = g_string_new(NULL);
+    g_string_printf(spoken, "%s: %s", n->app_name, n->summary);
     if (n->body && *n->body) {
         GtkWidget *body = gtk_label_new(NULL);
         /* Programs may send a little markup; what does not parse is shown as it is. */
@@ -282,7 +284,9 @@ GtkWidget *notify_card_new(ShellNotification *n, gboolean popup)
         gtk_label_set_ellipsize(GTK_LABEL(body), PANGO_ELLIPSIZE_END);
         gtk_label_set_max_width_chars(GTK_LABEL(body), 40);
         gtk_box_append(GTK_BOX(texts), body);
+        g_string_append_printf(spoken, ". %s", gtk_label_get_text(GTK_LABEL(body)));
     }
+    g_object_set_data_full(G_OBJECT(card), "spoken", g_strdup(spoken->str), g_free);
     gtk_widget_set_hexpand(texts, TRUE);
     gtk_box_append(GTK_BOX(row), texts);
     gtk_box_append(GTK_BOX(card), row);
@@ -349,6 +353,7 @@ static void show(ShellNotification *n)
     /* Keep the height of the window at what the cards need. */
     gtk_window_set_default_size(window, 400, 1);
     gtk_window_present(window);
+    andesite_say(window, g_object_get_data(G_OBJECT(n->popup), "spoken")); /* it never gets the focus */
     if (n->timeout)
         n->expire_id = g_timeout_add(n->timeout, on_expire, n);
 }
@@ -521,7 +526,7 @@ static void make_room(gpointer data)
 void notify_init(void)
 {
     history = g_list_store_new(SHELL_TYPE_NOTIFICATION);
-    window = layer_window_new("popups", GTK_LAYER_SHELL_LAYER_OVERLAY, NULL);
+    window = layer_window_new("popups", "Notifications", GTK_LAYER_SHELL_LAYER_OVERLAY, NULL);
     gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
     gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
     gtk_layer_set_keyboard_mode(window, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);

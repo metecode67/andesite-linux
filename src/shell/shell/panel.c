@@ -69,9 +69,10 @@ void monitors_each(MonitorFunc fn)
 
 static void on_monitor_gone(GdkMonitor *monitor, GtkWindow *window) { gtk_window_destroy(window); }
 
-GtkWindow *layer_window_new(const char *name, GtkLayerShellLayer layer, GdkMonitor *monitor)
+GtkWindow *layer_window_new(const char *name, const char *title, GtkLayerShellLayer layer, GdkMonitor *monitor)
 {
-    GtkWindow *w = GTK_WINDOW(g_object_new(GTK_TYPE_WINDOW, "application", shell_app(), "decorated", FALSE, NULL));
+    /* The title is on no screen, but screen readers say it. */
+    GtkWindow *w = GTK_WINDOW(g_object_new(GTK_TYPE_WINDOW, "application", shell_app(), "decorated", FALSE, "title", title, NULL));
     g_autofree char *namespace = g_strconcat("andesite-", name, NULL);
     gtk_layer_init_for_window(w);
     gtk_layer_set_namespace(w, namespace);
@@ -91,7 +92,7 @@ struct Panel {
     GtkWindow *window;
     GtkWidget *card, *content;
     AndesiteFunc opened, closed;
-    char *name;
+    char *name, *title;
     GtkAlign halign, valign;
     gboolean open;
     guint hide_id;
@@ -116,10 +117,11 @@ static gboolean on_key(GtkEventControllerKey *c, guint key, guint code, GdkModif
     return TRUE;
 }
 
-Panel *panel_new(const char *name, GtkWidget *content, GtkAlign halign, GtkAlign valign, AndesiteFunc opened, AndesiteFunc closed)
+Panel *panel_new(const char *name, const char *title, GtkWidget *content, GtkAlign halign, GtkAlign valign, AndesiteFunc opened, AndesiteFunc closed)
 {
     Panel *p = g_new0(Panel, 1);
     p->name = g_strdup(name);
+    p->title = g_strdup(title);
     p->opened = opened;
     p->closed = closed;
     p->halign = halign;
@@ -132,7 +134,7 @@ Panel *panel_new(const char *name, GtkWidget *content, GtkAlign halign, GtkAlign
 /* The window covers the free part of the screen, so that a click anywhere closes the card. */
 static void panel_build(Panel *p, GdkMonitor *monitor)
 {
-    p->window = layer_window_new(p->name, GTK_LAYER_SHELL_LAYER_TOP, monitor);
+    p->window = layer_window_new(p->name, p->title, GTK_LAYER_SHELL_LAYER_TOP, monitor);
     g_object_add_weak_pointer(G_OBJECT(p->window), (gpointer *)&p->window);
     gtk_widget_add_css_class(GTK_WIDGET(p->window), "panel");
     for (int e = 0; e < GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; e++)

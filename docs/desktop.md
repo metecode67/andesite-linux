@@ -33,12 +33,32 @@ Super is the key with the Windows or Command logo.
 
 Screenshots go to `~/Pictures/Screenshots` and to the clipboard.
 
+## Calculate in Start
+
+Press Super and type an expression. Select the result to copy it. Start and
+Calculator use the same arithmetic, including relative percentages
+(`200 + 10%` gives `220`), powers (`2^3`), factorials (`5!`) and binary or
+hexadecimal numbers (`0b101`, `0xff`). Start uses degrees, like Calculator
+when it opens. Use Calculator for radians or to reuse the last answer with
+`ans`.
+
+Start waits for closing parentheses and ignores a number on its own, so
+searching for a year still finds files. Prefix a number with `=` to show it
+as a calculation.
+
 ## Settings
 
 The Settings app changes everything at once: shell, apps, title bars, terminal.
 The values are in `~/.config/glib-2.0/settings/keyfile`. The configuration of
 labwc and foot is generated from them in `$XDG_RUNTIME_DIR/andesite`; your own
 `~/.config/foot/foot.ini` is used instead when it exists.
+
+## Text Editor
+
+When another program changes an open file, **Reload** reads the new version
+from disk. If you have edits, the editor asks before replacing them. Cancel
+to keep working, or use Ctrl+Shift+S to save a separate copy. A failed reload
+leaves the open document and its undo history in place.
 
 ## Web browser
 
@@ -49,6 +69,16 @@ address bar shows the certificate and has the choices for a single site. WebRTC
 calls and protected (DRM) video do not work, and a video inside a page that was opened from the
 disk stays empty (open the video itself, with the media player). Dillo is a much smaller browser
 without scripts.
+
+Press Ctrl+Shift+P to open a private window. Its address bar suggests
+bookmarks without drawing on regular browsing history. Private windows
+share cookies and a download list until the last private window closes.
+Downloaded files and bookmarks remain on disk. The browser omits private
+downloads from Recent Files and leaves their names out of notifications.
+
+To start with a fresh window, turn off **Open the last tabs again** in
+Preferences. This also removes the saved list of regular tabs. Use the
+History window to clear past visits separately.
 
 ## The tiling session
 

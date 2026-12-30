@@ -1,9 +1,44 @@
-#include "browser.h"
+#include "store.h"
+#include <errno.h>
+#include <glib/gstdio.h>
 #include <sqlite3.h>
 
 static sqlite3 *db;
 static GKeyFile *config;
-static char *config_path;
+static char *config_path, *session_path;
+
+static void forget_session(void)
+{
+    if (g_unlink(session_path) != 0 && errno != ENOENT)
+        g_warning("Cannot remove saved tabs: %s", g_strerror(errno));
+}
+
+GKeyFile *store_load_session(void)
+{
+    g_autoptr(GKeyFile) file = g_key_file_new();
+    if (!pref_bool("restore", TRUE) || !g_key_file_load_from_file(file, session_path, G_KEY_FILE_NONE, NULL))
+        return NULL;
+    return g_steal_pointer(&file);
+}
+
+void store_save_session(GKeyFile *windows)
+{
+    /* A delayed save may still fire after the preference changed. */
+    if (!pref_bool("restore", TRUE))
+        return;
+    gsize len;
+    g_autofree char *data = g_key_file_to_data(windows, &len, NULL);
+    if (!len) {
+        forget_session();
+        return;
+    }
+    g_autofree char *dir = g_path_get_dirname(session_path);
+    g_autoptr(GError) error = NULL;
+    if (g_mkdir_with_parents(dir, 0700) != 0)
+        g_warning("Cannot create the browser state directory: %s", g_strerror(errno));
+    else if (!g_file_set_contents_full(session_path, data, len, G_FILE_SET_CONTENTS_CONSISTENT, 0600, &error))
+        g_warning("Cannot save tabs: %s", error->message);
+}
 
 void entry_free(Entry *e)
 {
@@ -68,6 +103,9 @@ void store_init(void)
     config_path = g_build_filename(config_dir, "browser.ini", NULL);
     config = g_key_file_new();
     g_key_file_load_from_file(config, config_path, G_KEY_FILE_NONE, NULL);
+    session_path = g_build_filename(g_get_user_state_dir(), "andesite", "browser-session", NULL);
+    if (!pref_bool("restore", TRUE))
+        forget_session(); /* remove snapshots left by older versions */
     char *error = NULL;
     if (sqlite3_open(path, &db) != SQLITE_OK ||
         sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;"
@@ -77,9 +115,22 @@ void store_init(void)
         /* A broken file must not keep anybody from browsing. */
         g_warning("history: %s", error ? error : sqlite3_errmsg(db));
         sqlite3_free(error);
+        sqlite3_close(db);
+        db = NULL;
+        return;
     }
     sqlite3_busy_timeout(db, 2000);
     run(query("DELETE FROM history WHERE last < unixepoch() - 366*86400"));
+}
+
+void store_close(void)
+{
+    if (db)
+        sqlite3_close(db);
+    db = NULL;
+    g_clear_pointer(&config, g_key_file_unref);
+    g_clear_pointer(&config_path, g_free);
+    g_clear_pointer(&session_path, g_free);
 }
 
 void store_visit(const char *uri, const char *title)
@@ -115,14 +166,19 @@ GPtrArray *store_top(int limit)
     return collect(s);
 }
 
-GPtrArray *store_suggest(const char *t, int limit)
+GPtrArray *store_suggest(const char *t, int limit, gboolean include_history)
 {
     g_autofree char *p = pattern(t);
     sqlite3_stmt *s = query("SELECT uri, max(title), max(time) FROM ("
         "SELECT uri, title, added AS time, 50 AS weight FROM bookmarks WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' UNION ALL "
-        "SELECT uri, title, last, visits * 10.0 / (1 + (unixepoch() - last) / 86400.0 / 7) FROM history WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\') "
+        "SELECT uri, title, last, visits * 10.0 / (1 + (unixepoch() - last) / 86400.0 / 7) FROM history WHERE ?4 AND (uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\')) "
         "GROUP BY uri ORDER BY sum(weight) + (instr(uri, '://' || ?3) > 0 OR instr(uri, '://www.' || ?3) > 0) * 100 - length(uri) / 50.0 DESC LIMIT ?2");
-    if (s) { text(s, 1, p); sqlite3_bind_int(s, 2, limit); text(s, 3, t); }
+    if (s) {
+        text(s, 1, p);
+        sqlite3_bind_int(s, 2, limit);
+        text(s, 3, t);
+        sqlite3_bind_int(s, 4, include_history);
+    }
     return collect(s);
 }
 
@@ -138,7 +194,8 @@ void store_forget_since(gint64 since)
     sqlite3_stmt *s = query("DELETE FROM history WHERE last >= ?1");
     if (s) sqlite3_bind_int64(s, 1, since);
     run(s);
-    sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", NULL, NULL, NULL);
+    if (db)
+        sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", NULL, NULL, NULL);
 }
 
 GPtrArray *store_bookmarks(const char *t)
@@ -185,9 +242,8 @@ char *origin_of(const char *uri)
     g_autoptr(GUri) u = uri ? g_uri_parse(uri, G_URI_FLAGS_NON_DNS, NULL) : NULL;
     if (!u || !g_uri_get_host(u) || !*g_uri_get_host(u))
         return NULL;
-    int port = g_uri_get_port(u);
-    return port > 0 ? g_strdup_printf("%s://%s:%d", g_uri_get_scheme(u), g_uri_get_host(u), port)
-                    : g_strdup_printf("%s://%s", g_uri_get_scheme(u), g_uri_get_host(u));
+    return g_uri_join(G_URI_FLAGS_NONE, g_uri_get_scheme(u), NULL, g_uri_get_host(u),
+                      g_uri_get_port(u), "", NULL, NULL);
 }
 
 /* "[" and "]" cannot be in a group name; IPv6 addresses go without a memory. */
@@ -232,5 +288,7 @@ gboolean pref_bool(const char *key, gboolean fallback)
 void pref_set(const char *key, const char *value)
 {
     g_key_file_set_string(config, "Preferences", key, value);
+    if (g_str_equal(key, "restore") && !pref_bool("restore", TRUE))
+        forget_session();
     save();
 }

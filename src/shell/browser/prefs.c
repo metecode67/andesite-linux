@@ -26,7 +26,10 @@ static void on_engine(AdwComboRow *row, GParamSpec *spec, gpointer data) { pref_
 
 static void on_switch(AdwSwitchRow *row, GParamSpec *spec, const char *key)
 {
-    pref_set(key, adw_switch_row_get_active(row) ? "true" : "false");
+    gboolean on = adw_switch_row_get_active(row);
+    pref_set(key, on ? "true" : "false");
+    if (on && g_str_equal(key, "restore"))
+        session_changed();
 }
 
 static void on_cleared(GObject *source, GAsyncResult *result, gpointer data)
@@ -96,7 +99,7 @@ void prefs_show(BrowserWindow *window)
     adw_combo_row_set_selected(ADW_COMBO_ROW(engine), at);
     g_signal_connect(engine, "notify::selected", G_CALLBACK(on_engine), NULL);
     adw_preferences_group_add(general, engine);
-    adw_preferences_group_add(general, switch_row("Open the last tabs again", "When the browser starts", "restore"));
+    adw_preferences_group_add(general, switch_row("Open the last tabs again", "Turning this off removes the saved list of tabs", "restore"));
 
     adw_preferences_group_add(privacy, switch_row("Block ads and trackers", "Turn it off for a single site from the lock in the address bar", "block"));
     adw_preferences_group_add(privacy, button_row("Cookies and site data", "Signs you out of all sites", "Clear", G_CALLBACK(on_clear_data)));

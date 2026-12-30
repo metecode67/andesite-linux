@@ -43,6 +43,8 @@ static void say(const char *text)
 {
     for (GSList *l = faces; l; l = l->next)
         gtk_label_set_text(GTK_LABEL(((Face *)l->data)->message), text);
+    if (faces) /* one screen is enough */
+        andesite_say(((Face *)faces->data)->entry, text);
 }
 
 static void on_checked(GObject *source, GAsyncResult *result, gpointer data)
@@ -140,6 +142,7 @@ static void on_monitor(GtkSessionLockInstance *instance, GdkMonitor *monitor, gp
     Face *f = g_new0(Face, 1);
     GtkWindow *window = GTK_WINDOW(gtk_window_new());
     gtk_window_set_application(window, shell_app());
+    gtk_window_set_title(window, "Locked");
     gtk_widget_add_css_class(GTK_WIDGET(window), "lock");
     GtkWidget *overlay = gtk_overlay_new();
     g_autofree char *path = desktop_wallpaper(TRUE);
@@ -168,6 +171,7 @@ static void on_monitor(GtkSessionLockInstance *instance, GdkMonitor *monitor, gp
     f->entry = gtk_password_entry_new();
     gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(f->entry), TRUE);
     g_object_set(f->entry, "placeholder-text", "Password", NULL);
+    andesite_label(f->entry, "Password");
     gtk_widget_set_size_request(f->entry, 280, -1);
     gtk_widget_set_halign(f->entry, GTK_ALIGN_CENTER);
     gtk_widget_add_css_class(f->entry, "lock-entry");

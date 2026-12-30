@@ -1,4 +1,4 @@
-/* Expression evaluator of the Calculator; also usable by the search in Start. */
+/* Shared expression evaluator for Calculator and Start. */
 #pragma once
 #include <glib.h>
 
@@ -8,3 +8,5 @@
 gboolean calc_eval(const char *text, gboolean degrees, long double ans, long double *result, const char **error);
 /* Shortest text that shows the value to 15 digits; `group` separates thousands. */
 char    *calc_format(long double value, gboolean group);
+/* Start accepts complete expressions only. Returns a copyable result or NULL. */
+char    *calc_search(const char *text);

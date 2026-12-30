@@ -1,6 +1,5 @@
 /* org.andesite.Browser: application, WebKit set-up, session. */
 #include "browser.h"
-#include <glib/gstdio.h>
 
 const struct SearchEngine search_engines[] = {
     { "duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s" },
@@ -33,8 +32,6 @@ const char *browser_search_url(void)
     return search_engines[0].url;
 }
 
-static void on_hidden_gone(gpointer data, GObject *session) { hidden = NULL; }
-
 /* The private session lives as long as a private window uses it. */
 WebKitNetworkSession *browser_session(gboolean private)
 {
@@ -44,8 +41,6 @@ WebKitNetworkSession *browser_session(gboolean private)
         hidden = webkit_network_session_new_ephemeral();
         downloads_watch(hidden);
         webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(hidden), TRUE);
-        g_object_weak_ref(G_OBJECT(hidden), on_hidden_gone, NULL);
-        g_object_set_data_full(G_OBJECT(gtk_application_get_active_window(GTK_APPLICATION(app))), "session", hidden, g_object_unref);
     }
     return hidden;
 }
@@ -93,15 +88,15 @@ static void set_up_webkit(void)
 
 /* --- Session -------------------------------------------------------------- */
 
-static char *session_path(void) { return g_build_filename(g_get_user_state_dir(), "andesite", "browser-session", NULL); }
+static BrowserWindow *current(void);
 
 static gboolean save_session(gpointer data)
 {
     g_autoptr(GKeyFile) file = g_key_file_new();
-    g_autofree char *path = session_path(), *dir = g_path_get_dirname(path);
     int n = 0;
     save_id = 0;
-    if (quitting)
+    /* A private-only launch must leave the last regular session untouched. */
+    if (quitting || !current() || !pref_bool("restore", TRUE))
         return G_SOURCE_REMOVE;
     for (GList *l = gtk_application_get_windows(GTK_APPLICATION(app)); l; l = l->next) {
         if (!BROWSER_IS_WINDOW(l->data) || browser_window_is_private(l->data))
@@ -112,7 +107,7 @@ static gboolean save_session(gpointer data)
         for (int i = 0; i < adw_tab_view_get_n_pages(tabs); i++) {
             AdwTabPage *page = adw_tab_view_get_nth_page(tabs, i);
             BrowserTab *tab = BROWSER_TAB(adw_tab_page_get_child(page));
-            if (browser_tab_is_start(tab) || g_str_equal(browser_tab_uri(tab), "about:blank"))
+            if (browser_tab_is_private(tab) || browser_tab_is_start(tab) || g_str_equal(browser_tab_uri(tab), "about:blank"))
                 continue;
             if (page == adw_tab_view_get_selected_page(tabs))
                 selected = uris->len;
@@ -124,8 +119,7 @@ static gboolean save_session(gpointer data)
         g_key_file_set_string_list(file, group, "tabs", (const char *const *)uris->pdata, uris->len);
         g_key_file_set_integer(file, group, "selected", selected);
     }
-    g_mkdir_with_parents(dir, 0700);
-    g_key_file_save_to_file(file, path, NULL);
+    store_save_session(file);
     return G_SOURCE_REMOVE;
 }
 
@@ -145,10 +139,9 @@ void session_flush(void)
 
 static gboolean restore_session(void)
 {
-    g_autoptr(GKeyFile) file = g_key_file_new();
-    g_autofree char *path = session_path();
+    g_autoptr(GKeyFile) file = store_load_session();
     gboolean any = FALSE;
-    if (!pref_bool("restore", TRUE) || !g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, NULL))
+    if (!file)
         return FALSE;
     g_auto(GStrv) groups = g_key_file_get_groups(file, NULL);
     for (char **g = groups; *g; g++) {
@@ -169,17 +162,32 @@ static gboolean restore_session(void)
     return any;
 }
 
+/* The windows of the last time, once: when the first window that is not private is wanted. A start with --private
+ * must not count, or the tabs of the last time would be neither opened nor kept. */
+static gboolean restore_once(void)
+{
+    if (restored)
+        return FALSE;
+    gboolean any = restore_session();
+    restored = TRUE;
+    return any;
+}
+
 /* --- Actions -------------------------------------------------------------- */
 
 static BrowserWindow *new_window(gboolean private)
 {
     BrowserWindow *w = browser_window_new(private);
-    gtk_window_present(GTK_WINDOW(w)); /* first: the private session belongs to the window */
+    gtk_window_present(GTK_WINDOW(w));
     browser_window_open(w, NULL, TRUE);
     return w;
 }
 
-static void on_new_window(GSimpleAction *a, GVariant *p, gpointer data) { new_window(FALSE); }
+static void on_new_window(GSimpleAction *a, GVariant *p, gpointer data)
+{
+    if (!restore_once())
+        new_window(FALSE);
+}
 static void on_private(GSimpleAction *a, GVariant *p, gpointer data) { new_window(TRUE); }
 
 static void on_open_file(GSimpleAction *a, GVariant *p, gpointer data)
@@ -251,12 +259,8 @@ static int on_command_line(GApplication *a, GApplicationCommandLine *line, gpoin
 {
     GVariantDict *options = g_application_command_line_get_options_dict(line);
     gboolean private = g_variant_dict_contains(options, "private");
-    if (!restored) {
-        gboolean any = !private && restore_session();
-        restored = TRUE;
-        if (any && !g_variant_dict_contains(options, G_OPTION_REMAINING))
-            return 0;
-    }
+    if (!private && restore_once() && !g_variant_dict_contains(options, G_OPTION_REMAINING))
+        return 0;
     BrowserWindow *w = private ? NULL : current();
     if (private || !w || g_variant_dict_contains(options, "new-window"))
         w = new_window(private);
@@ -275,7 +279,18 @@ static int on_command_line(GApplication *a, GApplicationCommandLine *line, gpoin
 
 static void on_window_removed(GtkApplication *a, GtkWindow *w, gpointer data)
 {
-    /* Closing the last window ends the session as it was; closing one of several forgets it. */
+    if (!BROWSER_IS_WINDOW(w))
+        return;
+    if (browser_window_is_private(BROWSER_WINDOW(w))) {
+        /* Even if a download keeps WebKit alive, the next private window
+         * starts with fresh cookies and an empty list of downloads. */
+        for (GList *l = gtk_application_get_windows(a); l; l = l->next)
+            if (l->data != w && BROWSER_IS_WINDOW(l->data) && browser_window_is_private(l->data))
+                return;
+        g_clear_object(&hidden);
+        return;
+    }
+    /* Closing the last regular window preserves the session as it was. */
     gboolean last = TRUE;
     for (GList *l = gtk_application_get_windows(a); l; l = l->next)
         last &= !(BROWSER_IS_WINDOW(l->data) && !browser_window_is_private(l->data));
@@ -300,5 +315,7 @@ int main(int argc, char **argv)
     g_signal_connect(app, "command-line", G_CALLBACK(on_command_line), NULL);
     g_signal_connect(app, "window-added", G_CALLBACK(on_window_added), NULL);
     g_signal_connect(app, "window-removed", G_CALLBACK(on_window_removed), NULL);
-    return g_application_run(G_APPLICATION(app), argc, argv);
+    int status = g_application_run(G_APPLICATION(app), argc, argv);
+    store_close();
+    return status;
 }

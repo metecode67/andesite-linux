@@ -54,5 +54,6 @@ from them with both installers, and use the installed system.
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the recipe
 format, [docs/installation.md](docs/installation.md)
 for installing, [docs/shell.md](docs/shell.md) for how the desktop fits together,
+[docs/accessibility.md](docs/accessibility.md) for where screen reader support stands,
 [docs/releasing.md](docs/releasing.md) for publishing a release,
 and [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.

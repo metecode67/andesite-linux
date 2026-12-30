@@ -148,7 +148,7 @@ static void choose(Shot *s)
 {
     choosing = s;
     dragging = FALSE;
-    chooser = layer_window_new("screenshot", GTK_LAYER_SHELL_LAYER_OVERLAY, NULL);
+    chooser = layer_window_new("screenshot", "Choose what the picture shows", GTK_LAYER_SHELL_LAYER_OVERLAY, NULL);
     for (int e = 0; e < GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; e++)
         gtk_layer_set_anchor(chooser, e, TRUE);
     gtk_layer_set_exclusive_zone(chooser, -1);

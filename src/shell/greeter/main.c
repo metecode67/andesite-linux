@@ -29,6 +29,7 @@ static const char *title_of(User *u) { return *u->full ? u->full : u->name; }
 static void hint(Greeter *g, const char *text, gboolean error)
 {
 	gtk_label_set_text(GTK_LABEL(g->hint), text ? text : "");
+	andesite_say(g->window, text);
 	if (error)
 		gtk_widget_add_css_class(g->hint, "greeter-error");
 	else
@@ -55,10 +56,7 @@ static void select_user(Greeter *g, User *u)
 		User *o = g->users->pdata[i];
 		if (!o->button)
 			continue;
-		if (o == u)
-			gtk_widget_add_css_class(o->button, "selected");
-		else
-			gtk_widget_remove_css_class(o->button, "selected");
+		andesite_option_mark(o->button, o == u, NULL);
 	}
 	g_autoptr(GdkTexture) t = u && *u->icon ? gdk_texture_new_from_filename(u->icon, NULL) : NULL;
 	adw_avatar_set_custom_image(ADW_AVATAR(g->avatar), t ? GDK_PAINTABLE(t) : NULL);
@@ -67,6 +65,11 @@ static void select_user(Greeter *g, User *u)
 	gtk_widget_set_visible(g->login, !u);
 	gtk_widget_set_visible(g->password, !u || u->password);
 	gtk_editable_set_text(GTK_EDITABLE(g->password), "");
+	/* The focus goes there, and the name above is then not read. */
+	g_autofree char *whose = u ? g_strdup_printf(_("Password for %s"), title_of(u)) : g_strdup(_("Password"));
+	g_autofree char *enter = u ? g_strdup_printf(_("Log in as %s"), title_of(u)) : g_strdup(_("Log in"));
+	andesite_label(g->password, whose);
+	andesite_label(g->go, enter);
 	idle_hint(g);
 	gtk_widget_grab_focus(!u ? g->login : u->password ? g->password : g->go);
 }
@@ -105,8 +108,9 @@ static void person_clicked(GtkButton *b, Greeter *g) { select_user(g, g_object_g
 
 static GtkWidget *person_button(Greeter *g, User *u)
 {
-	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10), *b = gtk_button_new();
-	GtkWidget *a = adw_avatar_new(32, u ? title_of(u) : NULL, u != NULL), *l = gtk_label_new(u ? title_of(u) : _("Another account"));
+	const char *title = u ? title_of(u) : _("Another account");
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10), *b = andesite_option_new(title);
+	GtkWidget *a = adw_avatar_new(32, u ? title : NULL, u != NULL), *l = gtk_label_new(title);
 	g_autoptr(GdkTexture) t = u && *u->icon ? gdk_texture_new_from_filename(u->icon, NULL) : NULL;
 	if (t)
 		adw_avatar_set_custom_image(ADW_AVATAR(a), GDK_PAINTABLE(t));
@@ -364,6 +368,7 @@ static void activate(GApplication *app, gpointer data)
 	g->login = gtk_entry_new();
 	gtk_widget_add_css_class(g->login, "login-name");
 	gtk_entry_set_placeholder_text(GTK_ENTRY(g->login), _("User name"));
+	andesite_label(g->login, _("User name"));
 	gtk_widget_set_visible(g->login, FALSE);
 	gtk_box_append(GTK_BOX(mid), g->login);
 	g->entry_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);

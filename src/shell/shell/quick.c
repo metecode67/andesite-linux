@@ -53,6 +53,7 @@ static GtkWidget *tile_new(const char *icon, const char *title, const char *page
     gtk_box_append(GTK_BOX(line), t->icon);
     gtk_box_append(GTK_BOX(line), texts);
     gtk_button_set_child(GTK_BUTTON(t->toggle), line);
+    andesite_label(t->toggle, title);
     gtk_widget_set_hexpand(t->toggle, TRUE);
     gtk_box_append(GTK_BOX(box), t->toggle);
     if (page) {
@@ -80,6 +81,7 @@ static void tile_set(GtkWidget *w, gboolean on, const char *icon, const char *st
     if (icon)
         gtk_image_set_from_icon_name(GTK_IMAGE(t->icon), icon);
     gtk_label_set_text(GTK_LABEL(t->state), state ? state : on ? "On" : "Off");
+    andesite_describe(t->toggle, state ? state : ""); /* on and off are said anyway */
 }
 
 /* A method that fails leaves the switch as it was; say why. */
@@ -247,6 +249,8 @@ static GtkWidget *list_row(const char *icon, const char *text, const char *sub, 
     if (checked)
         gtk_box_append(GTK_BOX(line), gtk_image_new_from_icon_name("object-select-symbolic"));
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), line);
+    g_autofree char *spoken = g_strconcat(text, sub ? ", " : "", sub ? sub : "", checked ? ", in use" : "", NULL);
+    andesite_label(row, spoken);
     return row;
 }
 
@@ -340,6 +344,8 @@ static void on_network(GtkListBox *box, GtkListBoxRow *row, gpointer data)
         g_object_unref(line);
         gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(entry), TRUE);
         g_object_set(entry, "placeholder-text", "Password, then Enter", NULL);
+        g_autofree char *whose = g_strdup_printf("Password for %s", ssid);
+        andesite_label(entry, whose);
         g_signal_connect(entry, "activate", G_CALLBACK(on_passphrase), row);
         gtk_box_append(GTK_BOX(all), entry);
         gtk_list_box_row_set_child(row, all);
@@ -540,7 +546,7 @@ void quick_init(void)
     gtk_box_append(GTK_BOX(footer), flat("system-shutdown-symbolic", "Power", G_CALLBACK(on_power), NULL));
     gtk_box_append(GTK_BOX(root), footer);
 
-    panel = panel_new("quick", root, GTK_ALIGN_END, GTK_ALIGN_END, on_opened, on_closed);
+    panel = panel_new("quick", "Quick settings", root, GTK_ALIGN_END, GTK_ALIGN_END, on_opened, on_closed);
     g_signal_connect(andesite_settings(), "changed", G_CALLBACK(update_settings), NULL);
     g_signal_connect(adw_style_manager_get_default(), "notify::dark", G_CALLBACK(update_settings), NULL);
     g_signal_connect(andesite_audio_get(), "changed", G_CALLBACK(update_audio), NULL);

@@ -5,7 +5,7 @@ struct _BrowserWindow {
     AdwApplicationWindow parent;
     gboolean private, quiet, closing;
     AdwTabView *tabs;
-    GtkWidget *view, *back, *forward, *reload, *entry, *star, *zoom;
+    GtkWidget *view, *back, *forward, *reload, *entry, *star, *zoom, *downloads;
     GtkWidget *popover, *list;       /* suggestions */
     GtkWidget *info;                 /* site information popover */
     GSList *closed;                  /* addresses of closed tabs */
@@ -155,7 +155,7 @@ void browser_window_go(BrowserWindow *self, const char *uri)
 static gboolean on_close_page(AdwTabView *v, AdwTabPage *page, BrowserWindow *self)
 {
     BrowserTab *tab = BROWSER_TAB(adw_tab_page_get_child(page));
-    if (!browser_tab_is_start(tab))
+    if (!browser_tab_is_start(tab) && browser_tab_is_private(tab) == self->private)
         self->closed = g_slist_prepend(self->closed, g_strdup(browser_tab_uri(tab)));
     adw_tab_view_close_page_finish(v, page, TRUE);
     if (adw_tab_view_get_n_pages(v) == 0 && !self->closing)
@@ -236,7 +236,10 @@ static void add_suggestion(BrowserWindow *self, const char *icon, const char *ti
     gtk_box_append(GTK_BOX(line), a);
     gtk_box_append(GTK_BOX(line), b);
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), line);
+    g_autofree char *spoken = g_strconcat(title, ", ", sub, NULL);
+    andesite_label(row, spoken);
     g_object_set_data_full(G_OBJECT(row), "uri", g_strdup(uri), g_free);
+    g_object_set_data_full(G_OBJECT(row), "spoken", g_steal_pointer(&spoken), g_free);
     gtk_list_box_append(GTK_LIST_BOX(self->list), row);
 }
 
@@ -251,7 +254,7 @@ static void on_typed(GtkEditable *e, BrowserWindow *self)
         hide_suggestions(self);
         return;
     }
-    g_autoptr(GPtrArray) found = store_suggest(text, 7);
+    g_autoptr(GPtrArray) found = store_suggest(text, 7, !self->private);
     for (guint i = 0; i < found->len; i++) {
         Entry *s = found->pdata[i];
         g_autofree char *shown = address_for_display(s->uri);
@@ -283,8 +286,10 @@ static gboolean on_entry_key(GtkEventControllerKey *c, guint key, guint code, Gd
     GtkListBoxRow *row = gtk_list_box_get_selected_row(GTK_LIST_BOX(self->list));
     int at = row ? gtk_list_box_row_get_index(row) : -1;
     row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(self->list), key == GDK_KEY_Down ? at + 1 : MAX(at - 1, 0));
-    if (row)
+    if (row) {
         gtk_list_box_select_row(GTK_LIST_BOX(self->list), row);
+        andesite_say(self->entry, g_object_get_data(G_OBJECT(row), "spoken")); /* the focus stays here */
+    }
     return TRUE;
 }
 
@@ -379,7 +384,7 @@ static void show_info(BrowserWindow *self)
             : "The connection is not encrypted. Others on the network can read and change it. Do not enter passwords.");
     }
     gtk_box_append(GTK_BOX(box), group);
-    if (origin && g_str_has_prefix(uri, "http")) {
+    if (origin && !browser_tab_is_private(tab) && g_str_has_prefix(uri, "http")) {
         GtkWidget *site_group = adw_preferences_group_new(), *block = adw_switch_row_new();
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(block), "Block ads and trackers");
         adw_switch_row_set_active(ADW_SWITCH_ROW(block), browser_tab_blocking(tab));
@@ -422,7 +427,7 @@ static void set_zoom(BrowserWindow *self, double level)
         return;
     level = CLAMP(level, 0.3, 5);
     webkit_web_view_set_zoom_level(browser_tab_view(tab), level);
-    if (!self->private) {
+    if (!browser_tab_is_private(tab)) {
         char text[G_ASCII_DTOSTR_BUF_SIZE];
         g_autofree char *origin = origin_of(browser_tab_uri(tab));
         g_ascii_formatd(text, sizeof text, "%.2f", level);
@@ -569,6 +574,7 @@ static void browser_window_init(BrowserWindow *self)
     self->entry = gtk_entry_new();
     gtk_widget_add_css_class(self->entry, "address");
     gtk_entry_set_placeholder_text(GTK_ENTRY(self->entry), "Search or enter an address");
+    andesite_label(self->entry, "Address or search");
     gtk_entry_set_input_purpose(GTK_ENTRY(self->entry), GTK_INPUT_PURPOSE_URL);
     gtk_widget_set_hexpand(self->entry, TRUE);
     adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 760);
@@ -610,7 +616,8 @@ static void browser_window_init(BrowserWindow *self)
     gtk_actionable_set_action_name(GTK_ACTIONABLE(self->zoom), "win.zoom-reset");
     gtk_widget_set_tooltip_text(self->zoom, "Back to 100%");
     adw_header_bar_pack_end(ADW_HEADER_BAR(bar), more);
-    adw_header_bar_pack_end(ADW_HEADER_BAR(bar), downloads_button());
+    self->downloads = gtk_menu_button_new();
+    adw_header_bar_pack_end(ADW_HEADER_BAR(bar), self->downloads);
     adw_header_bar_pack_end(ADW_HEADER_BAR(bar), button("tab-new-symbolic", "New tab", "win.new-tab"));
     adw_header_bar_pack_end(ADW_HEADER_BAR(bar), self->star);
     adw_header_bar_pack_end(ADW_HEADER_BAR(bar), self->zoom);
@@ -639,6 +646,7 @@ BrowserWindow *browser_window_new(gboolean private)
 {
     BrowserWindow *self = g_object_new(BROWSER_TYPE_WINDOW, "application", browser_app(), NULL);
     self->private = private;
+    downloads_bind(GTK_MENU_BUTTON(self->downloads), browser_session(private));
     if (private)
         gtk_widget_add_css_class(GTK_WIDGET(self), "private");
     return self;

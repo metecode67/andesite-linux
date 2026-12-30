@@ -14,7 +14,7 @@ static gboolean hide(gpointer data)
 
 static void build(void)
 {
-    window = layer_window_new("osd", GTK_LAYER_SHELL_LAYER_OVERLAY, NULL);
+    window = layer_window_new("osd", "Message", GTK_LAYER_SHELL_LAYER_OVERLAY, NULL);
     gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
     gtk_layer_set_margin(window, GTK_LAYER_SHELL_EDGE_BOTTOM, 40);
     gtk_layer_set_keyboard_mode(window, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
@@ -59,6 +59,8 @@ void osd_show(const char *kind, double value, const char *text)
     gtk_label_set_width_chars(GTK_LABEL(label), level && !text ? 5 : -1);
     gtk_window_set_default_size(window, 1, 1);
     gtk_window_present(window);
+    g_autofree char *spoken = text ? g_strdup(text) : level ? g_strdup_printf("%c%s %s", g_ascii_toupper(*kind), kind + 1, percent) : NULL;
+    andesite_say(window, spoken);
     g_clear_handle_id(&hide_id, g_source_remove);
     hide_id = g_timeout_add(1500, hide, NULL);
 }

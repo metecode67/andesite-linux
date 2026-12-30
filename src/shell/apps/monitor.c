@@ -574,6 +574,7 @@ static GtkWidget *process_page(Monitor *m)
 
   m->search = gtk_search_entry_new();
   gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(m->search), "Search by name, command or ID");
+  andesite_label(m->search, "Search by name, command or ID");
   gtk_widget_set_hexpand(m->search, TRUE);
   g_signal_connect_swapped(m->search, "search-changed", G_CALLBACK(filter_changed), m);
   GtkWidget *all = gtk_check_button_new_with_mnemonic("_All users");
