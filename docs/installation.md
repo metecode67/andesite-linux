@@ -6,21 +6,47 @@ A 64-bit x86 computer with BIOS or UEFI (Secure Boot off), 1 GiB of memory for a
 text-mode system or 2 GiB for the desktop, and a disk of 2, 3 or 8 GiB for the
 minimal, standard and desktop profiles.
 
+## Choose and verify an image
+
+From the same [release](https://github.com/metecode67/andesite-linux/releases),
+download `SHA256SUMS` and one ISO: `andesite-…-x86_64.iso` for the desktop,
+or `andesite-…-standard-x86_64.iso` for text mode. Keep the original names and
+put the two files in a directory of their own. From that directory, on Linux run:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The checksum list covers both images. You only need to download one. Continue
+only if the command succeeds **and prints your ISO's filename followed by
+`: OK`**. If it fails, check that both files came from the same release and
+download them again before booting or writing the image.
+
 ## Make the medium
 
-The image is a hybrid: write it to a USB stick as it is, burn it to a DVD, or
-attach it to a virtual machine. `sdX` is the stick, not a partition of it, and
-everything on it will be lost:
+In a virtual machine, attach the verified ISO as a virtual DVD; no USB write is
+needed. You can also burn the ISO to a DVD. To make a bootable USB stick on
+Linux, run the following before and after plugging it in:
 
-```
-sha256sum -c andesite-1.0-x86_64.iso.sha256
-dd if=andesite-1.0-x86_64.iso of=/dev/sdX bs=4M conv=fsync status=progress
+```sh
+lsblk -o PATH,MODEL,SIZE,TYPE,TRAN,MOUNTPOINTS
 ```
 
-Start the computer from it. The menu offers the desktop, text mode, a copy to
-memory (the stick can be removed afterwards), safe graphics for screens that stay
-black, and a serial console. The user of the live system is `live`, without a
-password; `doas` runs a command as root.
+Identify the new disk by its model and size. Unmount any mounted partitions on
+the stick first. **Writing the image erases the entire target disk.** In the
+example below, replace the ISO filename with the one you verified and
+`/dev/sdX` with the stick's whole-disk path (type `disk`), not a partition.
+Run the command as root:
+
+```sh
+dd if=andesite-1.0-x86_64.iso of=/dev/sdX bs=4M conv=fsync,nocreat status=progress
+```
+
+Wait for `dd` to finish before removing the stick. Start the computer from it.
+The desktop image offers both desktop and text sessions. The menu also offers
+a copy to memory (the stick can be removed afterwards), safe graphics for
+screens that stay black, and a serial console. The user of the live system is
+`live`, without a password; `doas` runs a command as root.
 
 The live system finds a wired network by itself. Wireless networks are in the
 quick settings of the desktop; in text mode:
