@@ -6,7 +6,7 @@ static void try_it(GtkButton *b, GtkWindow *w) { gtk_window_destroy(w); }
 
 static void install(GtkButton *b, GtkWindow *w)
 {
-	if (andesite_launch("org.andesite.Installer", NULL))
+	if (andesite_launch("org.andesite.Installer.desktop", NULL))
 		gtk_window_destroy(w);
 	else
 		andesite_toast(GTK_WIDGET(b), _("The installer is missing"));

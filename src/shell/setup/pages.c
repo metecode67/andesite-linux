@@ -148,7 +148,8 @@ void page_keyboard_enter(Flow *f)
 
 /* --- time zone ------------------------------------------------------------------ */
 
-static GPtrArray *tz_ids, *tz_titles, *tz_details, *tz_countries;
+static GPtrArray *tz_ids, *tz_titles, *tz_details;
+static GHashTable *tz_first; /* country: its first zone in zone.tab, the largest or capital one */
 static GtkWidget *tz_list;
 
 /* zone.tab goes by country; people look for the city. */
@@ -161,15 +162,18 @@ static int by_city(gconstpointer a, gconstpointer b)
 static void load_zones(void)
 {
 	g_autofree char *text = NULL;
-	tz_ids = g_ptr_array_new(), tz_titles = g_ptr_array_new(), tz_details = g_ptr_array_new(), tz_countries = g_ptr_array_new();
+	tz_ids = g_ptr_array_new(), tz_titles = g_ptr_array_new(), tz_details = g_ptr_array_new();
+	tz_first = g_hash_table_new(g_str_hash, g_str_equal);
 	g_file_get_contents("/usr/share/zoneinfo/zone.tab", &text, NULL, NULL);
 	g_auto(GStrv) lines = g_strsplit(text ? text : "", "\n", -1);
 	g_autoptr(GPtrArray) sorted = g_ptr_array_new();
 	for (char **l = lines; *l; l++) {
 		char **v = g_strsplit(*l, "\t", 4);
-		if (**l != '#' && g_strv_length(v) >= 3)
+		if (**l != '#' && g_strv_length(v) >= 3) {
 			g_ptr_array_add(sorted, v);
-		else
+			if (!g_hash_table_contains(tz_first, v[0]))
+				g_hash_table_insert(tz_first, v[0], v[2]);
+		} else
 			g_strfreev(v);
 	}
 	g_ptr_array_sort(sorted, by_city);
@@ -185,7 +189,6 @@ static void load_zones(void)
 		g_autofree char *region = city ? g_strndup(v[2], city - v[2]) : g_strdup("");
 		g_strdelimit(region, "_", ' ');
 		g_ptr_array_add(tz_ids, v[2]);
-		g_ptr_array_add(tz_countries, v[0]);
 		g_ptr_array_add(tz_titles, title);
 		g_ptr_array_add(tz_details, *region ? g_strdup_printf("%s   %s", region, time) : g_strdup(time));
 	}
@@ -210,11 +213,12 @@ void page_timezone_enter(Flow *f)
 {
 	if (timezone_chosen)
 		return;
-	/* The first zone of the language's country, which is its largest or capital one. */
 	const char *country = strchr(f->a.language, '_');
+	g_autofree char *code = country ? g_strndup(country + 1, 2) : g_strdup("");
+	const char *zone = g_hash_table_lookup(tz_first, code);
 	guint at = tz_ids->len - 1;
-	for (guint i = 0; country && i < tz_ids->len; i++)
-		if (g_str_has_prefix(country + 1, tz_countries->pdata[i]) && *(char *)tz_countries->pdata[i]) {
+	for (guint i = 0; zone && i < tz_ids->len; i++)
+		if (g_str_equal(zone, tz_ids->pdata[i])) {
 			at = i;
 			break;
 		}
