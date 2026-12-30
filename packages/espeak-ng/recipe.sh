@@ -5,7 +5,7 @@ summary="Speech synthesizer for more than a hundred languages"
 url="https://github.com/espeak-ng/espeak-ng"
 license="GPL-3.0-or-later"
 sources=("espeak-ng-$version.tar.gz::https://github.com/espeak-ng/espeak-ng/archive/refs/tags/$version.tar.gz")
-sha256=("0000000000000000000000000000000000000000000000000000000000000000")
+sha256=("bb4338102ff3b49a81423da8a1a158b420124b055b60fa76cfb4b18677130a23")
 depends=(musl sonic)
 makedepends=(cmake ninja)
 
