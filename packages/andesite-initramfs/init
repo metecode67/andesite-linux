@@ -165,7 +165,7 @@ mount_live() {
 	mount -t squashfs -o ro,loop "$img" $base/rootfs || { rescue "cannot mount $img"; }
 	mount -t tmpfs -o mode=0755,size=75% tmpfs $base/cow
 	mkdir -p $base/cow/upper $base/cow/work
-	mount -t overlay -o lowerdir=$base/rootfs,upperdir=$base/cow/upper,workdir=$base/cow/work overlay /root ||
+	mount -t overlay -o lowerdir=$base/rootfs,upperdir=$base/cow/upper,workdir=$base/cow/work,redirect_dir=on overlay /root ||
 		rescue "cannot mount the overlay"
 	mkdir -p /run/andesite
 	echo "$dev" >/run/andesite/live
