@@ -1,6 +1,6 @@
 name=bash
 version=5.3.20
-release=1
+release=2
 summary="The GNU Bourne-Again shell; also /bin/sh"
 url="https://www.gnu.org/software/bash/"
 license="GPL-3.0-or-later"
@@ -65,6 +65,18 @@ build() {
 		CPPFLAGS='-DSYS_BASHRC=\"/etc/bash/bashrc\" -DSYS_BASH_LOGOUT=\"/etc/bash/bash_logout\" -DDEFAULT_PATH_VALUE=\"/usr/local/bin:/usr/bin\" -DSTANDARD_UTILS_PATH=\"/usr/bin\"'
 	make
 }
+check() {
+	# Model a shell reaching the system rc both at startup and via a profile.
+	TERM=dumb HISTFILE=/dev/null ./bash --noprofile --norc -ic '
+		shopt -u histappend
+		. "$1"
+		shopt -q histappend || exit 1
+		shopt -u histappend
+		. "$1"
+		! shopt -q histappend
+	' bash "$SRC/bashrc"
+}
+
 package() {
 	make DESTDIR="$PKG" install
 	ln -s bash "$PKG/usr/bin/sh"

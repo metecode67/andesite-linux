@@ -1,12 +1,19 @@
 # System-wide settings for interactive bash; ~/.bashrc is read after this.
 [[ $- == *i* ]] || return
+# Bash, /etc/profile and ~/.bashrc can reach this file in the same shell.
+# Skip only our unexported marker, never a value inherited by a new shell.
+if [[ ${_andesite_bashrc_loaded-} == yes && ${_andesite_bashrc_loaded@a} != *x* ]]; then
+	return 0
+fi
+_andesite_bashrc_loaded=yes
+export -n _andesite_bashrc_loaded
 
 shopt -s checkwinsize histappend globstar
 HISTCONTROL=ignoreboth
 HISTSIZE=5000
 HISTFILESIZE=20000
 
-if [[ $TERM != dumb ]]; then
+if [[ ${TERM:-dumb} != dumb ]]; then
 	if [[ $EUID -eq 0 ]]; then
 		PS1='\[\e[1;31m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
 	else
