@@ -32,6 +32,21 @@ class TextDialogs(unittest.TestCase):
         r = self.run_ui('ui_input Hostname "Enter a name" || exit 2; exit 9', b"\x1b")
         self.assertEqual(r.returncode, 2, r.stderr)
 
+    def test_optional_question_distinguishes_back_from_no(self):
+        ask = 'ui_ask_bool -n Encryption "Encrypt the disk?" Encrypt "Do not encrypt"'
+        for key, expected in [(b"y", "yes"), (b"n", "no"), (b"\n", "no")]:
+            with self.subTest(key=key):
+                r = self.run_ui(ask + f' && [[ $REPLY == {expected} ]]', key)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_ui("REPLY=stale; " + ask + '; [[ $? == 1 && -z $REPLY ]]', b"\x1b")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_confirmation_requires_an_affirmative_answer(self):
+        for key, status in [(b"\x1b", 1), (b"n", 1), (b"y", 0)]:
+            with self.subTest(key=key):
+                r = self.run_ui('ui_yesno "Confirm" "Proceed?"', key)
+                self.assertEqual(r.returncode, status, r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
