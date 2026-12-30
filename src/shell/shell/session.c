@@ -72,6 +72,7 @@ typedef struct {
 } Service;
 
 static GDBusConnection *session_bus;
+static Service reader;
 
 static void child_setup(gpointer data)
 {
@@ -125,7 +126,7 @@ static void service_exited(GPid pid, int status, gpointer data)
         service_start(s);
         return;
     }
-    if (s->key && WIFEXITED(status) && !WEXITSTATUS(status)) { /* the user ended it, with its own command for that */
+    if (s == &reader && WIFEXITED(status) && !WEXITSTATUS(status)) { /* the user ended it, with its own command for that */
         g_settings_set_boolean(session_settings(), s->key, FALSE);
         return;
     }

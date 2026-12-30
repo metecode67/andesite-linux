@@ -196,7 +196,7 @@ done
 """,
         "pipewire": f"#!{sys.executable}\nimport os, socket, time\ns = socket.socket(socket.AF_UNIX)\n"
                     "s.bind(os.environ['XDG_RUNTIME_DIR'] + '/pipewire-0')\ns.listen(50)\ntime.sleep(600)\n",
-        "wireplumber": "#!/bin/sh\nexec sleep 600\n",
+        "wireplumber": f"#!/bin/sh\nwhile sleep 0.05; do if rm {d.t}/mute 2>/dev/null; then exit 0; fi; done\n",
     }.items():
         (places / name).write_text(text)
         (places / name).chmod(0o755)
@@ -224,6 +224,9 @@ done
     yield "screen reader: then starts", comes("start")
     (d.t / "crash").touch()
     yield "screen reader: comes back after a crash", comes("start", "start") and on()
+    (d.t / "mute").touch()
+    time.sleep(1)
+    yield "screen reader: stays when a part of the sound ends", comes("start", "start") and on()
     (d.t / "quit").touch()
     time.sleep(1.5)
     yield "screen reader: stays away when it was told to quit", comes("start", "start") and not on()
