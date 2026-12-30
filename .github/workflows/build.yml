@@ -84,7 +84,7 @@ jobs:
         id: stage1
         with:
           path: stage1.tar.zst
-          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf') }}
+          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf', 'packages/musl/*.patch') }}
       - if: steps.stage1.outputs.cache-hit != 'true'
         uses: ./.github/actions/prepare
       - if: steps.stage1.outputs.cache-hit != 'true'
@@ -118,7 +118,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: stage1.tar.zst
-          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf') }}
+          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf', 'packages/musl/*.patch') }}
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v6
         with:
