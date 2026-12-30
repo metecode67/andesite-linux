@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Can the desktop be used without seeing it? Opens every screen on a private, invisible display and reads it
+the way a screen reader does. Fails when something that can be pressed, chosen or typed into has no name, or
+when news away from the focus is not announced.
+
+usage: run BUILD [-k TEXT] [--tree]     (as root: it also starts a private andesited)
+BUILD   build directory of src/shell    -k  only screens whose name contains this    --tree  print what was read
+
+Needs labwc, at-spi2-core, dbus-daemon and Python with GObject bindings.
+"""
+import argparse
+import concurrent.futures
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+TOP = HERE.parents[1]
+sys.path[:0] = [str(HERE), str(TOP / "tests/daemon")]
+
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument("build", type=Path)
+ap.add_argument("-k", default="")
+ap.add_argument("--tree", action="store_true")
+args = ap.parse_args()
+BUILD = args.build.resolve()
+os.environ.setdefault("ANDESITED", str(BUILD / "daemon/andesited"))
+
+from gi.repository import Gio, GLib  # noqa: E402
+import atspi  # noqa: E402
+import test_andesited  # noqa: E402
+
+# Roles, as GTK calls them, of what people operate or are asked by. They need a name.
+OPERATED = {"alert", "alert dialog", "button", "checkbox", "combo box", "dialog", "grid cell", "link", "list item", "menu item",
+            "menu item checkbox", "menu item radio", "option", "radio", "row", "search box", "slider", "spin button", "switch", "tab", "text box",
+            "toggle button", "tree item", "window"}
+CONTAINERS = {"generic", "group", "image", "section"}
+
+
+class Desktop(test_andesited.Base):
+    """A display, a session bus, the system service and a home directory, all of their own."""
+
+    def runTest(self):
+        pass
+
+    def prepare(self):
+        self.home, self.run_dir = self.t / "desk", self.t / "run"
+        self.home.mkdir()
+        self.run_dir.mkdir(mode=0o700)
+        (self.t / "session.conf").write_text(test_andesited.BUS.format(dir=self.run_dir).replace(
+            "<type>system</type>", "<type>session</type><standard_session_servicedirs/>"))
+        self.env = dict(
+            os.environ, HOME=str(self.home), XDG_RUNTIME_DIR=str(self.run_dir), DBUS_SESSION_BUS_ADDRESS=f"unix:path={self.run_dir}/bus",
+            DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={self.t}/bus", GSETTINGS_BACKEND="keyfile", GSETTINGS_SCHEMA_DIR=str(BUILD / "data"),
+            WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1", GSK_RENDERER="cairo", LIBGL_ALWAYS_SOFTWARE="1",
+            LC_ALL="C.UTF-8", NO_AT_BRIDGE="0")
+        for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "WAYLAND_DISPLAY", "DISPLAY", "GTK_A11Y"):
+            self.env.pop(k, None)
+        for d in ("Documents", "Pictures", ".config/labwc"):
+            (self.home / d).mkdir(parents=True)
+        (self.home / "Documents/notes.txt").write_text("A line.\n")
+        self.quiet = open(self.t / "output", "w")
+        self.addCleanup(self.quiet.close)
+
+    def begin(self):
+        self.spawn("dbus-daemon", f"--config-file={self.t}/session.conf", "--nofork", env=self.env, stderr=self.quiet)
+        self.wait(lambda: (self.run_dir / "bus").exists())
+        self.spawn("labwc", env=self.env, stdout=self.quiet, stderr=self.quiet)
+        self.wait(lambda: (self.run_dir / "wayland-0").exists())
+        self.env["WAYLAND_DISPLAY"] = "wayland-0"
+        self.bus = atspi.Bus(self.env["DBUS_SESSION_BUS_ADDRESS"])
+        self.session = Gio.DBusConnection.new_for_address_sync(self.env["DBUS_SESSION_BUS_ADDRESS"], atspi.CLIENT, None, None)
+
+    def start(self, program, *argv, **env):
+        return self.spawn(BUILD / program, *argv, env={**self.env, **env}, stdout=self.quiet, stderr=self.quiet)
+
+    def call(self, name, path, interface, method, signature=None, *values):
+        end = time.time() + 10
+        while True:
+            try:
+                return self.session.call_sync(name, path, interface, method, GLib.Variant(signature, values) if signature else None, None, 0, 5000, None)
+            except GLib.Error:
+                if time.time() > end:
+                    raise
+                time.sleep(0.2)
+
+
+def problems(tree):
+    # A combo box speaks for the chosen item that is in it.
+    spoken_for = {id(c) for n in tree.walk() if n.role == "combo box" and n.name for c in n.walk()}
+    for n in tree.walk():
+        if not n.has(atspi.SHOWING) or n.name.strip() or id(n) in spoken_for:
+            continue
+        if n.role in OPERATED:
+            yield n, "has no name"
+        elif n.role in CONTAINERS and n.has(atspi.FOCUSABLE) and not n.text() and not any(c.has(atspi.FOCUSABLE) for c in n.walk() if c is not n):
+            yield n, "takes the keyboard, but says neither what it is nor what it is for"
+
+
+# --- the screens ---------------------------------------------------------------------
+# Each yields the names of screens with the program that shows them, once it was told to. What it yields after
+# such a pair may also be a line about something that should have happened, and whether it did.
+
+def app(program, *argv, **env):
+    def screens(d):
+        yield program.split("-")[-1], d.start(program, *argv, **env)
+    return screens
+
+
+def editor(d):
+    yield "editor", d.start("apps/andesite-editor", d.home / "Documents/notes.txt")
+
+
+def files(d):
+    yield "files", d.start("files/andesite-files", d.home)
+
+
+def settings(d):
+    p = d.start("settings/andesite-settings")
+    for page in re.findall(r"X\((\w+)\)", re.search(r"#define PAGES\(X\)((?:.*\\\n)*.*)", (TOP / "src/shell/settings/settings.h").read_text())[1]):
+        d.call("org.andesite.Settings", "/org/andesite/Settings", "org.freedesktop.Application", "ActivateAction",
+               "(sava{sv})", "page", [GLib.Variant("s", page)], {})
+        time.sleep(0.4)  # the pages fade
+        yield f"settings, {page}", p
+        if page == "look":
+            chosen = [n.name for n in d.bus.tree(p.pid).walk() if n.role == "radio" and n.has(atspi.CHECKED, atspi.SHOWING)]
+            yield f"settings, {page}: the chosen style and accent are told ({', '.join(chosen)})", {"Dark", "Ember"} <= set(chosen)
+
+
+def flow(program, source, **env):
+    """The first-start assistant and the installer, page by page."""
+    def screens(d):
+        installer = d.t / "install"
+        installer.write_text("#!/bin/sh\ncase $1 in\n--disks) printf '/dev/sda\\t64000000000\\tDisk\\t\\n' ;;\n"
+                             "*) cat >/dev/null; echo PROGRESS 30 Working; sleep 60 ;;\nesac\n")
+        installer.chmod(0o755)
+        for page in re.findall(r'\{ \.id = "(\w+)"', (TOP / source).read_text()):
+            p = d.start(program, ANDESITE_SETUP_PAGE=page, ANDESITE_INSTALL=str(installer),
+                        ANDESITE_KEYBOARDS=str(TOP / "packages/andesite-base/files/keyboards"), **env)
+            yield f"{program.split('-')[-1]}, {page}", p
+            if page == "language":
+                d.bus.said = []
+                d.bus.press(d.bus.tree(p.pid).find("button", "Next"))
+                yield f"{program.split('-')[-1]}: the next page is announced", d.bus.hears("Keyboard. Which layout")
+            p.terminate()
+            p.wait()
+    return screens
+
+
+def greeter(d):
+    socket = d.t / "sessiond"
+    d.spawn(sys.executable, "-B", TOP / "src/shell/greeter/fake-sessiond.py", socket, stdout=d.quiet, stderr=d.quiet)
+    d.wait(socket.exists)
+    yield "greeter", d.start("greeter/andesite-greeter", ANDESITE_SESSIOND_SOCKET=str(socket))
+
+
+def shell(d):
+    p = d.start("shell/andesite-shell")
+
+    def tell(method, *a):
+        d.call("org.andesite.Shell1", "/org/andesite/Shell1", "org.andesite.Shell1", method, *a)
+        time.sleep(0.5)  # the cards fade
+    d.call("org.andesite.Shell1", "/org/andesite/Shell1", "org.freedesktop.DBus.Peer", "Ping")
+    yield "taskbar", p
+    d.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
+           "(susssasa{sv}i)", "Mail", 0, "mail-unread", "Two letters", "One is from Ada", ["open", "Open"], {}, 60000)
+    yield "a notification is announced", d.bus.hears("Mail: Two letters. One is from Ada")
+    yield "a notification", p
+    for name, method in (("start menu", "ToggleStart"), ("quick settings", "ToggleQuickSettings"), ("notifications and calendar", "ToggleNotifications"),
+                         ("run", "ShowRun"), ("power menu", "ShowPowerMenu")):
+        tell(method)
+        yield name, p
+        if name == "start menu":
+            d.bus.said = []
+            d.bus.type(d.bus.tree(p.pid).find("search box", "Search"), "storage")
+            yield "start menu: what Enter opens is announced", d.bus.hears("Storage")
+
+
+GROUPS = [app("apps/andesite-calculator"), app("apps/andesite-image-viewer"), app("apps/andesite-monitor"), editor, files, settings,
+          app("software/andesite-software"), app("browser/andesite-browser"), app("setup/andesite-welcome", ANDESITE_WELCOME="1"),
+          flow("setup/andesite-setup", "src/shell/setup/assistant.c"), flow("setup/andesite-installer", "src/shell/setup/installer.c"),
+          greeter, shell]
+
+
+def visit(number):
+    """One group on a desktop of its own: (what to print, screens, problems)"""
+    d, failed, count, out = Desktop(), 0, 0, []
+    d.setUp()
+    try:
+        d.begin()
+        for name, p in GROUPS[number](d):
+            if args.k not in name:
+                continue
+            count += 1
+            if isinstance(p, bool):
+                out.append(f"{'ok  ' if p else 'FAIL'} {name}")
+                failed += not p
+                continue
+            try:
+                tree = d.bus.tree(p.pid)
+            except TimeoutError as e:
+                out.append(f"FAIL {name}: {e}" + (f" (the program ended with {p.poll()})" if p.poll() is not None else ""))
+                failed += 1
+                continue
+            if args.tree:
+                out += tree.walk()
+            bad = list(problems(tree))
+            failed += bool(bad)
+            out.append(f"{'FAIL' if bad else 'ok  '} {name}: {sum(1 for n in tree.walk() if n.has(atspi.FOCUSABLE, atspi.SHOWING))} places for the keyboard")
+            for n, text in bad:
+                out.append(f"       {n.role}: {text}{f'; in it: {n.text()}' if n.text() else ''}{f'; description: {n.description}' if n.description else ''}")
+        if failed and args.tree:
+            d.quiet.flush()
+            out.append((d.t / "output").read_text()[-3000:])
+    finally:
+        d.doCleanups()
+    return "\n".join(map(str, out)), count, failed
+
+
+def main():
+    count = failed = 0
+    with concurrent.futures.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        for text, n, bad in pool.map(visit, range(len(GROUPS))):
+            print(text, flush=True) if text else None
+            count, failed = count + n, failed + bad
+    print(f"{count} checks, {failed} failed")
+    return bool(failed) or not count
+
+
+if __name__ == "__main__":
+    sys.exit(main())
