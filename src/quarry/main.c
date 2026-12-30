@@ -174,6 +174,14 @@ static int cmd_search(const list *a)
 	return !found;
 }
 
+static bool any_index(void)
+{
+	for (size_t r = 0; r < nrepos; r++)
+		if (repos[r].npkgs)
+			return true;
+	return false;
+}
+
 static int cmd_list(bool explicit_, bool upgradable, bool available)
 {
 	if (opt.porcelain) { /* everything, installed or available */
@@ -452,10 +460,10 @@ int main(int argc, char **argv)
 		return cmd_list(e, u, r);
 	if (opt.repo_url && failed)
 		return 1;
-	if (!local_only && (!nrepos || !repos[0].npkgs) && !sync) {
+	if (!local_only && !any_index() && !sync) {
 		note("no repository index here yet; fetching it");
 		keys_load(&opt.keys);
-		if (repos_sync())
+		if (repos_sync() && !any_index()) /* one repository of several is enough to go on */
 			return 1;
 	}
 	plan t = !strcmp(cmd, "install") ? resolve_install(&args) : resolve_upgrade(&args);
