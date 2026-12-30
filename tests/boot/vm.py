@@ -19,7 +19,8 @@ SLOW = 1 if KVM else 6
 KEYS = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", ".": "dot", ",": "comma", "/": "slash", ";": "semicolon",
         "'": "apostrophe", "\\": "backslash", "[": "bracket_left", "]": "bracket_right", "\t": "tab"}
 SHIFTED = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "&": "7", "*": "8", "(": "9", ")": "0", "_": "minus",
-           "+": "equal", ":": "semicolon", '"': "apostrophe", "?": "slash", ">": "dot", "<": "comma", "|": "backslash"}
+           "+": "equal", ":": "semicolon", '"': "apostrophe", "?": "slash", ">": "dot", "<": "comma", "|": "backslash", "{": "bracket_left",
+           "}": "bracket_right", "~": "grave_accent"}
 
 
 class Failure(Exception):
@@ -158,6 +159,29 @@ class VM:
         path.unlink()
         px = data[15:]
         return len({px[i:i + 3] for i in range(0, len(px) - 3, 3 * 97)})
+
+    def is_splash(self):
+        """The logo of the boot menu or the splash: orange, in the middle, at a known height."""
+        path = self.dir / "splash-probe.ppm"
+        self.command("screendump", filename=str(path))
+        data = path.read_bytes()
+        path.unlink()
+        w, h = map(int, data.split(None, 3)[1:3])
+        px = data[len(data) - w * h * 3:]
+        for y in (h * 105 // 800, h * 268 // 800):
+            r, g, b = px[(y * w + w // 2) * 3:][:3]
+            if r > 200 and 100 < g < 170 and b < 100:
+                return True
+        return False
+
+    def accent_at(self, x, y):
+        """Is there something in the accent colour of the desktop at this place of the 1280x800 screen?"""
+        path = self.dir / "accent-probe.ppm"
+        self.command("screendump", filename=str(path))
+        data = path.read_bytes()
+        path.unlink()
+        r, g, b = data[len(data) - 1280 * 800 * 3:][((y + 14) * 1280 + x) * 3:][:3]
+        return r > 190 and 80 < g < 150 and b < 70
 
     def wait_picture(self, name, timeout, at_least=200):
         end = time.time() + timeout * SLOW

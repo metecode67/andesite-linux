@@ -192,6 +192,30 @@ def install(ctx, vm, text):
     power_off(vm)
 
 
+def wait_desktop(vm, name, timeout):
+    """Until the login screen or the desktop shows: neither the splash nor a text console."""
+    end = time.time() + timeout * SLOW
+    while time.time() < end:
+        time.sleep(2 * SLOW)
+        vm._read(0.1)
+        # The pointer of the compositor and windows make a picture that stays the same twice.
+        if vm.colors("probe") >= 200 and not vm.is_splash():
+            time.sleep(4 * SLOW)
+            return vm.screenshot(name)
+    vm.screenshot(name + "-timeout")
+    raise Failure(f"{vm.name}: no graphical session")
+
+
+def clicker(vm):
+    """Click at a place on the 1280x800 screen, wait, and take a picture."""
+    def shoot(x, y, name=None, wait=1.0):
+        vm.click(x / 1280, y / 800)
+        time.sleep(wait * SLOW)
+        if name:
+            vm.screenshot(name)
+    return shoot
+
+
 def grub_default(vm):
     vm.expect(r"Linux version|loading drivers|Unlocking|login: |Passphrase", 120)
 
@@ -382,45 +406,133 @@ def live_desktop(ctx, work):
     with VM(work, "live-desktop", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
         vm.wait_picture("grub", 90)
         vm.key("ret")
-        time.sleep(8 * SLOW)
-        vm.screenshot("splash")
-        for i in range(8):
-            time.sleep(15 * SLOW)
-            vm.screenshot(f"desktop-{i}")
+        wait_desktop(vm, "welcome", 90)
+        shoot = clicker(vm)
+        shoot(487, 520, "try-it", 3)
+        shoot(525, 776, "start-menu", 3)
+        vm.type("calc")
+        time.sleep(1 * SLOW)
+        vm.screenshot("search")
+        vm.type("\n")
+        time.sleep(3 * SLOW)
+        vm.type("6*7\n")
+        time.sleep(1 * SLOW)
+        vm.screenshot("calculator")
+        # A terminal, to look at the system from inside; its answers come over the serial line.
+        vm.key("meta_l", "ret")
+        time.sleep(3 * SLOW)
+        vm.type("(id -un; pidof labwc andesite-shell && echo session-runs) >/tmp/o; doas cp /tmp/o /dev/ttyS0\n")
+        vm.expect("session-runs", 30)
+        vm.screenshot("terminal")
+        vm.key("meta_l", "l")
+        time.sleep(2 * SLOW)
+        vm.screenshot("locked")
+        vm.type("\n")  # the live user has no password
+        time.sleep(1 * SLOW)
+        power_off_seen(vm)
 
 
 @test("desktop")
-def installed_desktop(ctx, work):
-    disk = ctx.disk("install-desktop", "24G")
-    with VM(work, "install-desktop", iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
-        install(ctx, vm, answers(PROFILE="desktop"))
-    with VM(work, "greeter", uefi=True, disks=[disk], memory=3072, log=say) as vm:
-        vm.expect(r"login: ", 300)
-        time.sleep(15 * SLOW)
-        vm.screenshot("greeter")
+def live_desktop_std_vga(ctx, work):
+    """bochs-drm, the card without any acceleration, on a BIOS."""
+    with VM(work, "live-std-vga", iso=ctx.iso, memory=3072, vga="std", log=say) as vm:
+        vm.wait_picture("grub", 60)
+        vm.key("ret")
+        wait_desktop(vm, "welcome", 90)
+        clicker(vm)(640, 340, "clicked")
+        power_off_from_terminal(vm)
+
+
+@test("desktop")
+def live_desktop_nomodeset(ctx, work):
+    """The safe entry of the menu: the picture memory of the firmware, through simpledrm."""
+    with VM(work, "live-nomodeset", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
+        vm.wait_picture("grub", 90)
+        vm.key("g")
+        wait_desktop(vm, "welcome", 90)
+        power_off_from_terminal(vm)
+
+
+def power_off_from_terminal(vm):
+    vm.key("meta_l", "ret")
+    time.sleep(3 * SLOW)
+    vm.type("(cat /proc/cmdline; pidof labwc andesite-shell && echo session-runs) >/tmp/o; doas cp /tmp/o /dev/ttyS0\n")
+    vm.expect("session-runs", 30)
+    vm.screenshot("terminal")
+    power_off_seen(vm)
+
+
+@test("desktop")
+def install_graphical(ctx, work):
+    """The graphical installer with the mouse, then the installed system."""
+    disk = ctx.disk("install-graphical", "24G")
+    with VM(work, "installer", uefi=True, iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
+        vm.wait_picture("grub", 90)
+        vm.key("ret")
+        wait_desktop(vm, "welcome", 90)
+        shoot = clicker(vm)
+        shoot(793, 520, "1-language", 3)
+        for page in ("2-keyboard", "3-time-zone", "4-disk", "5-account"):
+            shoot(1003, 669, page)
+        vm.type("Tess Tester")
+        shoot(550, 379)
+        vm.type(PASSWORD)
+        shoot(550, 434)
+        vm.type(PASSWORD)
+        shoot(1003, 669, "6-look")
+        shoot(1003, 669, "7-summary")
+        shoot(1003, 669, "8-sure")
+        shoot(640, 395, "9-progress", 5)
+        end = time.time() + 900 * SLOW
+        # The page at the end has the button "Restart now" in the accent colour.
+        while time.time() < end and vm.proc.poll() is None:
+            time.sleep(5 * SLOW)
+            if vm.accent_at(640, 451):
+                vm.screenshot("10-done")
+                shoot(640, 451, None, 10)
+        check(vm.proc.poll() is not None, "the installer did not restart the computer")
+    with VM(work, "installed", uefi=True, disks=[disk], memory=3072, log=say) as vm:
+        wait_desktop(vm, "login-screen", 120)
         vm.type("wrong\n")
-        time.sleep(6 * SLOW)
-        vm.screenshot("greeter-wrong-password")
+        time.sleep(3 * SLOW)
+        vm.screenshot("wrong-password")
         vm.type(PASSWORD + "\n")
-        time.sleep(30 * SLOW)
+        time.sleep(20 * SLOW)
         vm.screenshot("desktop")
-        vm.send("tess\n")
-        vm.expect(r"[Pp]assword: ", 60)
-        vm.send(PASSWORD + "\n")
-        vm.prepare_shell()
-        check("andesite-shell" in vm.run("ps -eo user:20,args"), "the desktop does not run")
-        power_off(vm, "su -c poweroff")
+        vm.key("meta_l", "ret")
+        time.sleep(4 * SLOW)
+        vm.type("doas sh -c 'cat /etc/hostname; dinitctl list | grep X; pidof labwc andesite-shell && echo session-runs' >/tmp/o 2>&1\n")
+        time.sleep(1 * SLOW)
+        vm.type(PASSWORD + "\n")
+        time.sleep(1 * SLOW)
+        vm.type("doas cp /tmp/o /dev/ttyS0\n")
+        m = vm.expect(r"(?s)tess-pc(.*)session-runs", 30)
+        check("X" not in m[1], f"services failed: {m[1]}")
+        vm.key("meta_l", "l")
+        time.sleep(2 * SLOW)
+        vm.screenshot("locked")
+        vm.type(PASSWORD + "\n")
+        time.sleep(3 * SLOW)
+        vm.screenshot("unlocked")
+        # Log out: back to the login screen.
+        vm.type("andesite-session call LogOut\n")
+        clicker(vm)(735, 410, None, 3)  # "Log out", after the question about the open window
+        wait_desktop(vm, "logged-out", 40)
+        vm.type(PASSWORD + "\n")
+        time.sleep(15 * SLOW)
+        vm.screenshot("second-login")
+        vm.key("meta_l", "ret")
+        time.sleep(4 * SLOW)
+        power_off_seen(vm)
 
 
 @test("desktop")
 def first_start(ctx, work):
     disk = ctx.disk("first-start", "24G")
     with VM(work, "install-first-start", iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
-        install(ctx, vm, answers(PROFILE="desktop", USER_NAME="", USER_PASSWORD=""))
+        install(ctx, vm, answers(PROFILE="desktop", USER_NAME="", USER_PASSWORD="", KERNEL_OPTIONS=""))
     with VM(work, "first-start", disks=[disk], memory=3072, log=say) as vm:
-        vm.expect(r"login: ", 300)
-        time.sleep(20 * SLOW)
-        vm.screenshot("assistant")
+        wait_desktop(vm, "assistant", 120)
 
 
 # --- main ---------------------------------------------------------------------------
