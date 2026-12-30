@@ -372,6 +372,44 @@ static void cancel(const char *s, const char *d)
 }
 static void test_cancel(void) { on_both(cancel); }
 
+/* Failing a directory flush must keep the source, even after the regular
+ * file itself was written and synced successfully. */
+static const char *fail_sync;
+int __real_fsync(int);
+int __wrap_fsync(int fd)
+{
+  struct stat a, b;
+  if (fail_sync && !stat(fail_sync, &a) && !fstat(fd, &b) &&
+      a.st_dev == b.st_dev && a.st_ino == b.st_ino) {
+    errno = EIO;
+    return -1;
+  }
+  return __real_fsync(fd);
+}
+
+static void sync_error(const char *s, const char *d)
+{
+  /* Merging two folders exercises the copy path on one file system too. */
+  put(s, "folder/new", "original");
+  put(d, "folder/keep", "untouched");
+  g_autofree char *from = at(s, "folder"), *to = at(d, "folder");
+  const char *targets[] = { to, d };
+  for (guint i = 0; i < G_N_ELEMENTS(targets); i++) {
+    g_autoptr(GError) e = NULL;
+    Answer a = { CONFLICT_REPLACE };
+    fail_sync = targets[i];
+    FileOp *op = run(OP_MOVE, from, d, &a, NULL, &e);
+    fail_sync = NULL;
+    g_assert_error(e, G_IO_ERROR, (int)g_io_error_from_errno(EIO));
+    g_assert_cmpuint(file_op_get_results(op)->len, ==, 0);
+    assert_text(s, "folder/new", "original");
+    assert_text(d, "folder/keep", "untouched");
+    assert_text(d, "folder/new", "original");
+    file_op_free(op);
+  }
+}
+static void test_sync_error(void) { on_both(sync_error); }
+
 /* The target runs full: the move fails and keeps everything. */
 static void test_full(void)
 {
@@ -562,6 +600,19 @@ static void test_trash(void)
     trash_on(shm);
 }
 
+static void test_ordinary_files_folder(void)
+{
+  g_autofree char *d = fresh(disk), *item = at(d, "files/note");
+  const char *info = "[Trash Info]\nPath=/old/note\n";
+  put(d, "files/note", "mine");
+  put(d, "info/note.trashinfo", info);
+  wipe(item);
+  assert_text(d, "info/note.trashinfo", info);
+  g_assert_null(trash_info_path(item));
+  g_assert_null(trash_original_path(item));
+  wipe(d);
+}
+
 static void test_names(void)
 {
   g_autofree char *d = fresh(disk);
@@ -632,10 +683,12 @@ int main(int argc, char **argv)
   g_test_add_func("/ops/same-place", test_same_place);
   g_test_add_func("/ops/into-itself", test_into_itself);
   g_test_add_func("/ops/cancel", test_cancel);
+  g_test_add_func("/ops/sync-error", test_sync_error);
   g_test_add_func("/ops/full", test_full);
   g_test_add_func("/ops/trouble", test_trouble);
   g_test_add_func("/ops/delete-links", test_delete_links);
   g_test_add_func("/ops/trash", test_trash);
+  g_test_add_func("/ops/ordinary-files-folder", test_ordinary_files_folder);
   g_test_add_func("/ops/names", test_names);
   g_test_add_func("/ops/xattr", test_xattr);
   int rc = g_test_run();
