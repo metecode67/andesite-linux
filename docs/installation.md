@@ -22,6 +22,10 @@ only if the command succeeds **and prints your ISO's filename followed by
 `: OK`**. If it fails, check that both files came from the same release and
 download them again before booting or writing the image.
 
+This check detects a damaged or incomplete download; the checksum list is not
+itself a signature proving who produced the image. Download both files from the
+project's official release page rather than an untrusted source.
+
 ## Make the medium
 
 In a virtual machine, attach the verified ISO as a virtual DVD; no USB write is
