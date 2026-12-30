@@ -266,10 +266,10 @@ def live_bios(ctx, work):
 
 @test()
 def live_splash(ctx, work):
-    """The first entry of the menu, as most people see it."""
+    """The splash until the text login, and at shutdown."""
     with VM(work, "live-splash", iso=ctx.iso, log=say) as vm:
         vm.wait_picture("grub", 60)
-        vm.key("ret")
+        vm.key("t")  # text mode, the first entry of an image without the desktop
         seen = 0
         for i in range(9 * SLOW):
             if vm.colors("probe") >= 200:
@@ -358,7 +358,12 @@ def install_interactive(ctx, work):
             vm.screenshot(name)
 
     with VM(work, "dialogs", uefi=True, iso=ctx.iso, disks=[disk], log=say) as vm:
-        live_shell(vm)
+        vm.wait_picture("grub", 90)
+        vm.key("t")
+        time.sleep(5 * SLOW)
+        while vm.is_splash() or vm.colors("probe") < 3:
+            time.sleep(1)
+        time.sleep(5 * SLOW)
         step("andesite-install\n", "1-welcome", 1.5)
         step("\n", None, 1.5)
         step("german", "2-keyboard")
