@@ -93,7 +93,8 @@ In the text installer, choose "Use partitions that I have made myself" instead o
 disk. You can open a shell to run `cfdisk`, and then say what each partition is for
 and whether it is formatted. Check the partition requirements before you continue.
 
-* One partition for `/`.
+* One partition for `/`. Use a Linux file system such as ext4. FAT cannot
+  store the ownership and permissions the system needs.
 * Under UEFI, one FAT EFI system partition mounted on `/boot/efi` or `/efi`.
   Choose `keep` to share an existing EFI partition with another system.
   Choosing `vfat` formats it and erases its contents.
@@ -103,8 +104,10 @@ and whether it is formatted. Check the partition requirements before you continu
 Unmount partitions and disable swap on the target devices before installing.
 Do not assign a disk and one of its partitions in the same plan.
 Give each file system a different mount point. Use absolute paths such as
-`/home` without trailing slashes, `.` or `..` components. The installer checks
-the plan again immediately before it starts writing.
+`/home` without trailing slashes, `.` or `..` components. Leave `/dev`, `/proc`,
+`/sys`, `/run` and their subdirectories to the system. The installer checks
+that the required formatting tools are available. It rechecks the entire
+plan immediately before it starts writing.
 
 Use `swap:keep` for an **existing swap partition**. To erase a partition and
 initialize it as swap, select **Create swap** or specify `swap:mkswap` in the
