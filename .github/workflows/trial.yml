@@ -1,14 +1,27 @@
 # Temporary, on this branch alone: do the new packages build with Andesite's own toolchain?
 name: Trial
 on: { push: { branches: [claude/screen-reader-trial] } }
-permissions: { contents: read, actions: read }
-concurrency: { group: trial-voice, cancel-in-progress: true }
+permissions: { contents: read, actions: read, checks: write, pull-requests: read }
+concurrency: { group: trial-last, cancel-in-progress: true }
 env: { ANDESITE_JOBS: 4, ANDESITE_UNSIGNED: 1, BEFORE: "52833805574" }
 jobs:
+  wait: # for the job "desktop" of the run in BEFORE, which builds nearly everything that is needed here
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          for i in $(seq 340); do
+            s=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BEFORE" --jq .status) || s=unknown
+            [ "$s" != completed ] || exit 0
+            sleep 60
+          done
+          exit 1
   build:
+    needs: wait
     runs-on: ubuntu-24.04
     timeout-minutes: 358
-    strategy: { fail-fast: false, matrix: { include: [ { name: voice, packages: speech-dispatcher python-dasbus at-spi2-core } ] } }
+    strategy: { fail-fast: false, matrix: { include: [ { name: desktop, packages: orca labwc } ] } }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v7
@@ -37,3 +50,11 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: "repo-${{ matrix.name }}", path: build/repo, compression-level: 0, retention-days: 2 }
+      - name: Tell pull request 44
+        if: always()
+        env: { GH_TOKEN: "${{ github.token }}", RESULT: "${{ job.status }}" }
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/44" --jq .head.sha)
+          [ "$RESULT" = success ] && c=success || c=failure
+          gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name="Orca with Andesite's own toolchain" -f head_sha="$sha" -f status=completed -f conclusion=$c \
+            -f "output[title]=Built from the recipes at ${GITHUB_SHA:0:7}" -f "output[summary]=Run $GITHUB_RUN_ID of the temporary branch claude/screen-reader-trial"
