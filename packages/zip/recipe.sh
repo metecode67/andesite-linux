@@ -11,7 +11,8 @@ options=(noparallel)
 
 build() {
 	# Pre-C99 source, and a configure script that takes failed probes for missing functions.
-	make -f unix/Makefile prefix=/usr CC="gcc -std=gnu89" BIND="gcc" LFLAGS1="$LDFLAGS" \
+	# With Unicode support all tools need the CRC code, which OCRCU8 links once.
+	make -f unix/Makefile prefix=/usr CC="gcc -std=gnu89" BIND="gcc" LFLAGS1="$LDFLAGS" OCRCU8=crc32_.o OCRCTB= \
 		CFLAGS="$CFLAGS -I. -DUNIX -DLARGE_FILE_SUPPORT -DUNICODE_SUPPORT -DHAVE_DIRENT_H -DHAVE_TERMIOS_H -DNO_BZIP2_SUPPORT" \
 		zips
 }
