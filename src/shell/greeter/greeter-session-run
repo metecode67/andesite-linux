@@ -1,4 +1,4 @@
 #!/bin/sh
 # The compositor ends with its program.
-dbus-run-session -- "$@"
+andesite-session greeter "$@"
 labwc --exit

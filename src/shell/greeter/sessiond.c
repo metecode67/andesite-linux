@@ -202,14 +202,14 @@ static bool session_exists(const char *id)
 	return safe_name(id) && !access(path, R_OK);
 }
 
-/* The look chosen in the assistant, as the user's own settings. */
-static void write_look(const struct passwd *p, const char *scheme, const char *accent)
+/* The look chosen in the assistant, and the screen reader (yes or no), as the user's own settings. */
+static void write_look(const struct passwd *p, const char *scheme, const char *accent, const char *reader)
 {
 	char text[256];
 	if (!safe_name(scheme) || !safe_name(accent))
 		return;
-	int n = snprintf(text, sizeof text, "[org/andesite/desktop]\ncolor-scheme='%s'\naccent='%s'\nsetup-done=true\n",
-			 scheme, accent);
+	int n = snprintf(text, sizeof text, "[org/andesite/desktop]\ncolor-scheme='%s'\naccent='%s'\nscreen-reader=%s\nsetup-done=true\n",
+			 scheme, accent, strcmp(reader, "yes") ? "false" : "true");
 	pid_t pid = fork();
 	if (pid == 0) { /* as the user: the home directory is not ours to trust */
 		if (initgroups(p->pw_name, p->pw_gid) || setgid(p->pw_gid) || setuid(p->pw_uid) || chdir(p->pw_dir))
@@ -235,7 +235,7 @@ static void handle(char **arg, int n, Reply *r)
 		add(r, status_text);
 		add(r, last_user);
 		add(r, last_session);
-	} else if ((!strcmp(cmd, "login") && n == 4) || (!strcmp(cmd, "setup-done") && n == 5)) {
+	} else if ((!strcmp(cmd, "login") && n == 4) || (!strcmp(cmd, "setup-done") && n == 6)) {
 		bool setup = *cmd == 's';
 		const char *session = setup || !*arg[3] ? "andesite" : arg[3];
 		if (setup && access(FIRST_START, F_OK))
@@ -255,7 +255,7 @@ static void handle(char **arg, int n, Reply *r)
 		snprintf(next.session, sizeof next.session, "%s", session);
 		next.set = true;
 		if (setup) {
-			write_look(getpwnam(arg[1]), arg[3], arg[4]);
+			write_look(getpwnam(arg[1]), arg[3], arg[4], arg[5]);
 			unlink(FIRST_START);
 		}
 		add(r, "ok");

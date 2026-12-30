@@ -16,6 +16,7 @@ static const AndesiteSettingsEntry entries[] = {
     { "look", "Accent color", "colour theme", NULL },
     { "look", "Wallpaper", "background picture desktop", NULL },
     { "look", "Text size", "font larger bigger accessibility zoom", NULL },
+    { "look", "Screen reader", "accessibility blind voice speech speak orca narrator", NULL },
     { "look", "Animations", "motion effects transparency reduce", NULL },
     { "look", "Pointer size", "cursor mouse accessibility", NULL },
     { "taskbar", "Taskbar and Start", "panel dock menu pins", "view-app-grid-symbolic" },

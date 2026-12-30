@@ -18,6 +18,7 @@
     <key name="display-scale" type="a{sd}"><default>{}</default><summary>Scale of each display, by connector name</summary></key>
     <key name="display-mode" type="a{ss}"><default>{}</default><summary>WIDTHxHEIGHT@RATE of each display, by connector name</summary></key>
     <key name="animations" type="b"><default>true</default></key>
+    <key name="screen-reader" type="b"><default>false</default><summary>Orca says what is on the screen</summary></key>
     <key name="transparency" type="b"><default>true</default></key>
     <key name="cursor-size" type="i"><range min="16" max="96"/><default>24</default></key>
     <key name="night-light" type="b"><default>false</default></key>

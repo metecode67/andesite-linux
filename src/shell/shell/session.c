@@ -7,6 +7,8 @@
  *   andesite-session terminal [ARG...]    the terminal with the desktop's colours
  *   andesite-session displays             apply the display settings (after a screen was connected)
  *   andesite-session power-button | suspend
+ *   andesite-session screen-reader [on | off]   without a word, the other one
+ *   andesite-session greeter PROGRAM [ARG...]   the login screen's session; ends with the program
  */
 #include "session.h"
 #include <errno.h>
@@ -24,7 +26,7 @@
 #include <unistd.h>
 
 static GMainLoop *loop;
-static GSettings *gnome;
+static GSettings *gnome, *applications;
 static guint reconfigure_id;
 
 GSettings *session_settings(void)
@@ -57,7 +59,19 @@ gboolean session_is_dark(void)
 
 /* --- Children ------------------------------------------------------------- */
 
-typedef struct { const char *name; const char *const *argv; gboolean needs_pipewire; gint64 started; int quick_deaths, waited; GPid pid; } Service;
+typedef struct {
+    const char *name;
+    const char *const *argv;
+    gboolean (*ready)(void);  /* what has to be there first */
+    const char *key;          /* runs only while this setting is on */
+    gint64 started;
+    int quick_deaths, waited;
+    GPid pid;
+    gboolean stopping;
+    guint kill_id;
+} Service;
+
+static GDBusConnection *session_bus;
 
 static void child_setup(gpointer data)
 {
@@ -79,14 +93,40 @@ static gboolean pipewire_answers(void)
     return ok;
 }
 
+/* The compositor gives a screen reader the keys for its commands, but only if it offers that when the reader starts. */
+static gboolean reader_can_start(void)
+{
+    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(session_bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "NameHasOwner", g_variant_new("(s)", "org.freedesktop.a11y.Manager"), G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
+    gboolean has = FALSE;
+    if (reply)
+        g_variant_get(reply, "(b)", &has);
+    return has && pipewire_answers();
+}
+
+static gboolean service_wanted(Service *s) { return !s->key || g_settings_get_boolean(session_settings(), s->key); }
+
 static void service_exited(GPid pid, int status, gpointer data)
 {
     Service *s = data;
     const char *compositor = g_getenv("LABWC_PID");
+    gboolean stopped = s->stopping;
     g_spawn_close_pid(pid);
     s->pid = 0;
+    s->stopping = FALSE;
+    g_clear_handle_id(&s->kill_id, g_source_remove);
     if (compositor && kill(atoi(compositor), 0) && errno == ESRCH) { /* logging out */
         g_main_loop_quit(loop);
+        return;
+    }
+    if (!service_wanted(s))
+        return;
+    if (stopped) { /* turned off and on again before it was gone */
+        service_start(s);
+        return;
+    }
+    if (s->key && WIFEXITED(status) && !WEXITSTATUS(status)) { /* the user ended it, with its own command for that */
+        g_settings_set_boolean(session_settings(), s->key, FALSE);
         return;
     }
     s->quick_deaths = g_get_monotonic_time() - s->started < 10 * G_USEC_PER_SEC ? s->quick_deaths + 1 : 0;
@@ -104,9 +144,9 @@ static gboolean service_start(gpointer data)
     g_autoptr(GError) error = NULL;
     GPid pid;
     g_autofree char *found = g_find_program_in_path(s->argv[0]);
-    if (!found)
+    if (!found || s->pid || !service_wanted(s))
         return G_SOURCE_REMOVE; /* not installed: sound is optional */
-    if (s->needs_pipewire && !pipewire_answers() && s->waited++ < 300) {
+    if (s->ready && !s->ready() && s->waited++ < 300) {
         g_timeout_add(100, service_start, s);
         return G_SOURCE_REMOVE;
     }
@@ -119,6 +159,35 @@ static gboolean service_start(gpointer data)
     s->pid = pid;
     g_child_watch_add(pid, service_exited, s);
     return G_SOURCE_REMOVE;
+}
+
+static gboolean service_kill(gpointer data)
+{
+    Service *s = data;
+    s->kill_id = 0;
+    kill(s->pid, SIGKILL);
+    return G_SOURCE_REMOVE;
+}
+
+static void service_stop(Service *s)
+{
+    if (!s->pid || s->stopping)
+        return;
+    s->stopping = TRUE;
+    s->kill_id = g_timeout_add_seconds(5, service_kill, s); /* it says goodbye first, unless it hangs */
+    kill(s->pid, SIGTERM);
+}
+
+static const char *const pipewire[] = { "pipewire", NULL }, *const wireplumber[] = { "wireplumber", NULL },
+    *const pulse[] = { "pipewire-pulse", NULL }, *const shell[] = { "andesite-shell", NULL }, *const orca[] = { "orca", "--replace", NULL };
+static Service reader = { "orca", orca, reader_can_start, "screen-reader" };
+
+static void on_reader(void)
+{
+    if (service_wanted(&reader))
+        service_start(&reader);
+    else
+        service_stop(&reader);
 }
 
 /* --- Programs that start with the session ---------------------------------- */
@@ -160,6 +229,9 @@ static void on_shell(GDBusConnection *bus, const char *name, const char *owner, 
 
 static void mirror(void)
 {
+    /* Web pages, among others, are only described while this is on. */
+    if (applications)
+        g_settings_set_boolean(applications, "screen-reader-enabled", g_settings_get_boolean(session_settings(), "screen-reader"));
     if (!gnome)
         return;
     static const struct { const char *nick, *gnome; } accents[] = {
@@ -216,11 +288,13 @@ static gboolean reconfigure(gpointer data)
 static void on_setting(GSettings *s, const char *key, gpointer data)
 {
     static const char *const relevant[] = { "color-scheme", "accent", "text-scale", "cursor-size", "animations", "workspaces", "keyboard-",
-        "pointer-", "mouse-", "touchpad-", "left-handed" };
+        "pointer-", "mouse-", "touchpad-", "left-handed", "screen-reader" };
     if (g_str_has_prefix(key, "display-")) {
         config_apply_displays();
         return;
     }
+    if (g_str_equal(key, "screen-reader"))
+        on_reader();
     for (gsize i = 0; i < G_N_ELEMENTS(relevant); i++)
         if (g_str_has_prefix(key, relevant[i]) && !reconfigure_id)
             reconfigure_id = g_timeout_add(120, reconfigure, NULL); /* a slider sends many */
@@ -241,8 +315,14 @@ static gboolean on_term(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-/* Inside the compositor. */
-static int inside(void)
+static GSettings *settings_if_installed(const char *id)
+{
+    g_autoptr(GSettingsSchema) schema = g_settings_schema_source_lookup(g_settings_schema_source_get_default(), id, TRUE);
+    return schema ? g_settings_new_full(schema, NULL, NULL) : NULL;
+}
+
+/* Programs that the bus starts need to know about the compositor. */
+static gboolean open_bus(void)
 {
     static const char *const names[] = { "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_RUNTIME_DIR", "DISPLAY",
         "GSETTINGS_BACKEND", "XCURSOR_THEME", "XCURSOR_SIZE", "PATH", "LANG" };
@@ -250,35 +330,83 @@ static int inside(void)
     g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
     if (!bus) {
         g_printerr("andesite-session: %s\n", error->message);
-        return 1;
+        return FALSE;
     }
-    loop = g_main_loop_new(NULL, FALSE);
     g_auto(GVariantBuilder) env = G_VARIANT_BUILDER_INIT(G_VARIANT_TYPE("a{ss}"));
     for (gsize i = 0; i < G_N_ELEMENTS(names); i++)
         if (g_getenv(names[i]))
             g_variant_builder_add(&env, "{ss}", names[i], g_getenv(names[i]));
     g_dbus_connection_call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "UpdateActivationEnvironment",
                            g_variant_new("(a{ss})", &env), NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+    session_bus = g_steal_pointer(&bus);
+    loop = g_main_loop_new(NULL, FALSE);
+    applications = settings_if_installed("org.gnome.desktop.a11y.applications");
+    return TRUE;
+}
 
-    g_autoptr(GSettingsSchema) schema = g_settings_schema_source_lookup(g_settings_schema_source_get_default(), "org.gnome.desktop.interface", TRUE);
-    if (schema)
-        gnome = g_settings_new_full(schema, NULL, NULL);
+/* Inside the compositor. */
+static int inside(void)
+{
+    if (!open_bus())
+        return 1;
+    gnome = settings_if_installed("org.gnome.desktop.interface");
     reconfigure(NULL);
     config_apply_displays();
     g_signal_connect(session_settings(), "changed", G_CALLBACK(on_setting), NULL);
     g_timeout_add_seconds(60, on_quarter, NULL);
 
-    static const char *const pipewire[] = { "pipewire", NULL }, *const wireplumber[] = { "wireplumber", NULL },
-        *const pulse[] = { "pipewire-pulse", NULL }, *const shell[] = { "andesite-shell", NULL };
-    static Service services[] = { { "pipewire", pipewire }, { "wireplumber", wireplumber, TRUE }, { "pipewire-pulse", pulse, TRUE }, { "andesite-shell", shell } };
+    static Service services[] = { { "pipewire", pipewire }, { "wireplumber", wireplumber, pipewire_answers },
+        { "pipewire-pulse", pulse, pipewire_answers }, { "andesite-shell", shell } };
     for (gsize i = 0; i < G_N_ELEMENTS(services); i++)
         service_start(&services[i]);
     pulse_service = &services[2];
-    g_bus_watch_name_on_connection(bus, "org.andesite.Shell1", G_BUS_NAME_WATCHER_FLAGS_NONE, on_shell, NULL, NULL, NULL);
+    service_start(&reader);
+    g_bus_watch_name_on_connection(session_bus, "org.andesite.Shell1", G_BUS_NAME_WATCHER_FLAGS_NONE, on_shell, NULL, NULL, NULL);
     g_unix_signal_add(SIGTERM, on_term, NULL);
     g_unix_signal_add(SIGINT, on_term, NULL);
     g_main_loop_run(loop);
     return 0;
+}
+
+/* --- The login screen ------------------------------------------------------- */
+
+static int greeter_status;
+
+static void program_exited(GPid pid, int status, gpointer data)
+{
+    greeter_status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    g_main_loop_quit(loop);
+}
+
+/* Sound is only for the screen reader, which keeps it for as long as the login screen lives. */
+static void on_greeter_reader(void)
+{
+    static Service services[] = { { "pipewire", pipewire, NULL, "screen-reader" }, { "wireplumber", wireplumber, pipewire_answers, "screen-reader" },
+        { "pipewire-pulse", pulse, pipewire_answers, "screen-reader" } }; /* this one has a silent output for computers without any; speech would hang */
+    for (gsize i = 0; service_wanted(&reader) && i < G_N_ELEMENTS(services); i++)
+        service_start(&services[i]);
+    mirror();
+    on_reader();
+}
+
+static int greeter(char **argv)
+{
+    g_autoptr(GError) error = NULL;
+    GPid pid;
+    if (!open_bus())
+        return 1;
+    g_signal_connect(session_settings(), "changed::screen-reader", G_CALLBACK(on_greeter_reader), NULL);
+    on_greeter_reader();
+    if (!g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_CHILD_INHERITS_STDIN,
+                       child_setup, NULL, &pid, &error)) {
+        g_printerr("andesite-session: %s\n", error->message);
+        return 1;
+    }
+    g_child_watch_add(pid, program_exited, NULL);
+    g_unix_signal_add(SIGTERM, on_term, NULL);
+    g_unix_signal_add(SIGINT, on_term, NULL);
+    g_main_loop_run(loop);
+    return greeter_status;
 }
 
 /* --- The outer process ----------------------------------------------------- */
@@ -467,6 +595,24 @@ static int power_button(void)
          : g_str_equal(action, "nothing") ? 0 : call(1, menu);
 }
 
+static int screen_reader(int argc, char **argv)
+{
+    gboolean now = g_settings_get_boolean(session_settings(), "screen-reader");
+    gboolean on = argc ? g_str_equal(argv[0], "on") : !now;
+    g_autofree char *found = g_find_program_in_path("orca");
+    if (argc > 1 || (argc && !on && !g_str_equal(argv[0], "off"))) {
+        g_printerr("usage: andesite-session screen-reader [on | off]\n");
+        return 2;
+    }
+    if (on && !found) {
+        g_printerr("andesite-session: the screen reader is not installed; its package is orca\n");
+        return 1;
+    }
+    g_settings_set_boolean(session_settings(), "screen-reader", on);
+    g_settings_sync();
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     g_setenv("GSETTINGS_BACKEND", "keyfile", FALSE);
@@ -484,6 +630,9 @@ int main(int argc, char **argv)
     if (g_str_equal(argv[1], "displays")) return config_apply_displays(), 0;
     if (g_str_equal(argv[1], "power-button")) return power_button();
     if (g_str_equal(argv[1], "suspend")) return system_power("Suspend");
-    g_printerr("usage: andesite-session [call METHOD [ARG] | open APP [URI] | browser | terminal [ARG...] | displays | power-button | suspend]\n");
+    if (g_str_equal(argv[1], "screen-reader")) return screen_reader(argc - 2, argv + 2);
+    if (g_str_equal(argv[1], "greeter") && argc > 2) return greeter(argv + 2);
+    g_printerr("usage: andesite-session [call METHOD [ARG] | open APP [URI] | browser | terminal [ARG...] | displays | power-button | suspend |\n"
+               "                         screen-reader [on | off] | greeter PROGRAM [ARG...]]\n");
     return argc > 1 && g_str_equal(argv[1], "--help") ? 0 : 2;
 }

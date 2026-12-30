@@ -236,6 +236,9 @@ GtkWidget *page_look_new(void)
     row_slider(reading, "Text size", NULL, "text-scale", 0.75, 2.0, 0.05, "format-text-bold-symbolic", NULL);
     row_choice(reading, "Pointer size", NULL, "cursor-size", (const char *[]){ "24", "32", "48", "64", NULL },
                (const char *[]){ "Normal", "Large", "Larger", "Largest", NULL });
+    g_autofree char *orca = g_find_program_in_path("orca");
+    if (orca)
+        row_switch(reading, "Screen reader", "Says what is on the screen. Super+Alt+S turns it on and off, also on the login screen.", "screen-reader");
     row_switch(reading, "Animations", NULL, "animations");
     row_switch(reading, "Transparent taskbar and menus", NULL, "transparency");
     return GTK_WIDGET(page);
