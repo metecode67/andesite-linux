@@ -4,9 +4,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glib/gstdio.h>
+#include <sched.h>
 #include <string.h>
+#include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/sysmacros.h>
+#include <sys/un.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
@@ -329,39 +332,43 @@ static void test_into_itself(void)
   wipe(d);
 }
 
-/* Cancel in the middle of a big file: no partial file under any name, source intact. */
-typedef struct { FileOp *op; GCancellable *c; } Watch;
-static gpointer cancel_soon(gpointer data)
+/* Cancel at the first checkpoint after a chunk has been copied. Racing a
+ * polling thread against the disk can miss the copy or hang on early failure. */
+static FileOp *watched;
+gboolean __real_g_cancellable_set_error_if_cancelled(GCancellable *, GError **);
+gboolean __wrap_g_cancellable_set_error_if_cancelled(GCancellable *c, GError **error)
 {
-  Watch *w = data;
-  OpProgress p;
-  do {
-    g_usleep(200);
-    file_op_get_progress(w->op, &p);
-  } while (p.bytes_done < (8 << 20));
-  g_cancellable_cancel(w->c);
-  return NULL;
+  if (watched && c) {
+    OpProgress p;
+    file_op_get_progress(watched, &p);
+    if (p.bytes_done > 0 && p.bytes_done < p.bytes_total)
+      g_cancellable_cancel(c);
+  }
+  return __real_g_cancellable_set_error_if_cancelled(c, error);
 }
+
 static void cancel(const char *s, const char *d)
 {
   struct stat a, b;
-  if (stat(s, &a) || stat(d, &b) || a.st_dev == b.st_dev)
-    return; /* a rename cannot be interrupted, and a reflink is instant */
-  g_autofree char *big = at(s, "big"), *data = g_malloc(256 << 20);
-  memset(data, 'x', 256 << 20);
-  g_assert_true(g_file_set_contents(big, data, 256 << 20, NULL));
+  g_assert_no_errno(stat(s, &a));
+  g_assert_no_errno(stat(d, &b));
+  g_autofree char *big = at(s, "big"), *data = g_strnfill(8 << 20, 'x');
+  g_assert_true(g_file_set_contents(big, data, 8 << 20, NULL));
   const char *paths[] = { big, NULL };
-  Watch w = { file_op_new(OP_MOVE, paths, d), g_cancellable_new() };
-  GThread *t = g_thread_new("cancel", cancel_soon, &w);
+  g_autoptr(GCancellable) c = g_cancellable_new();
+  FileOp *op = file_op_new(a.st_dev == b.st_dev ? OP_COPY : OP_MOVE, paths, d);
   g_autoptr(GError) e = NULL;
-  g_assert_false(file_op_run(w.op, w.c, &e));
+  watched = op;
+  g_assert_false(file_op_run(op, c, &e));
+  watched = NULL;
   g_assert_error(e, G_IO_ERROR, G_IO_ERROR_CANCELLED);
-  g_thread_join(t);
+  OpProgress p;
+  file_op_get_progress(op, &p);
+  g_assert_cmpuint(p.bytes_done, ==, 0);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 0);
   g_assert_cmpuint(count(d), ==, 0);
-  g_assert_no_errno(stat(big, &a));
-  g_assert_cmpint(a.st_size, ==, 256 << 20);
-  file_op_free(w.op);
-  g_object_unref(w.c);
+  assert_text(s, "big", data);
+  file_op_free(op);
 }
 static void test_cancel(void) { on_both(cancel); }
 
@@ -372,10 +379,17 @@ static void test_full(void)
     g_test_skip("needs root to mount a small file system");
     return;
   }
-  g_autofree char *s = fresh(disk), *d = fresh(disk);
-  g_autofree char *cmd = g_strdup_printf("mount -t tmpfs -o size=1m small %s", d);
-  if (g_spawn_command_line_sync(cmd, NULL, NULL, NULL, NULL), !g_file_test(d, G_FILE_TEST_IS_DIR))
+  if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) {
+    g_test_skip_printf("cannot isolate test mounts: %s", g_strerror(errno));
     return;
+  }
+  g_autofree char *s = fresh(disk), *d = fresh(disk);
+  if (mount("small", d, "tmpfs", MS_NOSUID | MS_NODEV, "size=1m") != 0) {
+    g_test_skip_printf("cannot mount a private tmpfs: %s", g_strerror(errno));
+    wipe(s);
+    wipe(d);
+    return;
+  }
   g_autofree char *data = g_strnfill(700 * 1024, 'x');
   put(s, "m/one", data);
   put(s, "m/two", data);
@@ -385,8 +399,7 @@ static void test_full(void)
   g_assert_error(e, G_IO_ERROR, G_IO_ERROR_NO_SPACE);
   g_assert_true(have(s, "m/one") && have(s, "m/two"));
   g_assert_cmpuint(count(d), ==, 0);
-  g_autofree char *um = g_strdup_printf("umount %s", d);
-  g_spawn_command_line_sync(um, NULL, NULL, NULL, NULL);
+  g_assert_no_errno(umount(d));
   wipe(s);
   wipe(d);
 }
@@ -403,13 +416,21 @@ static void trouble(const char *s, const char *d)
 {
   struct stat a, b;
   put(s, "m/ok", "1");
-  g_autofree char *m = at(s, "m"), *dev = at(s, "m/dev");
-  if (mknod(dev, S_IFCHR | 0600, makedev(1, 3)))
-    return; /* not root */
-  stat(s, &a);
-  stat(d, &b);
+  g_autofree char *m = at(s, "m");
+  g_assert_no_errno(stat(s, &a));
+  g_assert_no_errno(stat(d, &b));
   if (a.st_dev == b.st_dev)
     return;
+  /* TMPDIR can be longer than a Unix socket address. */
+  int dirfd = open(m, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  g_assert_no_errno(dirfd);
+  struct sockaddr_un addr = { .sun_family = AF_UNIX };
+  g_snprintf(addr.sun_path, sizeof addr.sun_path, "/proc/self/fd/%d/dev", dirfd);
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  g_assert_no_errno(fd);
+  g_assert_no_errno(bind(fd, (struct sockaddr *)&addr, sizeof addr));
+  close(fd);
+  close(dirfd);
   const char *paths[] = { m, NULL };
   Trouble t = { TROUBLE_CANCEL, 0 };
   FileOp *op = file_op_new(OP_MOVE, paths, d);
@@ -505,12 +526,17 @@ static void trash_on(const char *base)
   file_op_free(op);
 
   /* restoring does not overwrite what took the place */
+  g_autofree char *left = NULL;
   for (int i = 0; i < 2; i++) {
     put(d, "again", i ? "second" : "first");
     g_autofree char *again = at(d, "again");
     op = file_op_new(OP_TRASH, (const char *[]){ again, NULL }, NULL);
     g_assert_true(file_op_run(op, NULL, &e));
-    if (i) {
+    if (!i) {
+      g_assert_cmpuint(file_op_get_results(op)->len, ==, 1);
+      OpResult *item = g_ptr_array_index(file_op_get_results(op), 0);
+      left = g_strdup(item->to);
+    } else {
       put(d, "again", "newer");
       undo = file_op_new_pairs(OP_RESTORE, file_op_get_results(op), TRUE);
       Answer ans = { CONFLICT_KEEP_BOTH };
@@ -522,17 +548,11 @@ static void trash_on(const char *base)
     }
     file_op_free(op);
   }
-  /* emptying: deleting an item removes its info file too */
-  g_autoptr(GPtrArray) left = trash_list();
-  for (guint i = 0; i < left->len; i++) {
-    TrashItem *t = left->pdata[i];
-    if (!g_str_has_prefix(t->path, root) && !(shm && g_str_has_prefix(t->path, "/dev/shm/")))
-      continue;
-    g_autofree char *info = trash_info_path(t->path);
-    wipe(t->path);
-    if (info)
-      g_assert_false(g_file_test(info, G_FILE_TEST_EXISTS));
-  }
+  /* Empty only the item we created, even on a shared trash volume. */
+  g_autofree char *info = trash_info_path(left);
+  g_assert_nonnull(info);
+  wipe(left);
+  g_assert_false(g_file_test(info, G_FILE_TEST_EXISTS));
   wipe(d);
 }
 static void test_trash(void)
