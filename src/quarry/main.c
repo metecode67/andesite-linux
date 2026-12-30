@@ -451,7 +451,8 @@ int main(int argc, char **argv)
 	bool local_only = !strcmp(cmd, "install");
 	for (size_t i = 0; i < args.n; i++)
 		local_only = local_only && ends(args.v[i], ".qpk");
-	bool sync = !strcmp(cmd, "sync") || (!strcmp(cmd, "upgrade") && !opt.no_refresh) || (opt.repo_url && cmds[k].changes) || opt.repo_dir;
+	bool explicit_repo = opt.repo_url || opt.repo_dir;
+	bool sync = !strcmp(cmd, "sync") || (!strcmp(cmd, "upgrade") && !opt.no_refresh) || (explicit_repo && cmds[k].changes);
 	int failed = 0;
 	if (sync) {
 		keys_load(&opt.keys);
@@ -469,7 +470,7 @@ int main(int argc, char **argv)
 		return cmd_info(&args);
 	if (!strcmp(cmd, "list"))
 		return cmd_list(e, u, r);
-	if (failed && (opt.repo_url || opt.repo_dir || (opt.dry_run && !any_index())))
+	if (failed && (explicit_repo || (opt.dry_run && !any_index())))
 		return 1;
 	if (!local_only && !any_index() && !sync) {
 		note("no repository index here yet; fetching it");
