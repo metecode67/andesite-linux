@@ -39,7 +39,13 @@ free_id() { # the wanted id, or the first free one below it
 add_group() {
 	has "$1" group && return
 	printf '%s:x:%s:\n' "$1" "$2" >>"$etc/group"
-	has "$1" gshadow || printf '%s:!::\n' "$1" >>"$etc/gshadow"
+	if [ -f "$etc/gshadow" ] && ! has "$1" gshadow; then
+		printf '%s:!::\n' "$1" >>"$etc/gshadow"
+	fi
+}
+add_member() { # group and gshadow both list members in field four
+	grep -Eq "^$gp:[^:]*:[^:]*:(.*,)?$pattern(,|\$)" "$etc/$1" ||
+		sed -i -e "/^$gp:/{/:\$/s/\$/$name/;t" -e "s/\$/,$name/}" "$etc/$1"
 }
 if [ "${1-}" = -g ]; then
 	[ $# = 3 ] || die "usage: sysuser -g <group> <gid>"
@@ -71,6 +77,14 @@ if ! has "$name" passwd; then
 fi
 for g; do
 	gp=$(name_pattern "$g")
-	grep -Eq "^$gp:[^:]*:[0-9]*:(.*,)?$pattern(,|\$)" "$etc/group" ||
-		sed -i -e "/^$gp:/{/:\$/s/\$/$name/;t" -e "s/\$/,$name/}" "$etc/group"
+	add_member group
+	[ -f "$etc/gshadow" ] || continue
+	if has "$g" gshadow; then
+		add_member gshadow
+	else
+		# A locally added group may not have a shadow entry yet. Start it
+		# locked, keeping the complete membership of its public record.
+		members=$(sed -n "s/^$gp:[^:]*:[^:]*://p" "$etc/group")
+		printf '%s:!::%s\n' "$g" "$members" >>"$etc/gshadow"
+	fi
 done
