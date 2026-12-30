@@ -5,6 +5,7 @@ usage: test_quarry.py [unittest arguments]
 QUARRY   the program under test, built with -DQUARRY_TEST for the crash tests
 Install script tests need root and are skipped otherwise.
 """
+import fcntl
 import hashlib
 import http.server
 import io
@@ -17,6 +18,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -159,6 +161,124 @@ class Base(unittest.TestCase):
         self.q("verify")
 
 
+class Installer(Base):
+    def setUp(self):
+        super().setUp()
+        self.lib = self.pkg("lib")
+        self.pkg("base", depend="lib")
+        self.extra = self.pkg("extra")
+        self.pkg("cryptsetup")
+        self.index()
+        (self.t / "profiles").mkdir()
+        (self.t / "profiles/minimal").write_text("# system\nbase # required\n")
+        self.tmp = self.t / "tmp"
+        self.tmp.mkdir()
+
+    def preflight(self, expected, packages="extra", mode="disk"):
+        # Stop at the first disk operation, even on a successful preflight.
+        script = r"""
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LIB=$TEST_ROOT LOG=$TEST_ROOT/log T=$TEST_ROOT/root
+REPO=file://$TEST_ROOT/repo PROFILE=minimal PACKAGES=$TEST_PACKAGES MODE=$TEST_MODE ENCRYPT=yes PROGRESS=1
+quarry() { "$QUARRY" --key "$TEST_ROOT/k.pub" "$@"; }
+cleanup() { :; }
+validate_layout() { :; }
+partition_disk() { echo "partition ${INSTALL_LIST[*]}"; exit 73; }
+mount_manual() { echo "mount ${INSTALL_LIST[*]}"; exit 73; }
+do_install
+"""
+        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(TOP / "src/installer"), TEST_ROOT=str(self.t),
+                   TEST_PACKAGES=packages, TEST_MODE=mode, TMPDIR=str(self.tmp), QUARRY=QUARRY,
+                   ASAN_OPTIONS="detect_leaks=0:exitcode=77", UBSAN_OPTIONS="halt_on_error=1:exitcode=77")
+        proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30)
+        log = (self.t / "log").read_text()
+        self.assertEqual(proc.returncode, expected, proc.stderr + proc.stdout + log)
+        self.assertNotIn("runtime error", log)
+        self.assertNotIn("AddressSanitizer", log)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        self.assertEqual(list(self.root.iterdir()), [])
+        if expected == 1:
+            self.assertIn("ERROR Package verification failed", proc.stdout)
+        return proc.stdout + log
+
+    def test_install_checks_local_archives_before_disk_operations(self):
+        self.assertIn("partition base cryptsetup extra", self.preflight(73))
+        self.assertIn("mount base cryptsetup extra", self.preflight(73, mode="manual"))
+        self.lib.unlink()
+        self.assertIn(self.lib.name, self.preflight(1))
+        self.assertIn(self.lib.name, self.preflight(1, mode="manual"))
+
+    def test_requested_packages(self):
+        self.assertIn("absent", self.preflight(1, "absent"))
+        self.assertIn("Expected a repository package name", self.preflight(1, "--help"))
+        self.assertIn("Expected a repository package name", self.preflight(1, "extra.qpk"))
+        self.extra.write_bytes(b"damaged")
+        self.assertIn("does not match the repository index", self.preflight(1))
+
+
+class BuildLayers(Base):
+    def test_dependency_snapshot_and_layer_locks(self):
+        build = self.t / "build"
+        work = build / "work"
+        packages = self.t / "packages"
+        recipe = packages / "app"
+        recipe.mkdir(parents=True)
+        (recipe / "recipe.sh").write_text(
+            "name=app\nversion=1\nrelease=1\ndepends=(lib)\npackage() { :; }\n")
+        self.pkg("base-devel", files={})
+        self.pkg("lib", "1.0-1", files={"usr/lib/lib-marker": F("old")})
+        self.index(sign=False)
+
+        with mock.patch.multiple(andesite, BUILD=build, REPO=self.repo, WORK=work,
+                                 LOGS=build / "logs", SOURCES=build / "sources",
+                                 LAYERS=work / ".layers", LOCKS=work / ".locks",
+                                 PACKAGES=packages):
+            builder = andesite.Builder(andesite.Recipe("app"))
+            layer_for = andesite.layer_for
+
+            def fetch_sources():
+                # Another builder publishes a dependency during source fetch.
+                # The original archive is removed by self.pkg().
+                self.pkg("lib", "2.0-1", files={"usr/lib/lib-marker": F("new")})
+                self.index(sign=False)
+                builder.srcdir = "."
+
+            def unpack(info):
+                # A writer/collector must not be able to run while archives
+                # are selected and unpacked and their use locks acquired.
+                with open(andesite.LOCKS / "repo", "a") as f:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return layer_for(info)
+
+            def run(*args, **kwargs):
+                info = builder.index.pkgs["lib"]
+                self.assertEqual(info["version"], ["2.0-1"])
+                lid = info["sha256"][0][:10]
+                marker = andesite.LAYERS / lid / "usr/lib/lib-marker"
+                self.assertEqual(marker.read_text(), "new")
+                # Actual builds must not hold the repo lock; only layer
+                # pins survive for the duration of the chroot.
+                with open(andesite.LOCKS / "repo", "a") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    (self.repo / andesite.DB).unlink()
+                    andesite.collect_layers()
+                self.assertTrue(marker.is_file())
+                return 0
+
+            with mock.patch.object(builder, "prepare_sources", side_effect=fetch_sources), \
+                 mock.patch.object(andesite, "layer_for", side_effect=unpack), \
+                 mock.patch.object(builder, "run", side_effect=run), \
+                 mock.patch.object(builder, "finish", return_value=[]):
+                self.assertEqual(builder.build(), 0)
+                self.assertTrue(builder.run.called)
+
+            # Finished builds release their layer pins.
+            with andesite.lock("repo"):
+                andesite.collect_layers()
+            self.assertFalse(list(andesite.LAYERS.glob("*/usr/lib/lib-marker")))
+
+
 class Versions(Base):
     TABLE = [("1.0", "1.0", 0), ("1.0", "1.1", -1), ("1.9", "1.10", -1), ("1.0.1", "1.0", 1), ("1.0rc1", "1.0", -1),
              ("1.0rc1", "1.0rc2", -1), ("1.0-1", "1.0-2", -1), ("1.0", "1.0-7", 0), ("2.0-1", "10.0-1", -1),
@@ -260,6 +380,46 @@ class Basics(Base):
         self.r("install", "y")
         self.assertIn("mta-a", self.installed())
 
+    def test_repository_check_versioned_providers(self):
+        self.pkg("a-bare", "9.0-1", provide="api")
+        self.pkg("b-range", provide="api>=3")
+        self.pkg("c-old", "9.0-1", provide="api=1")
+        self.pkg("client", depend="api>=2")
+
+        def check():
+            return subprocess.run([sys.executable, TOP / "tools/mkrepo", "--check", self.repo],
+                                  env=os.environ | {"ANDESITE_BUILD": str(self.t / "build"), "ANDESITE_UNSIGNED": "1"},
+                                  capture_output=True, text=True)
+
+        r = check()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("client: dependency api>=2 is not in the repository", r.stdout)
+
+        self.pkg("d-good", provide="api=2.0-3")
+        self.pkg("e-good", provide="api=3.0")
+        r = check()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        idx = andesite.Index(self.repo / andesite.DB)
+        self.assertEqual(idx.find("api"), "a-bare")
+        self.assertEqual(idx.closure(["client"]), (["d-good", "client"], []))
+        self.assertEqual(idx.find("api>2.0-3"), "e-good")
+        self.assertIsNone(idx.find("api>3.0"))
+
+    def test_build_index_agrees_with_quarry_on_providers(self):
+        self.pkg("early", "9.0-1", provide=["mail", "other=8"])
+        self.pkg("legacy", provide="mail=1.0")
+        self.pkg("modern", provide="mail=2.0-3")
+        self.pkg("mail", "1.5-1")
+        self.index()
+        index = andesite.Index(self.repo / "andesite.db")
+        for dep, name in [("mail", "mail"), ("mail<1.5", "legacy"), ("mail>=2", "modern"),
+                          ("mail=2.0", "modern"), ("mail>2.0-3", None), ("mail<=0.9", None)]:
+            with self.subTest(dep=dep):
+                self.assertEqual(index.find(dep), name)
+                self.r("--download-only", "install", dep, ok=name is not None)
+                if name:
+                    self.assertIn(f"  {name}-", self.out)
+
     def test_conflicts_and_replaces(self):
         self.pkg("a", conflict="b")
         self.pkg("b")
@@ -331,6 +491,58 @@ class Basics(Base):
         self.r("--reinstall", "install", "a")
         self.q("verify")
 
+    def test_install_reason_unchanged_until_commit(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.pkg("extra")
+        self.install("app")
+        before = self.read("var/lib/quarry/installed/lib/info")
+        self.r("--download-only", "install", "lib")
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.r("--download-only", "install", "lib", "extra")
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.r("install", "lib", "missing", ok=False)
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.q("--root", self.root, "--repo", self.repo, "--key", self.t / "k.pub", "install",
+               "lib", "extra", root=False, stdin="n\n", ok=False)
+        self.assertIn("cancelled", self.out)
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        (self.root / "usr/bin/extra").write_text("mine")
+        self.r("install", "lib", "extra", ok=False)
+        self.assertIn("file conflicts", self.out)
+        self.assertEqual(self.read("var/lib/quarry/installed/lib/info"), before)
+        self.q("remove", "--autoremove", "app")
+        self.assertEqual(self.installed(), {})
+
+    def test_promote_dependency(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.pkg("extra")
+        self.install("app")
+        self.r("install", "lib")
+        self.assertIn("lib", self.q("list", "-e"))
+        self.q("mark", "dependency", "lib")
+        self.r("install", "lib", "extra")
+        self.q("remove", "--autoremove", "app")
+        self.assertEqual(set(self.installed()), {"lib", "extra"})
+
+    def test_promote_replaced_dependency(self):
+        self.pkg("old")
+        self.pkg("app", depend="old")
+        self.install("app")
+        self.pkg("replacement", replace="old", provide="old")
+        self.pkg("extra", depend="replacement")
+        self.install("old", "extra")
+        self.assertNotIn("old", self.installed())
+        self.assertIn("replacement", self.q("list", "-e"))
+        self.assert_clean()
+
+    def test_mark_validates_all_targets(self):
+        self.pkg("app")
+        self.install("app")
+        self.q("mark", "dependency", "app", "missing", ok=False)
+        self.assertIn("app", self.q("list", "-e"))
+
     def test_verify(self):
         self.pkg("a", files={"usr/bin/a": F("a", 0o755), "usr/bin/b": L("a"), "etc/a": F("a")}, conffile="/etc/a")
         self.install("a")
@@ -393,6 +605,139 @@ class Basics(Base):
         local.unlink()
         self.q("install", "app")
         self.assertEqual(self.installed(), {"app": "1.0-1", "lib": "2-1"})
+
+
+class Preview(Base):
+    def snapshot(self):
+        return {str(p.relative_to(self.root)): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                for p in self.root.rglob("*")}
+
+    def test_install(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.index()
+        out = self.r("--dry-run", "install", "app")
+        self.assertIn("Install (2)", out)
+        self.assertIn("Disk space", out)
+        self.assertNotIn("Proceed?", out)
+        self.assertEqual(self.r("--porcelain", "--dry-run", "install", "app").splitlines(),
+                         ["install\tlib\t-\t1.0-1", "install\tapp\t-\t1.0-1"])
+        self.r("--dry-run", "install", "missing", ok=False)
+        self.assertEqual(self.snapshot(), {})
+
+    def test_preview_without_yes_and_local_files(self):
+        archive = self.pkg("app")
+        plan = self.q("--root", self.root, "--dry-run", "install", archive, root=False)
+        self.assertIn("Install (1)", plan)
+        self.assertNotIn("Proceed?", plan)
+        self.assertEqual(self.snapshot(), {})
+
+    def test_partial_refresh_keeps_fresh_and_cached_indexes(self):
+        other = self.t / "other"
+        other.mkdir()
+        shutil.move(self.pkg("dependency"), other)
+        self.index(repo=other)
+        self.pkg("app", depend="dependency")
+        self.index()
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "other.repo").write_text(f"url = {other}\n")
+        (conf / "main.repo").write_text(f"url = {self.repo}\n")
+        args = ["--key", self.t / "k.pub"]
+        self.q(*args, "sync")
+        self.q("install", "app")
+        self.pkg("app", "2.0-1", depend="dependency")
+        self.index()
+        (other / "andesite.db").unlink()
+        before = self.snapshot()
+        result = self.q(*args, "--dry-run", "upgrade")
+        self.assertIn("cannot fetch", result)
+        self.assertIn("app 1.0-1 -> 2.0-1", result)
+        self.assertEqual(self.snapshot(), before)
+        self.assertNotIn("Upgrade (", self.q("--dry-run", "--no-refresh", "upgrade"))
+        self.q(*args, "upgrade")
+        self.assertEqual(self.installed(), {"app": "2.0-1", "dependency": "1.0-1"})
+
+    def test_install_from_host_repository_definitions(self):
+        self.pkg("app")
+        self.index()
+        repos = self.t / "host repos"
+        repos.mkdir()
+        (repos / "main.repo").write_text(f"url = {self.repo}\n")
+        (repos / "disabled.repo").write_text("enabled = no\n")
+        args = ["--repo-dir", repos, "--key", self.t / "k.pub"]
+        self.assertIn("Install (1)", self.q(*args, "--dry-run", "install", "app"))
+        self.r("--repo-dir", repos, "install", "app", ok=False)
+        self.q("--repo-dir", self.t / "missing", "install", "app", ok=False)
+        self.q(*args, "sync", ok=False)
+        self.assertEqual(self.snapshot(), {})
+        self.q(*args, "install", "app")
+        self.assertEqual(self.installed(), {"app": "1.0-1"})
+        self.assertFalse((self.root / "etc/quarry.d").exists())
+        self.assertFalse((self.root / "var/lib/quarry/repos/main.db").exists())
+
+    def test_host_indexes_are_isolated_from_target_cache(self):
+        self.pkg("original")
+        self.index()
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "main.repo").write_text(f"url = {self.repo}\n")
+        self.q("--key", self.t / "k.pub", "sync")
+        cached = self.root / "var/lib/quarry/repos/main.db"
+        data = cached.read_bytes()
+        self.pkg("new")
+        self.index()
+        host = self.t / "host"
+        host.mkdir()
+        (host / "main.repo").write_text(f"url = {self.repo}\n")
+        args = ["--repo-dir", host, "--key", self.t / "k.pub"]
+        self.q(*args, "install", "new")
+        self.assertEqual(cached.read_bytes(), data)
+        self.assertNotIn("new", self.q("list", "-r"))
+        (self.repo / "andesite.db.sig").unlink()
+        self.q(*args, "--dry-run", "install", "original", ok=False)
+        (self.repo / "andesite.db").unlink()
+        self.q(*args, "--dry-run", "install", "original", ok=False)
+
+    def test_verify_index(self):
+        self.pkg("app")
+        self.index(sign=False)
+        self.assertIn("no signature", self.r("--dry-run", "install", "app", ok=False))
+        self.assertEqual(self.snapshot(), {})
+
+    def test_upgrade_and_removal(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.install("app")
+        self.pkg("lib", "2.0-1")
+        self.index()
+        before = self.snapshot()
+        self.assertEqual(self.r("--dry-run", "--porcelain", "upgrade"), "upgrade\tlib\t1.0-1\t2.0-1\n")
+        self.assertEqual(self.q("--dry-run", "--porcelain", "remove", "--autoremove", "app").splitlines(),
+                         ["remove\tapp\t1.0-1\t-", "remove\tlib\t1.0-1\t-"])
+        self.q("--dry-run", "remove", "lib", ok=False)
+        self.assertEqual(self.snapshot(), before)
+        self.q("remove", "app")
+        before = self.snapshot()
+        self.assertEqual(self.q("--dry-run", "--porcelain", "autoremove"), "remove\tlib\t1.0-1\t-\n")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_explicit_and_no_changes(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.pkg("extra")
+        self.install("app")
+        before = self.snapshot()
+        self.assertEqual(self.r("--dry-run", "--porcelain", "install", "lib"), "explicit\tlib\t1.0-1\t1.0-1\n")
+        self.assertEqual(self.r("--dry-run", "--porcelain", "install", "lib", "extra").splitlines(),
+                         ["explicit\tlib\t1.0-1\t1.0-1", "install\textra\t-\t1.0-1"])
+        self.assertEqual(self.r("--dry-run", "--porcelain", "install", "app"), "")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_reject_unsupported_commands(self):
+        for command in (["sync"], ["mark", "explicit", "app"], ["clean"], ["--download-only", "install", "app"]):
+            self.assertIn("--dry-run", self.q("--dry-run", *command, ok=False))
+        self.assertEqual(self.snapshot(), {})
 
 
 class Porcelain(Base):
@@ -611,12 +956,17 @@ class Trust(Base):
         self.index()
         (self.root / "etc/quarry.d").mkdir(parents=True)
         (self.root / "etc/quarry.d/main.repo").write_text(f"url = file://{self.repo}\n")
+        self.q("--key", self.t / "k.pub", "sync")
+        self.q("install", "a")
         old = {f: (self.repo / f).read_bytes() for f in ("andesite.db", "andesite.db.sig")}
         self.pkg("a", "2.0-1")
         self.index()
         self.q("--key", self.t / "k.pub", "sync")
         for f, data in old.items():
             (self.repo / f).write_bytes(data)
+        plan = self.q("--key", self.t / "k.pub", "--dry-run", "upgrade")
+        self.assertIn("older index", plan)
+        self.assertIn("a 1.0-1 -> 2.0-1", plan)
         self.assertIn("older index", self.q("--key", self.t / "k.pub", "sync", ok=False))
         self.assertIn("a 2.0-1", self.q("list", "-r"))
 
@@ -854,6 +1204,39 @@ class Http(Base):
 
     def h(self, *args, **kw):
         return self.q("--repo", self.url, "--key", self.t / "k.pub", *args, **kw)
+
+    def test_preview_fetches_only_the_index(self):
+        self.pkg("a")
+        self.index()
+        self.assertIn("Install (1)", self.h("--dry-run", "install", "a"))
+        self.assertEqual(self.hits, ["/andesite.db", "/andesite.db.sig"])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_network_installer_checks_resolution_before_installing(self):
+        self.pkg("base")
+        self.index()
+        (self.t / "profiles").mkdir()
+        (self.t / "profiles/minimal").write_text("base\n")
+        script = r"""
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LIB=$TEST_ROOT REPO=$TEST_URL PROFILE=minimal PACKAGES=$TEST_EXTRA check=$TEST_CHECK
+quarry() { "$QUARRY" --key "$TEST_ROOT/k.pub" "$@"; }
+prepare_packages
+"""
+        def prepare(check="", extra=""):
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(TOP / "src/installer"), TEST_ROOT=str(self.t),
+                       TEST_URL=self.url, TEST_CHECK=check, TEST_EXTRA=extra, QUARRY=QUARRY,
+                       ASAN_OPTIONS="detect_leaks=0:exitcode=77", UBSAN_OPTIONS="halt_on_error=1:exitcode=77")
+            return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30)
+
+        self.assertEqual(prepare(check="1").returncode, 0)
+        self.assertEqual(self.hits, [])
+        self.assertEqual(prepare().returncode, 0)
+        self.assertEqual(self.hits, ["/andesite.db", "/andesite.db.sig"])
+        failed = prepare(extra="missing")
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn("missing", failed.stderr)
+        self.assertEqual(self.hits, ["/andesite.db", "/andesite.db.sig"] * 2)
 
     def test_download_and_cache(self):
         self.pkg("a++", files={"usr/bin/a": F("x")})

@@ -669,18 +669,41 @@ static bool confirm(void)
 	return line[0] == '\n' || line[0] == 'y' || line[0] == 'Y';
 }
 
+static void promote_requested(const plan *t)
+{
+	for (size_t i = 0; i < t->promote.n; i++) {
+		const char *name = t->promote.v[i];
+		db_set_reason(db_find(name), true);
+		note("marked %s as explicitly installed", name);
+	}
+}
+
 int transaction_run(plan *t)
 {
 	buf add = { 0 }, up = { 0 }, re = { 0 }, del = { 0 };
 	size_t nadd = 0, nup = 0, nre = 0;
 	uint64_t download = 0, new_size = 0, old_size = 0;
+	for (size_t i = 0; opt.dry_run && i < t->promote.n; i++) {
+		pkg *p = db_find(t->promote.v[i]);
+		if (opt.porcelain)
+			printf("explicit\t%s\t%s\t%s\n", p->name, p->version, p->version);
+		else
+			note("mark %s as explicitly installed", p->name);
+	}
 	if (!t->nadd && !t->ndel) {
-		note("nothing to do");
+		if (!t->promote.n || opt.download_only)
+			note("nothing to do");
+		else if (!opt.dry_run)
+			promote_requested(t);
 		return 0;
 	}
 	for (size_t i = 0; i < t->nadd; i++) {
 		pkg *p = t->add[i], *old = db_find(p->name);
 		int c = old ? vercmp(p->version, old->version) : 0;
+		if (opt.dry_run && opt.porcelain) {
+			const char *action = !old ? "install" : c > 0 ? "upgrade" : c < 0 ? "downgrade" : "reinstall";
+			printf("%s\t%s\t%s\t%s\n", action, p->name, old ? old->version : "-", p->version);
+		}
 		if (!old)
 			buf_printf(&add, "%s%s-%s", nadd++ % 4 ? "  " : "\n  ", p->name, p->version);
 		else if (c)
@@ -693,6 +716,8 @@ int transaction_run(plan *t)
 	}
 	for (size_t i = 0; i < t->ndel; i++) {
 		buf_printf(&del, "%s%s-%s", i % 4 ? "  " : "\n  ", t->del[i]->name, t->del[i]->version);
+		if (opt.dry_run && opt.porcelain)
+			printf("remove\t%s\t%s\t-\n", t->del[i]->name, t->del[i]->version);
 		old_size += t->del[i]->size;
 	}
 	if (!opt.quiet) {
@@ -705,6 +730,8 @@ int transaction_run(plan *t)
 		printf("Disk space: %s%s\n", new_size >= old_size ? "+" : "-",
 		       human(new_size >= old_size ? new_size - old_size : old_size - new_size));
 	}
+	if (opt.dry_run)
+		return 0;
 	if (!confirm()) {
 		note("cancelled");
 		return 1;
@@ -749,6 +776,8 @@ int transaction_run(plan *t)
 		sofar += 100000;
 		remove_one(t->del[i]);
 	}
+	if (!interrupted)
+		promote_requested(t);
 	progress(99, false, "Finishing");
 	int failed = pending_run();
 	flush_disk();

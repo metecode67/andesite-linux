@@ -23,20 +23,27 @@ umask 022
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# fetch <file>: download a file from sources.list unless present, verify it.
-fetch() {
-	local file url sum
+# fetch <file>: keep a verified copy of the pinned source in the shared cache.
+fetch() (
+	local file url sum dest part
 	read -r file url sum < <(awk -v f="$1" '$1 == f' "$TOP/bootstrap/sources.list") ||
 		die "$1 is not in bootstrap/sources.list"
 	mkdir -p "$SOURCES"
-	if [ ! -s "$SOURCES/$file" ]; then
-		say "fetching $file"
-		curl -fSL --retry 5 --retry-delay 5 -o "$SOURCES/.$file.part" "$url"
-		mv "$SOURCES/.$file.part" "$SOURCES/$file"
+	dest=$SOURCES/$file
+	if [ -f "$dest" ] && printf '%s  %s\n' "$sum" "$dest" | sha256sum --check --status; then
+		return 0
 	fi
-	echo "$sum  $SOURCES/$file" | sha256sum --check --quiet ||
+	say "fetching $file"
+	# Verify a private temporary file before replacing the cache entry; parallel
+	# fetches must not see or remove each other's partial downloads.
+	part=$(mktemp "$SOURCES/.$file.part.XXXXXX")
+	trap 'rm -f -- "$part"' EXIT
+	curl -fSL --retry 5 --retry-delay 5 -o "$part" "$url" || die "could not fetch $file"
+	printf '%s  %s\n' "$sum" "$part" | sha256sum --check --status ||
 		die "$file does not match its pinned sha256"
-}
+	chmod 0644 "$part"
+	mv -fT -- "$part" "$dest"
+)
 
 # srcfile <name>: the file of sources.list which starts with "<name>-<digit>"
 srcfile() {

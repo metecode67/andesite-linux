@@ -10,6 +10,64 @@ concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  installer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test installer answers and device selection
+        run: |
+          make test-installer
+          sudo tests/installer/check-loop.sh
+      - name: Exercise QEMU and the boot test harness
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86 ovmf
+          make test-boot-tools
+
+  serial-login:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test serial login lifecycle with the packaged dinit
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          # Build just the two unprivileged programs needed for the private
+          # user service manager, using the same source pin as the package.
+          version=$(sed -nE 's/^version=([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' packages/dinit/recipe.sh)
+          checksum=$(sed -nE 's/^sha256=\("([a-f0-9]{64})"\)$/\1/p' packages/dinit/recipe.sh)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $checksum =~ ^[a-f0-9]{64}$ ]]
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          archive=$work/dinit.tar.xz
+          curl -fLS --retry 3 --connect-timeout 15 --max-time 120 -o "$archive" \
+            "https://github.com/davmac314/dinit/releases/download/v$version/dinit-$version.tar.xz"
+          printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check -
+          tar -xf "$archive" --no-same-owner -C "$work"
+          src=$work/dinit-$version
+          for p in packages/dinit/*.patch; do patch -d "$src" -p1 < "$p"; done
+          (
+            cd "$src"
+            ./configure --enable-cgroups --disable-capabilities --disable-strip
+            make -C build
+            make -C src -j2 dinit dinitctl
+          )
+          export ANDESITE_TEST_DINIT=$src/src/dinit ANDESITE_TEST_DINITCTL=$src/src/dinitctl
+          test -x "$ANDESITE_TEST_DINIT"
+          test -x "$ANDESITE_TEST_DINITCTL"
+          # Treat a skipped integration test as a failed required check.
+          python3 -B - <<'PY'
+          import runpy, unittest
+          ns = runpy.run_path("tests/boot/test_serial_getty.py")
+          suite = unittest.TestSuite([ns["SerialGetty"]("test_dinit_restart_and_stop")])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 1 and not result.skipped else 1)
+          PY
+
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -19,15 +77,27 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends shellcheck meson ninja-build pkg-config zstd curl patch \
-            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
+            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl bubblewrap
       - name: Recipes, shell scripts and image planning
-        run: make lint test-image
+        run: make lint test-image test-tools
+      - name: Plan the full package build
+        run: tools/buildall --dry-run
+      - name: Text installer dialogs
+        run: make test-installer-ui
+      - name: Test initramfs parsing with dash and BusyBox ash
+        run: |
+          make test-initramfs
+          busybox sh tests/initramfs/test_cmdline.sh
       - name: quarry
         run: sudo tests/quarry/run.sh
       - name: andesited
         run: |
           sudo git config --global --add safe.directory "$PWD"
           sudo tests/daemon/run.sh
+      - name: CA certificate bundle updates
+        # Ubuntu restricts unprivileged user namespaces. Bubblewrap runs the
+        # test in private mounts; it never writes to the host trust store.
+        run: sudo make test-ca-certificates
 
   desktop:
     runs-on: ubuntu-26.04   # 24.04 has no gtk4-layer-shell
@@ -40,9 +110,12 @@ jobs:
           sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config \
             libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.5-dev \
             libgtk4-layer-shell-dev libgtk4-session-lock-dev libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev \
-            libegl-dev libgles-dev libgbm-dev libwayland-dev wayland-protocols
+            libegl-dev libgles-dev libgbm-dev libwayland-dev wayland-protocols xvfb xauth dbus-daemon
       - name: Desktop programs
         run: |
           meson setup /tmp/shell src/shell --werror
           ninja -C /tmp/shell
+          test -x /tmp/shell/browser/andesite-browser
           meson test -C /tmp/shell --print-errorlogs
+      - name: Test graphical installer recovery
+        run: xvfb-run -a dbus-run-session -- python3 -B tests/installer/check-frontend.py /tmp/shell

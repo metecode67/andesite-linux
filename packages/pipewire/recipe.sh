@@ -5,7 +5,7 @@ summary="Audio and video server"
 url="https://pipewire.org/"
 license="MIT"
 sources=("https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/$version/pipewire-$version.tar.gz")
-sha256=("e6d93bbed347c5e341992cc1066b02fddd47965f9ccf121b52b718f2c31df0ad")
+sha256=("content:dc7488abe12fb55b36f9e9cbba482cb2b4891ee7e23f0a2bfa2f1c31e378f00e")
 depends=(alsa-lib dbus eudev ncurses readline glib sbc)
 makedepends=(meson bluez)
 

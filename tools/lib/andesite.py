@@ -10,6 +10,7 @@ import gzip
 import hashlib
 import io
 import json
+import lzma
 import os
 import re
 import shlex
@@ -25,6 +26,7 @@ import time
 import types
 import urllib.parse
 import zipfile
+import zlib
 from pathlib import Path
 
 TOP = Path(__file__).resolve().parents[2]
@@ -248,8 +250,13 @@ def all_recipes():
 
 def candidate_urls(url):
     urls = [url]
-    for a, b in (("https://ftp.gnu.org/gnu/", "https://mirrors.kernel.org/gnu/"),
-                 ("https://www.kernel.org/pub/", "https://cdn.kernel.org/pub/")):
+    # The checksum decides what is accepted, so the order is free: ftp.gnu.org is often out of reach.
+    gnu, mirror = "https://ftp.gnu.org/gnu/", "https://mirrors.kernel.org/gnu/"
+    if url.startswith(gnu):
+        urls.insert(0, mirror + url[len(gnu):])
+    elif url.startswith(mirror):
+        urls.append(gnu + url[len(mirror):])
+    for a, b in (("https://www.kernel.org/pub/", "https://cdn.kernel.org/pub/"),):
         if url.startswith(a):
             urls.append(b + url[len(a):])
         elif url.startswith(b):
@@ -260,10 +267,53 @@ def candidate_urls(url):
     return urls
 
 
-def download(url, dest):
-    part = dest.with_name(f".{dest.name}.{os.getpid()}.part")
+CONTENT = "content:"
+
+
+def generated(url):
+    """GitLab packs these archives on request, and the same commit does not always give the same bytes."""
+    return "/-/archive/" in url
+
+
+def content_hash(archive):
+    """Hash of what a source archive holds: names below its top directory, types, executable bits, data."""
+    entries, tops = [], set()
     try:
-        for u in candidate_urls(url):
+        with tarfile.open(archive) as t:
+            for m in t:
+                top, _, name = m.name.partition("/")
+                tops.add(top)
+                if m.isfile():
+                    h = hashlib.sha256()
+                    f = t.extractfile(m)
+                    while block := f.read(1 << 20):
+                        h.update(block)
+                    entries.append(("x" if m.mode & 0o100 else "f", name, h.hexdigest()))
+                elif m.issym():
+                    entries.append(("l", name, m.linkname))
+                elif m.isdir():
+                    entries.append(("d", name, ""))
+                else:
+                    return None
+    except (tarfile.TarError, EOFError, OSError, zlib.error, lzma.LZMAError):
+        return None
+    if len(tops) != 1 or tops & {"", ".", ".."}:
+        return None
+    return hashlib.sha256(repr(sorted(entries)).encode()).hexdigest()
+
+
+def source_hash(path, content):
+    """What a recipe's sha256 entry is compared with: of the file, or with "content:" of what is in it."""
+    return CONTENT + (content_hash(path) or "unreadable") if content else sha256_file(path)
+
+
+def download(url, dest, want=None):
+    part = dest.with_name(f".{dest.name}.{os.getpid()}.part")
+    bad = dest.with_name(dest.name + ".mismatch")
+    mismatched = False
+    try:
+        candidates = candidate_urls(url)
+        for u in candidates:
             say(f"fetching {u}")
             for attempt in range(6):
                 # Not --fail-with-body: an error page must never become a source.
@@ -272,16 +322,26 @@ def download(url, dest):
                                     "-w", "%{http_code}", "-o", str(part), "--", u],
                                    capture_output=True, text=True)
                 if r.returncode == 0:
-                    os.rename(part, dest)
-                    return
+                    got = source_hash(part, want.startswith(CONTENT) if want else generated(url))
+                    if want is not None and got != want:
+                        part.replace(bad)
+                        mismatched = True
+                        warn(f"{u}: sha256 mismatch (expected {want}, got {got})")
+                        break
+                    part.replace(dest)
+                    return got
                 if r.stdout.strip() == "429":
                     say("rate limited (429), waiting a minute")
                     time.sleep(60)
                 elif r.stdout.strip() in ("403", "404", "410"):
                     break
-                elif attempt >= 2:
+                elif attempt >= 2 or u != candidates[-1]:  # curl has tried three times itself
                     break
-            warn(f"{u}: {r.stderr.strip()}")
+            if r.returncode:
+                warn(f"{u}: {r.stderr.strip()}")
+        if mismatched:
+            raise Error(f"cannot download a verified source for {url}: sha256 mismatch; "
+                        f"last invalid download kept as {bad.name}")
         raise Error(f"cannot download {url}")
     finally:
         part.unlink(missing_ok=True)
@@ -296,17 +356,14 @@ def fetch(recipe, verify=True):
             continue
         dest = SOURCES / fn
         with lock("src." + fn, wait_msg=f"waiting for another download of {fn}"):
-            if dest.exists() and verify and sha256_file(dest) != want:
+            got = source_hash(dest, want.startswith(CONTENT) if verify else generated(url)) if dest.exists() else None
+            if got is not None and verify and got != want:
                 bad = dest.with_name(dest.name + ".mismatch")
                 dest.rename(bad)
                 warn(f"{fn} in build/sources has the wrong sha256; moved to {bad.name}, fetching again")
-            if not dest.exists():
-                download(url, dest)
-            got = sha256_file(dest)
-            if verify and got != want:
-                dest.rename(dest.with_name(dest.name + ".mismatch"))
-                raise Error(f"{recipe.name}: sha256 mismatch for {url}\n  expected {want}\n  got      {got}\n"
-                            f"  the file was kept as {dest.name}.mismatch")
+                got = None
+            if got is None:
+                got = download(url, dest, want if verify else None)
         result.append((dest, got))
     return result
 
@@ -377,33 +434,63 @@ def read_pkginfo(qpk):
     return read_meta(qpk, ".PKGINFO")
 
 
-class Index:
+class PackageNames:
+    """Resolve a dependency to its recipe (build plan) or package (repository)."""
+
+    def __init__(self):
+        self.packages = {}
+        self.providers = {}
+
+    def add(self, name, version, provides, owner):
+        if name in self.packages:
+            raise Error(f"{owner}: duplicate package {name} (already in {self.packages[name][1]})")
+        self.packages[name] = version, owner
+        for value in provides:
+            m = DEP_RE.fullmatch(value)
+            if not m:
+                raise Error(f"{name}: bad provide {value!r}")
+            self.providers.setdefault(m[1], []).append((name, m[3] if m[2] == "=" else None))
+
+    def add_recipe(self, recipe):
+        self.add(recipe.name, recipe.fullversion, recipe.vars["provides"], recipe.name)
+        for sub in recipe.subpackages:
+            self.add(sub, recipe.fullversion, recipe.sub("provides", sub) or [], recipe.name)
+
+    def find(self, dep):
+        m = DEP_RE.fullmatch(dep)
+        if not m:
+            raise Error(f"bad dependency {dep!r}")
+        name, op, ver = m.groups()
+        if name in self.packages:
+            have, owner = self.packages[name]
+            if not op or vercmp_op(have, op, ver):
+                return owner
+        # A bare provide satisfies only an unversioned request. Compare the
+        # declared version, not that of the package supplying the capability.
+        possible = [n for n, v in self.providers.get(name, ())
+                    if not op or (v is not None and vercmp_op(v, op, ver))]
+        if possible:
+            return self.packages[min(possible)][1]
+        return None
+
+
+class Index(PackageNames):
     """The packages in build/repo, by name."""
 
     def __init__(self, path=None):
+        super().__init__()
         self.pkgs = {}
         path = path or REPO / DB
+        self.directory = path.parent
         if path.exists():
             for block in path.read_text().split("\n\n"):
                 info = parse_info(block)
                 if "name" in info:
                     self.pkgs[info["name"][0]] = info
-        self.providers = {}
         for n, i in self.pkgs.items():
-            for p in i.get("provide", []):
-                self.providers.setdefault(DEP_RE.match(p)[1], []).append(n)
-
-    def find(self, dep):
-        m = DEP_RE.match(dep)
-        if not m:
-            raise Error(f"bad dependency {dep!r}")
-        name, op, ver = m.groups()
-        if name in self.pkgs:
-            have = self.pkgs[name]["version"][0]
-            if not op or vercmp_op(have, op, ver):
-                return name
-        prov = self.providers.get(name)
-        return sorted(prov)[0] if prov else None
+            if not i.get("version"):
+                raise Error(f"{path}: {n} has no version")
+            self.add(n, i["version"][0], i.get("provide", []), n)
 
     def closure(self, deps):
         """(names in dependency-first order, [(missing, wanted by or None)])"""
@@ -520,7 +607,10 @@ def update_index(repo=None):
     blocks, new_stamps = {}, {}
     for q in sorted(repo.glob("*.qpk")):
         st = q.stat()
-        stamp = [st.st_size, st.st_mtime_ns]
+        # Size and mtime are insufficient after an atomic replacement that
+        # restores the old mtime. Inode and ctime make the metadata cache
+        # invalidate on normal replacements without hashing every package.
+        stamp = [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
         text = None
         if stamps.get(q.name, [None])[0] == stamp and q.name in old:
             text = stamps[q.name][1]
@@ -872,6 +962,8 @@ class Builder:
             self.log(f"{r.name} {r.fullversion}, recipe {self.recipe_hash[:12]}")
             self.index = Index()
             if r.is_meta:
+                # No build root or seed compiler is involved in a metapackage.
+                self.clean = True
                 self.closure = []
             else:
                 # On a nested overlay, put only the writable layer on a
@@ -937,6 +1029,15 @@ class Builder:
                 raise Error(f"{r.name}: {p.name} does not apply (see {self.logf.name})")
 
     def prepare_root(self):
+        # Source downloads may take a while and other builds may publish in
+        # the meantime. Snapshot the current index with the archives fixed in
+        # place; the same lock also excludes layer collection until each
+        # dependency has its own use lock. Release it before running the build.
+        with lock("repo", shared=True):
+            self.index = Index()
+            self.prepare_locked_root()
+
+    def prepare_locked_root(self):
         r, idx = self.r, self.index
         base, base_missing = idx.closure(["base-devel"])
         clean = not self.seed and not base_missing
@@ -1362,8 +1463,27 @@ def merge_tree(src, dst):
 
 
 def is_built(recipe, index):
+    # A cache restore can leave the index intact but omit or truncate a package.
+    # Check every output before hashing the source tree once for the whole recipe.
     names = [recipe.name] + recipe.subpackages
-    return all(n in index.pkgs and index.pkgs[n].get("recipehash", [""])[0] == recipe.hash for n in names)
+    for name in names:
+        info = index.pkgs.get(name)
+        if not info or info.get("version") != [recipe.fullversion]:
+            return False
+        try:
+            archive = index.directory / info["file"][0]
+            st = archive.stat()
+        except (KeyError, FileNotFoundError):
+            return False
+        if not stat.S_ISREG(st.st_mode) or info.get("csize") != [str(st.st_size)]:
+            return False
+        # Size alone cannot detect an interrupted or tampered cache restore.
+        # The index already records the package digest, so verify it before
+        # allowing buildall to skip the recipe.
+        if info.get("sha256") != [sha256_file(archive)]:
+            return False
+    digest = recipe.hash
+    return all(index.pkgs[n].get("recipehash") == [digest] for n in names)
 
 
 if __name__ == "__main__":

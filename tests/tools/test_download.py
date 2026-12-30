@@ -1,0 +1,162 @@
+"""Exercise real tools/fetch and curl against a disposable local HTTP mirror."""
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+from threading import Thread
+import unittest
+
+TOP = Path(__file__).resolve().parents[2]
+SOURCE = "archive.tar.gz"
+GOOD = b"expected source archive"
+
+
+class FetchTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+        self.responses = {"/upstream/" + SOURCE: GOOD, "/mirror/" + SOURCE: GOOD}
+        self.requests = []
+        test = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                test.requests.append(self.path)
+                if self.path not in test.responses:
+                    self.send_error(404)
+                    return
+                payload = test.responses[self.path]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        recipe = self.path / "recipes/package/recipe.sh"
+        recipe.parent.mkdir(parents=True)
+        self.recipe = recipe
+        recipe.write_text(f"""name=package
+version=1
+release=1
+sources=("{url}/upstream/{SOURCE}")
+sha256=("{sha256(GOOD).hexdigest()}")
+""")
+        self.env = dict(os.environ, ANDESITE_BUILD=str(self.path / "build"),
+                        ANDESITE_PACKAGES=str(recipe.parent.parent),
+                        ANDESITE_SOURCE_MIRROR=url + "/mirror",
+                        NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        self.dest = self.path / "build/sources" / SOURCE
+        self.mismatch = self.dest.with_name(SOURCE + ".mismatch")
+
+    def fetch(self, *args):
+        return subprocess.run([TOP / "tools/fetch", *args, "package"], env=self.env,
+                              capture_output=True, text=True, timeout=20)
+
+    def test_primary_success_stops_and_cached_fetch_does_not_download(self):
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE])
+        self.assertEqual(self.dest.read_bytes(), GOOD)
+        self.assertEqual(self.fetch().returncode, 0)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE])
+
+    def test_mirror_recovers_from_wrong_upstream_bytes(self):
+        self.responses["/upstream/" + SOURCE] = b"unexpected upstream bytes"
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE, "/mirror/" + SOURCE])
+        self.assertEqual(self.dest.read_bytes(), GOOD)
+        self.assertEqual(self.mismatch.read_bytes(), b"unexpected upstream bytes")
+        self.assertFalse(list(self.dest.parent.glob("*.part")))
+
+    def test_all_candidates_wrong_leave_no_usable_archive(self):
+        self.responses["/upstream/" + SOURCE] = b"wrong upstream"
+        self.responses["/mirror/" + SOURCE] = b"wrong mirror"
+        result = self.fetch()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("sha256 mismatch", result.stderr)
+        self.assertIn(sha256(GOOD).hexdigest(), result.stderr)
+        self.assertIn(sha256(b"wrong mirror").hexdigest(), result.stderr)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE, "/mirror/" + SOURCE])
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.mismatch.read_bytes(), b"wrong mirror")
+        self.assertFalse(list(self.dest.parent.glob("*.part")))
+
+    def test_mirror_recovers_from_http_failure(self):
+        del self.responses["/upstream/" + SOURCE]
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE, "/mirror/" + SOURCE])
+        self.assertEqual(self.dest.read_bytes(), GOOD)
+        self.assertFalse(self.mismatch.exists())
+
+    def test_cache_mismatch_replaced_and_preserved_for_diagnosis(self):
+        self.dest.parent.mkdir(parents=True)
+        self.dest.write_bytes(b"bad cache")
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE])
+        self.assertEqual(self.dest.read_bytes(), GOOD)
+        self.assertEqual(self.mismatch.read_bytes(), b"bad cache")
+
+    def archive(self, kind, top, files, mode=0o644):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:" + kind) as t:
+            for name, data in files:
+                i = tarfile.TarInfo(f"{top}/{name}")
+                i.size, i.mode = len(data), mode
+                t.addfile(i, io.BytesIO(data))
+        return out.getvalue()
+
+    def pin(self, value):
+        text = self.recipe.read_text()
+        self.recipe.write_text(text[:text.index("sha256=(")] + f'sha256=("{value}")\n')
+
+    def test_content_pin_accepts_repacking_and_nothing_else(self):
+        files = [("a", b"one"), ("b/c", b"two")]
+        self.recipe.write_text(self.recipe.read_text().replace("/upstream/", "/upstream/-/archive/"))
+        at = "/upstream/-/archive/" + SOURCE
+        self.responses[at] = self.archive("gz", "p-1", files)
+        out = self.fetch("--hash").stdout
+        self.assertRegex(out, r'sha256=\("content:[0-9a-f]{64}"\)')
+        self.pin(out.split('"')[1])
+        bad = {"/mirror/" + SOURCE: b"not an archive"}
+        for data, good in ((self.archive("bz2", "p-1", files[::-1]), True),
+                           (self.archive("gz", "p-1-0123abcd", files, 0o664), True),
+                           (self.archive("gz", "p-1", [("a", b"one"), ("b/c", b"twO")]), False),
+                           (self.archive("gz", "p-1", files + [("d", b"")]), False),
+                           (self.archive("gz", "p-1", files + files[:1]), False),
+                           (self.archive("gz", "p-1", files[:1]), False),
+                           (self.archive("gz", "p-1", files, 0o755), False),
+                           (self.archive("gz", "p-1", files)[:-20], False),
+                           (b"", False)):
+            self.dest.unlink(missing_ok=True)
+            self.responses.update(bad, **{at: data})
+            self.assertEqual(self.fetch().returncode == 0, good)
+            self.assertEqual(self.dest.exists(), good)
+
+    def test_hash_mode_does_not_require_an_existing_hash(self):
+        data = b"new archive"
+        self.responses["/upstream/" + SOURCE] = data
+        result = self.fetch("--hash")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(sha256(data).hexdigest(), result.stdout)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE])
+
+
+if __name__ == "__main__":
+    unittest.main()

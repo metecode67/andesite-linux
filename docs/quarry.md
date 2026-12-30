@@ -8,6 +8,7 @@ followed by how it works inside.
 ```sh
 quarry search editor            # look for something
 quarry info vim                 # what is it, what does it need
+quarry --dry-run install vim    # preview dependencies and disk usage
 doas quarry install vim         # install it and its dependencies
 doas quarry remove vim          # and remove it again
 doas quarry autoremove          # drop dependencies nothing needs any more
@@ -19,14 +20,27 @@ quarry verify                   # has anything been changed or damaged
 `-y` answers the question in advance. `quarry list -e` shows what was installed
 on request, which together with `/etc` describes a system.
 
+Requesting an already installed dependency with `quarry install` marks it as
+explicit, so `autoremove` will keep it. Download-only, declined and rejected
+requests leave the reason unchanged. Use `quarry mark dependency <name>` to
+let `autoremove` manage it again.
+
+Use `--dry-run` with `install`, `upgrade`, `remove` or `autoremove` to see
+the plan without root access. Quarry can fetch and verify a fresh index
+in memory. It leaves the cache and installed files untouched. Checks that
+require package contents, including file conflicts, happen during installation.
+For scripts, add `--porcelain` to get tab-separated actions, package names,
+old versions and new versions. A dash means there is no version on that side.
+
 After an upgrade, look for `*.new` files in `/etc`: they are new defaults for
 configuration you have changed. Merge what you want and delete them.
 
 ## Repositories
 
 One file per repository in `/etc/quarry.d/`, read in alphabetical order; the
-first repository that has a package wins, so `00-local.repo` overrides the
-official `andesite.repo`.
+first repository that has a package wins. To add a signed repository whose
+packages may override the official ones, create `/etc/quarry.d/00-local.repo`
+as root with these contents (substitute the repository's real address):
 
 ```ini
 url = file:///srv/packages
@@ -34,19 +48,68 @@ signature = required
 enabled = yes
 ```
 
-To run your own: build packages with `tools/mkpkg`, which keeps a signed index
-in `build/repo`, publish that directory on any web server, and put your
-`keys/andesite.pub` in `/usr/share/quarry/keys/` under another name.
+The address must point to a directory containing the packages, `andesite.db`
+and `andesite.db.sig`. HTTPS works too. Install the repository's **public**
+signing key, obtained from a trusted source, under a distinct filename ending
+in `.pub` in `/usr/share/quarry/keys/`. For example:
+
+```sh
+doas install -m 644 /path/to/local.pub /usr/share/quarry/keys/local.pub
+doas quarry sync
+quarry list -r
+```
+
+**Trust a repository key only if you trust its maintainer to supply system
+software.** All keys in that directory are trusted for all signed
+repositories; they are not tied to the repository's name or address. Packages
+may run install scripts as root. A local repository with higher priority can
+replace official packages with its own versions.
+
+If you are maintaining your own repository, see [Making packages](packaging.md#signing)
+for key setup. Build the host tool with `make host` and set up your own key
+before building packages. Rebuild a signed index with
+`sudo tools/mkrepo --require-signature` before publishing the package
+files and the index/signature pair. Never publish the secret key.
+
+For a one-off install without adding a repository file or installing its key
+system-wide, explicitly supply the repository directory and public key:
+
+```sh
+doas quarry --repo /srv/packages --key /path/to/local.pub install PACKAGE
+```
+
+Replace `PACKAGE` with the package name. This is a real install, not a dry run.
+With `--repo`, Quarry will not look in the official repositories to find
+missing dependencies. With `--key`, it trusts only the supplied key for this
+command.
+
+To install into an empty root with repository definitions from the host,
+use `--repo-dir` with `install`. For example, preview a new base system in an
+existing empty directory with the following command.
+
+```sh
+quarry --dry-run --root /mnt/target --repo-dir /etc/quarry.d install base
+```
+
+Quarry reads the `.repo` files in the given directory and fetches fresh
+indexes for this command. It keeps those indexes in memory, separate from
+the target's repository settings and cached indexes. All enabled repositories
+must be available. Use this option only with trusted repository definitions.
 
 ## Trust
 
 The index `andesite.db` is signed with Ed25519 (`andesite.db.sig`) and carries
-the SHA-256 checksum and size of every package. A package that does not match is
-not opened. Each file is checked again, while it is unpacked, against the
-manifest in its package. The index has a serial number, and quarry refuses to go
-back to an older one, so a mirror cannot undo an update quarry has already seen.
-Local files (`quarry install ./x.qpk`) and `--allow-unsigned` skip the signature,
-never the rest.
+the SHA-256 checksum and size of every package. A package from that index which
+does not match is not opened. Each file is checked again, while it is unpacked,
+against the manifest in its package. An index also has a serial number:
+named repositories refuse an index older than the cached index for that
+repository. The one-off `--repo` and `--repo-dir` options do not perform this rollback check.
+
+A bare local package (`quarry install ./x.qpk`) does not come from a signed
+index: its own manifest is not proof of its origin. Likewise, an unsigned
+index accepted via `--allow-unsigned` or `signature = optional` offers no
+authentication of the publisher. Use signed repositories for ordinary
+installs, and only install a local file from a source you trust.
 
 An archive is treated as hostile input: paths with `..`, files installed through
 links of the same package, links outside the package, device nodes and anything

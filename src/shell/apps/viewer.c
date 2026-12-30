@@ -3,10 +3,6 @@
 #include <math.h>
 #include <string.h>
 
-/* GdkPixbuf's animations are the only way to play a GIF without a sandboxed loader service (glycin), and are
- * deprecated in its favour; they stay in the library. */
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-
 /* --- Canvas: draws one texture with zoom, pan and rotation ---------------- */
 
 #define TYPE_CANVAS (canvas_get_type())
@@ -213,17 +209,53 @@ static void update(gpointer data)
   gtk_window_set_title(GTK_WINDOW(v->window), shown);
 }
 
-static gboolean next_frame(gpointer data)
+/* A frame needs an immutable snapshot. The iterator may reuse its pixels. */
+static GdkTexture *frame_texture(GdkPixbuf *p)
 {
-  Viewer *v = data;
-  v->frame = 0;
-  if (gdk_pixbuf_animation_iter_advance(v->animation, NULL)) {
-    g_autoptr(GdkTexture) t = gdk_texture_new_for_pixbuf(gdk_pixbuf_animation_iter_get_pixbuf(v->animation));
-    canvas_set_texture(v->canvas, t, FALSE);
+  g_autoptr(GBytes) pixels = gdk_pixbuf_read_pixel_bytes(p);
+  GdkMemoryFormat format = gdk_pixbuf_get_has_alpha(p) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8;
+  return gdk_memory_texture_new(gdk_pixbuf_get_width(p), gdk_pixbuf_get_height(p),
+                                format, pixels, gdk_pixbuf_get_rowstride(p));
+}
+
+static gboolean next_frame(gpointer data);
+
+/* Andesite builds GdkPixbuf with the GIF loader and without glycin. Keep
+ * the deprecated animation API confined to decoding and advancing frames. */
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+static void show_frame(Viewer *v, GdkPixbufAnimation *first)
+{
+  if (first)
+    v->animation = gdk_pixbuf_animation_get_iter(first, NULL);
+  if (first || gdk_pixbuf_animation_iter_advance(v->animation, NULL)) {
+    g_autoptr(GdkTexture) t = frame_texture(gdk_pixbuf_animation_iter_get_pixbuf(v->animation));
+    canvas_set_texture(v->canvas, t, first != NULL);
   }
   int delay = gdk_pixbuf_animation_iter_get_delay_time(v->animation);
   if (delay >= 0)
     v->frame = g_timeout_add(MAX(delay, 20), next_frame, v);
+}
+
+static gboolean load_pixbuf(Loaded *l, const char *path, GError **error)
+{
+  g_autoptr(GdkPixbufAnimation) a = gdk_pixbuf_animation_new_from_file(path, error);
+  if (!a)
+    return FALSE;
+  if (gdk_pixbuf_animation_is_static_image(a)) {
+    g_autoptr(GdkPixbuf) p = gdk_pixbuf_apply_embedded_orientation(gdk_pixbuf_animation_get_static_image(a));
+    l->texture = frame_texture(p);
+  } else {
+    l->animation = g_steal_pointer(&a);
+  }
+  return TRUE;
+}
+G_GNUC_END_IGNORE_DEPRECATIONS
+
+static gboolean next_frame(gpointer data)
+{
+  Viewer *v = data;
+  v->frame = 0;
+  show_frame(v, NULL);
   return G_SOURCE_REMOVE;
 }
 
@@ -253,13 +285,7 @@ static void load_thread(GTask *task, gpointer source, gpointer data, GCancellabl
     g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "This picture is too large (%d × %d)", w, h);
     return;
   }
-  g_autoptr(GdkPixbufAnimation) a = gdk_pixbuf_animation_new_from_file(path, &e);
-  if (a && !gdk_pixbuf_animation_is_static_image(a)) {
-    l->animation = g_steal_pointer(&a);
-  } else if (a) {
-    g_autoptr(GdkPixbuf) p = gdk_pixbuf_apply_embedded_orientation(gdk_pixbuf_animation_get_static_image(a));
-    l->texture = gdk_texture_new_for_pixbuf(p);
-  } else {
+  if (!load_pixbuf(l, path, &e)) {
     GError *second = NULL; /* formats that only GTK knows */
     l->texture = gdk_texture_new_from_file(data, &second);
     g_clear_error(&second);
@@ -295,14 +321,10 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer data)
     update(v);
     return;
   }
-  if (l->animation) {
-    v->animation = gdk_pixbuf_animation_get_iter(l->animation, NULL);
-    g_autoptr(GdkTexture) t = gdk_texture_new_for_pixbuf(gdk_pixbuf_animation_iter_get_pixbuf(v->animation));
-    canvas_set_texture(v->canvas, t, TRUE);
-    v->frame = g_timeout_add(20, next_frame, v);
-  } else {
+  if (l->animation)
+    show_frame(v, l->animation);
+  else
     canvas_set_texture(v->canvas, l->texture, TRUE);
-  }
   loaded_free(l);
   gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "picture");
   update(v);

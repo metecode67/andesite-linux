@@ -48,8 +48,18 @@ jobs:
           if ! [[ $VERSION =~ ^[0-9][0-9A-Za-z.-]*$ ]]; then
             echo "::error::The name of the release has to start with a digit and consist of letters, digits, dots and dashes."; exit 1
           fi
-          if git ls-remote --exit-code origin "refs/tags/$VERSION"; then
-            echo "::error::There is a release $VERSION already. Choose another name."; exit 1
+          tag="refs/tags/$VERSION"
+          if ! git check-ref-format "$tag"; then
+            echo "::error::The release name is not a valid Git tag: $VERSION"; exit 1
+          fi
+          if git ls-remote --exit-code --refs origin "$tag"; then
+            echo "::error::Tag $VERSION already exists. Choose another name."; exit 1
+          else
+            rc=$?
+            # Only status 2 confirms there is no matching ref on the remote.
+            if [ "$rc" -ne 2 ]; then
+              echo "::error::Could not check whether tag $VERSION exists."; exit "$rc"
+            fi
           fi
       - uses: ./.github/actions/prepare
       - name: Check the signing key
@@ -84,7 +94,7 @@ jobs:
         id: stage1
         with:
           path: stage1.tar.zst
-          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf') }}
+          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf', 'packages/musl/*.patch') }}
       - if: steps.stage1.outputs.cache-hit != 'true'
         uses: ./.github/actions/prepare
       - if: steps.stage1.outputs.cache-hit != 'true'
@@ -118,7 +128,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: stage1.tar.zst
-          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf') }}
+          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf', 'packages/musl/*.patch') }}
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v6
         with:
@@ -172,14 +182,17 @@ jobs:
           if grep -v '^ok ' plan; then echo '::error::not every package is built'; exit 1; fi
           [ ! -s build/repo/.seed-built ] || { cat build/repo/.seed-built; exit 1; }
       - name: Sign the packages and build the images
+        id: build_images
         env:
           SIGNING_KEY: ${{ secrets.ANDESITE_SIGNING_KEY }}
           PUBLISH: ${{ inputs.publish }}
         run: .github/scripts/images.sh
       - name: Boot and install, the graphical image
-        run: sudo ANDESITE_NO_KVM=1 tests/boot/run build/images/andesite-[0-9]*.[0-9]-x86_64.iso
+        run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh desktop
       - name: Boot and install, the text image
-        run: sudo ANDESITE_NO_KVM=1 tests/boot/run build/images/andesite-*-standard-x86_64.iso
+        # Even if graphical boot failed, collect independent text-boot evidence.
+        if: ${{ !cancelled() && steps.build_images.outcome == 'success' }}
+        run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh standard
       - if: always()
         run: sudo chown -R "$USER" build
       - if: always()
@@ -187,8 +200,11 @@ jobs:
         with:
           name: boot-tests-${{ github.run_attempt }}
           path: |
-            build/test/boot/**/*.png
-            build/test/boot/**/*.log
+            build/test/boot-results/**/*.png
+            build/test/boot-results/**/*.ppm
+            build/test/boot-results/**/*.log
+            build/test/boot-results/**/qemu.err
+            build/test/boot-results/**/command
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:

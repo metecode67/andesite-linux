@@ -27,6 +27,8 @@ defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with i
 
 2. `tools/fetch --hash which` downloads the source and prints the `sha256` line.
    Compare it with the checksum or signature upstream publishes, then paste it.
+   For archives that GitLab generates (`/-/archive/`) the line says `content:…`: it pins
+   the files in the archive, because the server packs them differently from time to time.
 3. `tools/lint which`
 4. `tools/mkpkg --check which` builds it (as root). The log is
    `build/logs/which.log`; heed the warnings.
@@ -52,6 +54,16 @@ installed systems do not see an upgrade.
 
 `*.patch` files beside the recipe are applied in order with `-p1`. Start each
 with a line on what it does and where it comes from.
+
+## Dependencies and providers
+
+Quote version constraints in Bash, for example `depends=('runtime>=2.0')`.
+A matching package name wins. Otherwise, the tools use the first suitable
+provider in alphabetical order by package name, including subpackages.
+A bare `provides=(runtime)` satisfies only unversioned requests.
+`provides=(runtime=2.1)` satisfies the example even if the provider has
+a different version of its own. Use `tools/buildall -n <name>` to see which
+recipes will build.
 
 ## What mkpkg does
 
@@ -93,9 +105,10 @@ under `ANDESITE_BUILD`. The default uses the regular work directory.
 ## Building many
 
 `tools/buildall` builds everything that is not up to date, in dependency order
-and several at once; `tools/buildall sway` builds that and all it needs; `-n`
-only shows the plan. A package is up to date when its recipe directory has not
-changed since. Dependents of a changed library are not rebuilt by themselves:
+and several at once; `tools/buildall andesite-shell` builds that and all it needs; `-n`
+only shows the plan. A recipe is up to date when its inputs and version
+match the index and every output file matches its recorded size and SHA-256.
+Dependents of a changed library are not rebuilt by themselves:
 raise their `release` when a soname changes. `tools/mkrepo --check` lists
 packages with missing dependencies or libraries, and files that two packages
 both ship.

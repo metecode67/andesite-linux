@@ -91,27 +91,49 @@ encrypted too.
 
 In the text installer, choose "Use partitions that I have made myself" instead of a
 disk. You can open a shell to run `cfdisk`, and then say what each partition is for
-and whether it is formatted. The system needs
+and whether it is formatted. Check the partition requirements before you continue.
 
-* one partition for `/`,
-* under UEFI, an EFI system partition (FAT) mounted on `/boot/efi`; the one of
-  another system can be kept and shared,
-* under BIOS with a GPT, a 1 MiB partition of the type "BIOS boot". It has no
+* One partition for `/`. Use a Linux file system such as ext4. FAT cannot
+  store the ownership and permissions the system needs.
+* Under UEFI, one FAT EFI system partition mounted on `/boot/efi` or `/efi`.
+  Choose `keep` to share an existing EFI partition with another system.
+  Choosing `vfat` formats it and erases its contents.
+* Under BIOS with a GPT, a 1 MiB partition of the type "BIOS boot". It has no
   mount point.
+
+Unmount partitions and disable swap on the target devices before installing.
+Do not assign a disk and one of its partitions in the same plan.
+Give each file system a different mount point. Use absolute paths such as
+`/home` without trailing slashes, `.` or `..` components. Leave `/dev`, `/proc`,
+`/sys`, `/run` and their subdirectories to the system. The installer checks
+that the required formatting tools are available. It rechecks the entire
+plan immediately before it starts writing.
+
+Use `swap:keep` for an **existing swap partition**. To erase a partition and
+initialize it as swap, select **Create swap** or specify `swap:mkswap` in the
+answer file. Either option disables automatic creation of a swap file.
 
 ## Without questions
 
 `andesite-install --answers FILE` takes the answers from a file and **erases the
-disk it names without asking**. `--check` only tests the file. Lines are
+disk it names without asking**. Use `--check` for a read-only check. Lines are
 `KEY=value`, taken literally; `#` starts a comment line. With `-` as the file, the
-answers are read from standard input.
+answers are read from standard input. Each key can appear once. Keep the file
+under 64 KiB and restrict access to it because it contains passwords.
+
+Check the settings before installing. This command validates the answers,
+probes the selected devices and checks the packages on local installation media.
+
+```sh
+doas andesite-install --answers ./answers --check
+```
 
 | Key | Meaning | Default |
 |-----|---------|---------|
 | `MODE` | `disk` (erase `DISK`) or `manual` (use `MOUNTS`) | `disk` |
 | `DISK` | the disk, such as `/dev/sda` | |
 | `ENCRYPT`, `PASSPHRASE` | `yes` for LUKS2, and its passphrase | `no` |
-| `MOUNTS` | `DEVICE:MOUNTPOINT:ACTION`, separated by spaces; the mount point can be `swap`, the action is `keep`, `ext4`, `vfat`, `btrfs` or `xfs` | |
+| `MOUNTS` | `DEVICE:MOUNTPOINT:ACTION`, separated by spaces. Use `swap:keep` or `swap:mkswap` for swap. File system actions are `keep`, `ext4`, `vfat`, `btrfs` or `xfs` | |
 | `BOOT_DISK` | with `manual`: disk for the BIOS loader, or `none` | disk of `/` |
 | `SWAP` | swap file in MiB, `0`, or `auto` | `auto` |
 | `HOSTNAME`, `TIMEZONE` | | `andesite`, `UTC` |
@@ -119,17 +141,30 @@ answers are read from standard input.
 | `XKB_LAYOUT`, `XKB_VARIANT` | keyboard of the desktop | as `KEYMAP` |
 | `LANGUAGE` | such as `de_DE.UTF-8` | `C.UTF-8` |
 | `PROFILE` | `minimal`, `standard` or `desktop` | `standard` |
-| `PACKAGES` | more packages, separated by spaces | |
+| `PACKAGES` | extra repository package names, separated by spaces | |
 | `USER_NAME`, `USER_FULLNAME`, `USER_PASSWORD` | the first user | none |
 | `USER_ADMIN` | may administer the system | `yes` |
 | `AUTOLOGIN` | log the first user in without a password | `no` |
 | `ROOT_PASSWORD` | empty: root cannot log in | |
 | `SSH` | start the SSH server at boot | `no` |
 | `KERNEL_OPTIONS` | added to the kernel command line | |
-| `REPO` | package repository, a URL or directory | the medium |
+| `REPO` | package repository, a URL or directory | the medium, then the live system’s repositories |
 | `FINISH` | `reboot`, `poweroff` or `nothing` | `nothing` |
 
-An example is in `/usr/share/doc/andesite-install/answers.example`.
+An example is in `/usr/share/doc/andesite-install/answers.example`. For a local
+repository (a directory or a `file:///` URL), both `--check` and installation
+verify the signed index, resolve dependencies and check every selected archive
+against the index before preparing the disk. This includes extra packages,
+firmware selected for this machine and `cryptsetup` for encrypted installations.
+Reading the archives can take a few minutes on slow media. The installer
+reads them in place and removes its temporary package database afterwards.
+
+For a network installation, set `REPO` to an HTTP(S) URL. If the medium
+has no package directory and `REPO` is empty, the installer uses the live
+system's `/etc/quarry.d/` files. With these sources, `--check` stays offline.
+After confirmation and before preparing the disk, the installer fetches the
+indexes and checks that it can resolve the entire package list. It downloads
+the packages during installation, so keep the network connected.
 
 For a computer without a screen, add `sshd=PASSWORD` to the kernel command line of
 the live system: it sets the password of the user `live` and starts the SSH
@@ -137,13 +172,12 @@ server.
 
 ## Afterwards
 
-```
-doas quarry upgrade                   update everything
-doas quarry install NAME              add a program
-doas nano /etc/default/grub           change the boot menu, then
-doas grub-mkconfig -o /boot/grub/grub.cfg
-doas mkinitramfs                      after a change to /etc/mkinitramfs.conf
-```
+* Run `doas quarry upgrade` to update all packages. To add one, give its name,
+  for example `doas quarry install vim`. See [Quarry](quarry.md) for more.
+* To change the boot menu, edit `/etc/default/grub` as root and run
+  `doas grub-mkconfig -o /boot/grub/grub.cfg`.
+* After changing `/etc/mkinitramfs.conf`, run `doas mkinitramfs` to rebuild the
+  initramfs for each installed kernel.
 
 [services.md](services.md) explains how to turn services on and off.
 
@@ -154,11 +188,61 @@ doas mkinitramfs                      after a change to /etc/mkinitramfs.conf
   the disks. A missing driver goes into `MODULES_ADD` in `/etc/mkinitramfs.conf`.
 * The computer does not show the disk: start the medium in the mode (BIOS or UEFI)
   that you installed in, or choose the disk in the firmware's boot menu.
-* To repair an installed system from the live system, mount it and enter it:
 
+### Repair from the live system
+
+Boot the live medium. Start a root shell with its own mount namespace, so that
+its mounts stay separate from the live session:
+
+```sh
+doas unshare --mount --propagation private bash
+```
+
+In that shell, identify the installed disk by its model and size. Do not use
+the live medium. Substitute your own UUIDs below and stop if any command fails.
+
+```sh
+lsblk -o NAME,SIZE,MODEL,FSTYPE,LABEL,UUID,MOUNTPOINTS
+target=$(mktemp -d)
+```
+
+Choose **one** way to mount the installed root:
+
+* **Unencrypted:** mount the root filesystem with
+  `mount UUID=ROOT_UUID "$target"`. The automatic installer labels it `andesite`.
+* **Encrypted:** the automatic installer puts `andesite-boot` on partition 3
+  and the LUKS container on partition 4. Open the container using its existing
+  passphrase, then mount the filesystem inside it:
+
+  ```sh
+  cryptsetup open /dev/disk/by-uuid/LUKS_UUID andesite-rescue &&
+    mount /dev/mapper/andesite-rescue "$target"
   ```
-  doas mount /dev/sda3 /mnt
-  doas mount /dev/sda2 /mnt/boot/efi
-  for d in dev proc sys run; do doas mount --rbind /$d /mnt/$d; done
-  doas chroot /mnt
-  ```
+
+Run `cat "$target/etc/fstab"` and compare its UUIDs with `lsblk -f`. If this
+is not the installation you want, stop. Mount any separate filesystems needed
+for the repair at their installed paths. In particular:
+
+* If `fstab` lists a separate `/boot`, run `mount UUID=BOOT_UUID "$target/boot"`
+  **first**. Otherwise a new kernel or initramfs can end up hidden beneath it.
+* If it lists an EFI system partition at `/boot/efi`, run
+  `mount UUID=EFI_UUID "$target/boot/efi"`. For a manual layout, use the mount
+  point recorded in that system's `fstab`. Do not mount the BIOS boot partition.
+
+Check the mounted tree with `findmnt -R "$target"`. Then prepare the system
+filesystems and enter the installation:
+
+```sh
+mount -t proc proc "$target/proc" &&
+mount --rbind /dev "$target/dev" &&
+mount --rbind /sys "$target/sys" &&
+mount -t tmpfs -o mode=0755 tmpfs "$target/run" &&
+mkdir -p "$target/run/udev" &&
+mount --bind /run/udev "$target/run/udev" &&
+chroot "$target" /bin/bash
+```
+
+After the repair, type `exit` to leave the chroot. In the rescue shell, `cd /`
+and run `umount -R "$target"`; if it reports a busy mount, stop and close anything
+still using it. After unmounting, run `cryptsetup close andesite-rescue` only
+if you opened that mapping, then `rmdir "$target"` and `exit`.

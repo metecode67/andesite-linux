@@ -25,20 +25,38 @@ mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /run
 
 . /etc/initramfs.conf
 root= rootfstype= rootflags= rootdelay=30 ro=ro init=/usr/bin/init live= copytoram= break= quiet= cryptdevice= modules= splash=
-for w in $(cat /proc/cmdline); do
-	case $w in
-	root=*|rootfstype=*|rootflags=*|rootdelay=*|init=*|live=*|break=*|cryptdevice=*|modules=*)
-		eval "${w%%=*}=\${w#*=}" ;;
-	ro|rw) ro=$w ;;
-	quiet) quiet=1 ;;
-	splash) splash=1 ;;
-	nosplash) nosplash=1 ;;
-	copytoram) copytoram=1 ;;
-	console=tty[0-9]*) serial= ;;
-	console=*) serial=1 ;; # the last one is where people look and type
-	break) break=premount ;;
-	esac
-done
+parse_cmdline() {
+	# Split on whitespace without expanding wildcard characters against /.
+	set -f
+	for w in $(cat "$1"); do
+		case $w in
+		root=*) root=${w#*=} ;;
+		rootfstype=*) rootfstype=${w#*=} ;;
+		rootflags=*) rootflags=${w#*=} ;;
+		rootdelay=*)
+			delay=${w#*=}
+			case $delay in ''|*[!0-9]*) continue ;; esac
+			# Arithmetic in wait_for treats a leading zero as octal.
+			while [ "${delay#0}" != "$delay" ]; do delay=${delay#0}; done
+			rootdelay=${delay:-0} ;;
+		init=*) init=${w#*=} ;;
+		live=*) live=${w#*=} ;;
+		cryptdevice=*) cryptdevice=${w#*=} ;;
+		modules=*) modules=${w#*=} ;;
+		ro|rw) ro=$w ;;
+		quiet) quiet=1 ;;
+		splash) splash=1 ;;
+		nosplash) nosplash=1 ;;
+		copytoram) copytoram=1 ;;
+		console=tty[0-9]*) serial= ;;
+		console=*) serial=1 ;; # the last one is where people look and type
+		break) break=premount ;;
+		break=*) break=${w#*=} ;;
+		esac
+	done
+	set +f
+}
+parse_cmdline /proc/cmdline
 
 [ -n "${nosplash-}${serial-}" ] && splash=
 [ -x /bin/andesite-splash ] || splash=
@@ -72,7 +90,7 @@ resolve() { # device name: print its path when it exists
 		k=${1%%=*} v=${1#*=}
 		[ "$k" = PARTUUID ] || k=PARTNAME
 		for u in /sys/class/block/*/uevent; do
-			if grep -qix "$k=$v" "$u"; then u=${u%/uevent}; echo "/dev/${u##*/}"; return; fi
+			if grep -Fqix "$k=$v" "$u"; then u=${u%/uevent}; echo "/dev/${u##*/}"; return; fi
 		done; return 1 ;;
 	/dev/*) [ -b "$1" ] && echo "$1" ;;
 	*) return 1 ;;
@@ -92,7 +110,9 @@ wait_for() { # device seconds: sets $dev
 if [ -n "$splash" ]; then andesite-splash daemon
 elif [ -n "$quiet" ]; then (. /etc/initrd-release; echo; echo "  Starting $PRETTY_NAME"; echo); fi
 say "loading drivers"
-for m in $MODULES_LOAD $(echo "$modules" | tr , ' '); do modprobe -q -b "$m"; done
+set -f
+for m in $MODULES_LOAD $(printf '%s\n' "$modules" | tr , ' '); do modprobe -q -b "$m"; done
+set +f
 coldplug
 [ -s /etc/keymap.bmap ] && loadkmap </etc/keymap.bmap
 at premount
@@ -203,9 +223,14 @@ while [ ! -x "/root$init" ] && [ ! -L "/root$init" ]; do
 done
 at init
 
+# switch_root must replace PID 1. Check for it while the rescue shell still
+# has /dev and /proc, before moving them into the new root.
+until command -v switch_root >/dev/null; do
+	rescue "switch_root is missing from the initramfs."
+done
+
 # Leave with the kernel file systems in place, and forward the arguments the
 # kernel did not know ("single" and the like).
 if [ -n "$quiet" ] && [ "$init" = /usr/bin/init ]; then set -- --quiet --console-level error "$@"; fi
 for m in dev proc sys run; do mkdir -p /root/$m 2>/dev/null; mount --move /$m /root/$m; done
 exec switch_root /root "$init" "$@"
-rescue "switch_root failed"

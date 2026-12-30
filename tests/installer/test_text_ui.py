@@ -9,10 +9,10 @@ UI = Path(__file__).resolve().parents[2] / "src/installer/ui.sh"
 
 
 class TextDialogs(unittest.TestCase):
-    def run_ui(self, code, keys, *, capture=False):
+    def run_ui(self, code, keys, *, capture=False, source=UI):
         return subprocess.run(
-            ["bash", "-uc", '. "$1"; ui_start; ' + code, "test", str(UI)],
-            input=keys, env=dict(os.environ, TERM="xterm"),
+            ["bash", "-uc", '. "$1"; ui_start; ' + code, "test", str(source)],
+            input=keys, env=dict(os.environ, TERM="xterm", ANDESITE_INSTALL_LIB=str(UI.parent)),
             stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
             stderr=subprocess.PIPE, timeout=3,
         )
@@ -31,6 +31,39 @@ class TextDialogs(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         r = self.run_ui('ui_input Hostname "Enter a name" || exit 2; exit 9', b"\x1b")
         self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_optional_question_distinguishes_back_from_no(self):
+        ask = 'ui_ask_bool -n Encryption "Encrypt the disk?" Encrypt "Do not encrypt"'
+        for key, expected in [(b"y", "yes"), (b"n", "no"), (b"\n", "no")]:
+            with self.subTest(key=key):
+                r = self.run_ui(ask + f' && [[ $REPLY == {expected} ]]', key)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_ui("REPLY=stale; " + ask + '; [[ $? == 1 && -z $REPLY ]]', b"\x1b")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_back_keeps_previous_setup_choices(self):
+        # Drive the actual installer pages. The disk and account are fixtures;
+        # no devices, password files or repositories are accessed or changed.
+        cases = [
+            ("ask_disk", "ENCRYPT=yes PASSPHRASE=example; "
+             "list_disks() { echo '/dev/test-fixture 34359738368 disk 0 Mock'; }; "
+             "live_disk() { :; }", b"\n\x1b", "$ENCRYPT == yes && $PASSPHRASE == example"),
+            ("ask_profile", "SSH=yes; check_profile() { return 0; }",
+             b"\n\x1b", "$SSH == yes"),
+            ("ask_users", "USER_NAME=fixture ROOT_PASSWORD=example; valid_user() { return 0; }",
+             b"\n\npassword\npassword\n\x1b", "$ROOT_PASSWORD == example"),
+        ]
+        for page, setup, keys, unchanged in cases:
+            with self.subTest(page=page):
+                r = self.run_ui(f"{setup}; {page}; [[ $? == 1 && {unchanged} ]]",
+                                keys, source=UI.with_name("andesite-install"))
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_confirmation_requires_an_affirmative_answer(self):
+        for key, status in [(b"\x1b", 1), (b"n", 1), (b"y", 0)]:
+            with self.subTest(key=key):
+                r = self.run_ui('ui_yesno "Confirm" "Proceed?"', key)
+                self.assertEqual(r.returncode, status, r.stderr)
 
 
 if __name__ == "__main__":

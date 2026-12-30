@@ -15,7 +15,7 @@ UI_TITLE="$NAME installer"
 # --- the answers, with their defaults ---------------------------------------
 MODE=disk            # disk: erase DISK; manual: use the file systems in MOUNTS
 DISK=                # for example /dev/sda
-MOUNTS=              # manual: "DEVICE:MOUNTPOINT:ACTION ...", action keep, ext4, vfat, btrfs or xfs
+MOUNTS=              # manual: "DEVICE:MOUNTPOINT:ACTION ...", action keep, ext4, vfat, btrfs, xfs or mkswap
 BOOT_DISK=           # manual: disk for the BIOS boot loader, or "none"
 ENCRYPT=no           # yes: LUKS on the root file system
 PASSPHRASE=
@@ -45,7 +45,8 @@ Usage: andesite-install [--answers FILE [--check] [--progress]]
 
 Without options, asks what it needs to know and shows a summary before it
 changes any disk. --answers installs without questions (FILE may be - for
-standard input); --check only tells whether the answers make sense.
+standard input). --check validates the answers, devices and local packages
+without installing.
 --progress prints "PROGRESS percent text", "ERROR text" and "DONE" lines for
 another program; --disks lists the disks, tab-separated: device, bytes, model,
 what is on it. An example is in /usr/share/doc/andesite-install.
@@ -63,26 +64,35 @@ The last messages are in $LOG:
 $(tail -n 6 "$LOG" | cut -c1-110)"
 		ui_stop
 	fi
-	if [[ $PROGRESS ]]; then echo "ERROR $*"; else echo "andesite-install: $*" >&2; fi
+	local message=$*
+	if [[ $PROGRESS ]]; then echo "ERROR ${message//$'\n'/; }"; else echo "andesite-install: $*" >&2; fi
 	exit 1
 }
 run() { log "+ $*"; "$@" >>"$LOG" 2>&1 </dev/null; }
 must() { run "$@" || fail "\"$1\" failed."; }
 
-read_answers() { # KEY=value lines, not executed
-	local line k v n=0
-	[[ -r $1 ]] || { echo "cannot read $1" >&2; exit 1; }
-	(($(stat -Lc %s "$1") < 65536)) || { echo "$1 is not an answer file" >&2; exit 1; }
+answer_error() {
+	if [[ $PROGRESS ]]; then echo "ERROR $*"; else echo "andesite-install: $*" >&2; fi
+	exit 1
+}
+read_answers() { # KEY=value lines from stdin, never executed. $1 is the source label.
+	local line k v n=0 data LC_ALL=C
+	local -A seen_keys=()
+	# Reject NULs and input of 64 KiB or more. The graphical installer's
+	# passwords stay in memory even if parsing fails or is interrupted.
+	if IFS= read -r -d '' -n 65536 data; then answer_error "$1 is not an answer file"; fi
 	while IFS= read -r line || [[ -n $line ]]; do
 		n=$((n + 1))
 		line=${line%$'\r'}
 		[[ $line =~ ^[[:space:]]*(#|$) ]] && continue
-		[[ $line =~ ^[[:space:]]*([A-Z_]+)=(.*)$ ]] || { echo "$1:$n: not KEY=value" >&2; exit 1; }
+		[[ $line =~ ^[[:space:]]*([A-Z_]+)=(.*)$ ]] || answer_error "$1:$n: not KEY=value"
 		k=${BASH_REMATCH[1]} v=${BASH_REMATCH[2]}
-		[[ " ${ANSWER_KEYS//[$'\n\t']/ } " == *" $k "* ]] || { echo "$1:$n: unknown setting $k" >&2; exit 1; }
+		[[ " ${ANSWER_KEYS//[$'\n\t']/ } " == *" $k "* ]] || answer_error "$1:$n: unknown setting $k"
+		[[ ! ${seen_keys[$k]+yes} ]] || answer_error "$1:$n: duplicate setting $k"
+		seen_keys[$k]=1
 		if [[ $v == \"*\" || $v == \'*\' ]] && ((${#v} >= 2)); then v=${v:1:${#v}-2}; fi
 		printf -v "$k" %s "$v"
-	done <"$1"
+	done <<<"$data"
 }
 
 # --- checks -------------------------------------------------------------------
@@ -95,56 +105,176 @@ live_disk() { # the disk the live system runs from
 	local d
 	[[ -r /run/andesite/live ]] || return 0
 	d=$(</run/andesite/live)
-	d=$(lsblk -nso NAME,TYPE "$d" 2>/dev/null | awk '$2 == "disk" || $2 == "rom" {print $1}' | tr -cd 'a-z0-9\n' | tail -n 1)
-	echo "/dev/$d"
+	lsblk -nsrpo NAME,TYPE -- "$d" 2>/dev/null | awk '$2 == "disk" || $2 == "rom" {print $1}' | tail -n 1
 }
-profile_available() { # does the medium have the packages? A repository elsewhere is asked later
-	local p
-	[[ -r $LIB/profiles/$1 ]] || return 1
+check_profile() { # Print why this profile cannot be installed. "verify" also checks the signature.
+	local p index
+	[[ -r $LIB/profiles/$1 ]] || { echo "cannot read the $1 profile"; return 1; }
 	find_repo
-	[[ -r $REPO/andesite.db ]] || return 0
-	for p in $(sed 's/#.*//' "$LIB/profiles/$1"); do grep -qxF "name = $p" "$REPO/andesite.db" || return 1; done
+	case $REPO in
+	''|http://*|https://*) return 0 ;; # No local index to inspect.
+	*://*) echo "REPO must be a local directory, a file:/// path or an HTTP(S) URL"; return 1 ;;
+	esac
+	index=$REPO/andesite.db
+	[[ -f $index && -r $index ]] || { echo "cannot read local package index: $index"; return 1; }
+	if [[ ${2-} == verify ]]; then
+		[[ -f $index.sig && -r $index.sig ]] || { echo "cannot read local package index signature: $index.sig"; return 1; }
+		quarry check-signature "$index" "$index.sig" >/dev/null 2>&1 ||
+			{ echo "cannot verify local package index signature: $index.sig"; return 1; }
+	fi
+	for p in $(sed 's/#.*//' "$LIB/profiles/$1"); do
+		grep -qxF "name = $p" "$index" || { echo "the local repository lacks $p for the $1 profile"; return 1; }
+	done
+	return 0
 }
-min_mib() { case $PROFILE in minimal) echo 2048 ;; standard) echo 3072 ;; *) echo 6144 ;; esac; }
-validate() { # prints what is wrong
-	local m dev mp act have=0
+min_mib() { case $PROFILE in minimal) echo 2048 ;; standard) echo 3072 ;; *) echo 8192 ;; esac; }
+
+device_info() {
+	[[ -b $1 ]] && lsblk -dnrpo NAME,RO,TYPE -- "$1" 2>/dev/null
+}
+check_device() { # Return the kernel path in REPLY and the device ancestry in DEVICE_CHAIN.
+	local dev=$1 use=$2 live=$3 info name ro type busy
+	if ! info=$(device_info "$dev") || [[ -z $info ]]; then
+		echo "$dev is not a block device"
+		return 1
+	fi
+	read -r name ro type <<<"$info"
+	if [[ $ro != 0 ]]; then echo "$dev is read-only"; return 1; fi
+	if [[ $use != manual && $type != @(disk|loop) ]]; then
+		echo "$dev is not a whole disk"
+		return 1
+	fi
+	if [[ $use == manual || -n $live ]]; then
+		if ! DEVICE_CHAIN=$(lsblk -nsrpo NAME -- "$dev") || [[ -z $DEVICE_CHAIN ]]; then
+			echo "cannot check the parent of $dev"
+			return 1
+		fi
+		if [[ -n $live ]] && grep -Fxq -- "$live" <<<"$DEVICE_CHAIN"; then
+			echo "$dev is on the disk this live system runs from"
+			return 1
+		fi
+	fi
+	if [[ $use != boot ]]; then
+		if ! busy=$(lsblk -nro MOUNTPOINT -- "$dev"); then echo "cannot check mounts on $dev"; return 1; fi
+		if [[ -n $busy ]]; then echo "$dev has mounted file systems or active swap"; return 1; fi
+	fi
+	REPLY=$name
+}
+
+# The shared keyboard table includes paths such as colemak/en-latin9.
+valid_keymap() {
+	[[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$ ]]
+}
+
+valid_mount() {
+	# mount_kernel supplies these trees inside the target.
+	case $1 in /dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/run|/run/*) return 1 ;; esac
+	[[ $1 == / || ( $1 =~ ^(/[A-Za-z0-9._-]+)+$ && ! $1 =~ (^|/)\.\.?(/|$) ) ]]
+}
+
+check_formatter() {
+	local tool
+	case $1 in
+	ext4|btrfs|xfs) tool=mkfs.$1 ;;
+	vfat) tool=mkfs.fat ;;
+	mkswap) tool=mkswap ;;
+	*) return 0 ;;
+	esac
+	command -v "$tool" >/dev/null || echo "cannot format $2 without $tool"
+}
+
+validate_layout() { # Check the whole plan before formatting any device.
+	local m dev mp act live type parent
+	local -a entries
+	local -A devices=() points=() parents=()
+	live=$(live_disk)
 	case $MODE in
 	disk)
-		if [[ ! -b $DISK ]]; then echo "DISK \"$DISK\" is not a disk"
-		elif [[ $(lsblk -dno TYPE "$DISK") != @(disk|loop) ]]; then echo "$DISK is not a whole disk"
-		elif [[ $DISK == "$(live_disk)" ]]; then echo "$DISK is the disk this live system runs from"
-		elif (($(disk_bytes "$DISK") < $(min_mib) * 1048576)); then
+		if [[ -z $DISK ]]; then echo "DISK is empty"
+		elif check_device "$DISK" disk "$live" && (($(disk_bytes "$DISK") < $(min_mib) * 1048576)); then
 			echo "$DISK is too small: the $PROFILE profile needs $(($(min_mib) / 1024)) GiB"
-		elif lsblk -nro MOUNTPOINT "$DISK" | grep -q .; then echo "$DISK has mounted file systems or active swap"
 		fi ;;
 	manual)
-		[[ -n $MOUNTS ]] || echo "MOUNTS is empty"
-		for m in $MOUNTS; do
+		read -ra entries <<<"$MOUNTS"
+		((${#entries[@]})) || echo "MOUNTS is empty"
+		for m in "${entries[@]}"; do
 			IFS=: read -r dev mp act <<<"$m"
-			[[ -b $dev ]] || echo "$dev is not a block device"
-			[[ $mp == /* || $mp == swap ]] || echo "the mount point of $dev must start with /"
-			[[ $act == @(keep|ext4|vfat|btrfs|xfs) ]] || echo "unknown action \"$act\" for $dev"
-			[[ $mp == / ]] && have=1
+			if [[ $mp != swap ]] && ! valid_mount "$mp"; then
+				echo "invalid mount point for $dev: $mp"
+				continue
+			fi
+			if [[ $mp != swap && ${points[$mp]+yes} ]]; then echo "$mp is assigned more than once"; fi
+			points[$mp]=1
+			check_device "$dev" manual "$live" || continue
+			if [[ ${devices[$REPLY]+yes} ]]; then echo "$dev is assigned more than once"; fi
+			devices[$REPLY]=1
+			# Sibling partitions are fine. Formatting a disk and one of its
+			# partitions in the same plan would destroy the partition table.
+			while read -r parent; do
+				[[ -z $parent || $parent == "$REPLY" ]] || parents[$parent]=$dev
+			done <<<"$DEVICE_CHAIN"
+			type=$act
+			if [[ $mp == swap ]]; then
+				case $act in
+				keep) [[ $(blkid -s TYPE -o value "$dev") == swap ]] ||
+					echo "$dev is not swap. Use swap:mkswap only to erase it." ;;
+				mkswap) ;;
+				*) echo "swap on $dev needs keep or mkswap" ;;
+				esac
+			elif [[ $mp == /boot/efi || $mp == /efi ]]; then
+				case $act in
+				vfat) ;;
+				keep) [[ $(blkid -s TYPE -o value "$dev") == vfat ]] ||
+					echo "$dev must be a FAT file system for $mp" ;;
+				*) echo "$dev must be a FAT file system for $mp" ;;
+				esac
+			elif [[ $act == keep ]]; then
+				type=$(blkid -s TYPE -o value "$dev")
+				[[ -n $type && $type != swap ]] || echo "$dev has no file system to keep"
+			elif [[ $act != @(ext4|vfat|btrfs|xfs) ]]; then
+				echo "unknown action \"$act\" for $dev"
+			fi
+			if [[ $mp == / && $type == @(vfat|msdos|exfat) ]]; then
+				echo "FAT cannot be used for /"
+			fi
+			check_formatter "$act" "$dev"
 		done
-		((have)) || echo "no file system is assigned to /"
-		[[ -z $BOOT_DISK || $BOOT_DISK == none || -b $BOOT_DISK ]] || echo "BOOT_DISK $BOOT_DISK is not a disk" ;;
+		for parent in "${!parents[@]}"; do
+			if [[ ${devices[$parent]+yes} ]]; then
+				echo "$parent and its child ${parents[$parent]} cannot both be used"
+			fi
+		done
+		[[ ${points[/]+yes} ]] || echo "no file system is assigned to /"
+		if [[ ${points[/boot/efi]+yes} && ${points[/efi]+yes} ]]; then
+			echo "assign only one EFI system partition, at /boot/efi or /efi"
+		elif uefi && [[ ! ${points[/boot/efi]+yes} && ! ${points[/efi]+yes} ]]; then
+			echo "UEFI needs an EFI system partition at /boot/efi or /efi"
+		fi
+		if [[ -n $BOOT_DISK && $BOOT_DISK != none ]]; then check_device "$BOOT_DISK" boot "$live"; fi ;;
 	*) echo "MODE must be disk or manual" ;;
 	esac
+	return 0
+}
+
+validate() { # prints what is wrong
+	validate_layout
 	[[ $ENCRYPT == @(yes|no) ]] || echo "ENCRYPT must be yes or no"
 	[[ $ENCRYPT == yes && -z $PASSPHRASE ]] && echo "ENCRYPT needs a PASSPHRASE"
 	[[ $ENCRYPT == yes && $MODE == manual ]] && echo "ENCRYPT works only with MODE=disk"
 	[[ $SWAP == auto || $SWAP =~ ^[0-9]+$ ]] || echo "SWAP must be auto or a number of MiB"
 	valid_hostname "$HOSTNAME" || echo "\"$HOSTNAME\" is not a valid host name"
 	[[ $TIMEZONE != *..* && -f /usr/share/zoneinfo/$TIMEZONE ]] || echo "unknown time zone $TIMEZONE"
-	[[ -z $KEYMAP || $KEYMAP =~ ^[A-Za-z0-9._-]+$ ]] || echo "bad keymap name $KEYMAP"
+	[[ -z $KEYMAP ]] || valid_keymap "$KEYMAP" || echo "bad keymap name $KEYMAP"
 	if [[ $PROFILE != @(minimal|standard|desktop) ]]; then echo "PROFILE must be minimal, standard or desktop"
-	elif ! profile_available "$PROFILE"; then echo "this medium does not have the packages of the $PROFILE profile"; fi
+	else check_profile "$PROFILE" verify; fi
 	[[ -z $USER_NAME ]] || valid_user "$USER_NAME" || echo "\"$USER_NAME\" cannot be used as a user name"
 	[[ -z $USER_NAME || -n $USER_PASSWORD ]] || echo "the user $USER_NAME needs a password"
 	[[ -n $USER_NAME || -n $ROOT_PASSWORD || $PROFILE == desktop ]] || echo "set ROOT_PASSWORD or USER_NAME, or nobody can log in"
 	[[ -z $XKB_LAYOUT || $XKB_LAYOUT =~ ^[a-z]+(,[a-z]+)*$ ]] || echo "bad keyboard layout $XKB_LAYOUT"
 	[[ -z $XKB_VARIANT || $XKB_VARIANT =~ ^[A-Za-z0-9_,-]+$ ]] || echo "bad keyboard variant $XKB_VARIANT"
 	[[ -z $LANGUAGE || $LANGUAGE =~ ^[A-Za-z_]+\.UTF-8$ ]] || echo "LANGUAGE must look like de_DE.UTF-8"
+	[[ $USER_ADMIN == @(yes|no) ]] || echo "USER_ADMIN must be yes or no"
+	[[ $SSH == @(yes|no) ]] || echo "SSH must be yes or no"
 	[[ $AUTOLOGIN == @(yes|no) ]] || echo "AUTOLOGIN must be yes or no"
 	[[ $COLOR_SCHEME == @(|dark|light|auto) ]] || echo "COLOR_SCHEME must be dark, light or auto"
 	[[ $ACCENT == @(|ember|blue|teal|green|yellow|red|pink|purple|slate) ]] || echo "unknown ACCENT $ACCENT"
@@ -162,18 +292,20 @@ uefi() { [[ -d /sys/firmware/efi ]]; }
 cleanup() {
 	local m
 	cd /
-	[[ -e $T/swapfile ]] && swapoff "$T/swapfile" 2>/dev/null
-	for m in $(awk -v t="$T" '$2 == t || index($2, t "/") == 1 {print $2}' /proc/self/mounts | sort -r); do
-		umount "$m" 2>>"$LOG" || umount -l "$m" 2>>"$LOG"
-	done
+	if [[ ${MOUNTED-} ]]; then
+		while read -r m; do
+			umount "$m" 2>>"$LOG" || umount -l "$m" 2>>"$LOG"
+		done < <(awk -v t="$T" '$2 == t || index($2, t "/") == 1 {print $2}' /proc/self/mounts | sort -r)
+	fi
 	[[ -e /dev/mapper/cryptroot && ${OPENED-} ]] && cryptsetup close cryptroot 2>>"$LOG"
 	return 0
 }
 
 partition_disk() {
-	local spec n
+	local spec n last=3
+	# Use the actual disk name for partition suffixes, even with a by-id alias.
+	DISK=$(readlink -f -- "$DISK") || fail "Cannot resolve the target disk."
 	log "partitioning $DISK"
-	run swapoff -a
 	for n in $(lsblk -nrpo NAME "$DISK" | tail -n +2); do run wipefs -a "$n"; done
 	must wipefs -a "$DISK"
 	# Both a BIOS boot partition and an EFI system partition: the disk starts
@@ -183,6 +315,7 @@ start=1MiB, size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name=\"BIOS bo
 size=512MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI system\"
 "
 	if [[ $ENCRYPT == yes ]]; then
+		last=4
 		spec+="size=1GiB, type=BC13C2FF-59E6-4262-A352-B275FD6F7172, name=\"Andesite boot\"
 type=CA7D7CCB-63ED-4C53-861C-1742536059CC, name=\"Andesite root\"
 "
@@ -194,8 +327,8 @@ type=CA7D7CCB-63ED-4C53-861C-1742536059CC, name=\"Andesite root\"
 	sfdisk --wipe always --wipe-partitions always "$DISK" <<<"$spec" >>"$LOG" 2>&1 || fail "Cannot partition $DISK."
 	run partprobe "$DISK"
 	run udevadm settle --timeout=20
-	for n in 1 2 3 4 5 6 7 8 9 10; do [[ -b $(part "$DISK" 3) ]] && break; sleep 0.5; done
-	[[ -b $(part "$DISK" 3) ]] || fail "The new partitions of $DISK did not appear."
+	for n in 1 2 3 4 5 6 7 8 9 10; do [[ -b $(part "$DISK" "$last") ]] && break; sleep 0.5; done
+	[[ -b $(part "$DISK" "$last") ]] || fail "The new partitions of $DISK did not appear."
 
 	must mkfs.fat -F 32 -n ANDESITEEFI "$(part "$DISK" 2)"
 	ROOT_DEV=$(part "$DISK" 3) CRYPT_DEV=
@@ -213,6 +346,7 @@ type=CA7D7CCB-63ED-4C53-861C-1742536059CC, name=\"Andesite root\"
 	must mkfs.ext4 -q -F -L andesite "$ROOT_DEV"
 	mkdir -p "$T"
 	must mount "$ROOT_DEV" "$T"
+	MOUNTED=1
 	FSTAB="UUID=$(blkid -s UUID -o value "$ROOT_DEV") / ext4 rw,relatime 0 1"$'\n'
 	if [[ $ENCRYPT == yes ]]; then
 		mkdir -p "$T/boot"
@@ -227,14 +361,18 @@ type=CA7D7CCB-63ED-4C53-861C-1742536059CC, name=\"Andesite root\"
 
 mount_manual() {
 	local m dev mp act uuid type opts
+	local -a entries
+	read -ra entries <<<"$MOUNTS"
 	FSTAB=
 	# Sort by mount point, so that / comes before /home.
 	while read -r mp dev act; do
 		[[ -n $mp ]] || continue
 		if [[ $mp == swap ]]; then
-			[[ $act == keep ]] || must mkswap "$dev"
-			[[ $(blkid -s TYPE -o value "$dev") == swap ]] || must mkswap "$dev"
-			FSTAB+="UUID=$(blkid -s UUID -o value "$dev") none swap defaults 0 0"$'\n'
+			[[ $act != mkswap ]] || must mkswap "$dev"
+			[[ $(blkid -s TYPE -o value "$dev") == swap ]] || fail "$dev is not swap."
+			uuid=$(blkid -s UUID -o value "$dev")
+			[[ -n $uuid ]] || fail "Cannot find the swap UUID on $dev."
+			FSTAB+="UUID=$uuid none swap defaults 0 0"$'\n'
 			SWAP=0
 			continue
 		fi
@@ -246,12 +384,14 @@ mount_manual() {
 		esac
 		mkdir -p "$T$mp"
 		must mount "$dev" "$T$mp"
+		[[ $mp != / ]] || MOUNTED=1
 		uuid=$(blkid -s UUID -o value "$dev") type=$(blkid -s TYPE -o value "$dev")
+		[[ -n $uuid && -n $type ]] || fail "Cannot identify the file system on $dev."
 		opts=rw,relatime
 		[[ $type == vfat ]] && opts=rw,nofail,umask=0077
 		FSTAB+="UUID=$uuid $mp $type $opts 0 $([[ $mp == / ]] && echo 1 || echo 2)"$'\n'
 		[[ $mp == / ]] && ROOT_DEV=$dev
-	done < <(for m in $MOUNTS; do IFS=: read -r dev mp act <<<"$m"; echo "$mp $dev $act"; done | sort)
+	done < <(for m in "${entries[@]}"; do IFS=: read -r dev mp act <<<"$m"; echo "$mp $dev $act"; done | sort)
 	if [[ -z $BOOT_DISK ]]; then BOOT_DISK=/dev/$(lsblk -ndo PKNAME "$ROOT_DEV"); fi
 }
 
@@ -263,7 +403,8 @@ make_swap() {
 		mib=$ram; ((mib > 4096)) && mib=4096; ((mib > free / 8)) && mib=$((free / 8))
 		((mib < 256)) && mib=0
 	fi
-	((mib)) || return 0
+	mib=$((10#$mib))
+	((mib > 0)) || return 0
 	((mib < free / 2)) || { log "no room for $mib MiB of swap"; return 0; }
 	must fallocate -l "${mib}MiB" "$T/swapfile"
 	must chmod 600 "$T/swapfile"
@@ -272,30 +413,69 @@ make_swap() {
 }
 
 find_repo() {
-	[[ -n $REPO ]] && return
-	[[ -r /run/live/medium/andesite/repo/andesite.db ]] && REPO=/run/live/medium/andesite/repo
+	if [[ -z $REPO && -d /run/live/medium/andesite/repo ]]; then
+		REPO=/run/live/medium/andesite/repo
+	elif [[ $REPO == file:///* ]]; then
+		REPO=${REPO#file://}
+	fi
 	return 0
 }
-install_packages() {
-	local list extra v
-	list=$(sed 's/#.*//' "$LIB/profiles/$PROFILE")
+# Use exactly the same package selection before and after preparing the disk.
+INSTALL_LIST=() REPO_ARGS=()
+select_packages() {
+	local line extra v p
+	local -a fields
+	find_repo
+	if [[ -n $REPO ]]; then REPO_ARGS=(--repo "$REPO")
+	else REPO_ARGS=(--repo-dir /etc/quarry.d); fi
+	INSTALL_LIST=()
+	while IFS= read -r line || [[ -n $line ]]; do
+		read -ra fields <<<"${line%%#*}"
+		INSTALL_LIST+=("${fields[@]}")
+	done <"$LIB/profiles/$PROFILE" || return 1
+	((${#INSTALL_LIST[@]})) || { echo "The $PROFILE profile is empty." >&2; return 1; }
 	if [[ $PROFILE != minimal ]]; then
 		# Graphics firmware for what is in this computer.
-		v=$(cat /sys/bus/pci/devices/*/vendor 2>/dev/null)
+		v=$(cat /sys/bus/pci/devices/*/vendor 2>/dev/null) || v=
 		for extra in 0x1002:amd 0x8086:intel 0x10de:nvidia; do
 			[[ $v == *${extra%:*}* ]] || continue
 			[[ -r $REPO/andesite.db ]] && ! grep -qxF "name = linux-firmware-${extra#*:}" "$REPO/andesite.db" && continue
-			list+=" linux-firmware-${extra#*:}"
+			INSTALL_LIST+=("linux-firmware-${extra#*:}")
 		done
 	fi
-	[[ $ENCRYPT == yes ]] && list+=" cryptsetup"
-	list+=" $PACKAGES"
+	[[ $ENCRYPT == yes ]] && INSTALL_LIST+=(cryptsetup)
+	read -ra fields <<<"$PACKAGES"
+	INSTALL_LIST+=("${fields[@]}")
+	for p in "${INSTALL_LIST[@]}"; do
+		if [[ $p == -* || $p == *.qpk || $p == */* ]]; then
+			echo "Expected a repository package name, got $p" >&2
+			return 1
+		fi
+	done
+}
+check_packages() (
+	# For local repositories Quarry reads the archives in place. A fresh
+	# package database includes dependencies already present on the live ISO.
+	local root mode=$1
+	root=$(mktemp -d) || exit 1
+	trap 'rm -rf -- "$root"' EXIT
+	quarry --quiet --yes --no-sync --root "$root" "${REPO_ARGS[@]}" "$mode" -- install "${INSTALL_LIST[@]}"
+)
+prepare_packages() {
+	select_packages || return 1
+	case $REPO in
+	''|http://*|https://*)
+		# Keep --check offline. Before installing, verify the network
+		# indexes and resolve dependencies without downloading packages.
+		[[ -n $check ]] || check_packages --dry-run ;;
+	*) check_packages --download-only ;;
+	esac
+}
+install_packages() {
 	# The kernel hook runs once, when the configuration is complete.
-	mkdir -p "$T/etc/andesite"
-	: >"$T/etc/andesite/no-kernel-hook"
-	set -f
-	# shellcheck disable=SC2086
-	run quarry --yes --root "$T" ${REPO:+--repo "$REPO"} install $list
+	mkdir -p "$T/etc/andesite" || return 1
+	: >"$T/etc/andesite/no-kernel-hook" || return 1
+	run quarry --yes --root "$T" "${REPO_ARGS[@]}" -- install "${INSTALL_LIST[@]}"
 }
 mount_kernel() {
 	mkdir -p "$T"/{dev,proc,sys,run}
@@ -322,7 +502,7 @@ configure_system() {
 	ln -sfn "../usr/share/zoneinfo/$TIMEZONE" "$T/etc/localtime"
 	if [[ -z $XKB_LAYOUT && -n $KEYMAP ]]; then
 		IFS='|' read -r XKB_LAYOUT XKB_VARIANT < <(grep -v '^#' /usr/share/andesite/keyboards |
-			awk -F '\t' -v k="$KEYMAP" '{n = split($4, p, "/")} p[n] == k {print $2 "|" $3; exit}')
+			awk -F '\t' -v k="${KEYMAP##*/}" '{n = split($4, p, "/")} p[n] == k {print $2 "|" $3; exit}')
 	fi
 	sed -i -e "s/^KEYMAP=.*/KEYMAP=${KEYMAP##*/}/" -e "s/^XKBLAYOUT=.*/XKBLAYOUT=${XKB_LAYOUT:-us}/" \
 		-e "s/^XKBVARIANT=.*/XKBVARIANT=$XKB_VARIANT/" "$T/etc/vconsole.conf"
@@ -364,7 +544,7 @@ configure_system() {
 }
 
 install_boot() {
-	local cmd=$KERNEL_OPTIONS dir="$T/boot/efi" esp=0
+	local cmd=$KERNEL_OPTIONS dir="$T/boot/efi"
 	if [[ -n $CRYPT_DEV ]]; then
 		cmd="cryptdevice=UUID=$(blkid -s UUID -o value "$CRYPT_DEV"):cryptroot $cmd"
 		sed -i 's/^CRYPTSETUP=.*/CRYPTSETUP=yes/' "$T/etc/mkinitramfs.conf"
@@ -386,7 +566,6 @@ install_boot() {
 	fi
 	mountpoint -q "$dir" || { dir=$T/efi; mountpoint -q "$dir"; } || dir=
 	if [[ -n $dir ]]; then
-		esp=1
 		# The fallback path, which every firmware tries, and an entry of our own.
 		in_target grub-install --target=x86_64-efi --efi-directory="${dir#"$T"}" --removable --no-nvram ||
 			fail "The UEFI boot loader could not be installed."
@@ -394,12 +573,13 @@ install_boot() {
 			in_target grub-install --target=x86_64-efi --efi-directory="${dir#"$T"}" --bootloader-id=andesite ||
 				log "no boot entry in the firmware; it will use the fallback path"
 		fi
+	elif uefi; then
+		fail "There is no EFI system partition to boot from."
 	fi
-	uefi && ((!esp)) && [[ $BOOT_DISK == none ]] && fail "There is no EFI system partition to boot from."
 	in_target grub-mkconfig -o /boot/grub/grub.cfg || fail "The boot menu could not be written."
 }
 
-STEPS=("Prepare the disk" "Install the packages" "Configure the system" "Install the boot loader" "Finish")
+STEPS=("Check the packages" "Prepare the disk" "Install the packages" "Configure the system" "Install the boot loader" "Finish")
 progress() {
 	log "== ${STEPS[$1]:-done}"
 	if ((UI_ON)); then ui_progress "$1" "$2"
@@ -410,14 +590,18 @@ do_install() {
 	: >"$LOG" || { echo "cannot write $LOG" >&2; exit 1; }
 	chmod 600 "$LOG"
 	trap 'fail "Interrupted."' INT TERM
-	OPENED= CRYPT_DEV= ROOT_DEV=
+	OPENED= MOUNTED= CRYPT_DEV= ROOT_DEV=
 	((UI_ON)) && ui_progress_start "Installing $NAME" "${STEPS[@]}"
 	progress 0 0
+	prepare_packages >>"$LOG" 2>&1 || fail "Package verification failed. The disk has not been changed. See $LOG."
+	progress 1 4
+	local problems
+	problems=$(validate_layout)
+	[[ -z $problems ]] || fail "$problems"
 	mountpoint -q "$T" && fail "$T is already in use."
 	if [[ $MODE == disk ]]; then partition_disk; else mount_manual; fi
 	make_swap
-	progress 1 8
-	find_repo
+	progress 2 8
 	mount_kernel
 	install_packages &
 	local pid=$! n total
@@ -428,22 +612,22 @@ do_install() {
 			n=$(du -sm "$T/usr" 2>/dev/null | cut -f1); n=${n:-0}
 			case $PROFILE in minimal) total=700 ;; standard) total=1400 ;; *) total=2600 ;; esac
 			n=$((n * 67 / total)); ((n > 66)) && n=66
-			if ((UI_ON)); then ui_progress 1 $((8 + n)); else echo "PROGRESS $((8 + n)) ${STEPS[1]}"; fi
+			if ((UI_ON)); then ui_progress 2 $((8 + n)); else echo "PROGRESS $((8 + n)) ${STEPS[2]}"; fi
 		fi
 	done
 	wait $pid || fail "The packages could not be installed."
-	progress 2 75
+	progress 3 75
 	configure_system
-	progress 3 80
+	progress 4 80
 	install_boot
-	progress 4 96
+	progress 5 96
 	mkdir -p "$T/var/log"
 	sync
 	log "installed $PRETTY_NAME, profile $PROFILE"
 	install -m 600 "$LOG" "$T/var/log/andesite-install.log"
 	cleanup
 	mountpoint -q "$T" && fail "$T could not be unmounted."
-	progress 5 100
+	progress 6 100
 	trap - INT TERM
 }
 
@@ -495,7 +679,8 @@ ask_disk() {
 	ui_menu -d "${DISK:-}" "Disk" "Where should $NAME go? The disk you choose will be erased completely, but not before you have confirmed it." "${items[@]}" || return 1
 	if [[ $REPLY == manual ]]; then MODE=manual ENCRYPT=no; ask_manual; return; fi
 	MODE=disk DISK=$REPLY
-	if ui_yesno -n "Encryption" "Encrypt the disk? You will type a passphrase each time the computer starts. Without it nobody can read your files, not even you." "Encrypt" "Do not encrypt"; then
+	ui_ask_bool -n "Encryption" "Encrypt the disk? You will type a passphrase each time the computer starts. Without it nobody can read your files, not even you." "Encrypt" "Do not encrypt" || return 1
+	if [[ $REPLY == yes ]]; then
 		ui_password "Encryption" "Choose a passphrase of several words." || return 1
 		ENCRYPT=yes PASSPHRASE=$REPLY
 	else ENCRYPT=no PASSPHRASE=; fi
@@ -503,12 +688,13 @@ ask_disk() {
 ask_manual() {
 	local -A mp=() act=()
 	local -a items
-	local p name size fstype type label d
+	local p name size fstype type label d live
+	live=$(live_disk)
 	while :; do
 		items=(shell "Open a shell to make partitions (cfdisk, fdisk)")
 		while read -r name size type fstype label; do
 			[[ $type == @(part|crypt|lvm|md|raid*) ]] || continue
-			[[ $name == "$(live_disk)"* ]] && continue
+			[[ -n $live && $name == "$live"* ]] && continue
 			d=${mp[$name]-}; [[ -n $d ]] && d="-> $d$([[ ${act[$name]} == keep ]] && echo ', kept' || echo ", ERASED as ${act[$name]}")"
 			items+=("$name" "$(printf '%-16s %8s %-8s %s' "$name" "$(human "$size")" "${fstype:--}" "$d")")
 		done < <(lsblk -nbrpo NAME,SIZE,TYPE,FSTYPE,LABEL)
@@ -523,7 +709,7 @@ ask_manual() {
 			MOUNTS=
 			for p in "${!mp[@]}"; do MOUNTS+="$p:${mp[$p]}:${act[$p]} "; done
 			MOUNTS=${MOUNTS% }
-			d=$(validate | grep -E '/dev|/$|MOUNTS|assigned')
+			d=$(validate_layout)
 			[[ -z $d ]] && return 0
 			ui_msg "Partitions" "$d" ;;
 		*)
@@ -534,12 +720,22 @@ ask_manual() {
 			case $d in
 			none) unset "mp[$p]" "act[$p]"; continue ;;
 			other) ui_input "$p" "Mount point, for example /srv:" / || continue; d=$REPLY
-				[[ $d =~ ^/[A-Za-z0-9._/-]+$ ]] || { ui_msg "$p" "That is not a usable mount point."; continue; } ;;
+				valid_mount "$d" || { ui_msg "$p" "That is not a usable mount point."; continue; } ;;
 			esac
 			for name in "${!mp[@]}"; do [[ ${mp[$name]} == "$d" ]] && unset "mp[$name]" "act[$name]"; done
 			mp[$p]=$d act[$p]=keep
-			[[ $d == swap ]] && continue
-			items=(keep "Keep the file system and its files" ext4 "Format as ext4" vfat "Format as FAT32 (for /boot/efi)")
+			if [[ $d == swap ]]; then
+				if [[ $(blkid -s TYPE -o value "$p") != swap ]]; then
+					if ui_yesno -n "$p" "Creating swap will erase everything on $p." "Create swap" "Cancel"; then
+						act[$p]=mkswap
+					else
+						unset "mp[$p]" "act[$p]"
+					fi
+				fi
+				continue
+			fi
+			items=(keep "Keep the file system and its files" ext4 "Format as ext4")
+			[[ $d == / ]] || items+=(vfat "Format as FAT32 (for /boot/efi)")
 			command -v mkfs.btrfs >/dev/null && items+=(btrfs "Format as btrfs")
 			command -v mkfs.xfs >/dev/null && items+=(xfs "Format as xfs")
 			ui_menu -d "$([[ $d == / ]] && echo ext4 || echo keep)" "$p" "Formatting erases everything on $p." "${items[@]}" || { unset "mp[$p]" "act[$p]"; continue; }
@@ -549,11 +745,12 @@ ask_manual() {
 }
 ask_profile() {
 	local -a items=(minimal "Minimal    the base system and nothing else")
-	profile_available standard && items+=(standard "Standard   text mode with editors, network and hardware tools")
-	profile_available desktop && items+=(desktop "Desktop    the Andesite desktop on Wayland, with a terminal, browser and sound")
+	check_profile standard >/dev/null && items+=(standard "Standard   text mode with editors, network and hardware tools")
+	check_profile desktop >/dev/null && items+=(desktop "Desktop    the Andesite desktop on Wayland, with a terminal, browser and sound")
 	ui_menu -d "$PROFILE" "Software" "What should be installed? You can add packages later with quarry." "${items[@]}" || return 1
 	PROFILE=$REPLY
-	if ui_yesno -n "Remote login" "Start the SSH server, so that you can log in over the network?"; then SSH=yes; else SSH=no; fi
+	ui_ask_bool -n "Remote login" "Start the SSH server, so that you can log in over the network?" || return 1
+	SSH=$REPLY
 }
 ask_users() {
 	while :; do
@@ -571,7 +768,8 @@ ask_users() {
 	done
 	ui_password "Your account" "Password for $USER_NAME:" || return 1
 	USER_PASSWORD=$REPLY USER_ADMIN=yes
-	if ui_yesno -n "Administrator" "$USER_NAME can do everything with \"doas\" and the password you just chose. Do you want a separate password for root as well?"; then
+	ui_ask_bool -n "Administrator" "$USER_NAME can do everything with \"doas\" and the password you just chose. Do you want a separate password for root as well?" || return 1
+	if [[ $REPLY == yes ]]; then
 		ui_password "Administrator" "Password for root:" || return 1
 		ROOT_PASSWORD=$REPLY
 	else ROOT_PASSWORD=; fi
@@ -650,9 +848,11 @@ print_disks() {
 			"$(lsblk -nro FSTYPE,LABEL "$name" | awk '$1 != "" {printf "%s%s", s, ($2 != "" ? $2 " (" $1 ")" : $1); s = ", "}')"
 	done < <(list_disks)
 }
+# Allow the installer tests to exercise the same functions without starting an installation.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 while (($#)); do
 	case $1 in
-	--answers) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; answers=$2; shift 2 ;;
+	--answers) [[ -n ${2-} && -z $answers ]] || { usage >&2; exit 2; }; answers=$2; shift 2 ;;
 	--check) check=1; shift ;;
 	--progress) PROGRESS=1; shift ;;
 	--disks) print_disks; exit 0 ;;
@@ -660,18 +860,20 @@ while (($#)); do
 	*) usage >&2; exit 2 ;;
 	esac
 done
+if [[ -z $answers && ( $check || $PROGRESS ) ]]; then usage >&2; exit 2; fi
 ((EUID == 0)) || { command -v doas >/dev/null && exec doas "$0" ${answers:+--answers "$answers"} ${check:+--check} ${PROGRESS:+--progress}; echo "andesite-install must run as root" >&2; exit 1; }
 if [[ -n $answers ]]; then
 	if [[ $answers == - ]]; then
-		umask 077
-		answers=$(mktemp /run/andesite-install.XXXXXX) && cat >"$answers" || exit 1
-		read_answers "$answers"
-		rm -f "$answers"
-		umask 022
+		read_answers -
 	else
-		read_answers "$answers"
+		[[ -r $answers && ! -d $answers ]] || answer_error "cannot read $answers"
+		read_answers "$answers" <"$answers" || exit 1
 	fi
 	problems=$(validate)
+	if [[ -n $check && -z $problems ]]; then
+		if problems=$(prepare_packages 2>&1); then problems=
+		else problems=${problems:-"Package verification failed."}; fi
+	fi
 	if [[ -n $problems ]]; then
 		if [[ $PROGRESS ]]; then echo "ERROR ${problems//$'\n'/; }"; else sed 's/^/andesite-install: /' <<<"$problems" >&2; fi
 		exit 1

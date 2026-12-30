@@ -3,14 +3,14 @@ _quarry() {
 	local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD - 1]} cmd='' w
 	COMPREPLY=()
 	case $prev in
-	--root | --repo | --key) mapfile -t COMPREPLY < <(compgen -f -- "$cur"); return ;;
+	--root | --repo | --repo-dir | --key) mapfile -t COMPREPLY < <(compgen -f -- "$cur"); return ;;
 	esac
 	for w in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
 		[[ $w == [a-z]* ]] && { cmd=$w; break; }
 	done
 	if [[ $cur == -* ]]; then
-		mapfile -t COMPREPLY < <(compgen -W "--yes --quiet --root --repo --key --allow-unsigned --no-scripts --no-refresh
-			--no-sync --reinstall --overwrite --cascade --autoremove --download-only --help --version" -- "$cur")
+		mapfile -t COMPREPLY < <(compgen -W "--yes --quiet --root --repo --repo-dir --key --allow-unsigned --no-scripts --no-refresh
+			--no-sync --reinstall --overwrite --cascade --autoremove --dry-run --porcelain --download-only --help --version" -- "$cur")
 		return
 	fi
 	case $cmd in
