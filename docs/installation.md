@@ -116,13 +116,13 @@ answer file. Either option disables automatic creation of a swap file.
 ## Without questions
 
 `andesite-install --answers FILE` takes the answers from a file and **erases the
-disk it names without asking**. `--check` only tests the file. Lines are
+disk it names without asking**. Use `--check` for a read-only check. Lines are
 `KEY=value`, taken literally; `#` starts a comment line. With `-` as the file, the
 answers are read from standard input. Each key can appear once. Keep the file
 under 64 KiB and restrict access to it because it contains passwords.
 
-Check the settings before installing. This command only reads the file and
-probes the selected devices.
+Check the settings before installing. This command validates the answers,
+probes the selected devices and checks the packages on local installation media.
 
 ```sh
 doas andesite-install --answers ./answers --check
@@ -141,7 +141,7 @@ doas andesite-install --answers ./answers --check
 | `XKB_LAYOUT`, `XKB_VARIANT` | keyboard of the desktop | as `KEYMAP` |
 | `LANGUAGE` | such as `de_DE.UTF-8` | `C.UTF-8` |
 | `PROFILE` | `minimal`, `standard` or `desktop` | `standard` |
-| `PACKAGES` | more packages, separated by spaces | |
+| `PACKAGES` | extra repository package names, separated by spaces | |
 | `USER_NAME`, `USER_FULLNAME`, `USER_PASSWORD` | the first user | none |
 | `USER_ADMIN` | may administer the system | `yes` |
 | `AUTOLOGIN` | log the first user in without a password | `no` |
@@ -152,10 +152,13 @@ doas andesite-install --answers ./answers --check
 | `FINISH` | `reboot`, `poweroff` or `nothing` | `nothing` |
 
 An example is in `/usr/share/doc/andesite-install/answers.example`. For a local
-repository (a directory or a `file:///` URL), the installer checks that it can
-verify the index signature and find the profile's listed packages before preparing
-the disk. This does not check individual package archives. Remote HTTP(S)
-repositories are not contacted by `--check`.
+repository (a directory or a `file:///` URL), both `--check` and installation
+verify the signed index, resolve dependencies and check every selected archive
+against the index before preparing the disk. This includes extra packages,
+firmware selected for this machine and `cryptsetup` for encrypted installations.
+Reading the archives can take a few minutes on slow media. The installer
+reads them in place and removes its temporary package database afterwards.
+`--check` leaves remote HTTP(S) repositories alone.
 
 For a computer without a screen, add `sshd=PASSWORD` to the kernel command line of
 the live system: it sets the password of the user `live` and starts the SSH
