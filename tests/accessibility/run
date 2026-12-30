@@ -127,7 +127,7 @@ def settings(d):
         yield f"settings, {page}", p
         if page == "look":
             chosen = [n.name for n in d.bus.tree(p.pid).walk() if n.role == "radio" and n.has(atspi.CHECKED, atspi.SHOWING)]
-            yield f"settings, {page}: the chosen style and accent are told ({', '.join(chosen)})", {"Dark", "Ember"} <= set(chosen)
+            yield f"settings, {page}: the chosen style and accent are told ({', '.join(chosen)})", {"Taskbar", "Dark", "Ember"} <= set(chosen)
 
 
 def flow(program, source, **env):
@@ -157,6 +157,31 @@ def greeter(d):
     yield "greeter", d.start("greeter/andesite-greeter", ANDESITE_SESSIOND_SOCKET=str(socket))
 
 
+def dock(d):
+    """The other style of the desktop."""
+    keys = d.home / ".config/glib-2.0/settings/keyfile"
+    keys.parent.mkdir(parents=True)
+    keys.write_text("[org/andesite/desktop]\ndesktop-style='dock'\n")
+    p = d.start("shell/andesite-shell")
+    d.call("org.andesite.Shell1", "/org/andesite/Shell1", "org.freedesktop.DBus.Peer", "Ping")
+    time.sleep(0.5)
+    yield "menu bar and dock", p
+    names = {n.name for n in d.bus.tree(p.pid).walk() if n.role == "button" and n.has(atspi.SHOWING)}
+    wanted = {"System", "Search", "Quick settings", "All apps", "Trash"}
+    yield f"menu bar and dock: there are {', '.join(sorted(wanted))}", wanted <= names
+    for title in ("System", "Desktop", "Windows"):
+        d.bus.press(d.bus.tree(p.pid).find("button", title))
+        time.sleep(0.4)
+        yield f"menu bar: {title}", p
+    for name, method in (("launcher", "ToggleStart"), ("search field", "ToggleSearch")):
+        d.call("org.andesite.Shell1", "/org/andesite/Shell1", "org.andesite.Shell1", method)
+        time.sleep(0.6)
+        yield name, p
+    d.bus.said = []
+    d.bus.type(d.bus.tree(p.pid).find("search box", "Search"), "storage")
+    yield "search field: what Enter opens is announced", d.bus.hears("Storage")
+
+
 def shell(d):
     p = d.start("shell/andesite-shell")
 
@@ -182,7 +207,7 @@ def shell(d):
 GROUPS = [app("apps/andesite-calculator"), app("apps/andesite-image-viewer"), app("apps/andesite-monitor"), editor, files, settings,
           app("software/andesite-software"), app("browser/andesite-browser"), app("setup/andesite-welcome", ANDESITE_WELCOME="1"),
           flow("setup/andesite-setup", "src/shell/setup/assistant.c"), flow("setup/andesite-installer", "src/shell/setup/installer.c"),
-          greeter, shell]
+          greeter, shell, dock]
 
 
 def visit(number):

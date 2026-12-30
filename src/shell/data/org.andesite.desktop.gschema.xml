@@ -6,10 +6,12 @@
     <value nick="yellow" value="4"/><value nick="red" value="5"/><value nick="pink" value="6"/><value nick="purple" value="7"/><value nick="slate" value="8"/>
   </enum>
   <enum id="org.andesite.WallpaperFit"><value nick="fill" value="0"/><value nick="fit" value="1"/><value nick="center" value="2"/><value nick="tile" value="3"/></enum>
+  <enum id="org.andesite.DesktopStyle"><value nick="taskbar" value="0"/><value nick="dock" value="1"/></enum>
   <enum id="org.andesite.TaskbarAlign"><value nick="center" value="0"/><value nick="left" value="1"/></enum>
   <enum id="org.andesite.PowerButton"><value nick="ask" value="0"/><value nick="suspend" value="1"/><value nick="power-off" value="2"/><value nick="nothing" value="3"/></enum>
   <schema id="org.andesite.desktop" path="/org/andesite/desktop/">
     <!-- Look -->
+    <key name="desktop-style" enum="org.andesite.DesktopStyle"><default>'taskbar'</default><summary>One bar at the bottom, or a menu bar at the top and a dock</summary></key>
     <key name="color-scheme" enum="org.andesite.ColorScheme"><default>'dark'</default><summary>Dark, light, or by time of day</summary></key>
     <key name="accent" enum="org.andesite.Accent"><default>'ember'</default><summary>Accent color</summary></key>
     <key name="wallpaper" type="s"><default>''</default><summary>Picture file; empty for the default of the color scheme</summary></key>
@@ -27,7 +29,9 @@
     <key name="night-light-temperature" type="i"><range min="1700" max="6500"/><default>3800</default></key>
     <!-- Taskbar and Start -->
     <key name="taskbar-align" enum="org.andesite.TaskbarAlign"><default>'center'</default></key>
-    <key name="taskbar-autohide" type="b"><default>false</default></key>
+    <key name="taskbar-autohide" type="b"><default>false</default><summary>For the dock too</summary></key>
+    <key name="dock-size" type="i"><range min="32" max="80"/><default>48</default><summary>Icons in the dock, in pixels</summary></key>
+    <key name="dock-magnify" type="b"><default>true</default><summary>Icons in the dock grow under the pointer</summary></key>
     <key name="taskbar-pins" type="as"><default>['org.andesite.Files.desktop','org.andesite.Browser.desktop','org.andesite.Terminal.desktop','org.andesite.Software.desktop','org.andesite.Settings.desktop']</default></key>
     <key name="start-pins" type="as"><default>['org.andesite.Files.desktop','org.andesite.Browser.desktop','org.andesite.Terminal.desktop','org.andesite.Software.desktop','org.andesite.Settings.desktop','org.andesite.TextEditor.desktop','org.andesite.Calculator.desktop','org.andesite.ImageViewer.desktop','org.andesite.Monitor.desktop']</default></key>
     <key name="clock-24h" type="b"><default>true</default></key>

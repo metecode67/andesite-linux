@@ -10,6 +10,26 @@ How the parts work together is described in [shell.md](shell.md).
 The login screen starts it. From a text console, `andesite-session` does; its log
 is `~/.local/state/andesite/session.log`.
 
+## Two styles
+
+The first-start assistant and the graphical installer ask for it, and **Settings > Look > Desktop**
+switches between them at any time, with everything open:
+
+* **Taskbar** (the default): one bar at the bottom with Start, the apps, status
+  and clock. Window buttons are on the right.
+* **Menu bar and dock**, for people who are used to a Mac: a menu bar at the top
+  with the system menu, the app in front and its windows, search, status and
+  clock; a dock with the apps and the trash; all apps on the whole screen; and
+  round window buttons on the left. It has greys and a wallpaper of its own.
+
+Dark mode, the accent and everything else in Settings work the same in both.
+**Settings > Taskbar and dock** has the size of the dock, whether its icons grow
+under the pointer, and hiding.
+
+An app keeps its own menus in its window: the menu bar has what can be done with
+any app, such as hiding or quitting it. `gsettings set org.andesite.desktop
+desktop-style dock` (or `taskbar`) does the same as Settings.
+
 ## Keys
 
 Super is the key with the Windows or Command logo.
@@ -30,6 +50,15 @@ Super is the key with the Windows or Command logo.
 | Print, Super+Shift+S, Alt+Print | Screenshot of the screen, an area, the window |
 | Ctrl+Shift+Esc | System monitor |
 | Super+L, Ctrl+Alt+Delete | Lock, power menu |
+
+With the dock there are also:
+
+| Keys | Action |
+|------|--------|
+| Super | All apps |
+| Super+Space | The search field, when only one keyboard layout is set (it switches between several) |
+| Super+W, Super+M, Super+H | Close, minimize |
+| Super+comma | Settings |
 
 Screenshots go to `~/Pictures/Screenshots` and to the clipboard.
 
@@ -116,9 +145,9 @@ your own fonts in `~/.local/share/fonts`.
 
 ## Artwork
 
-The wallpaper, the dimmed picture of the lock screen and boot menu, and the
-cursor theme are drawn by small programs in `packages/andesite-artwork`:
-`columns.c`, `cursors.c` and `buttons.c`. App icons come from
+The wallpapers, the dimmed picture of the lock screen and boot menu, the title bar
+buttons and the cursor theme are drawn by small programs in `packages/andesite-artwork`:
+`columns.c`, `dunes.c`, `buttons.c` and `cursors.c`. App icons come from
 `src/shell/data/icons/generate.py`. The logo is `docs/logo/andesite.svg`.
 
 | Colour | Value |   | Colour | Value |
