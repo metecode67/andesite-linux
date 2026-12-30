@@ -12,11 +12,10 @@ PATH="$tmp/bin:$PATH"
 
 stub() { printf '%s\n' '#!/bin/sh' "$2" >"$tmp/bin/$1"; chmod +x "$tmp/bin/$1"; }
 stub date 'exec "$real_date" -u -d @0 "$@"'
-outputs='[{"id":1,"name":"DP-1","rect":{},"focused":true}]'
-export outputs
-stub swaymsg 'echo "$outputs"'
+printf '%s\n' '[{"id":1,"name":"DP-1","rect":{},"focused":true}]' >"$tmp/bin/swaymsg.json"
+stub swaymsg 'cat "$0.json"'
 stub slurp '[ "${CANCEL:-0}" = 0 ] && echo "0,0 100x100"'
-stub desktop-focused 'echo "0,0 100x100"'
+stub desktop-focused 'cat >/dev/null; echo "0,0 100x100"'
 stub grim 'case "$FRAME" in
 	screen|partial) [ "$#" = 3 ] && [ "$1" = -o ] && [ "$2" = DP-1 ] || exit 2 ;;
 	region|window)  [ "$#" = 3 ] && [ "$1" = -g ] && [ "$2" = "0,0 100x100" ] || exit 2 ;;
