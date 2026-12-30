@@ -45,7 +45,8 @@ Usage: andesite-install [--answers FILE [--check] [--progress]]
 
 Without options, asks what it needs to know and shows a summary before it
 changes any disk. --answers installs without questions (FILE may be - for
-standard input); --check only tells whether the answers make sense.
+standard input). --check validates the answers, devices and local packages
+without installing.
 --progress prints "PROGRESS percent text", "ERROR text" and "DONE" lines for
 another program; --disks lists the disks, tab-separated: device, bytes, model,
 what is on it. An example is in /usr/share/doc/andesite-install.
@@ -567,13 +568,13 @@ do_install() {
 	chmod 600 "$LOG"
 	trap 'fail "Interrupted."' INT TERM
 	OPENED= MOUNTED= CRYPT_DEV= ROOT_DEV=
-	local problems
-	problems=$(validate_layout)
-	[[ -z $problems ]] || fail "$problems"
 	((UI_ON)) && ui_progress_start "Installing $NAME" "${STEPS[@]}"
 	progress 0 0
 	prepare_packages >>"$LOG" 2>&1 || fail "Package verification failed. The disk has not been changed. See $LOG."
 	progress 1 4
+	local problems
+	problems=$(validate_layout)
+	[[ -z $problems ]] || fail "$problems"
 	mountpoint -q "$T" && fail "$T is already in use."
 	if [[ $MODE == disk ]]; then partition_disk; else mount_manual; fi
 	make_swap

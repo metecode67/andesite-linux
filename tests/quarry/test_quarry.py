@@ -161,6 +161,61 @@ class Base(unittest.TestCase):
         self.q("verify")
 
 
+class Installer(Base):
+    def setUp(self):
+        super().setUp()
+        self.lib = self.pkg("lib")
+        self.pkg("base", depend="lib")
+        self.extra = self.pkg("extra")
+        self.pkg("cryptsetup")
+        self.index()
+        (self.t / "profiles").mkdir()
+        (self.t / "profiles/minimal").write_text("# system\nbase # required\n")
+        self.tmp = self.t / "tmp"
+        self.tmp.mkdir()
+
+    def preflight(self, expected, packages="extra", mode="disk"):
+        # Stop at the first disk operation, even on a successful preflight.
+        script = r"""
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LIB=$TEST_ROOT LOG=$TEST_ROOT/log T=$TEST_ROOT/root
+REPO=file://$TEST_ROOT/repo PROFILE=minimal PACKAGES=$TEST_PACKAGES MODE=$TEST_MODE ENCRYPT=yes PROGRESS=1
+quarry() { "$QUARRY" --key "$TEST_ROOT/k.pub" "$@"; }
+cleanup() { :; }
+validate_layout() { :; }
+partition_disk() { echo "partition ${INSTALL_LIST[*]}"; exit 73; }
+mount_manual() { echo "mount ${INSTALL_LIST[*]}"; exit 73; }
+do_install
+"""
+        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(TOP / "src/installer"), TEST_ROOT=str(self.t),
+                   TEST_PACKAGES=packages, TEST_MODE=mode, TMPDIR=str(self.tmp), QUARRY=QUARRY,
+                   ASAN_OPTIONS="detect_leaks=0:exitcode=77", UBSAN_OPTIONS="halt_on_error=1:exitcode=77")
+        proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30)
+        log = (self.t / "log").read_text()
+        self.assertEqual(proc.returncode, expected, proc.stderr + proc.stdout + log)
+        self.assertNotIn("runtime error", log)
+        self.assertNotIn("AddressSanitizer", log)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        self.assertEqual(list(self.root.iterdir()), [])
+        if expected == 1:
+            self.assertIn("ERROR Package verification failed", proc.stdout)
+        return proc.stdout + log
+
+    def test_install_checks_local_archives_before_disk_operations(self):
+        self.assertIn("partition base cryptsetup extra", self.preflight(73))
+        self.assertIn("mount base cryptsetup extra", self.preflight(73, mode="manual"))
+        self.lib.unlink()
+        self.assertIn(self.lib.name, self.preflight(1))
+        self.assertIn(self.lib.name, self.preflight(1, mode="manual"))
+
+    def test_requested_packages(self):
+        self.assertIn("absent", self.preflight(1, "absent"))
+        self.assertIn("Expected a repository package name", self.preflight(1, "--help"))
+        self.assertIn("Expected a repository package name", self.preflight(1, "extra.qpk"))
+        self.extra.write_bytes(b"damaged")
+        self.assertIn("does not match the repository index", self.preflight(1))
+
+
 class BuildLayers(Base):
     def test_dependency_snapshot_and_layer_locks(self):
         build = self.t / "build"
