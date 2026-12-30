@@ -532,7 +532,27 @@ def first_start(ctx, work):
     with VM(work, "install-first-start", iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
         install(ctx, vm, answers(PROFILE="desktop", USER_NAME="", USER_PASSWORD="", KERNEL_OPTIONS=""))
     with VM(work, "first-start", disks=[disk], memory=3072, log=say) as vm:
-        wait_desktop(vm, "assistant", 120)
+        wait_desktop(vm, "1-language", 120)
+        shoot = clicker(vm)
+        for page in ("2-keyboard", "3-network", "4-time-zone", "5-account"):
+            shoot(973, 684, page)
+        vm.type("Grace Hopper")
+        shoot(550, 395)
+        vm.type(PASSWORD)
+        shoot(550, 450)
+        vm.type(PASSWORD)
+        shoot(973, 684, "6-look")
+        shoot(973, 684, "desktop", 12)
+        vm.key("meta_l", "ret")
+        time.sleep(4 * SLOW)
+        vm.type("doas sh -c 'cat /etc/hostname; id grace; readlink /etc/localtime; ls /etc/andesite' >/tmp/o 2>&1\n")
+        time.sleep(1 * SLOW)
+        vm.type(PASSWORD + "\n")
+        time.sleep(1 * SLOW)
+        vm.type("doas cp /tmp/o /dev/ttyS0\n")
+        m = vm.expect(r"(?s)grace-pc(.*New_York.*)", 30)
+        check("10(wheel)" in m[1] and "first-start" not in m[1], f"the assistant left this: {m[0]}")
+        power_off_seen(vm)
 
 
 # --- main ---------------------------------------------------------------------------

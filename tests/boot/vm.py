@@ -96,8 +96,11 @@ class VM:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-        for f in (self.ser, self.qmp, self.serial_log, self.err):
-            f.close()
+        for f in (self.qmp_file, self.ser, self.qmp, self.serial_log, self.err):
+            try:
+                f.close()
+            except OSError:  # the unsent rest of a command
+                pass
 
     # --- monitor ---
 
