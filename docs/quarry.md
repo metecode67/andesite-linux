@@ -25,8 +25,9 @@ configuration you have changed. Merge what you want and delete them.
 ## Repositories
 
 One file per repository in `/etc/quarry.d/`, read in alphabetical order; the
-first repository that has a package wins, so `00-local.repo` overrides the
-official `andesite.repo`.
+first repository that has a package wins. To add a signed repository whose
+packages may override the official ones, create `/etc/quarry.d/00-local.repo`
+as root with these contents (substitute the repository's real address):
 
 ```ini
 url = file:///srv/packages
@@ -34,19 +35,55 @@ signature = required
 enabled = yes
 ```
 
-To run your own: build packages with `tools/mkpkg`, which keeps a signed index
-in `build/repo`, publish that directory on any web server, and put your
-`keys/andesite.pub` in `/usr/share/quarry/keys/` under another name.
+The address must point to a directory containing the packages, `andesite.db`
+and `andesite.db.sig`. HTTPS works too. Install the repository's **public**
+signing key, obtained from a trusted source, under a distinct filename ending
+in `.pub` in `/usr/share/quarry/keys/`. For example:
+
+```sh
+doas install -m 644 /path/to/local.pub /usr/share/quarry/keys/local.pub
+doas quarry sync
+quarry list -r
+```
+
+**Trust a repository key only if you trust its maintainer to supply system
+software.** All keys in that directory are trusted for all signed
+repositories; they are not tied to the repository's name or address. Packages
+may run install scripts as root. A local repository with higher priority can
+replace official packages with its own versions.
+
+If you are maintaining your own repository, see [Making packages](packaging.md#signing)
+for key setup. Build the host tool with `make host` and set up your own key
+before building packages. Rebuild a signed index with
+`sudo tools/mkrepo --require-signature` before publishing the package
+files and the index/signature pair. Never publish the secret key.
+
+For a one-off install without adding a repository file or installing its key
+system-wide, explicitly supply the repository directory and public key:
+
+```sh
+doas quarry --repo /srv/packages --key /path/to/local.pub install PACKAGE
+```
+
+Replace `PACKAGE` with the package name. This is a real install, not a dry run.
+With `--repo`, Quarry will not look in the official repositories to find
+missing dependencies. With `--key`, it trusts only the supplied key for this
+command.
 
 ## Trust
 
 The index `andesite.db` is signed with Ed25519 (`andesite.db.sig`) and carries
-the SHA-256 checksum and size of every package. A package that does not match is
-not opened. Each file is checked again, while it is unpacked, against the
-manifest in its package. The index has a serial number, and quarry refuses to go
-back to an older one, so a mirror cannot undo an update quarry has already seen.
-Local files (`quarry install ./x.qpk`) and `--allow-unsigned` skip the signature,
-never the rest.
+the SHA-256 checksum and size of every package. A package from that index which
+does not match is not opened. Each file is checked again, while it is unpacked,
+against the manifest in its package. An index also has a serial number:
+named repositories refuse an index older than the cached index for that
+repository. An explicit `--repo` command does not perform this rollback check.
+
+A bare local package (`quarry install ./x.qpk`) does not come from a signed
+index: its own manifest is not proof of its origin. Likewise, an unsigned
+index accepted via `--allow-unsigned` or `signature = optional` offers no
+authentication of the publisher. Use signed repositories for ordinary
+installs, and only install a local file from a source you trust.
 
 An archive is treated as hostile input: paths with `..`, files installed through
 links of the same package, links outside the package, device nodes and anything
