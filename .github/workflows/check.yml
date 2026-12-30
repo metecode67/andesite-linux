@@ -22,6 +22,8 @@ jobs:
             libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
       - name: Recipes, shell scripts and image planning
         run: make lint test-image
+      - name: Text installer dialogs
+        run: make test-installer-ui
       - name: quarry
         run: sudo tests/quarry/run.sh
       - name: andesited
