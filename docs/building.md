@@ -30,8 +30,12 @@ test dependencies used on Ubuntu, see [the checks workflow](../.github/workflows
 
 Use a dedicated checkout on a build machine or VM you control. The build
 executes recipes as root and needs working mount and network namespaces,
-chroot and OverlayFS. Keep the default `build/` location throughout the
-bootstrap. The [build host action](../.github/actions/prepare/action.yml)
+chroot and OverlayFS. To put the build tree outside the checkout, set
+`ANDESITE_BUILD` to the same absolute directory for all steps, including
+under sudo. The bootstrap uses `ANDESITE_JOBS` for parallelism unless
+`MAKEFLAGS` is already set. On a container filesystem that cannot host
+an OverlayFS upper layer, see [package build options](packaging.md).
+The [build host action](../.github/actions/prepare/action.yml)
 lists the compiler, archive, filesystem and image tools. Its disk cleanup
 step removes preinstalled SDKs on disposable CI runners, so skip that step
 on a development machine.
@@ -61,7 +65,9 @@ sudo make iso
 ```
 
 - Bootstrap builds the cross compiler and checks the native seed. After an
-  interruption, rerun the same command to skip completed steps.
+  interruption, rerun the same command to skip completed steps. On a seed
+  from before the Bash working directory fix, remove the `bash` and `check`
+  stamps in `build/stage1.stamps/` and rerun bootstrap to refresh the shell.
 - `--self-host` rebuilds the packages compiled with the stage1 seed using
   Andesite's own packages. Check that `build/repo/.seed-built` is empty
   before assembling the image.
