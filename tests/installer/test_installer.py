@@ -108,6 +108,53 @@ printf '%s\n' "$USER_FULLNAME" "$HOSTNAME" "$USER_PASSWORD"
             self.assertIn("Usage:", r.stderr)
 
 
+class ScreenReader(unittest.TestCase):
+    """Whoever needs speech to install needs it at the first login as well."""
+
+    def configure(self, value, user="ada"):
+        with tempfile.TemporaryDirectory() as target:
+            t = Path(target)
+            (t / "etc/andesite").mkdir(parents=True)
+            for name in ("fstab", "hosts", "vconsole.conf", "group"):
+                (t / "etc" / name).write_text("")
+            cmd = STUBS + r'''
+PROFILE=desktop FSTAB= KEYMAP= TIMEZONE=UTC HOSTNAME=rock
+T=$ANDESITE_TARGET
+in_target() { echo "$*"; }
+set_password() { :; }
+run() { "$@"; }
+configure_system
+'''
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), ANDESITE_TARGET=target, SCREEN_READER=value)
+            cmd = cmd.replace("PROFILE=", f"SCREEN_READER={value}\nUSER_NAME={user}\nPROFILE=", 1)
+            r = subprocess.run(["bash", "-c", cmd], env=env, text=True, capture_output=True, timeout=5)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return {str(p.relative_to(t)): p.read_text() for p in t.rglob("keyfile")}, r.stdout, (t / "etc/andesite/first-start").exists()
+
+    def test_on(self):
+        files, commands, _ = self.configure("yes")
+        self.assertEqual(set(files), {"home/ada/.config/glib-2.0/settings/keyfile", "var/lib/greeter/config/glib-2.0/settings/keyfile"})
+        for text in files.values():
+            self.assertTrue(text.startswith("[org/andesite/desktop]\n"))
+            self.assertIn("\nscreen-reader=true\n", text)
+        self.assertIn("chown -R greeter: /var/lib/greeter\n", commands)
+
+    def test_on_for_the_first_start(self):
+        files, _, first_start = self.configure("yes", user="")
+        self.assertEqual(list(files), ["var/lib/greeter/config/glib-2.0/settings/keyfile"])
+        self.assertTrue(first_start)
+
+    def test_off(self):
+        files, _, _ = self.configure("no")
+        self.assertEqual(list(files), ["home/ada/.config/glib-2.0/settings/keyfile"])
+        self.assertNotIn("screen-reader", "".join(files.values()))
+
+    def test_answer(self):
+        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB))
+        r = subprocess.run(["bash", "-c", STUBS + "SCREEN_READER=maybe\nvalidate"], env=env, text=True, capture_output=True, timeout=5)
+        self.assertIn("SCREEN_READER must be yes or no", r.stdout)
+
+
 class Storage(unittest.TestCase):
     def shell(self, commands, *, success=True):
         with tempfile.TemporaryDirectory() as target:
