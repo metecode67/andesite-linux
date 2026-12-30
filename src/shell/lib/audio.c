@@ -2,6 +2,8 @@
 #include <gio/gio.h>
 #ifdef HAVE_WIREPLUMBER
 #include <wp/wp.h>
+#include <pipewire/pipewire.h>
+#include <pipewire/conf.h>
 #endif
 
 struct _AndesiteAudio {
@@ -14,6 +16,9 @@ struct _AndesiteAudio {
     GFile *socket_file;
     GFileMonitor *socket;
     guint retry_id;
+#if HAVE_WIREPLUMBER < 5
+    guint pending_plugins;
+#endif
 #endif
 };
 G_DEFINE_FINAL_TYPE(AndesiteAudio, andesite_audio, G_TYPE_OBJECT)
@@ -146,14 +151,15 @@ static void on_plugin_active(WpObject *plugin, GAsyncResult *result, gpointer da
     g_autoptr(GError) error = NULL;
     if (!wp_object_activate_finish(plugin, result, &error))
         g_message("sound: %s", error->message);
-    if (++*(int *)g_object_get_data(G_OBJECT(self), "active") == 2)
+    g_autoptr(WpCore) core = wp_object_get_core(plugin);
+    if (core && core == self->core && --self->pending_plugins == 0)
         on_plugins_ready(self);
 }
 
 static void load_plugins(AndesiteAudio *self)
 {
     static const char *const names[] = { "mixer-api", "default-nodes-api" };
-    g_object_set_data_full(G_OBJECT(self), "active", g_new0(int, 1), g_free);
+    self->pending_plugins = 0;
     for (int i = 0; i < 2; i++) {
         g_autofree char *lib = g_strconcat("libwireplumber-module-", names[i], NULL);
         g_autoptr(GError) error = NULL;
@@ -162,24 +168,48 @@ static void load_plugins(AndesiteAudio *self)
             continue;
         }
         g_autoptr(WpPlugin) p = wp_plugin_find(self->core, names[i]);
+        if (!p)
+            continue;
+        self->pending_plugins++;
         wp_object_activate(WP_OBJECT(p), WP_PLUGIN_FEATURE_ENABLED, NULL, (GAsyncReadyCallback)on_plugin_active, self);
     }
 }
 #endif
 
+/* WirePlumber 0.4 and 0.5 can crash during construction or cleanup when
+ * PipeWire cannot load client.conf or the SPA loop. Check both with the
+ * same PipeWire APIs, which honor custom configuration and plugin paths. */
+static gboolean client_ready(void)
+{
+    struct pw_properties *props = pw_properties_new(NULL, NULL);
+    struct pw_properties *conf = pw_properties_new(NULL, NULL);
+    int result = pw_conf_load_conf_for_context(props, conf);
+    pw_properties_free(conf);
+    pw_properties_free(props);
+    if (result < 0)
+        return FALSE;
+    struct pw_loop *loop = pw_loop_new(NULL);
+    if (!loop)
+        return FALSE;
+    pw_loop_destroy(loop);
+    return TRUE;
+}
+
 static void connect_core(AndesiteAudio *self)
 {
     if (self->core) {
-        if (wp_core_is_connected(self->core))
+        if (!wp_core_get_pw_context(self->core) || wp_core_is_connected(self->core))
             return;
         drop_core(self);
     }
+    if (!client_ready())
+        return;
 #if HAVE_WIREPLUMBER >= 5
     self->core = wp_core_new(NULL, NULL, NULL);
 #else
     self->core = wp_core_new(NULL, NULL);
 #endif
-    if (!self->core)
+    if (!self->core || !wp_core_get_pw_context(self->core))
         return;
     g_signal_connect(self->core, "disconnected", G_CALLBACK(on_disconnected), self);
     if (!wp_core_connect(self->core)) { /* not running yet: on_socket() tries again */
