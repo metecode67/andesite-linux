@@ -100,6 +100,7 @@ class Image:
         for p in r.glob("etc/ssh/ssh_host_*"):
             p.unlink()
         shutil.rmtree(r / "var/cache/quarry", ignore_errors=True)
+        (r / "var/lib/quarry/repos/cmdline.db").unlink(missing_ok=True)  # the index of build/repo
 
     def make_boot(self):
         say("making the initramfs and the boot loader")
