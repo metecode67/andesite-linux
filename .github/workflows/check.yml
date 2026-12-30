@@ -14,13 +14,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install tools
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends shellcheck meson ninja-build pkg-config zstd curl patch \
-            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.4-dev \
-            libgtk4-layer-shell-dev libwayland-dev wayland-protocols dbus python3-gi python3-dbus busybox-static file openssl
+            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
       - name: Recipes and shell scripts
         run: make lint
       - name: quarry
@@ -29,7 +28,21 @@ jobs:
         run: |
           sudo git config --global --add safe.directory "$PWD"
           sudo tests/daemon/run.sh
+
+  desktop:
+    runs-on: ubuntu-26.04   # 24.04 has no gtk4-layer-shell
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config \
+            libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.5-dev \
+            libgtk4-layer-shell-dev libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev \
+            libegl-dev libgles-dev libgbm-dev libwayland-dev wayland-protocols
       - name: Desktop programs
         run: |
           meson setup /tmp/shell src/shell --werror
           ninja -C /tmp/shell
+          meson test -C /tmp/shell --print-errorlogs
