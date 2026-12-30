@@ -162,6 +162,17 @@ static gboolean restore_session(void)
     return any;
 }
 
+/* The windows of the last time, once: when the first window that is not private is wanted. A start with --private
+ * must not count, or the tabs of the last time would be neither opened nor kept. */
+static gboolean restore_once(void)
+{
+    if (restored)
+        return FALSE;
+    gboolean any = restore_session();
+    restored = TRUE;
+    return any;
+}
+
 /* --- Actions -------------------------------------------------------------- */
 
 static BrowserWindow *new_window(gboolean private)
@@ -172,7 +183,11 @@ static BrowserWindow *new_window(gboolean private)
     return w;
 }
 
-static void on_new_window(GSimpleAction *a, GVariant *p, gpointer data) { new_window(FALSE); }
+static void on_new_window(GSimpleAction *a, GVariant *p, gpointer data)
+{
+    if (!restore_once())
+        new_window(FALSE);
+}
 static void on_private(GSimpleAction *a, GVariant *p, gpointer data) { new_window(TRUE); }
 
 static void on_open_file(GSimpleAction *a, GVariant *p, gpointer data)
@@ -244,12 +259,8 @@ static int on_command_line(GApplication *a, GApplicationCommandLine *line, gpoin
 {
     GVariantDict *options = g_application_command_line_get_options_dict(line);
     gboolean private = g_variant_dict_contains(options, "private");
-    if (!restored) {
-        gboolean any = !private && restore_session();
-        restored = TRUE;
-        if (any && !g_variant_dict_contains(options, G_OPTION_REMAINING))
-            return 0;
-    }
+    if (!private && restore_once() && !g_variant_dict_contains(options, G_OPTION_REMAINING))
+        return 0;
     BrowserWindow *w = private ? NULL : current();
     if (private || !w || g_variant_dict_contains(options, "new-window"))
         w = new_window(private);
