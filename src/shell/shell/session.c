@@ -283,23 +283,22 @@ static int inside(void)
 
 /* --- The outer process ----------------------------------------------------- */
 
-/* Virtual cards have unreliable cursor planes; without a render node the CPU draws. */
+/* Virtual cards have unreliable cursor planes; without a working graphics processor the CPU draws. */
 static void graphics_environment(void)
 {
     static const char *const virtual[] = { "simple-framebuffer", "simpledrm", "bochs-drm", "bochs", "cirrus", "cirrus-qemu", "qxl",
-        "virtio_gpu", "vmwgfx", "hyperv_drm", "vboxvideo", NULL };
-    gboolean render = FALSE;
-    g_autoptr(GDir) dri = g_dir_open("/dev/dri", 0, NULL), drm = g_dir_open("/sys/class/drm", 0, NULL);
+        "virtio_gpu", "virtio-pci", "vmwgfx", "hyperv_drm", "vboxvideo", NULL };
+    static const char *const probe[] = { "/usr/lib/andesite/gpu-check", NULL };
+    int status = 1;
+    gboolean render = g_spawn_sync(NULL, (char **)probe, NULL, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                                   NULL, NULL, NULL, NULL, &status, NULL) && status == 0;
+    g_autoptr(GDir) drm = g_dir_open("/sys/class/drm", 0, NULL);
     const char *name;
-    while (dri && (name = g_dir_read_name(dri)))
-        render |= g_str_has_prefix(name, "renderD");
     while (drm && (name = g_dir_read_name(drm))) {
         g_autofree char *link = g_build_filename("/sys/class/drm", name, "device/driver", NULL), *driver = g_file_read_link(link, NULL);
         g_autofree char *base = driver ? g_path_get_basename(driver) : NULL;
-        if (base && g_strv_contains(virtual, base)) {
+        if (base && g_strv_contains(virtual, base))
             g_setenv("WLR_NO_HARDWARE_CURSORS", "1", FALSE);
-            render = FALSE;
-        }
     }
     if (!render) {
         g_setenv("WLR_RENDERER", "pixman", FALSE);

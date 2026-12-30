@@ -2,7 +2,7 @@
 # agetty on a virtual terminal. /run/andesite/autologin names a user who is
 # logged in on tty1 without a password (the live system uses it).
 . /usr/lib/andesite/boot/lib
-tty=$1
+tty=$1 clear=
 if [ "$tty" = tty1 ]; then
 	# The graphical login has this terminal while it runs. "text" on the kernel
 	# command line or a greeter that does not start bring the prompt back.
@@ -11,6 +11,11 @@ if [ "$tty" = tty1 ]; then
 		while dinitctl is-started greeter >/dev/null 2>&1; do sleep 3; done
 	fi
 	splash quit
+	# Left by a graphical login that gave up. Shown once, below a clean top line.
+	if [ -s /run/andesite/greeter-failed ]; then
+		clear=--noclear
+		{ printf '\033[H\033[2J\n'; cat /run/andesite/greeter-failed; } >"/dev/$tty"
+	fi
 fi
 if [ "$tty" = tty1 ] && [ -s /run/andesite/autologin ]; then
 	read -r user </run/andesite/autologin
@@ -18,4 +23,4 @@ if [ "$tty" = tty1 ] && [ -s /run/andesite/autologin ]; then
 fi
 [ -c "/dev/$tty" ] || { sleep 5; exit 1; }
 # musl has no scandirat(3), without which agetty does not look for /etc/issue itself.
-exec agetty --issue-file /etc/issue:/etc/issue.d "$tty" 38400 linux
+exec agetty ${clear-} --issue-file /etc/issue:/etc/issue.d "$tty" 38400 linux
