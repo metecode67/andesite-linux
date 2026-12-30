@@ -90,11 +90,11 @@ static int by_name(const void *a, const void *b)
 /* The package to install for a dependency. */
 static pkg *candidate(const dep *d, const char *wanted_by)
 {
-	for (size_t i = 0; i < nrepos; i++) {
-		pkg *p = map_get(&repos[i].by_name, d->name);
-		if (p && ver_ok(p->version, d->op, d->ver))
-			return p;
-	}
+	/* As in queries and upgrades, a later repository cannot override the
+	 * first copy of a package, even for a versioned request. */
+	pkg *named = repo_find(d->name);
+	if (named && ver_ok(named->version, d->op, d->ver))
+		return named;
 	pkg **c = NULL;
 	size_t n = 0;
 	for (size_t i = 0; i < nrepos; i++)

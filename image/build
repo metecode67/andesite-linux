@@ -17,6 +17,7 @@ from andesite import BUILD, REPO, TOP, Error, say  # noqa: E402
 HERE = Path(__file__).resolve().parent
 WORK = BUILD / "work/image"
 PROFILES = TOP / "src/installer/profiles"
+PROFILE_ORDER = ("minimal", "standard", "desktop")
 FIRMWARE = ["linux-firmware-amd", "linux-firmware-intel", "linux-firmware-nvidia"]
 
 
@@ -30,6 +31,29 @@ def sh(*cmd, **kw):
 def profile(name):
     text = (PROFILES / name).read_text()
     return re.sub(r"#.*", "", text).split()
+
+
+def image_plan(index, requested, extra):
+    """Pick a profile only if both halves of the image resolve in this index."""
+    candidates = (requested,) if requested else reversed(PROFILE_ORDER)
+    for name in candidates:
+        fw = [f for f in FIRMWARE if name != "minimal" and index.find(f)]
+        live = profile(name) + ["andesite-installer", *extra]
+        if name == "desktop":
+            live.append("andesite-live")
+        live.extend(f for f in fw if f in FIRMWARE[:2])
+        offline = {"andesite-installer", *fw}
+        for p in PROFILE_ORDER[:PROFILE_ORDER.index(name) + 1]:
+            offline.update(profile(p))
+        _, live_missing = index.closure(live)
+        packages, repo_missing = index.closure(sorted(offline) + extra)
+        missing = live_missing + repo_missing
+        if not missing:
+            return name, live, packages
+
+    # For auto-selection, report what prevents even the minimal image.
+    reasons = sorted({f"{d} (for {b or 'the image'})" for d, b in missing})
+    raise Error(f"cannot build the {name} image; repository lacks: " + ", ".join(reasons))
 
 
 def unmount(root):
@@ -49,8 +73,7 @@ class Image:
         self.epoch = int(self.conf["SOURCE_DATE_EPOCH"])
         self.env = dict(os.environ, SOURCE_DATE_EPOCH=str(self.epoch), LC_ALL="C.UTF-8")
         self.index = andesite.Index()
-        self.profile = a.profile or next(
-            (p for p in ("desktop", "standard", "minimal") if not self.index.closure(profile(p))[1]), "minimal")
+        self.profile, self.live_targets, self.repo_packages = image_plan(self.index, a.profile, a.add)
         self.desktop = self.profile == "desktop"
 
     def chroot(self, *cmd, **kw):
@@ -61,12 +84,6 @@ class Image:
                   "sh", self.root, *cmd, env=env | {"PATH": os.environ["PATH"] + ":/usr/sbin:/usr/bin"}, **kw)
 
     def make_root(self):
-        want = profile(self.profile) + ["andesite-installer"] + self.a.add
-        want += ["andesite-live"] if self.desktop else []
-        want += [f for f in FIRMWARE[:2] if self.profile != "minimal" and self.index.find(f)]
-        missing = self.index.closure(want)[1]
-        if missing:
-            raise Error("build/repo lacks: " + ", ".join(sorted({f"{d} (for {b or 'the image'})" for d, b in missing})))
         say(f"installing the live system, profile {self.profile}")
         q = andesite.host_quarry()
         if not q:
@@ -75,7 +92,7 @@ class Image:
         (self.root / "etc/andesite").mkdir(parents=True)
         (self.root / "etc/andesite/no-kernel-hook").touch()
         sh(q, "--root", self.root, "--repo", REPO, "--key", andesite.KEYS / "andesite.pub", "--no-sync", "-y",
-           "install", *want, env=self.env, stdout=subprocess.DEVNULL if not self.a.verbose else None)
+           "install", *self.live_targets, env=self.env, stdout=subprocess.DEVNULL if not self.a.verbose else None)
         (self.root / "etc/andesite/no-kernel-hook").unlink()
 
     def make_live(self):
@@ -161,16 +178,9 @@ class Image:
 
     def make_repo(self):
         """The packages for an installation without network, with a signed index."""
-        order = ("minimal", "standard", "desktop")
-        want = {f for f in FIRMWARE if self.profile != "minimal" and self.index.find(f)} | {"andesite-installer"}
-        for p in order[:order.index(self.profile) + 1]:
-            want |= set(profile(p))
-        names, missing = self.index.closure(sorted(want) + self.a.add)
-        if missing:
-            raise Error("cannot make the package repository, missing: " + ", ".join(d for d, _ in missing))
         d = self.iso / "andesite/repo"
         d.mkdir(parents=True)
-        for n in names:
+        for n in self.repo_packages:
             f = self.index.pkgs[n]["file"][0]
             sh("cp", "--reflink=auto", REPO / f, d / f)
         with andesite.lock("repo"):
@@ -219,14 +229,22 @@ class Image:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--profile", choices=("minimal", "standard", "desktop"),
+    ap.add_argument("--profile", choices=PROFILE_ORDER,
                     help="what the image has and can install; default: the largest that build/repo has packages for")
     ap.add_argument("--add", action="append", default=[], metavar="PACKAGE", help="one more package (repeatable)")
     ap.add_argument("--level", default="19", help="zstd level of the root file system (default 19)")
     ap.add_argument("-o", "--output", help="default: build/images/andesite-VERSION-ARCH.iso")
     ap.add_argument("--keep", action="store_true", help="keep build/work/image")
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--plan", action="store_true",
+                    help="show packages resolved from the local index without building (no root required)")
     a = ap.parse_args()
+    if a.plan:
+        name, live, packages = image_plan(andesite.Index(), a.profile, a.add)
+        print(f"profile: {name}")
+        print("live targets:", *live)
+        print("offline packages:", *packages)
+        return
     if os.geteuid() != 0:
         raise Error("image/build must run as root")
     for t in ("xorriso", "mksquashfs", "mkfs.fat", "mcopy"):

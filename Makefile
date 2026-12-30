@@ -14,8 +14,9 @@ help:
 	@echo '  make repo        rebuild, sign and check the repository index'
 	@echo '  make iso         live and installer image in build/images'
 	@echo '  make run         boot the image in QEMU'
-	@echo '  make test        lint, installer, initramfs, VM tools and quarry, plus boot tests if there is an image'
-	@echo '  make test-installer test-initramfs test-boot-tools    quick checks without root or an ISO'
+	@echo '  make test        lint, image planning, installer, initramfs, VM tools and quarry'
+	@echo '                   also boot tests if there is an image and daemon tests as root'
+	@echo '  make test-image test-installer test-initramfs test-boot-tools    quick checks without root or an ISO'
 	@echo '  make clean       remove work directories and images; keeps sources, seed and packages'
 	@echo '  make distclean   remove build/ altogether'
 	@echo
@@ -42,8 +43,21 @@ repo: $(QUARRY)
 iso: $(QUARRY)
 	image/build
 
+# The image plan uses the local repository index; no root or ISO tools needed.
+.PHONY: test-image
+test-image:
+	python3 tests/image/test_plan.py
+
+test: test-image
+
 run:
 	image/run
+
+.PHONY: test-installer-ui
+test: test-installer-ui
+
+test-installer-ui:
+	python3 -B tests/installer/test_text_ui.py
 
 lint:
 	tools/lint
@@ -51,7 +65,7 @@ lint:
 	shellcheck -S warning packages/andesite-initramfs/init
 
 .PHONY: test-installer test-boot-tools test-initramfs
-test-installer:
+test-installer: test-installer-ui
 	python3 -B tests/installer/test_installer.py
 
 test-boot-tools:
