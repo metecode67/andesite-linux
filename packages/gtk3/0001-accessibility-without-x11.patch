@@ -1,0 +1,40 @@
+Offer GTK 3 programs to screen readers when only the Wayland backend is built.
+
+Upstream starts the bridge to the accessibility bus only in builds with X11, although
+nothing in it needs X11. Without it, every GTK 3 window is silent, the one with
+Orca's own preferences included. Written for Andesite.
+
+--- a/gtk/a11y/gtkaccessibility.c
++++ b/gtk/a11y/gtkaccessibility.c
+@@ -37,7 +37,7 @@
+ #include <gtk/gtktogglebutton.h>
+ #include <gtk/gtkaccessible.h>
+ 
+-#ifdef GDK_WINDOWING_X11
++#if defined(GDK_WINDOWING_X11) || defined(GDK_WINDOWING_WAYLAND)
+ #include <atk-bridge.h>
+ #endif
+ 
+@@ -986,7 +986,7 @@
+   _gtk_accessibility_override_atk_util ();
+   do_window_event_initialization ();
+ 
+-#ifdef GDK_WINDOWING_X11
++#if defined(GDK_WINDOWING_X11) || defined(GDK_WINDOWING_WAYLAND)
+   atk_bridge_adaptor_init (NULL, NULL);
+ #endif
+ 
+--- a/meson.build
++++ b/meson.build
+@@ -442,7 +442,10 @@
+ iso_codes_dep  = dependency('iso-codes', required: false)
+ 
+ fontconfig_dep = [] # only used in x11 backend
+-atkbridge_dep  = [] # only used in x11 backend
++atkbridge_dep  = [] # used by the x11 and wayland backends
++if wayland_enabled
++  atkbridge_dep  = dependency('atk-bridge-2.0', version: at_spi2_atk_req)
++endif
+ 
+ if os_win32
+   platform_gio_dep = giowin32_dep
