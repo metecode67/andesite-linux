@@ -57,6 +57,12 @@ test: test-installer-ui
 test-installer-ui:
 	python3 -B tests/installer/test_text_ui.py
 
+.PHONY: test-installer-repo
+test: test-installer-repo
+
+test-installer-repo: $(QUARRY)
+	bash tests/installer/check-local-repo.sh "$(abspath $(QUARRY))"
+
 lint:
 	tools/lint
 	git ls-files -z | xargs -0 grep -lZE '^#!/bin/(ba)?sh|^#!/usr/bin/env (ba)?sh' | xargs -0r shellcheck -S warning -e SC1090
