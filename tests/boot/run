@@ -449,6 +449,49 @@ def live_desktop_std_vga(ctx, work):
 
 
 @test("desktop")
+def live_browser(ctx, work):
+    """The web browser opens a page of a server on this machine, and the page's script answers after 20 seconds of WebGL."""
+    page = (b"<!doctype html><title>Boot test</title><h1>The browser works</h1><canvas id=c></canvas><script>"
+            b"const g = c.getContext('webgl'), start = Date.now(); let n = 0;"
+            b"setInterval(() => { if (g) { g.clearColor(0.9, 0.5, 0.2, 1); g.clear(g.COLOR_BUFFER_BIT); }"
+            b"  if (Date.now() - start > 20000 && !n++) fetch('/answer?' + (6 * 7) + '-' + !!g); }, 500)</script>")
+    asked = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(page if self.path == "/" else b"")
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with VM(work, "live-browser", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
+            vm.wait_picture("grub", 90)
+            vm.key("ret")
+            wait_desktop(vm, "welcome", 90)
+            vm.key("meta_l", "b")
+            time.sleep(12 * SLOW)
+            vm.screenshot("browser")
+            vm.type(f"http://10.0.2.2:{server.server_port}/\n")
+            end = time.time() + 60 * SLOW
+            while time.time() < end and not any(a.startswith("/answer") for a in asked):
+                time.sleep(1)
+            time.sleep(2 * SLOW)
+            vm.screenshot("page")
+            check(any(a.startswith("/answer?42-") for a in asked), f"the page's script did not answer; asked for: {asked}")
+            say(f"live-browser: {asked[-1]}")
+            power_off_from_terminal(vm)
+    finally:
+        server.shutdown()
+
+
+@test("desktop")
 def live_desktop_nomodeset(ctx, work):
     """The safe entry of the menu: the picture memory of the firmware, through simpledrm."""
     with VM(work, "live-nomodeset", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:

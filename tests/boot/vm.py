@@ -38,7 +38,8 @@ class VM:
         for s in (ser, qmp):
             s.unlink(missing_ok=True)
         cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", str(memory), "-smp", "2", "-display", "none", "-no-reboot",
-               "-cpu", "host" if KVM else "max", "-accel", "kvm" if KVM else "tcg,thread=multi",
+               # QEMU 8.2 emulates AVX2 gather loads wrongly now and then: Mesa's llvmpipe crashes, and with it pages with WebGL.
+               "-cpu", "host" if KVM else "max,avx2=off", "-accel", "kvm" if KVM else "tcg,thread=multi",
                "-vga", vga, "-serial", f"unix:{ser},server=on,wait=off", "-qmp", f"unix:{qmp},server=on,wait=off",
                "-device", "virtio-rng-pci", "-nic", "user,model=virtio-net-pci",
                "-device", "qemu-xhci", "-device", "usb-tablet"]
