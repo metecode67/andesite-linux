@@ -971,6 +971,15 @@ class Builder:
                 raise Error(f"{r.name}: {p.name} does not apply (see {self.logf.name})")
 
     def prepare_root(self):
+        # Source downloads may take a while and other builds may publish in
+        # the meantime. Snapshot the current index with the archives fixed in
+        # place; the same lock also excludes layer collection until each
+        # dependency has its own use lock. Release it before running the build.
+        with lock("repo", shared=True):
+            self.index = Index()
+            self.prepare_locked_root()
+
+    def prepare_locked_root(self):
         r, idx = self.r, self.index
         base, base_missing = idx.closure(["base-devel"])
         clean = not self.seed and not base_missing
