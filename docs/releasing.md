@@ -5,43 +5,100 @@ with write access to the repository starts it by hand.
 
 ## Once: the signing key
 
-Installed systems only accept packages signed with the key that belongs to
-`keys/andesite.pub`. Its secret half, the file `andesite.sec`, is not in the
-repository.
+Installed systems verify the official package index with the public key in
+`keys/andesite.pub` and check the package files against that index. The secret
+half of the key, `keys/andesite.sec`, is not in the repository.
 
 1. Open **Settings, Secrets and variables, Actions, New repository secret**.
-2. Name: `ANDESITE_SIGNING_KEY`. Secret: everything in the file `andesite.sec`.
+2. Name: `ANDESITE_SIGNING_KEY`. Secret: everything in the file `keys/andesite.sec`.
 
 Keep a copy of the file in a safe place. Whoever has it can sign updates for every
 Andesite system, and without it there can be no more updates for them.
 
 ## Each time
 
-1. Open **Actions, Build and publish, Run workflow**.
-2. Fill in the name of the release, such as `1.0-test1`. Take the tick off *Publish*
-   for a trial that publishes nothing; that also works without the signing key.
-3. Press **Run workflow**.
+1. Open **Actions, Build and publish, Run workflow** and select the intended
+   branch.
+2. Fill in the name of the release, such as `1.0-test1`. It must start with a
+   digit, contain only letters, digits, dots and dashes, and not be an existing
+   tag. This names the GitHub release and tag; the version inside the images
+   and in the asset filenames comes from `DISTRO_VERSION` in `distro.conf`.
+3. Leave *Test version* ticked to publish a prerelease rather than mark it as
+   the latest release. For a trial that publishes nothing, untick *Publish*
+   instead. A published test version **also updates the live package repository**.
+4. Press **Run workflow**.
+
+A trial works without the signing key. In that case the image job makes a
+temporary key and rebuilds the package that carries the public key. Those
+images are for testing, not official updates, since an installed system that
+trusts the official key will not trust indexes signed by the temporary one.
 
 | Job | What it does |
 |---|---|
-| sources | Checks the name and the key, downloads every source archive |
+| sources | Checks the release name and key if publishing, downloads the source archives |
 | bootstrap | The cross toolchain and the seed system |
 | packages 1 to 6 | The packages, in turns of up to six hours; those with nothing left to do end at once |
-| image | Signs the package index, builds the images, starts and installs them in virtual machines |
-| publish | Makes the release, and updates the release `packages`, from which installed systems download |
+| image | Signs the package index, builds the standard and desktop images, starts and installs them in virtual machines |
+| publish | Updates the live release `packages`, from which installed systems download, then uploads the ISO and source assets to the versioned release |
 
-The first run builds everything and takes most of a day. Later ones start from the
-packages of the run before, if that was in the last week, and build only what changed.
+The first run builds everything and takes most of a day. Later ones can start
+from cached packages from an earlier run and build what changed.
 
-If a job fails, nothing has been published. Look at its log, and at the logs attached
-to the run. When the cause was temporary, such as a server that did not answer, choose
-**Re-run failed jobs**: it goes on where it stopped.
+## If a run fails
 
-The key is only in the steps that check it and that sign the finished packages, not in
-the jobs that compile other people's code. Only the last job may write to the repository.
+If a job before `publish` fails, the workflow has not started publishing.
+Look at the failed job's log and any logs attached to the run. For a temporary
+failure, such as a server that did not answer, choose **Re-run failed jobs**
+while the required caches and artifacts are still available.
+
+A failure **in** `publish` is different. The script uploads packages to
+`packages` first, replaces its index and signature, and attempts to remove
+obsolete packages. Only then does it upload files to the versioned release, which is
+kept as a draft until all uploads finish. A failed publish job therefore does
+not mean that the public package repository was left unchanged. It may have
+been partly updated.
+
+Check the publish log and both releases. Verify the package repository's
+index/signature pair and its referenced package assets before declaring the
+repository healthy. If uploads failed temporarily and no newer run has
+published packages in the meantime, rerun the failed publish job in the
+original workflow run to reuse its image and repository artifacts. Do not
+rerun an older publication over newer packages, or start a new release with
+the same tag; the initial name check rejects an existing tag. Confirm success of the
+publish job and the versioned release's final state before announcing it.
+
+The key is only in the steps that check it and that build and sign the
+package indexes and finished images, not in the jobs that compile the packages. Only the last job
+may write to the repository.
 
 ## By hand
 
-`make bootstrap packages repo iso` does the same on a computer of your own, and
-`tests/boot/run` tests the image. `tools/mksources DIR` packs the source archives,
-which have to be published next to the images.
+On a trusted build host with the dependencies installed, use the matching
+`keys/andesite.sec` for an official release. For a local trial without that
+key, use a separate fork or test checkout with its own key as described in
+[packaging.md](packaging.md#signing), or run the workflow with *Publish*
+unticked. Do not replace the official public key in a release checkout.
+
+With the default build directory, run these stages in order. The second
+command also rebuilds packages that the bootstrap seed built:
+
+```sh
+sudo make bootstrap &&
+sudo tools/buildall --self-host &&
+sudo make repo &&
+sudo image/build --profile standard &&
+sudo image/build --profile desktop
+```
+
+Once the builds succeed, test both profiles explicitly and pack the package
+source archives:
+
+```sh
+version=$( . ./distro.conf; printf '%s' "$DISTRO_VERSION" )
+sudo tests/boot/run "build/images/andesite-$version-x86_64.iso" &&
+sudo tests/boot/run "build/images/andesite-$version-standard-x86_64.iso" &&
+sudo tools/mksources build/release
+```
+
+These commands build and test locally; they do not publish the repository or
+release. The source packs belong next to the images.
