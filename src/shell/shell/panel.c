@@ -94,7 +94,29 @@ static gboolean unparent(gpointer w)
     return G_SOURCE_REMOVE;
 }
 
-static void on_menu_closed(GtkPopover *p, gpointer data) { g_idle_add(unparent, p); }
+static GtkWidget *open_menu;
+
+static void on_menu_closed(GtkPopover *p, gpointer data)
+{
+    if (open_menu == GTK_WIDGET(p))
+        open_menu = NULL;
+    g_idle_add(unparent, p);
+}
+
+/* GTK names the entries of its menus after a label that screen readers do not see, so they have no name. */
+static void name_entries(GtkWidget *w)
+{
+    if (g_str_equal(G_OBJECT_TYPE_NAME(w), "GtkModelButton")) {
+        g_autofree char *text = NULL;
+        g_object_get(w, "text", &text, NULL);
+        if (text && *text) {
+            gtk_accessible_reset_relation(GTK_ACCESSIBLE(w), GTK_ACCESSIBLE_RELATION_LABELLED_BY);
+            andesite_label(w, text);
+        }
+    }
+    for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c))
+        name_entries(c);
+}
 
 /* At a point of the widget, or with x < 0 below its left edge. */
 GtkWidget *menu_popup(GtkWidget *widget, GMenuModel *menu, const char *prefix, GActionGroup *actions, double x, double y)
@@ -110,7 +132,11 @@ GtkWidget *menu_popup(GtkWidget *widget, GMenuModel *menu, const char *prefix, G
         gtk_popover_set_pointing_to(GTK_POPOVER(popover), &(GdkRectangle){ (int)x, (int)y, 1, 1 });
     }
     g_signal_connect(popover, "closed", G_CALLBACK(on_menu_closed), NULL);
+    if (open_menu)
+        gtk_popover_popdown(GTK_POPOVER(open_menu));
+    open_menu = popover;
     gtk_popover_popup(GTK_POPOVER(popover));
+    name_entries(popover);
     return popover;
 }
 
@@ -207,6 +233,8 @@ void panel_open(Panel *p, GdkMonitor *monitor)
     if (p->open)
         return;
     panels_close_all();
+    if (open_menu)
+        gtk_popover_popdown(GTK_POPOVER(open_menu));
     g_clear_handle_id(&p->hide_id, g_source_remove);
     if (p->window) {
         gtk_box_remove(GTK_BOX(p->card), p->content);
