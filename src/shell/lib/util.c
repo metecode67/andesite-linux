@@ -101,7 +101,9 @@ void andesite_describe(gpointer widget, const char *text)
 
 void andesite_say(gpointer widget, const char *text)
 {
-    if (text && *text && gtk_widget_get_mapped(widget))
+    /* Without an accessibility bus GTK has a context for tests, and before our patch announcing with it crashed. */
+    g_autoptr(GtkATContext) context = gtk_accessible_get_at_context(GTK_ACCESSIBLE(widget));
+    if (text && *text && gtk_widget_get_mapped(widget) && context && !g_str_equal(G_OBJECT_TYPE_NAME(context), "GtkTestATContext"))
         gtk_accessible_announce(GTK_ACCESSIBLE(widget), text, GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
 }
 

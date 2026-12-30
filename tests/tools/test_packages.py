@@ -97,6 +97,34 @@ class Recipes(unittest.TestCase):
         archive.write_bytes(bytes([original[0] ^ 1]) + original[1:])
         self.assertEqual(self.tool("buildall", "-n"), "build app 1-1\n")
 
+    def test_cache_disappears_during_digest(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        self.assertEqual(self.tool("buildall", "-n"), "ok    app 1-1\n")
+        archive, = (self.build / "repo").glob("*.qpk")
+        # Remove the real package just after is_built() has checked its stat.
+        # Run the usual buildall entry point with the digest call intercepted
+        # to make the race deterministic, without sleeps or parallel timing.
+        script = """
+import runpy
+import sys
+from pathlib import Path
+sys.path.insert(0, "tools/lib")
+import andesite as a
+archive = Path(sys.argv[1])
+original = a.sha256_file
+def disappear(path):
+    if path == archive:
+        path.unlink()
+    return original(path)
+a.sha256_file = disappear
+sys.argv = ["tools/buildall", "-n", "app"]
+runpy.run_path("tools/buildall", run_name="__main__")
+"""
+        self.assertEqual(self.run_command(sys.executable, "-B", "-c", script, str(archive)),
+                         "build app 1-1\n")
+        self.assertFalse(archive.exists())
+
     def test_index_cache_detects_atomic_replacement(self):
         self.recipe("app")
         self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
