@@ -151,12 +151,17 @@ void page_keyboard_enter(Flow *f)
 static GPtrArray *tz_ids, *tz_titles, *tz_details, *tz_countries;
 static GtkWidget *tz_list;
 
+/* zone.tab goes by country; people look for the city. */
+static int by_city(gconstpointer a, gconstpointer b)
+{
+	const char *x = (*(char ***)a)[2], *y = (*(char ***)b)[2], *s = strrchr(x, '/'), *t = strrchr(y, '/');
+	return g_ascii_strcasecmp(s ? s + 1 : x, t ? t + 1 : y);
+}
+
 static void load_zones(void)
 {
 	g_autofree char *text = NULL;
 	tz_ids = g_ptr_array_new(), tz_titles = g_ptr_array_new(), tz_details = g_ptr_array_new(), tz_countries = g_ptr_array_new();
-	g_file_get_contents("/usr/share/zoneinfo/tzdata.zi", &text, NULL, NULL);
-	g_clear_pointer(&text, g_free);
 	g_file_get_contents("/usr/share/zoneinfo/zone.tab", &text, NULL, NULL);
 	g_auto(GStrv) lines = g_strsplit(text ? text : "", "\n", -1);
 	g_autoptr(GPtrArray) sorted = g_ptr_array_new();
@@ -167,6 +172,7 @@ static void load_zones(void)
 		else
 			g_strfreev(v);
 	}
+	g_ptr_array_sort(sorted, by_city);
 	char **utc = g_strsplit("\t\tUTC", "\t", 4);
 	g_ptr_array_add(sorted, utc);
 	for (guint i = 0; i < sorted->len; i++) {
