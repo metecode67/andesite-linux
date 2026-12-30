@@ -48,8 +48,18 @@ jobs:
           if ! [[ $VERSION =~ ^[0-9][0-9A-Za-z.-]*$ ]]; then
             echo "::error::The name of the release has to start with a digit and consist of letters, digits, dots and dashes."; exit 1
           fi
-          if git ls-remote --exit-code origin "refs/tags/$VERSION"; then
-            echo "::error::There is a release $VERSION already. Choose another name."; exit 1
+          tag="refs/tags/$VERSION"
+          if ! git check-ref-format "$tag"; then
+            echo "::error::The release name is not a valid Git tag: $VERSION"; exit 1
+          fi
+          if git ls-remote --exit-code --refs origin "$tag"; then
+            echo "::error::Tag $VERSION already exists. Choose another name."; exit 1
+          else
+            rc=$?
+            # Only status 2 confirms there is no matching ref on the remote.
+            if [ "$rc" -ne 2 ]; then
+              echo "::error::Could not check whether tag $VERSION exists."; exit "$rc"
+            fi
           fi
       - uses: ./.github/actions/prepare
       - name: Check the signing key
