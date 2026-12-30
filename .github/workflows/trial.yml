@@ -2,13 +2,13 @@
 name: Trial
 on: { push: { branches: [claude/screen-reader-trial] } }
 permissions: { contents: read, actions: read }
-concurrency: { group: trial, cancel-in-progress: true }
-env: { ANDESITE_JOBS: 4, ANDESITE_UNSIGNED: 1, BEFORE: "" }
+concurrency: { group: trial-voice, cancel-in-progress: true }
+env: { ANDESITE_JOBS: 4, ANDESITE_UNSIGNED: 1, BEFORE: "52833805574" }
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 358
-    strategy: { fail-fast: false, matrix: { include: [ { name: kmod, packages: kmod }, { name: voice, packages: speech-dispatcher python-dasbus at-spi2-core }, { name: desktop, packages: orca labwc } ] } }
+    strategy: { fail-fast: false, matrix: { include: [ { name: voice, packages: speech-dispatcher python-dasbus at-spi2-core } ] } }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v7
