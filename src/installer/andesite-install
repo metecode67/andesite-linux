@@ -76,7 +76,7 @@ answer_error() {
 }
 read_answers() { # KEY=value lines from stdin, never executed. $1 is the source label.
 	local line k v n=0 data LC_ALL=C
-	local -A seen=()
+	local -A seen_keys=()
 	# Reject NULs and input of 64 KiB or more. The graphical installer's
 	# passwords stay in memory even if parsing fails or is interrupted.
 	if IFS= read -r -d '' -n 65536 data; then answer_error "$1 is not an answer file"; fi
@@ -87,8 +87,8 @@ read_answers() { # KEY=value lines from stdin, never executed. $1 is the source 
 		[[ $line =~ ^[[:space:]]*([A-Z_]+)=(.*)$ ]] || answer_error "$1:$n: not KEY=value"
 		k=${BASH_REMATCH[1]} v=${BASH_REMATCH[2]}
 		[[ " ${ANSWER_KEYS//[$'\n\t']/ } " == *" $k "* ]] || answer_error "$1:$n: unknown setting $k"
-		[[ ! ${seen[$k]+yes} ]] || answer_error "$1:$n: duplicate setting $k"
-		seen[$k]=1
+		[[ ! ${seen_keys[$k]+yes} ]] || answer_error "$1:$n: duplicate setting $k"
+		seen_keys[$k]=1
 		if [[ $v == \"*\" || $v == \'*\' ]] && ((${#v} >= 2)); then v=${v:1:${#v}-2}; fi
 		printf -v "$k" %s "$v"
 	done <<<"$data"
