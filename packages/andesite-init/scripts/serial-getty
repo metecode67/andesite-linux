@@ -1,22 +1,55 @@
 #!/bin/sh
-# Login prompts on the serial lines named by console= on the kernel command line.
-list=
-for w in $(cat /proc/cmdline); do
+# Start one supervised login session for each configured serial terminal.
+is_serial() {
+	case $1 in *[!a-zA-Z0-9]*|'') return 1 ;; esac
+	case $1 in ttyS*|ttyAMA*|ttyUSB*|hvc*) return 0 ;; *) return 1 ;; esac
+}
+case ${1-} in
+port)
+	[ $# = 2 ] || exit 2
+	spec=$2
+	tty=${spec%-*}
+	speed=${spec##*-}
+	is_serial "$tty" || exit 2
+	case $speed in ''|*[!0-9]*) exit 2 ;; esac
+	if [ -s /run/andesite/autologin ]; then
+		read -r u </run/andesite/autologin
+		set -- --autologin "$u"
+	else
+		set --
+	fi
+	exec agetty "$@" --issue-file /etc/issue:/etc/issue.d -L "$tty" "$speed" vt220
+	;;
+start|stop) action=$1 ;;
+*) echo "usage: serial-getty {start|stop|port}" >&2; exit 2 ;;
+esac
+cmdline=${2:-/proc/cmdline}
+devdir=${3:-/dev}
+set -f
+seen=" "
+rc=0
+words=$(cat "$cmdline") || exit 1
+for w in $words; do
 	case $w in
 	console=ttyS*|console=ttyAMA*|console=ttyUSB*|console=hvc*)
 		w=${w#console=} t=${w%%,*} s=115200
 		case $w in *,*) s=${w#*,}; s=${s%%[!0-9]*} ;; esac
-		[ -c "/dev/$t" ] && list="$list $t:$s" ;;
+		is_serial "$t" || continue
+		case $seen in *" $t "*) continue ;; esac
+		seen="$seen$t "
+		[ -n "$s" ] || s=115200
+		service=serial-getty-port@$t-$s
+		if [ "$action" = start ]; then
+			[ -c "$devdir/$t" ] || continue
+			dinitctl start "$service" || rc=1
+		else
+			dinitctl stop --ignore-unstarted "$service" || rc=1
+		fi
+		;;
 	esac
 done
-[ -n "$list" ] || exit 0
-one() {
-	auto=
-	if [ -s /run/andesite/autologin ]; then read -r u </run/andesite/autologin; auto="--autologin $u"; fi
-	exec agetty $auto --issue-file /etc/issue:/etc/issue.d -L "${1%%:*}" "${1#*:}" vt220
-}
-set -- $list
-if [ $# = 1 ]; then one "$1"; fi
-trap 'trap - HUP TERM; kill -HUP 0' HUP TERM
-for t; do (while :; do (one "$t"); sleep 1; done) & done
-wait
+# Do not leave an incomplete set of activated login services on start failure.
+if [ "$action" = start ] && [ "$rc" -ne 0 ]; then
+	sh "$0" stop "$cmdline" "$devdir" || :
+fi
+exit "$rc"

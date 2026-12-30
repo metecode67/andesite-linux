@@ -1,0 +1,11 @@
+description = Login prompt on serial console $1
+type = process
+command = /usr/lib/andesite/boot/serial-getty port $1
+depends-ms: sysinit
+after: services
+after: network
+term-signal = HUP
+restart = true
+restart-delay = 1
+restart-limit-count = 0
+smooth-recovery = true

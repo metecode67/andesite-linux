@@ -18,6 +18,14 @@ BOOT_DISK=none
 uefi() { return 1; }
 live_disk() { echo /dev/live; }
 disk_bytes() { echo 8589934592; }
+command() {
+    # Test the plan independently of the host's installed file system tools.
+    if [[ $1 == -v && ( $2 == mkfs.* || $2 == mkswap ) ]]; then
+        [[ $2 != "${MISSING_TOOL-}" ]]
+    else
+        builtin command "$@"
+    fi
+}
 device_info() {
     case $1 in
         /dev/data|/dev/live) echo "$1 0 disk" ;;
@@ -46,7 +54,7 @@ blkid() {
         TYPE)
             case $5 in
                 /dev/data2) echo "${SWAP_TYPE-swap}" ;;
-                /dev/data4) echo vfat ;;
+                /dev/data4) echo "${FAT_TYPE-vfat}" ;;
                 *) echo ext4 ;;
             esac ;;
         *) exit 91 ;;
@@ -112,6 +120,23 @@ class Storage(unittest.TestCase):
     def plan(self, mounts, before=""):
         return self.shell(f"{before}\nMOUNTS='{mounts}'\nvalidate_layout")
 
+    def test_empty_target_uses_live_repositories_for_both_steps(self):
+        calls = self.shell(r"""
+find_repo() { REPO=; }
+quarry() { echo "$*"; }
+run() { "$@"; }
+PROFILE=minimal
+check=1
+prepare_packages || exit 1
+check=
+prepare_packages || exit 1
+install_packages
+""").splitlines()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--repo-dir /etc/quarry.d --dry-run -- install", calls[0])
+        self.assertIn("--repo-dir /etc/quarry.d -- install", calls[1])
+        self.assertEqual(calls[0].split(" -- install ")[1], calls[1].split(" -- install ")[1])
+
     def test_layout(self):
         self.assertEqual(self.plan("/dev/data2:swap:keep /dev/data1:/:ext4 /dev/data3:/home:keep"), "")
         for mp in ("relative", "/../tmp", "/home/..", "/./boot", "/var//lib", "/boot/", "/home/*", ""):
@@ -119,6 +144,33 @@ class Storage(unittest.TestCase):
                 self.assertIn("invalid mount point", self.plan(f"/dev/data1:/:ext4 /dev/data2:{mp}:ext4"))
         self.assertIn("assigned to /", self.plan("/dev/data1:/home:keep"))
         self.assertIn("unknown action", self.plan("/dev/data1:/:mkswap"))
+
+    def test_runtime_mounts_are_reserved(self):
+        for base in ("/dev", "/proc", "/sys", "/run"):
+            for path in (base, base + "/subdir"):
+                with self.subTest(path=path):
+                    error = self.plan(f"/dev/data1:/:ext4 /dev/data3:{path}:ext4")
+                    self.assertIn("invalid mount point", error)
+            self.assertEqual(self.plan(f"/dev/data1:/:ext4 /dev/data3:{base}-data:keep"), "")
+
+    def test_fat_root_rejected_before_formatting(self):
+        self.assertIn("FAT", self.plan("/dev/data1:/:vfat"))
+        for kind in ("vfat", "msdos", "exfat"):
+            with self.subTest(kind=kind):
+                self.assertIn("FAT", self.plan("/dev/data4:/:keep", f"FAT_TYPE={kind}"))
+        self.assertEqual(self.plan("/dev/data1:/:keep /dev/data4:/efi:keep"), "")
+
+    def test_missing_formatter_rejects_whole_plan(self):
+        for spec, tool in (("/:ext4", "mkfs.ext4"), ("/efi:vfat", "mkfs.fat"),
+                           ("/home:btrfs", "mkfs.btrfs"), ("/home:xfs", "mkfs.xfs"),
+                           ("swap:mkswap", "mkswap")):
+            with self.subTest(tool=tool):
+                layout = "/dev/data3:" + spec
+                if spec != "/:ext4":
+                    layout = "/dev/data1:/:ext4 " + layout
+                self.assertEqual(self.plan(layout), "")
+                self.assertIn(tool, self.plan(layout, f"MISSING_TOOL={tool}"))
+        self.assertEqual(self.plan("/dev/data1:/:keep", "MISSING_TOOL=mkfs.ext4"), "")
 
     def test_efi_partition_requires_fat(self):
         for path in ("/boot/efi", "/efi"):

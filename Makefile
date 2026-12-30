@@ -82,6 +82,7 @@ test-installer:
 
 test-boot-tools:
 	python3 -B tests/boot/test_harness.py
+	python3 -B tests/boot/test_serial_getty.py
 
 test-initramfs:
 	tests/initramfs/test_cmdline.sh

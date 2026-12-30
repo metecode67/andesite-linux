@@ -8,6 +8,7 @@ followed by how it works inside.
 ```sh
 quarry search editor            # look for something
 quarry info vim                 # what is it, what does it need
+quarry --dry-run install vim    # preview dependencies and disk usage
 doas quarry install vim         # install it and its dependencies
 doas quarry remove vim          # and remove it again
 doas quarry autoremove          # drop dependencies nothing needs any more
@@ -23,6 +24,13 @@ Requesting an already installed dependency with `quarry install` marks it as
 explicit, so `autoremove` will keep it. Download-only, declined and rejected
 requests leave the reason unchanged. Use `quarry mark dependency <name>` to
 let `autoremove` manage it again.
+
+Use `--dry-run` with `install`, `upgrade`, `remove` or `autoremove` to see
+the plan without root access. Quarry can fetch and verify a fresh index
+in memory. It leaves the cache and installed files untouched. Checks that
+require package contents, including file conflicts, happen during installation.
+For scripts, add `--porcelain` to get tab-separated actions, package names,
+old versions and new versions. A dash means there is no version on that side.
 
 After an upgrade, look for `*.new` files in `/etc`: they are new defaults for
 configuration you have changed. Merge what you want and delete them.
@@ -75,6 +83,19 @@ With `--repo`, Quarry will not look in the official repositories to find
 missing dependencies. With `--key`, it trusts only the supplied key for this
 command.
 
+To install into an empty root with repository definitions from the host,
+use `--repo-dir` with `install`. For example, preview a new base system in an
+existing empty directory with the following command.
+
+```sh
+quarry --dry-run --root /mnt/target --repo-dir /etc/quarry.d install base
+```
+
+Quarry reads the `.repo` files in the given directory and fetches fresh
+indexes for this command. It keeps those indexes in memory, separate from
+the target's repository settings and cached indexes. All enabled repositories
+must be available. Use this option only with trusted repository definitions.
+
 ## Trust
 
 The index `andesite.db` is signed with Ed25519 (`andesite.db.sig`) and carries
@@ -82,7 +103,7 @@ the SHA-256 checksum and size of every package. A package from that index which
 does not match is not opened. Each file is checked again, while it is unpacked,
 against the manifest in its package. An index also has a serial number:
 named repositories refuse an index older than the cached index for that
-repository. An explicit `--repo` command does not perform this rollback check.
+repository. The one-off `--repo` and `--repo-dir` options do not perform this rollback check.
 
 A bare local package (`quarry install ./x.qpk`) does not come from a signed
 index: its own manifest is not proof of its origin. Likewise, an unsigned

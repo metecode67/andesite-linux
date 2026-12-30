@@ -1,4 +1,4 @@
-#!/usr/bin/env python3.12
+#!/usr/bin/env python3
 """A stand-in for andesited with plausible, changeable data, for testing the desktop.
 
 Serves the real interface files, so a contract change shows up here. "Privileged"

@@ -63,6 +63,7 @@ int fs_dir(const char *path, bool create);
 int fs_parent(const char *path, bool create, const char **base);
 void fs_forget(void); /* drop the cached parent directory */
 char *fs_real(const char *path); /* canonical path of the parent directory + base name */
+char *read_fd(int fd, const char *name, size_t *len); /* reads and closes fd */
 char *read_at(int dir, const char *name, size_t *len); /* NULL when absent; dies on other errors */
 void write_at(int dir, const char *name, const void *data, size_t len, bool atomic);
 void remove_tree_at(int dir, const char *name);
@@ -126,8 +127,8 @@ bool sig_verify(const void *data, size_t len, const char *sig_text, const char *
 
 /* --- repo.c --- */
 typedef struct {
-	bool yes, no_scripts, no_sync, allow_unsigned, reinstall, cascade, download_only, no_refresh, overwrite, quiet, porcelain, autoremove;
-	const char *repo_url;
+	bool yes, no_scripts, no_sync, allow_unsigned, reinstall, cascade, dry_run, download_only, no_refresh, overwrite, quiet, porcelain, autoremove;
+	const char *repo_url, *repo_dir;
 	list keys;
 } options;
 extern options opt;

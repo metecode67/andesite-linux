@@ -93,7 +93,8 @@ In the text installer, choose "Use partitions that I have made myself" instead o
 disk. You can open a shell to run `cfdisk`, and then say what each partition is for
 and whether it is formatted. Check the partition requirements before you continue.
 
-* One partition for `/`.
+* One partition for `/`. Use a Linux file system such as ext4. FAT cannot
+  store the ownership and permissions the system needs.
 * Under UEFI, one FAT EFI system partition mounted on `/boot/efi` or `/efi`.
   Choose `keep` to share an existing EFI partition with another system.
   Choosing `vfat` formats it and erases its contents.
@@ -103,8 +104,10 @@ and whether it is formatted. Check the partition requirements before you continu
 Unmount partitions and disable swap on the target devices before installing.
 Do not assign a disk and one of its partitions in the same plan.
 Give each file system a different mount point. Use absolute paths such as
-`/home` without trailing slashes, `.` or `..` components. The installer checks
-the plan again immediately before it starts writing.
+`/home` without trailing slashes, `.` or `..` components. Leave `/dev`, `/proc`,
+`/sys`, `/run` and their subdirectories to the system. The installer checks
+that the required formatting tools are available. It rechecks the entire
+plan immediately before it starts writing.
 
 Use `swap:keep` for an **existing swap partition**. To erase a partition and
 initialize it as swap, select **Create swap** or specify `swap:mkswap` in the
@@ -113,13 +116,13 @@ answer file. Either option disables automatic creation of a swap file.
 ## Without questions
 
 `andesite-install --answers FILE` takes the answers from a file and **erases the
-disk it names without asking**. `--check` only tests the file. Lines are
+disk it names without asking**. Use `--check` for a read-only check. Lines are
 `KEY=value`, taken literally; `#` starts a comment line. With `-` as the file, the
 answers are read from standard input. Each key can appear once. Keep the file
 under 64 KiB and restrict access to it because it contains passwords.
 
-Check the settings before installing. This command only reads the file and
-probes the selected devices.
+Check the settings before installing. This command validates the answers,
+probes the selected devices and checks the packages on local installation media.
 
 ```sh
 doas andesite-install --answers ./answers --check
@@ -138,21 +141,30 @@ doas andesite-install --answers ./answers --check
 | `XKB_LAYOUT`, `XKB_VARIANT` | keyboard of the desktop | as `KEYMAP` |
 | `LANGUAGE` | such as `de_DE.UTF-8` | `C.UTF-8` |
 | `PROFILE` | `minimal`, `standard` or `desktop` | `standard` |
-| `PACKAGES` | more packages, separated by spaces | |
+| `PACKAGES` | extra repository package names, separated by spaces | |
 | `USER_NAME`, `USER_FULLNAME`, `USER_PASSWORD` | the first user | none |
 | `USER_ADMIN` | may administer the system | `yes` |
 | `AUTOLOGIN` | log the first user in without a password | `no` |
 | `ROOT_PASSWORD` | empty: root cannot log in | |
 | `SSH` | start the SSH server at boot | `no` |
 | `KERNEL_OPTIONS` | added to the kernel command line | |
-| `REPO` | package repository, a URL or directory | the medium |
+| `REPO` | package repository, a URL or directory | the medium, then the live system’s repositories |
 | `FINISH` | `reboot`, `poweroff` or `nothing` | `nothing` |
 
 An example is in `/usr/share/doc/andesite-install/answers.example`. For a local
-repository (a directory or a `file:///` URL), the installer checks that it can
-verify the index signature and find the profile's listed packages before preparing
-the disk. This does not check individual package archives. Remote HTTP(S)
-repositories are not contacted by `--check`.
+repository (a directory or a `file:///` URL), both `--check` and installation
+verify the signed index, resolve dependencies and check every selected archive
+against the index before preparing the disk. This includes extra packages,
+firmware selected for this machine and `cryptsetup` for encrypted installations.
+Reading the archives can take a few minutes on slow media. The installer
+reads them in place and removes its temporary package database afterwards.
+
+For a network installation, set `REPO` to an HTTP(S) URL. If the medium
+has no package directory and `REPO` is empty, the installer uses the live
+system's `/etc/quarry.d/` files. With these sources, `--check` stays offline.
+After confirmation and before preparing the disk, the installer fetches the
+indexes and checks that it can resolve the entire package list. It downloads
+the packages during installation, so keep the network connected.
 
 For a computer without a screen, add `sshd=PASSWORD` to the kernel command line of
 the live system: it sets the password of the user `live` and starts the SSH

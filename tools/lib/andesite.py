@@ -249,8 +249,13 @@ def all_recipes():
 
 def candidate_urls(url):
     urls = [url]
-    for a, b in (("https://ftp.gnu.org/gnu/", "https://mirrors.kernel.org/gnu/"),
-                 ("https://www.kernel.org/pub/", "https://cdn.kernel.org/pub/")):
+    # The checksum decides what is accepted, so the order is free: ftp.gnu.org is often out of reach.
+    gnu, mirror = "https://ftp.gnu.org/gnu/", "https://mirrors.kernel.org/gnu/"
+    if url.startswith(gnu):
+        urls.insert(0, mirror + url[len(gnu):])
+    elif url.startswith(mirror):
+        urls.append(gnu + url[len(mirror):])
+    for a, b in (("https://www.kernel.org/pub/", "https://cdn.kernel.org/pub/"),):
         if url.startswith(a):
             urls.append(b + url[len(a):])
         elif url.startswith(b):
@@ -306,7 +311,8 @@ def download(url, dest, want=None):
     bad = dest.with_name(dest.name + ".mismatch")
     mismatched = False
     try:
-        for u in candidate_urls(url):
+        candidates = candidate_urls(url)
+        for u in candidates:
             say(f"fetching {u}")
             for attempt in range(6):
                 # Not --fail-with-body: an error page must never become a source.
@@ -328,7 +334,7 @@ def download(url, dest, want=None):
                     time.sleep(60)
                 elif r.stdout.strip() in ("403", "404", "410"):
                     break
-                elif attempt >= 2:
+                elif attempt >= 2 or u != candidates[-1]:  # curl has tried three times itself
                     break
             if r.returncode:
                 warn(f"{u}: {r.stderr.strip()}")

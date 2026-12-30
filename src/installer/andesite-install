@@ -45,7 +45,8 @@ Usage: andesite-install [--answers FILE [--check] [--progress]]
 
 Without options, asks what it needs to know and shows a summary before it
 changes any disk. --answers installs without questions (FILE may be - for
-standard input); --check only tells whether the answers make sense.
+standard input). --check validates the answers, devices and local packages
+without installing.
 --progress prints "PROGRESS percent text", "ERROR text" and "DONE" lines for
 another program; --disks lists the disks, tab-separated: device, bytes, model,
 what is on it. An example is in /usr/share/doc/andesite-install.
@@ -166,7 +167,20 @@ valid_keymap() {
 }
 
 valid_mount() {
+	# mount_kernel supplies these trees inside the target.
+	case $1 in /dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/run|/run/*) return 1 ;; esac
 	[[ $1 == / || ( $1 =~ ^(/[A-Za-z0-9._-]+)+$ && ! $1 =~ (^|/)\.\.?(/|$) ) ]]
+}
+
+check_formatter() {
+	local tool
+	case $1 in
+	ext4|btrfs|xfs) tool=mkfs.$1 ;;
+	vfat) tool=mkfs.fat ;;
+	mkswap) tool=mkswap ;;
+	*) return 0 ;;
+	esac
+	command -v "$tool" >/dev/null || echo "cannot format $2 without $tool"
 }
 
 validate_layout() { # Check the whole plan before formatting any device.
@@ -199,6 +213,7 @@ validate_layout() { # Check the whole plan before formatting any device.
 			while read -r parent; do
 				[[ -z $parent || $parent == "$REPLY" ]] || parents[$parent]=$dev
 			done <<<"$DEVICE_CHAIN"
+			type=$act
 			if [[ $mp == swap ]]; then
 				case $act in
 				keep) [[ $(blkid -s TYPE -o value "$dev") == swap ]] ||
@@ -219,6 +234,10 @@ validate_layout() { # Check the whole plan before formatting any device.
 			elif [[ $act != @(ext4|vfat|btrfs|xfs) ]]; then
 				echo "unknown action \"$act\" for $dev"
 			fi
+			if [[ $mp == / && $type == @(vfat|msdos|exfat) ]]; then
+				echo "FAT cannot be used for /"
+			fi
+			check_formatter "$act" "$dev"
 		done
 		for parent in "${!parents[@]}"; do
 			if [[ ${devices[$parent]+yes} ]]; then
@@ -401,26 +420,62 @@ find_repo() {
 	fi
 	return 0
 }
-install_packages() {
-	local list extra v
-	list=$(sed 's/#.*//' "$LIB/profiles/$PROFILE")
+# Use exactly the same package selection before and after preparing the disk.
+INSTALL_LIST=() REPO_ARGS=()
+select_packages() {
+	local line extra v p
+	local -a fields
+	find_repo
+	if [[ -n $REPO ]]; then REPO_ARGS=(--repo "$REPO")
+	else REPO_ARGS=(--repo-dir /etc/quarry.d); fi
+	INSTALL_LIST=()
+	while IFS= read -r line || [[ -n $line ]]; do
+		read -ra fields <<<"${line%%#*}"
+		INSTALL_LIST+=("${fields[@]}")
+	done <"$LIB/profiles/$PROFILE" || return 1
+	((${#INSTALL_LIST[@]})) || { echo "The $PROFILE profile is empty." >&2; return 1; }
 	if [[ $PROFILE != minimal ]]; then
 		# Graphics firmware for what is in this computer.
-		v=$(cat /sys/bus/pci/devices/*/vendor 2>/dev/null)
+		v=$(cat /sys/bus/pci/devices/*/vendor 2>/dev/null) || v=
 		for extra in 0x1002:amd 0x8086:intel 0x10de:nvidia; do
 			[[ $v == *${extra%:*}* ]] || continue
 			[[ -r $REPO/andesite.db ]] && ! grep -qxF "name = linux-firmware-${extra#*:}" "$REPO/andesite.db" && continue
-			list+=" linux-firmware-${extra#*:}"
+			INSTALL_LIST+=("linux-firmware-${extra#*:}")
 		done
 	fi
-	[[ $ENCRYPT == yes ]] && list+=" cryptsetup"
-	list+=" $PACKAGES"
+	[[ $ENCRYPT == yes ]] && INSTALL_LIST+=(cryptsetup)
+	read -ra fields <<<"$PACKAGES"
+	INSTALL_LIST+=("${fields[@]}")
+	for p in "${INSTALL_LIST[@]}"; do
+		if [[ $p == -* || $p == *.qpk || $p == */* ]]; then
+			echo "Expected a repository package name, got $p" >&2
+			return 1
+		fi
+	done
+}
+check_packages() (
+	# For local repositories Quarry reads the archives in place. A fresh
+	# package database includes dependencies already present on the live ISO.
+	local root mode=$1
+	root=$(mktemp -d) || exit 1
+	trap 'rm -rf -- "$root"' EXIT
+	quarry --quiet --yes --no-sync --root "$root" "${REPO_ARGS[@]}" "$mode" -- install "${INSTALL_LIST[@]}"
+)
+prepare_packages() {
+	select_packages || return 1
+	case $REPO in
+	''|http://*|https://*)
+		# Keep --check offline. Before installing, verify the network
+		# indexes and resolve dependencies without downloading packages.
+		[[ -n $check ]] || check_packages --dry-run ;;
+	*) check_packages --download-only ;;
+	esac
+}
+install_packages() {
 	# The kernel hook runs once, when the configuration is complete.
-	mkdir -p "$T/etc/andesite"
-	: >"$T/etc/andesite/no-kernel-hook"
-	set -f
-	# shellcheck disable=SC2086
-	run quarry --yes --root "$T" ${REPO:+--repo "$REPO"} install $list
+	mkdir -p "$T/etc/andesite" || return 1
+	: >"$T/etc/andesite/no-kernel-hook" || return 1
+	run quarry --yes --root "$T" "${REPO_ARGS[@]}" -- install "${INSTALL_LIST[@]}"
 }
 mount_kernel() {
 	mkdir -p "$T"/{dev,proc,sys,run}
@@ -524,7 +579,7 @@ install_boot() {
 	in_target grub-mkconfig -o /boot/grub/grub.cfg || fail "The boot menu could not be written."
 }
 
-STEPS=("Prepare the disk" "Install the packages" "Configure the system" "Install the boot loader" "Finish")
+STEPS=("Check the packages" "Prepare the disk" "Install the packages" "Configure the system" "Install the boot loader" "Finish")
 progress() {
 	log "== ${STEPS[$1]:-done}"
 	if ((UI_ON)); then ui_progress "$1" "$2"
@@ -536,16 +591,17 @@ do_install() {
 	chmod 600 "$LOG"
 	trap 'fail "Interrupted."' INT TERM
 	OPENED= MOUNTED= CRYPT_DEV= ROOT_DEV=
+	((UI_ON)) && ui_progress_start "Installing $NAME" "${STEPS[@]}"
+	progress 0 0
+	prepare_packages >>"$LOG" 2>&1 || fail "Package verification failed. The disk has not been changed. See $LOG."
+	progress 1 4
 	local problems
 	problems=$(validate_layout)
 	[[ -z $problems ]] || fail "$problems"
-	((UI_ON)) && ui_progress_start "Installing $NAME" "${STEPS[@]}"
-	progress 0 0
 	mountpoint -q "$T" && fail "$T is already in use."
 	if [[ $MODE == disk ]]; then partition_disk; else mount_manual; fi
 	make_swap
-	progress 1 8
-	find_repo
+	progress 2 8
 	mount_kernel
 	install_packages &
 	local pid=$! n total
@@ -556,22 +612,22 @@ do_install() {
 			n=$(du -sm "$T/usr" 2>/dev/null | cut -f1); n=${n:-0}
 			case $PROFILE in minimal) total=700 ;; standard) total=1400 ;; *) total=2600 ;; esac
 			n=$((n * 67 / total)); ((n > 66)) && n=66
-			if ((UI_ON)); then ui_progress 1 $((8 + n)); else echo "PROGRESS $((8 + n)) ${STEPS[1]}"; fi
+			if ((UI_ON)); then ui_progress 2 $((8 + n)); else echo "PROGRESS $((8 + n)) ${STEPS[2]}"; fi
 		fi
 	done
 	wait $pid || fail "The packages could not be installed."
-	progress 2 75
+	progress 3 75
 	configure_system
-	progress 3 80
+	progress 4 80
 	install_boot
-	progress 4 96
+	progress 5 96
 	mkdir -p "$T/var/log"
 	sync
 	log "installed $PRETTY_NAME, profile $PROFILE"
 	install -m 600 "$LOG" "$T/var/log/andesite-install.log"
 	cleanup
 	mountpoint -q "$T" && fail "$T could not be unmounted."
-	progress 5 100
+	progress 6 100
 	trap - INT TERM
 }
 
@@ -678,7 +734,8 @@ ask_manual() {
 				fi
 				continue
 			fi
-			items=(keep "Keep the file system and its files" ext4 "Format as ext4" vfat "Format as FAT32 (for /boot/efi)")
+			items=(keep "Keep the file system and its files" ext4 "Format as ext4")
+			[[ $d == / ]] || items+=(vfat "Format as FAT32 (for /boot/efi)")
 			command -v mkfs.btrfs >/dev/null && items+=(btrfs "Format as btrfs")
 			command -v mkfs.xfs >/dev/null && items+=(xfs "Format as xfs")
 			ui_menu -d "$([[ $d == / ]] && echo ext4 || echo keep)" "$p" "Formatting erases everything on $p." "${items[@]}" || { unset "mp[$p]" "act[$p]"; continue; }
@@ -813,6 +870,10 @@ if [[ -n $answers ]]; then
 		read_answers "$answers" <"$answers" || exit 1
 	fi
 	problems=$(validate)
+	if [[ -n $check && -z $problems ]]; then
+		if problems=$(prepare_packages 2>&1); then problems=
+		else problems=${problems:-"Package verification failed."}; fi
+	fi
 	if [[ -n $problems ]]; then
 		if [[ $PROGRESS ]]; then echo "ERROR ${problems//$'\n'/; }"; else sed 's/^/andesite-install: /' <<<"$problems" >&2; fi
 		exit 1

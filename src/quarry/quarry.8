@@ -89,6 +89,17 @@ Paths and symbolic links never lead out of it.
 Install scripts run inside it.
 .It Fl -repo Ar url
 Use only this repository: a URL or a directory.
+.It Fl -repo-dir Ar dir
+With
+.Cm install ,
+read repository definitions from
+.Ar dir
+on the host, including when installing into a fresh
+.Fl -root .
+Fetch fresh indexes and hold them in memory.
+Leave the target's repository definitions and index cache untouched.
+This option cannot be combined with
+.Fl -repo .
 .It Fl -key Ar file
 Trust only this public key.
 May be repeated.
@@ -118,6 +129,16 @@ also remove everything that depends on the packages.
 With
 .Cm remove ,
 also remove dependencies that nothing needs any more afterwards.
+.It Fl -dry-run
+Preview an install, upgrade, removal or autoremove without root access.
+Resolve dependencies and verify any freshly fetched repository indexes.
+Do not save indexes, fetch package archives, run scripts or change installed packages.
+File conflicts and space on the target are checked only during an actual transaction.
+With
+.Fl -porcelain ,
+print one tab-separated line per change with action, package name, old version and new version.
+The actions are install, upgrade, downgrade, reinstall, remove and explicit.
+A missing version is shown as a dash.
 .It Fl -download-only
 Fetch and verify packages, change nothing else.
 .El
