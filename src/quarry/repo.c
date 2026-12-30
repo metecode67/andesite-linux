@@ -108,8 +108,10 @@ void repos_configure(void)
 		add_repo((repo){ .name = xstrdup("cmdline"), .url = url, .signature_required = !opt.allow_unsigned });
 		return;
 	}
-	int fd = fs_dir(REPO_DIR, false);
+	int fd = opt.repo_dir ? open(opt.repo_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : fs_dir(REPO_DIR, false);
 	DIR *d = fd < 0 ? NULL : fdopendir(fd);
+	if (!d && opt.repo_dir)
+		die("%s: %s", opt.repo_dir, strerror(errno));
 	list names = { 0 };
 	for (struct dirent *e; d && (e = readdir(d));)
 		if (ends(e->d_name, ".repo"))
@@ -117,7 +119,7 @@ void repos_configure(void)
 	if (names.n)
 		qsort(names.v, names.n, sizeof *names.v, by_string); /* earlier names win */
 	for (size_t i = 0; i < names.n; i++) {
-		char *where = xasprintf("/" REPO_DIR "/%s", names.v[i]);
+		char *where = xasprintf("%s/%s", opt.repo_dir ? opt.repo_dir : "/" REPO_DIR, names.v[i]);
 		struct rconf c = { .enabled = true, .r.signature_required = true };
 		c.r.name = xstrndup(names.v[i], strlen(names.v[i]) - 5);
 		if (!name_ok(c.r.name))
@@ -242,9 +244,12 @@ static void repo_parse(repo *r, char *data, size_t len)
 int repos_sync(void)
 {
 	if (!nrepos)
-		die("no repositories are configured in /" REPO_DIR);
-	int dir = fs_dir(STATE_DIR "/repos", !opt.dry_run), failed = 0;
-	if (dir < 0 && (!opt.dry_run || errno != ENOENT))
+		die("no repositories are configured in %s", opt.repo_dir ? opt.repo_dir : "/" REPO_DIR);
+	/* Host definitions can reuse names from the target for unrelated
+	 * repositories. Keep their indexes separate and in memory. */
+	int dir = opt.repo_dir ? -1 : fs_dir(STATE_DIR "/repos", !opt.dry_run);
+	int failed = 0;
+	if (!opt.repo_dir && dir < 0 && (!opt.dry_run || errno != ENOENT))
 		die("/" STATE_DIR "/repos: %s", strerror(errno));
 	for (size_t i = 0; i < nrepos; i++) {
 		repo *r = &repos[i];
@@ -279,7 +284,7 @@ int repos_sync(void)
 			failed++;
 			continue;
 		}
-		if (!same && !opt.dry_run)
+		if (!same && !opt.dry_run && dir >= 0)
 			write_at(dir, name, db, len, true);
 		note("%s: %zu packages%s", r->name, r->npkgs, same ? ", unchanged" : "");
 	}

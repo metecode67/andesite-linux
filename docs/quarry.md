@@ -83,6 +83,19 @@ With `--repo`, Quarry will not look in the official repositories to find
 missing dependencies. With `--key`, it trusts only the supplied key for this
 command.
 
+To install into an empty root with repository definitions from the host,
+use `--repo-dir` with `install`. For example, preview a new base system in an
+existing empty directory with the following command.
+
+```sh
+quarry --dry-run --root /mnt/target --repo-dir /etc/quarry.d install base
+```
+
+Quarry reads the `.repo` files in the given directory and fetches fresh
+indexes for this command. It keeps those indexes in memory, separate from
+the target's repository settings and cached indexes. All enabled repositories
+must be available. Use this option only with trusted repository definitions.
+
 ## Trust
 
 The index `andesite.db` is signed with Ed25519 (`andesite.db.sig`) and carries
@@ -90,7 +103,7 @@ the SHA-256 checksum and size of every package. A package from that index which
 does not match is not opened. Each file is checked again, while it is unpacked,
 against the manifest in its package. An index also has a serial number:
 named repositories refuse an index older than the cached index for that
-repository. An explicit `--repo` command does not perform this rollback check.
+repository. The one-off `--repo` and `--repo-dir` options do not perform this rollback check.
 
 A bare local package (`quarry install ./x.qpk`) does not come from a signed
 index: its own manifest is not proof of its origin. Likewise, an unsigned
