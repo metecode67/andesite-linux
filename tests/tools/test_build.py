@@ -1,0 +1,98 @@
+"""Overlay checks plus a native integration test when the seed is available."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+TOP = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(TOP / "tools/lib"))
+import andesite as a  # noqa: E402
+
+
+class Overlay(unittest.TestCase):
+    def test_writable_layer_can_be_separate(self):
+        opts = a.overlay_options(["aaa", "bbb", "/other drive/seed"], Path("/ram disk/pkg"))
+        self.assertEqual(opts, "lowerdir=aaa:bbb:/other drive/seed,upperdir=/ram disk/pkg/upper,workdir=/ram disk/pkg/ovl")
+
+    def test_reject_ambiguous_and_oversize_mount_options(self):
+        for path in ("x,y", "x:y", "x\\y", "ü" * (os.sysconf("SC_PAGE_SIZE") // 2)):
+            with self.subTest(path=path[:5]), self.assertRaises(a.Error):
+                a.overlay_options([path], Path("/tmp"))
+
+    def test_cleanup_after_failure_and_keep(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            overlay = base / "writable"
+            overlay.mkdir()
+            recipe = SimpleNamespace(name="demo", subpackages=[], fullversion="1-1", hash="a" * 64, is_meta=False)
+            with mock.patch.multiple(a, **{k: base / k for k in ("SOURCES", "WORK", "REPO", "LOGS", "LAYERS", "LOCKS")}), \
+                    mock.patch.dict(os.environ, ANDESITE_OVERLAY_WORK=str(overlay)), mock.patch.object(a, "say"):
+                for keep in (False, True):
+                    b = a.Builder(recipe, keep=keep)
+                    with mock.patch.object(b, "prepare_sources", side_effect=a.Error("failed")):
+                        with self.assertRaisesRegex(a.Error, "failed"):
+                            b.build()
+                    self.assertEqual(b.writable.parent, overlay)
+                    self.assertEqual(b.writable.exists(), keep)
+                    self.assertEqual(b.w.exists(), keep)
+
+
+@unittest.skipUnless(os.geteuid() == 0 and (a.STAGE1 / "usr/bin/gcc").is_file(),
+                     "native build test needs root and a stage1 seed")
+class NativeBuild(unittest.TestCase):
+    def test_separate_overlay_through_compilation_and_strip(self):
+        import subprocess
+        with tempfile.TemporaryDirectory(dir=a.BUILD) as tmp:
+            build = Path(tmp)
+            (build / "stage1").symlink_to(a.STAGE1)
+            recipe = build / "packages/hello"
+            recipe.mkdir(parents=True)
+            script = recipe / "recipe.sh"
+            script.write_text('''name=hello
+version=1
+release=1
+summary="Small build test"
+license=MIT
+url=https://example.org
+
+build() {
+    test -e /proc/1/stat && test -c /dev/null
+    # GCC's install uses the shell's pwd inside a recursive make.
+    mkdir obj
+    printf 'all:\\n\\t@test "$$(pwd)" = "$(CURDIR)"\\n' >obj/Makefile
+    make -C obj
+    printf '#include <stdio.h>\\nint main(void) { puts("hello"); }\\n' | gcc -g -x c -o hello -
+}
+check() { test "$(./hello)" = hello; }
+package() { install -Dm755 hello "$PKG/usr/bin/hello"; }
+''')
+            with tempfile.TemporaryDirectory(dir=os.getenv("ANDESITE_OVERLAY_WORK", tmp)) as overlay:
+                env = dict(os.environ, ANDESITE_BUILD=tmp, ANDESITE_PACKAGES=str(recipe.parent),
+                           ANDESITE_UNSIGNED="1", ANDESITE_OVERLAY_WORK=overlay)
+
+                def run():
+                    return subprocess.run([TOP / "tools/mkpkg", "--seed", "--check", "hello"], env=env,
+                                          capture_output=True, text=True, timeout=90)
+                result = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                idx = a.Index(build / "repo" / a.DB)
+                package = build / "repo" / idx.pkgs["hello"]["file"][0]
+                self.assertIn("usr/bin/hello", a.read_meta(package, ".FILES"))
+                self.assertIn("stripping 1 file", (build / "logs/hello.log").read_text())
+                self.assertEqual(list(Path(overlay).iterdir()), [])
+
+                # A failed check must clean up too and leave the last working package in place.
+                digest = a.sha256_file(package)
+                script.write_text(script.read_text().replace('test "$(./hello)" = hello', 'return 42'))
+                result = run()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("check failed with status 42", result.stderr)
+                self.assertEqual(a.sha256_file(package), digest)
+                self.assertEqual(list(Path(overlay).iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

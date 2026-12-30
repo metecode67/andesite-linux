@@ -11,8 +11,8 @@
 . "$(dirname "$0")/common.sh"
 
 STAGE=stage1
-STAMPS=$TOP/build/stage1.stamps
-WORK=$TOP/build/work/stage1
+STAMPS=$BUILD/stage1.stamps
+WORK=$BUILD/work/stage1
 export PATH=$STAGE0/bin:$PATH
 # without this the default is "-g -O2", which doubles the time and size
 export CFLAGS="-O2 -pipe" CXXFLAGS="-O2 -pipe"
@@ -81,7 +81,9 @@ cross() {
 }
 
 bash_shell() {
-	cross bash --without-bash-malloc --disable-readline
+	# musl supports getcwd(NULL, 0). Bash guesses otherwise when cross
+	# compiling, and its fallback loses the cwd across the build bind mount.
+	cross bash --without-bash-malloc --disable-readline bash_cv_getcwd_malloc=yes
 	ln -sf bash "$STAGE1/usr/bin/sh"
 }
 

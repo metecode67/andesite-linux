@@ -587,6 +587,18 @@ static gboolean inside(const char *path, const char *dir)
   }
 }
 
+/* A move cannot remove its source until the destination names are on disk.
+ * Pass the result of open() directly so a failed open is reported too. */
+static gboolean sync_folder(int fd, const char *path, GError **error)
+{
+  if (fd < 0)
+    return fail(error, errno, path, "Original kept. Cannot open");
+  while (fsync(fd))
+    if (errno != EINTR)
+      return fail(error, errno, path, "Original kept. Cannot save changes to");
+  return TRUE;
+}
+
 /* Copy one item of any type. `to` receives the final path. FALSE without error: skipped.
  * `copied` lists everything whose copy is complete, contents before their directory. */
 static gboolean copy_item(FileOp *op, const char *from, char **to, GPtrArray *copied, gboolean *clean, GError **error)
@@ -679,12 +691,13 @@ retry_stat:
       int out = open(*to, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
       if (in >= 0 && out >= 0 && !merge)
         copy_metadata(in, out, &st);
-      if (out >= 0 && op->kind != OP_COPY)
-        fsync(out);
+      gboolean synced = op->kind == OP_COPY || sync_folder(out, *to, error);
       if (in >= 0)
         close(in);
       if (out >= 0)
         close(out);
+      if (!synced)
+        return FALSE;
     }
   }
   progress_add(op, 0, 1);
@@ -832,11 +845,10 @@ static gboolean transfer(FileOp *op, const char *from, const char *wanted, GErro
     /* The names must be on the disk too before the sources go away. */
     g_autofree char *parent = g_path_get_dirname(to);
     int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd >= 0) {
-      fsync(fd);
+    gboolean synced = sync_folder(fd, parent, error);
+    if (fd >= 0)
       close(fd);
-    }
-    if (!remove_copied(copied, error))
+    if (!synced || !remove_copied(copied, error))
       return FALSE;
   }
   /* Only what is whole and new can be undone. */
@@ -1056,12 +1068,26 @@ void trash_item_free(TrashItem *item)
   g_free(item);
 }
 
-char *trash_info_path(const char *trashed)
+/* An ordinary project can also have files/ and info/ directories. Only
+ * top-level items in an actual trash directory have associated metadata. */
+static char *item_trash(const char *trashed)
 {
-  g_autofree char *files = g_path_get_dirname(trashed), *name = g_path_get_basename(trashed);
+  g_autofree char *files = g_path_get_dirname(trashed);
   if (!g_str_has_suffix(files, "/files"))
     return NULL;
-  g_autofree char *trash = g_path_get_dirname(files), *info = g_strconcat(name, ".trashinfo", NULL);
+  g_autofree char *trash = g_path_get_dirname(files), *home = home_trash();
+  if (!strcmp(trash, home))
+    return g_steal_pointer(&trash);
+  g_auto(GStrv) dirs = trash_dirs();
+  return g_strv_contains((const char *const *)dirs, trash) ? g_steal_pointer(&trash) : NULL;
+}
+
+char *trash_info_path(const char *trashed)
+{
+  g_autofree char *trash = item_trash(trashed);
+  if (!trash)
+    return NULL;
+  g_autofree char *name = g_path_get_basename(trashed), *info = g_strconcat(name, ".trashinfo", NULL);
   char *path = g_build_filename(trash, "info", info, NULL);
   if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
     return path;
@@ -1119,10 +1145,10 @@ static TrashItem *read_info(const char *trash, const char *name)
 
 char *trash_original_path(const char *trashed)
 {
-  g_autofree char *files = g_path_get_dirname(trashed), *name = g_path_get_basename(trashed);
-  if (!g_str_has_suffix(files, "/files"))
+  g_autofree char *trash = item_trash(trashed);
+  if (!trash)
     return NULL;
-  g_autofree char *trash = g_path_get_dirname(files);
+  g_autofree char *name = g_path_get_basename(trashed);
   TrashItem *item = read_info(trash, name);
   char *original = g_steal_pointer(&item->original);
   trash_item_free(item);
