@@ -27,6 +27,7 @@ static const char *accent(void)
     return accents[0].color;
 }
 
+static gboolean dock(void) { return g_settings_get_enum(session_settings(), "desktop-style") == 1; }
 static const char *yes(const char *key) { return g_settings_get_boolean(session_settings(), key) ? "yes" : "no"; }
 
 static void key(GString *s, const char *keys, const char *action) { g_string_append_printf(s, "    <keybind key=\"%s\">%s</keybind>\n", keys, action); }
@@ -82,6 +83,16 @@ static void keyboard(GString *s, int workspaces)
     key(s, "A-space", "<action name=\"ShowMenu\" menu=\"client-menu\" atCursor=\"no\"/>");
     key(s, "W-C-Left", "<action name=\"GoToDesktop\" to=\"left\" wrap=\"no\"/>");
     key(s, "W-C-Right", "<action name=\"GoToDesktop\" to=\"right\" wrap=\"no\"/>");
+    if (dock()) { /* what people who come from a Mac press */
+        g_auto(GStrv) layouts = g_settings_get_strv(session_settings(), "keyboard-layouts");
+        const char *system = g_getenv("XKB_DEFAULT_LAYOUT");
+        if (layouts[0] ? !layouts[1] : !system || !strchr(system, ',')) /* else it switches between them */
+            run(s, "W-space", "andesite-session call ToggleSearch");
+        run(s, "W-comma", "andesite-session open org.andesite.Settings");
+        key(s, "W-w", "<action name=\"Close\"/>");
+        key(s, "W-m", "<action name=\"Iconify\"/>");
+        key(s, "W-h", "<action name=\"Iconify\"/>");
+    }
     for (int i = 1; i <= workspaces; i++) {
         g_autofree char *go = g_strdup_printf("W-%d", i), *send = g_strdup_printf("W-S-%d", i);
         g_autofree char *a = g_strdup_printf("<action name=\"GoToDesktop\" to=\"%d\"/>", i);
@@ -101,8 +112,9 @@ static void rc(void)
     int points = MAX((int)(10.5 * text + 0.5), 6);
     g_string_append_printf(s, "  <core>\n    <decoration>server</decoration>\n    <gap>0</gap>\n    <adaptiveSync>fullscreen</adaptiveSync>\n"
         "    <reuseOutputMode>yes</reuseOutputMode>\n  </core>\n  <placement><policy>cascade</policy></placement>\n");
-    g_string_append_printf(s, "  <theme>\n    <name>Andesite-%s</name>\n    <cornerRadius>10</cornerRadius>\n    <keepBorder>yes</keepBorder>\n    <dropShadows>yes</dropShadows>\n"
-        "    <titlebar><layout>:iconify,max,close</layout><showTitle>yes</showTitle></titlebar>\n", session_is_dark() ? "dark" : "light");
+    g_string_append_printf(s, "  <theme>\n    <name>Andesite-%s%s</name>\n    <cornerRadius>%d</cornerRadius>\n    <keepBorder>yes</keepBorder>\n    <dropShadows>yes</dropShadows>\n"
+        "    <titlebar><layout>%s</layout><showTitle>yes</showTitle></titlebar>\n", dock() ? "dock-" : "", session_is_dark() ? "dark" : "light",
+        dock() ? 12 : 10, dock() ? "close,iconify,max:" : ":iconify,max,close");
     static const char *const places[] = { "ActiveWindow", "InactiveWindow", "MenuItem", "OnScreenDisplay" };
     for (gsize i = 0; i < G_N_ELEMENTS(places); i++)
         g_string_append_printf(s, "    <font place=\"%s\"><name>Inter</name><size>%d</size><weight>%s</weight></font>\n",
@@ -143,7 +155,10 @@ static void colors(void)
     gboolean dark = session_is_dark();
     const char *bar = dark ? "#1a1e25" : "#e9edf2", *text = dark ? "#e3e8f0" : "#1b2027", *dim = dark ? "#7f899a" : "#7a8494";
     const char *line = dark ? "#2c333f" : "#c9d0da", *back = dark ? "#171b21" : "#eef1f5", *popover = dark ? "#262c35" : "#ffffff";
-    int radius = 14;
+    if (dock()) { /* the same as in lib/style.c */
+        bar = dark ? "#2a2a2d" : "#ebebed", text = dark ? "#ececee" : "#1d1d1f", dim = dark ? "#8a8a90" : "#85858b";
+        line = dark ? "#3a3a3e" : "#cfcfd4", back = dark ? "#232325" : "#f5f5f6", popover = dark ? "#303033" : "#ffffff";
+    }
     g_autofree char *css = g_strdup_printf(
         "# Written by andesite-session.\n"
         "border.width: 1\n"
@@ -152,7 +167,7 @@ static void colors(void)
         "window.active.title.bg.color: %s\nwindow.inactive.title.bg.color: %s\n"
         "window.active.label.text.color: %s\nwindow.inactive.label.text.color: %s\nwindow.label.text.justify: center\n"
         "window.active.button.unpressed.image.color: %s\nwindow.inactive.button.unpressed.image.color: %s\n"
-        "window.button.width: 28\nwindow.button.height: 26\nwindow.button.spacing: 4\nwindow.button.hover.bg.corner-radius: %d\n"
+        "window.button.width: %d\nwindow.button.height: %d\nwindow.button.spacing: %d\nwindow.button.hover.bg.corner-radius: 14\n"
         "window.active.shadow.size: 40\nwindow.inactive.shadow.size: 24\n"
         "window.active.shadow.color: #00000060\nwindow.inactive.shadow.color: #00000040\n"
         "menu.items.padding.x: 12\nmenu.items.padding.y: 7\nmenu.items.bg.color: %s\nmenu.items.text.color: %s\n"
@@ -166,7 +181,8 @@ static void colors(void)
         "snapping.overlay.region.bg.color: %s50\nsnapping.overlay.edge.bg.color: %s50\n"
         "snapping.overlay.region.border.width: 2\nsnapping.overlay.region.border.color: %s\n"
         "snapping.overlay.edge.border.width: 2\nsnapping.overlay.edge.border.color: %s\n",
-        line, line, bar, back, text, dim, text, dim, radius, popover, text, accent(), line, line,
+        line, line, bar, back, text, dim, text, dim,
+        dock() ? 22 : 28, dock() ? 22 : 26, dock() ? 0 : 4, popover, text, accent(), line, line,
         popover, line, text, accent(), accent(), accent(), accent(), accent());
     put("labwc/themerc-override", css);
 }

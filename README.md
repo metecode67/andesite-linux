@@ -11,6 +11,10 @@ recipes, init setup, installer and images are all in this repository.
 
 ![The Andesite desktop with the Start menu open](docs/screenshots/start-menu.jpg)
 
+The same desktop with a menu bar and a dock, a click away in Settings:
+
+![The desktop with a menu bar at the top and a dock, in light colours](docs/screenshots/dock.jpg)
+
 | Area            | Choice |
 |-----------------|--------|
 | Kernel          | Linux 6.18 LTS |

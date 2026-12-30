@@ -19,13 +19,14 @@ void shell_set_locked(gboolean locked) { ash_shell1_set_locked(skeleton, locked)
     { action; ash_shell1_complete_##name(s, call); return TRUE; }
 
 SIMPLE(toggle_start, start_toggle(NULL))
+SIMPLE(toggle_search, start_search(NULL))
 SIMPLE(toggle_quick_settings, quick_toggle(NULL))
 SIMPLE(toggle_notifications, center_toggle(NULL))
 SIMPLE(show_run, start_run())
 SIMPLE(show_power_menu, power_menu())
 SIMPLE(show_desktop, windows_show_desktop())
 SIMPLE(lock, lock_screen())
-SIMPLE(log_out, power_log_out())
+SIMPLE(log_out, power_ask(POWER_LOG_OUT))
 
 static void granted(gboolean ok, gpointer data) { ash_shell1_complete_authenticate(skeleton, data, ok); }
 
@@ -126,6 +127,7 @@ static void export(void)
     g_autoptr(GError) error = NULL;
     skeleton = ash_shell1_skeleton_new();
     g_signal_connect(skeleton, "handle-toggle-start", G_CALLBACK(on_toggle_start), NULL);
+    g_signal_connect(skeleton, "handle-toggle-search", G_CALLBACK(on_toggle_search), NULL);
     g_signal_connect(skeleton, "handle-toggle-quick-settings", G_CALLBACK(on_toggle_quick_settings), NULL);
     g_signal_connect(skeleton, "handle-toggle-notifications", G_CALLBACK(on_toggle_notifications), NULL);
     g_signal_connect(skeleton, "handle-show-run", G_CALLBACK(on_show_run), NULL);
@@ -163,6 +165,7 @@ static void on_startup(GApplication *a, gpointer data)
     quick_init();
     center_init();
     taskbar_init();
+    menubar_init();
     lock_init();
     idle_init();
     watch_init();

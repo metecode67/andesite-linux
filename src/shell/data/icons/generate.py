@@ -74,6 +74,11 @@ ICONS = {
     "org.andesite.Welcome": tile("night", "  " + column(64, 44, 15, 34, EMBER) + column(41, 64, 15, 18, LIGHT) + column(87, 57, 15, 25, LIGHT)),
 }
 
+# All programs, in the dock.
+ICONS["org.andesite.Launcher"] = tile("slate", "  " + "".join(
+    f'<rect x="{34 + 22 * c}" y="{33 + 22 * r}" width="16" height="16" rx="5" fill="{color}"/>'
+    for r, row in enumerate(((EMBER, "#ffffff", "#5fb8bd"), ("#ffffff", "#8bc77b", "#ffffff"), ("#7fb0ea", "#ffffff", "#b697e2"))) for c, color in enumerate(row)))
+
 # The Start button: the logo alone, simplified for small sizes.
 ICONS["org.andesite.Start"] = f'''<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">

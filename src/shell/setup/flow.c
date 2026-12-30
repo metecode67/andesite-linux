@@ -78,6 +78,7 @@ Flow *flow_new(GtkApplication *app, const FlowPage *pages, guint n, gboolean ass
 	f->cancel = g_cancellable_new();
 	f->a.language = g_strdup("en_US.UTF-8");
 	f->a.scheme = g_strdup("dark"), f->a.accent = g_strdup("ember");
+	f->a.style = g_settings_get_string(andesite_settings(), "desktop-style");
 	f->window = GTK_WINDOW(adw_application_window_new(app));
 	gtk_window_set_default_size(f->window, 880, 680);
 	g_signal_connect(f->window, "close-request", G_CALLBACK(close_request), f);

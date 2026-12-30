@@ -174,14 +174,6 @@ static void software(const char *verb, GDesktopAppInfo *app)
 static void on_info(GSimpleAction *a, GVariant *v, gpointer app) { software("info", app); }
 static void on_uninstall(GSimpleAction *a, GVariant *v, gpointer app) { software("remove", app); }
 
-static gboolean destroy_later(gpointer widget)
-{
-    gtk_widget_unparent(widget);
-    return G_SOURCE_REMOVE;
-}
-
-static void on_menu_closed(GtkPopover *popover, gpointer data) { g_idle_add(destroy_later, popover); }
-
 void apps_popup_menu(GtkWidget *widget, GDesktopAppInfo *app, double x, double y)
 {
     const char *id = g_app_info_get_id(G_APP_INFO(app));
@@ -200,8 +192,13 @@ void apps_popup_menu(GtkWidget *widget, GDesktopAppInfo *app, double x, double y
         g_menu_item_set_action_and_target(item, "app.launch", "s", actions[i]);
         g_menu_append_item(top, item);
     }
-    g_menu_append(pins, apps_is_pinned("taskbar-pins", id) ? "Unpin from taskbar" : "Pin to taskbar", "app.pin::taskbar-pins");
-    g_menu_append(pins, apps_is_pinned("start-pins", id) ? "Unpin from Start" : "Pin to Start", "app.pin::start-pins");
+    gboolean pinned = apps_is_pinned("taskbar-pins", id);
+    if (andesite_is_dock_style()) {
+        g_menu_append(pins, pinned ? "Remove from the dock" : "Keep in the dock", "app.pin::taskbar-pins");
+    } else {
+        g_menu_append(pins, pinned ? "Unpin from taskbar" : "Pin to taskbar", "app.pin::taskbar-pins");
+        g_menu_append(pins, apps_is_pinned("start-pins", id) ? "Unpin from Start" : "Pin to Start", "app.pin::start-pins");
+    }
     g_menu_append(more, "App info", "app.info");
     g_menu_append(more, "Uninstall…", "app.uninstall");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(top));
@@ -217,12 +214,6 @@ void apps_popup_menu(GtkWidget *widget, GDesktopAppInfo *app, double x, double y
         { "launch", on_launch, "s" }, { "pin", on_pin, "s" }, { "info", on_info }, { "uninstall", on_uninstall }, { "close", on_close } };
     g_autoptr(GSimpleActionGroup) group = g_simple_action_group_new();
     g_action_map_add_action_entries(G_ACTION_MAP(group), entries, G_N_ELEMENTS(entries), app);
-    GtkWidget *popover = gtk_popover_menu_new_from_model(G_MENU_MODEL(menu));
-    gtk_widget_insert_action_group(popover, "app", G_ACTION_GROUP(group));
-    g_object_set_data_full(G_OBJECT(popover), "app", g_object_ref(app), g_object_unref);
-    gtk_widget_set_parent(popover, widget);
-    gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
-    gtk_popover_set_pointing_to(GTK_POPOVER(popover), &(GdkRectangle){ (int)x, (int)y, 1, 1 });
-    g_signal_connect(popover, "closed", G_CALLBACK(on_menu_closed), NULL);
-    gtk_popover_popup(GTK_POPOVER(popover));
+    g_object_set_data_full(G_OBJECT(group), "app", g_object_ref(app), g_object_unref); /* the actions use it */
+    menu_popup(widget, G_MENU_MODEL(menu), "app", G_ACTION_GROUP(group), x, y);
 }

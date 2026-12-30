@@ -355,6 +355,7 @@ static void install_enter(Flow *f)
 	put(s, "AUTOLOGIN", a->autologin ? "yes" : "no");
 	put(s, "COLOR_SCHEME", a->scheme);
 	put(s, "ACCENT", a->accent);
+	put(s, "DESKTOP_STYLE", a->style);
 	/* Whoever needs it here needs it there, from the login screen on. */
 	put(s, "SCREEN_READER", g_settings_get_boolean(andesite_settings(), "screen-reader") ? "yes" : "no");
 

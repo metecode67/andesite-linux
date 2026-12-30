@@ -2,7 +2,8 @@
 #include "shell.h"
 
 static Panel *menu, *confirm;
-static GtkWidget *suspend, *first, *question, *apps_label;
+static GtkWidget *suspend, *first, *question, *apps_label, *yes;
+static PowerAction asked;
 
 static void on_failed(GObject *source, GAsyncResult *result, gpointer title)
 {
@@ -22,28 +23,41 @@ static void end_session(void)
         notify_send("power", "dialog-error-symbolic", "Cannot log out", error->message, NULL, TRUE, NULL, NULL, NULL);
 }
 
+void power_suspend(void) { andesite_call("Power", "Suspend", NULL, NULL, NULL, on_failed, "Cannot suspend"); }
+
+static void power_do(PowerAction action)
+{
+    if (action == POWER_LOG_OUT) end_session();
+    else if (action == POWER_RESTART) andesite_call("Power", "Reboot", NULL, NULL, NULL, on_failed, "Cannot restart");
+    else andesite_call("Power", "PowerOff", NULL, NULL, NULL, on_failed, "Cannot power off");
+}
+
 static void on_confirm(GtkButton *b, gpointer data)
 {
     panel_close(confirm);
-    end_session();
+    power_do(asked);
 }
 
 static void on_cancel(GtkButton *b, gpointer data) { panel_close(confirm); }
 
-void power_log_out(void)
+void power_ask(PowerAction action)
 {
+    static const struct { const char *question, *button; } texts[] = {
+        { "Log out now?", "Log out" }, { "Restart now?", "Restart" }, { "Power off now?", "Power off" } };
     guint n = g_list_model_get_n_items(windows_list());
     if (!n) {
         panels_close_all();
-        end_session();
+        power_do(action);
         return;
     }
+    asked = action;
     if (!confirm) {
         GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12), *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-        GtkWidget *no = gtk_button_new_with_label("Cancel"), *yes = gtk_button_new_with_label("Log out");
+        GtkWidget *no = gtk_button_new_with_label("Cancel");
+        yes = gtk_button_new();
         gtk_widget_add_css_class(box, "dialog-box");
         gtk_widget_set_size_request(box, 380, -1);
-        question = gtk_label_new("Log out now?");
+        question = gtk_label_new(NULL);
         gtk_widget_add_css_class(question, "title-3");
         apps_label = gtk_label_new(NULL);
         gtk_label_set_wrap(GTK_LABEL(apps_label), TRUE);
@@ -59,10 +73,12 @@ void power_log_out(void)
         gtk_box_append(GTK_BOX(box), buttons);
         g_signal_connect(no, "clicked", G_CALLBACK(on_cancel), NULL);
         g_signal_connect(yes, "clicked", G_CALLBACK(on_confirm), NULL);
-        confirm = panel_new("confirm", "Log out", box, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, NULL, NULL);
+        confirm = panel_new("confirm", "End the session", box, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, NULL, NULL);
     }
     g_autofree char *text = n == 1 ? g_strdup("One window is open. Work that is not saved will be lost.")
         : g_strdup_printf("%u windows are open. Work that is not saved will be lost.", n);
+    gtk_label_set_text(GTK_LABEL(question), texts[action].question);
+    gtk_button_set_label(GTK_BUTTON(yes), texts[action].button);
     gtk_label_set_text(GTK_LABEL(apps_label), text);
     panel_open(confirm, NULL);
 }
@@ -76,18 +92,18 @@ static void on_choice(GtkButton *b, gpointer data)
         break;
     case 1:
         panel_close(menu);
-        andesite_call("Power", "Suspend", NULL, NULL, NULL, on_failed, "Cannot suspend");
+        power_suspend();
         break;
     case 2:
-        power_log_out();
+        power_ask(POWER_LOG_OUT);
         break;
     case 3:
         panel_close(menu);
-        andesite_call("Power", "Reboot", NULL, NULL, NULL, on_failed, "Cannot restart");
+        power_do(POWER_RESTART);
         break;
     default:
         panel_close(menu);
-        andesite_call("Power", "PowerOff", NULL, NULL, NULL, on_failed, "Cannot power off");
+        power_do(POWER_OFF);
     }
 }
 

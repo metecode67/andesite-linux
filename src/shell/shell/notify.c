@@ -519,9 +519,15 @@ static void make_room(gpointer data)
     while ((quick_is_open() || center_is_open()) && (c = gtk_widget_get_first_child(popups)))
         popup_remove(g_object_get_data(G_OBJECT(c), "notification"));
     /* On a small screen Start reaches the corner: keep off its buttons */
-    gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_TOP, start_is_open());
-    gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_BOTTOM, !start_is_open());
+    gboolean top = start_is_open() || andesite_is_dock_style();
+    gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_TOP, top);
+    gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_BOTTOM, !top);
+    gtk_widget_set_valign(popups, top ? GTK_ALIGN_START : GTK_ALIGN_END);
+    if (top) gtk_widget_add_css_class(GTK_WIDGET(window), "from-top");
+    else gtk_widget_remove_css_class(GTK_WIDGET(window), "from-top");
 }
+
+static void on_style(GSettings *s, const char *key, gpointer data) { make_room(NULL); }
 
 void notify_init(void)
 {
@@ -536,4 +542,5 @@ void notify_init(void)
     gtk_window_set_child(window, popups);
     g_bus_own_name(G_BUS_TYPE_SESSION, "org.freedesktop.Notifications", G_BUS_NAME_OWNER_FLAGS_REPLACE, on_bus, NULL, on_lost, NULL, NULL);
     panels_watch(NULL, make_room, NULL);
+    g_signal_connect(andesite_settings(), "changed::desktop-style", G_CALLBACK(on_style), NULL);
 }

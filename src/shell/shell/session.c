@@ -26,7 +26,7 @@
 #include <unistd.h>
 
 static GMainLoop *loop;
-static GSettings *gnome, *applications;
+static GSettings *gnome, *gnome_windows, *applications;
 static guint reconfigure_id;
 
 GSettings *session_settings(void)
@@ -248,6 +248,9 @@ static void mirror(void)
     g_settings_set_int(gnome, "cursor-size", g_settings_get_int(s, "cursor-size"));
     g_settings_set_string(gnome, "font-name", "Inter 10.5");
     g_settings_set_string(gnome, "monospace-font-name", "JetBrains Mono 11");
+    if (gnome_windows)
+        g_settings_set_string(gnome_windows, "button-layout",
+                              g_settings_get_enum(s, "desktop-style") == 1 ? "close,minimize,maximize:" : "icon:minimize,maximize,close");
     if (g_settings_schema_has_key(schema, "accent-color")) {
         g_autofree char *nick = g_settings_get_string(s, "accent");
         for (gsize i = 0; i < G_N_ELEMENTS(accents); i++)
@@ -288,7 +291,7 @@ static gboolean reconfigure(gpointer data)
 
 static void on_setting(GSettings *s, const char *key, gpointer data)
 {
-    static const char *const relevant[] = { "color-scheme", "accent", "text-scale", "cursor-size", "animations", "workspaces", "keyboard-",
+    static const char *const relevant[] = { "desktop-style", "color-scheme", "accent", "text-scale", "cursor-size", "animations", "workspaces", "keyboard-",
         "pointer-", "mouse-", "touchpad-", "left-handed", "screen-reader" };
     if (g_str_has_prefix(key, "display-")) {
         config_apply_displays();
@@ -351,6 +354,7 @@ static int inside(void)
     if (!open_bus())
         return 1;
     gnome = settings_if_installed("org.gnome.desktop.interface");
+    gnome_windows = settings_if_installed("org.gnome.desktop.wm.preferences");
     reconfigure(NULL);
     config_apply_displays();
     g_signal_connect(session_settings(), "changed", G_CALLBACK(on_setting), NULL);
@@ -518,7 +522,7 @@ static int outer(char **argv)
 static int call(int argc, char **argv)
 {
     static const struct { const char *method, *type; } methods[] = {
-        { "ToggleStart", NULL }, { "ToggleQuickSettings", NULL }, { "ToggleNotifications", NULL }, { "ShowRun", NULL }, { "ShowPowerMenu", NULL },
+        { "ToggleStart", NULL }, { "ToggleSearch", NULL }, { "ToggleQuickSettings", NULL }, { "ToggleNotifications", NULL }, { "ShowRun", NULL }, { "ShowPowerMenu", NULL },
         { "ShowDesktop", NULL }, { "Lock", NULL }, { "LogOut", NULL }, { "Screenshot", "s" }, { "AdjustVolume", "d" }, { "AdjustBrightness", "d" } };
     for (gsize i = 0; argc > 0 && i < G_N_ELEMENTS(methods); i++) {
         if (!g_str_equal(argv[0], methods[i].method))
