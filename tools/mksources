@@ -29,7 +29,7 @@ def main():
         for path, sha in got:
             if sha:  # the others are files of the recipe itself
                 files[path.name] = path
-                lines.append(f"{sha}  {path.name}  {r.name} {r.version}\n")
+                lines.append(f"{andesite.sha256_file(path)}  {path.name}  {r.name} {r.version}\n")
     prefix = f"andesite-{andesite.distro_conf()['DISTRO_VERSION']}"
     parts, size = [[]], 0
     for n in sorted(files):

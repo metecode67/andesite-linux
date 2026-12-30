@@ -3,38 +3,88 @@
 # in a chroot and does nothing when the user is already there.
 #   sysuser <name> <uid> <home> "<comment>" [extra group]...
 #   sysuser -g <group> <gid>        create only a group
+# Names use ASCII letters, digits, underscores, dots and hyphens; start with a
+# letter or underscore. IDs must be nonzero decimal numbers without leading zeros.
 set -eu
+export LC_ALL=C
 etc=${SYSUSER_ETC:-/etc}
 die() { echo "sysuser: $*" >&2; exit 1; }
-has() { grep -q "^$1:" "$etc/$2"; }
-used() { cut -d: -f3 "$etc/$2" | grep -qx "$1"; }
-free_id() { # id file: the wanted id, or the first free one below it
+valid_name() {
+	case $1 in
+		''|[!a-zA-Z_]*|*[!a-zA-Z0-9_.-]*) die "invalid account or group name" ;;
+	esac
+}
+valid_id() {
+	case $1 in
+		''|0*|*[!0-9]*) die "invalid UID/GID: use nonzero decimal digits" ;;
+	esac
+	[ "${#1}" -le 10 ] && [ "$1" -le 4294967294 ] || die "UID/GID out of range"
+}
+valid_field() {
+	newline='
+'
+	cr=$(printf '\r')
+	case $1 in *:*|*"$newline"*|*"$cr"*) die "invalid $2: record separator" ;; esac
+}
+# Names are validated before use. Dots in otherwise literal regular expressions
+# still need escaping.
+name_pattern() { printf '%s' "$1" | sed 's/\./\\./g'; }
+has() { cut -d: -f1 "$etc/$2" | grep -Fxq -- "$1"; }
+used() { cut -d: -f3 "$etc/$2" | grep -Eq "^0*$1\$"; }
+free_id() { # the wanted id, or the first free one below it
 	id=$1
 	while used "$id" passwd || used "$id" group; do id=$((id - 1)); [ "$id" -gt 0 ] || die "no free id"; done
 	echo "$id"
 }
 add_group() {
 	has "$1" group && return
-	echo "$1:x:$2:" >>"$etc/group"
-	has "$1" gshadow || echo "$1:!::" >>"$etc/gshadow"
+	printf '%s:x:%s:\n' "$1" "$2" >>"$etc/group"
+	if [ -f "$etc/gshadow" ] && ! has "$1" gshadow; then
+		printf '%s:!::\n' "$1" >>"$etc/gshadow"
+	fi
+}
+add_member() { # group and gshadow both list members in field four
+	grep -Eq "^$gp:[^:]*:[^:]*:(.*,)?$pattern(,|\$)" "$etc/$1" ||
+		sed -i -e "/^$gp:/{/:\$/s/\$/$name/;t" -e "s/\$/,$name/}" "$etc/$1"
 }
 if [ "${1-}" = -g ]; then
 	[ $# = 3 ] || die "usage: sysuser -g <group> <gid>"
+	valid_name "$2"; valid_id "$3"
 	has "$2" group || { gid=$3; used "$gid" group && gid=$(free_id "$gid"); add_group "$2" "$gid"; }
 	exit 0
 fi
 [ $# -ge 4 ] || die "usage: sysuser <name> <uid> <home> <comment> [group]..."
 name=$1 uid=$2 home=$3 comment=$4; shift 4
+valid_name "$name"
+valid_id "$uid"
+valid_field "$home" home
+valid_field "$comment" comment
+# Reject bad or missing supplementary groups before writing any account records.
+# A new account's own group may be created by add_group below.
+for g; do
+	valid_name "$g"
+	if [ "$g" = "$name" ] && ! has "$name" passwd; then continue; fi
+	has "$g" group || die "no group $g"
+done
+pattern=$(name_pattern "$name")
 if ! has "$name" passwd; then
 	used "$uid" passwd && uid=$(free_id "$uid")
 	gid=$uid; used "$gid" group && ! has "$name" group && gid=$(free_id "$gid")
 	add_group "$name" "$gid"
-	gid=$(sed -n "s/^$name:[^:]*:\([0-9]*\):.*/\1/p" "$etc/group")
-	echo "$name:x:$uid:$gid:$comment:$home:/usr/bin/nologin" >>"$etc/passwd"
-	has "$name" shadow || echo "$name:!:20000::::::" >>"$etc/shadow"
+	gid=$(sed -n "s/^$pattern:[^:]*:\([0-9]*\):.*/\1/p" "$etc/group")
+	printf '%s:x:%s:%s:%s:%s:/usr/bin/nologin\n' "$name" "$uid" "$gid" "$comment" "$home" >>"$etc/passwd"
+	has "$name" shadow || printf '%s:!:20000::::::\n' "$name" >>"$etc/shadow"
 fi
 for g; do
-	has "$g" group || die "no group $g"
-	grep -Eq "^$g:[^:]*:[0-9]*:(.*,)?$name(,|\$)" "$etc/group" ||
-		sed -i -e "/^$g:/{/:\$/s/\$/$name/;t" -e "s/\$/,$name/}" "$etc/group"
+	gp=$(name_pattern "$g")
+	add_member group
+	[ -f "$etc/gshadow" ] || continue
+	if has "$g" gshadow; then
+		add_member gshadow
+	else
+		# A locally added group may not have a shadow entry yet. Start it
+		# locked, keeping the complete membership of its public record.
+		members=$(sed -n "s/^$gp:[^:]*:[^:]*://p" "$etc/group")
+		printf '%s:!::%s\n' "$g" "$members" >>"$etc/gshadow"
+	fi
 done

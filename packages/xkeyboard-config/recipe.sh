@@ -5,7 +5,7 @@ summary="Keyboard layout database"
 url="https://www.freedesktop.org/wiki/Software/XKeyboardConfig/"
 license="MIT"
 sources=("xkeyboard-config-$version.tar.gz::https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config/-/archive/xkeyboard-config-$version/xkeyboard-config-xkeyboard-config-$version.tar.gz")
-sha256=("dea89e6bd28e227a69a73bc950f8104ffc4257bbb86709b176973d7acc4a263d")
+sha256=("content:e8c18ffbe11975825fcecdbccd53b62eb5f6217552968ea7b9a0d5aff734fcb6")
 depends=()
 makedepends=(meson)
 

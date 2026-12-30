@@ -21,6 +21,19 @@ recipes, init setup, installer and images are all in this repository.
 | Boot loader     | GRUB, for BIOS and UEFI |
 | Desktop         | Andesite's own shell, settings, apps, login screen and installer, on Wayland (labwc, GTK 4) |
 
+## Check a fresh checkout
+
+On Linux with GNU Make, Bash and Python 3, run these checks from the repository
+root as your normal user:
+
+```sh
+make test-image test-installer-ui
+```
+
+The image planner tests use a temporary package index. The text installer tests
+send keystrokes directly to the dialogs. Neither needs an ISO or a target disk;
+these checks do not boot or install the system.
+
 ## How it is built
 
 See [Building and testing Andesite](docs/building.md) for local builds and

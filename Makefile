@@ -4,13 +4,13 @@ B := $(if $(ANDESITE_BUILD),$(ANDESITE_BUILD),build)
 QUARRY = $(B)/host/bin/quarry
 PKGS ?=
 
-.PHONY: help bootstrap host packages repo iso run test test-tools lint clean distclean
+.PHONY: help bootstrap host packages repo iso run test lint clean distclean
 
 help:
 	@echo 'Andesite Linux build'
 	@echo
 	@echo '  make bootstrap   cross toolchain and the stage1 seed (once)'
-	@echo '  make test-tools  exercise package planning and cache checks without root'
+	@echo '  make test-tools  exercise package tools without root'
 	@echo '  make packages    build every package that is not up to date (PKGS="a b" for some)'
 	@echo '  make repo        rebuild, sign and check the repository index'
 	@echo '  make iso         live and installer image in build/images'
@@ -47,7 +47,11 @@ iso: $(QUARRY)
 test-image:
 	python3 tests/image/test_plan.py
 
-test: test-image
+test: test-image test-tools
+
+.PHONY: test-tools
+test-tools:
+	for t in tests/tools/test_*.py; do python3 -B $$t || exit 1; done
 
 run:
 	image/run
@@ -58,10 +62,11 @@ test: test-installer-ui
 test-installer-ui:
 	python3 -B tests/installer/test_text_ui.py
 
-test: test-tools
+.PHONY: test-installer-repo
+test: test-installer-repo
 
-test-tools:
-	python3 -B -m unittest discover -s tests/tools
+test-installer-repo: $(QUARRY)
+	bash tests/installer/check-local-repo.sh "$(abspath $(QUARRY))"
 
 lint:
 	tools/lint
