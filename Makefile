@@ -92,6 +92,13 @@ test: lint test-installer test-boot-tools test-initramfs
 	@if compgen -G '$(B)/images/*.iso' >/dev/null && [ -x tests/boot/run ]; then tests/boot/run; \
 	else echo 'no image in build/images: boot tests skipped'; fi
 
+# Bubblewrap isolates the trust-store paths from the host.
+.PHONY: test-ca-certificates
+test: test-ca-certificates
+
+test-ca-certificates:
+	tests/ca-certificates/run.sh
+
 clean:
 	rm -rf $(B)/work $(B)/images $(B)/test $(B)/host
 
