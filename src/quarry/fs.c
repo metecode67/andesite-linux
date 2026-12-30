@@ -152,6 +152,11 @@ char *read_at(int dir, const char *name, size_t *len)
 			return NULL;
 		die("cannot read %s: %s", name, strerror(errno));
 	}
+	return read_fd(fd, name, len);
+}
+
+char *read_fd(int fd, const char *name, size_t *len)
+{
 	buf b = { 0 };
 	static char tmp[1 << 16];
 	ssize_t n;
