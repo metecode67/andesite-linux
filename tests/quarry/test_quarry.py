@@ -5,6 +5,7 @@ usage: test_quarry.py [unittest arguments]
 QUARRY   the program under test, built with -DQUARRY_TEST for the crash tests
 Install script tests need root and are skipped otherwise.
 """
+import fcntl
 import hashlib
 import http.server
 import io
@@ -17,6 +18,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -157,6 +159,69 @@ class Base(unittest.TestCase):
         left = [p for p in self.root.rglob("*") if ".quarry~" in p.name or p.name == "journal" or p.name.endswith(".tmp~")]
         self.assertEqual(left, [])
         self.q("verify")
+
+
+class BuildLayers(Base):
+    def test_dependency_snapshot_and_layer_locks(self):
+        build = self.t / "build"
+        work = build / "work"
+        packages = self.t / "packages"
+        recipe = packages / "app"
+        recipe.mkdir(parents=True)
+        (recipe / "recipe.sh").write_text(
+            "name=app\nversion=1\nrelease=1\ndepends=(lib)\npackage() { :; }\n")
+        self.pkg("base-devel", files={})
+        self.pkg("lib", "1.0-1", files={"usr/lib/lib-marker": F("old")})
+        self.index(sign=False)
+
+        with mock.patch.multiple(andesite, BUILD=build, REPO=self.repo, WORK=work,
+                                 LOGS=build / "logs", SOURCES=build / "sources",
+                                 LAYERS=work / ".layers", LOCKS=work / ".locks",
+                                 PACKAGES=packages):
+            builder = andesite.Builder(andesite.Recipe("app"))
+            layer_for = andesite.layer_for
+
+            def fetch_sources():
+                # Another builder publishes a dependency during source fetch.
+                # The original archive is removed by self.pkg().
+                self.pkg("lib", "2.0-1", files={"usr/lib/lib-marker": F("new")})
+                self.index(sign=False)
+                builder.srcdir = "."
+
+            def unpack(info):
+                # A writer/collector must not be able to run while archives
+                # are selected and unpacked and their use locks acquired.
+                with open(andesite.LOCKS / "repo", "a") as f:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return layer_for(info)
+
+            def run(*args, **kwargs):
+                info = builder.index.pkgs["lib"]
+                self.assertEqual(info["version"], ["2.0-1"])
+                lid = info["sha256"][0][:10]
+                marker = andesite.LAYERS / lid / "usr/lib/lib-marker"
+                self.assertEqual(marker.read_text(), "new")
+                # Actual builds must not hold the repo lock; only layer
+                # pins survive for the duration of the chroot.
+                with open(andesite.LOCKS / "repo", "a") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    (self.repo / andesite.DB).unlink()
+                    andesite.collect_layers()
+                self.assertTrue(marker.is_file())
+                return 0
+
+            with mock.patch.object(builder, "prepare_sources", side_effect=fetch_sources), \
+                 mock.patch.object(andesite, "layer_for", side_effect=unpack), \
+                 mock.patch.object(builder, "run", side_effect=run), \
+                 mock.patch.object(builder, "finish", return_value=[]):
+                self.assertEqual(builder.build(), 0)
+                self.assertTrue(builder.run.called)
+
+            # Finished builds release their layer pins.
+            with andesite.lock("repo"):
+                andesite.collect_layers()
+            self.assertFalse(list(andesite.LAYERS.glob("*/usr/lib/lib-marker")))
 
 
 class Versions(Base):

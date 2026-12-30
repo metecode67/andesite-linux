@@ -1,9 +1,11 @@
 """Exercise real tools/fetch and curl against a disposable local HTTP mirror."""
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 from threading import Thread
 import unittest
@@ -46,6 +48,7 @@ class FetchTests(unittest.TestCase):
         url = f"http://127.0.0.1:{server.server_port}"
         recipe = self.path / "recipes/package/recipe.sh"
         recipe.parent.mkdir(parents=True)
+        self.recipe = recipe
         recipe.write_text(f"""name=package
 version=1
 release=1
@@ -109,6 +112,42 @@ sha256=("{sha256(GOOD).hexdigest()}")
         self.assertEqual(self.requests, ["/upstream/" + SOURCE])
         self.assertEqual(self.dest.read_bytes(), GOOD)
         self.assertEqual(self.mismatch.read_bytes(), b"bad cache")
+
+    def archive(self, kind, top, files, mode=0o644):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:" + kind) as t:
+            for name, data in files:
+                i = tarfile.TarInfo(f"{top}/{name}")
+                i.size, i.mode = len(data), mode
+                t.addfile(i, io.BytesIO(data))
+        return out.getvalue()
+
+    def pin(self, value):
+        text = self.recipe.read_text()
+        self.recipe.write_text(text[:text.index("sha256=(")] + f'sha256=("{value}")\n')
+
+    def test_content_pin_accepts_repacking_and_nothing_else(self):
+        files = [("a", b"one"), ("b/c", b"two")]
+        self.recipe.write_text(self.recipe.read_text().replace("/upstream/", "/upstream/-/archive/"))
+        at = "/upstream/-/archive/" + SOURCE
+        self.responses[at] = self.archive("gz", "p-1", files)
+        out = self.fetch("--hash").stdout
+        self.assertRegex(out, r'sha256=\("content:[0-9a-f]{64}"\)')
+        self.pin(out.split('"')[1])
+        bad = {"/mirror/" + SOURCE: b"not an archive"}
+        for data, good in ((self.archive("bz2", "p-1", files[::-1]), True),
+                           (self.archive("gz", "p-1-0123abcd", files, 0o664), True),
+                           (self.archive("gz", "p-1", [("a", b"one"), ("b/c", b"twO")]), False),
+                           (self.archive("gz", "p-1", files + [("d", b"")]), False),
+                           (self.archive("gz", "p-1", files + files[:1]), False),
+                           (self.archive("gz", "p-1", files[:1]), False),
+                           (self.archive("gz", "p-1", files, 0o755), False),
+                           (self.archive("gz", "p-1", files)[:-20], False),
+                           (b"", False)):
+            self.dest.unlink(missing_ok=True)
+            self.responses.update(bad, **{at: data})
+            self.assertEqual(self.fetch().returncode == 0, good)
+            self.assertEqual(self.dest.exists(), good)
 
     def test_hash_mode_does_not_require_an_existing_hash(self):
         data = b"new archive"

@@ -15,7 +15,7 @@ rc=0
 tests/boot/run "build/images/andesite-${DISTRO_VERSION}${suffix}-x86_64.iso" || rc=$?
 
 # Move only the test directories. Keep the disk files in their usual location
-# for reuse, and do not change QEMU's length-limited UNIX socket paths.
+# for reuse.
 if [ -d build/test/boot ]; then
 	dest="build/test/boot-results/$1"
 	mkdir -p "$dest"

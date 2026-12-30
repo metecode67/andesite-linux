@@ -5,7 +5,7 @@ summary="Input device handling library"
 url="https://www.freedesktop.org/wiki/Software/libinput/"
 license="MIT"
 sources=("https://gitlab.freedesktop.org/libinput/libinput/-/archive/$version/libinput-$version.tar.gz")
-sha256=("3e76b6840a74ad2392cf03bfa16ca21209ed555e1c50c7bc193821c9c209053b")
+sha256=("content:ace3d06a47cdbe4b8b6f7a2747050e809a9ea38d2c92ef59dc23d28c7639ed20")
 depends=(libevdev mtdev eudev)
 makedepends=(meson)
 

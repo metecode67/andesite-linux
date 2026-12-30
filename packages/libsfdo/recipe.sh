@@ -5,7 +5,7 @@ summary="Library for freedesktop.org base directories, icons and desktop files"
 url="https://gitlab.freedesktop.org/vyivel/libsfdo"
 license="BSD-2-Clause"
 sources=("libsfdo-$version.tar.gz::https://gitlab.freedesktop.org/vyivel/libsfdo/-/archive/v$version/libsfdo-v$version.tar.gz")
-sha256=("9d74a9bff1f872e38ab662d8e2b5f6ecd404d7f82f84e9c324013f856688fa2d")
+sha256=("content:b0fc693219634a68cd6426b2ac4832fccf588547469fcc18e38c864f1471a87b")
 depends=(musl)
 makedepends=(meson)
 

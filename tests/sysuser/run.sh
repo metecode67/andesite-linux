@@ -29,8 +29,9 @@ root:!::
 svcXone:!::
 video:!::
 grpXone:!::
-grp.one:!::
+grp.one:*:svc.one:svcXone
 GSHADOW
+chmod 0600 "$etc/gshadow"
 
 reject() {
 	cp "$etc"/* "$tmp/before/"
@@ -63,6 +64,9 @@ grep -Fxq 'svc.one:x:41:' "$etc/group"
 grep -Fxq 'svc.one:!:20000::::::' "$etc/shadow"
 grep -Fxq 'grp.one:x:46:svcXone,svc.one' "$etc/group"
 grep -Fxq 'grpXone:x:45:' "$etc/group"
+grep -Fxq 'grp.one:*:svc.one:svcXone,svc.one' "$etc/gshadow"
+grep -Fxq 'grpXone:!::' "$etc/gshadow"
+[ "$(stat -c %a "$etc/gshadow")" = 600 ]
 cp "$etc"/* "$tmp/before/"
 run svc.one 42 /var/empty 'literal\ntext' grp.one
 for file in passwd group shadow gshadow; do cmp "$etc/$file" "$tmp/before/$file"; done
@@ -75,4 +79,19 @@ grep -Fxq 'service-group:x:60:' "$etc/group"
 grep -Fxq 'service-group:!::' "$etc/gshadow"
 run -g max-service-group 4294967294
 grep -Fxq 'max-service-group:x:4294967294:' "$etc/group"
+# On an upgrade the public account can already be correct while the shadow
+# member is missing. A second group lacks its shadow entry altogether.
+sed -i 's/^grp[.]one:\(.*\):svcXone,svc[.]one$/grp.one:\1:svcXone/' "$etc/gshadow"
+printf 'lab:x:61:svcXone\n' >>"$etc/group"
+run svc.one 42 /var/empty Test grp.one lab lab
+grep -Fxq 'grp.one:x:46:svcXone,svc.one' "$etc/group"
+grep -Fxq 'grp.one:*:svc.one:svcXone,svc.one' "$etc/gshadow"
+grep -Fxq 'lab:x:61:svcXone,svc.one' "$etc/group"
+grep -Fxq 'lab:!::svcXone,svc.one' "$etc/gshadow"
+
+# Do not turn on shadow groups by creating a partial database.
+mv "$etc/gshadow" "$tmp/saved-gshadow"
+run plain 62 /var/empty Test video
+grep -Fxq 'video:x:44:plain' "$etc/group"
+[ ! -e "$etc/gshadow" ]
 echo 'sysuser checks passed'

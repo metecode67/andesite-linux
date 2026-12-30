@@ -49,7 +49,11 @@ iso: $(QUARRY)
 test-image:
 	python3 tests/image/test_plan.py
 
-test: test-image
+test: test-image test-tools
+
+.PHONY: test-tools
+test-tools:
+	for t in tests/tools/test_*.py; do python3 -B $$t || exit 1; done
 
 run:
 	image/run

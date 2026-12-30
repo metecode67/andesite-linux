@@ -5,7 +5,7 @@ summary="Database of file types"
 url="https://www.freedesktop.org/wiki/Software/shared-mime-info/"
 license="GPL-2.0-or-later"
 sources=("shared-mime-info-$version.tar.gz::https://gitlab.freedesktop.org/xdg/shared-mime-info/-/archive/$version/shared-mime-info-$version.tar.gz")
-sha256=("531291d0387eb94e16e775d7e73788d06d2b2fdd8cd2ac6b6b15287593b6a2de")
+sha256=("content:33946921d8d9e28e209be8141ab1115d28968600064c475591ac8c44a711b90e")
 depends=(glib libxml2 gcc-libs)
 makedepends=(meson gettext)
 
