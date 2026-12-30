@@ -10,7 +10,7 @@ depends=(andesite-initramfs kmod)
 makedepends=(bc flex bison perl elfutils openssl zstd xz kmod)
 subpackages=(linux-devel)
 summary_linux_devel="Files to build kernel modules outside the kernel tree"
-depends_linux_devel=(elfutils)
+depends_linux_devel=(elfutils openssl)
 options=(nostrip)
 
 # The kernel sets its own flags.
@@ -48,7 +48,7 @@ package() {
 	mkdir -p "$dev"
 	install -m 644 -t "$dev" Makefile Kconfig .config Module.symvers System.map
 	install -Dm 644 -t "$dev/kernel" kernel/Makefile
-	install -Dm 644 -t "$dev/arch/x86" arch/x86/Makefile arch/x86/Makefile.cpu
+	install -Dm 644 -t "$dev/arch/x86" arch/x86/Makefile arch/x86/Makefile_32.cpu
 	cp -a include scripts "$dev/"
 	cp -a arch/x86/include "$dev/arch/x86/"
 	install -Dm 755 tools/objtool/objtool "$dev/tools/objtool/objtool"

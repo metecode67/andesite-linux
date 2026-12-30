@@ -15,4 +15,8 @@ build() {
 	ninja -C build -j"$JOBS"
 }
 
-package() { DESTDIR="$PKG" ninja -C build install; }
+package() {
+	DESTDIR="$PKG" ninja -C build install
+	# Upstream installs the tools only from a static build.
+	install -Dm755 -t "$PKG/usr/bin" build/woff2_{compress,decompress,info}
+}

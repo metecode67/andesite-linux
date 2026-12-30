@@ -15,6 +15,7 @@ STUBS = r'''
 . "$ANDESITE_INSTALL_LIB/andesite-install"
 MODE=manual
 BOOT_DISK=none
+uefi() { return 1; }
 live_disk() { echo /dev/live; }
 disk_bytes() { echo 8589934592; }
 device_info() {
@@ -28,7 +29,13 @@ device_info() {
 }
 lsblk() {
     case $2 in
-        NAME) echo "$4"; [[ $4 != /dev/live1 ]] || echo /dev/live ;;
+        NAME)
+            case $4 in
+                /dev/live1) printf '%s\n' "$4" /dev/live ;;
+                /dev/by-id/root) printf '%s\n' /dev/data1 /dev/data ;;
+                /dev/data[1-4]) printf '%s\n' "$4" /dev/data ;;
+                *) echo "$4" ;;
+            esac ;;
         MOUNTPOINT) echo "${BUSY-}" ;;
         *) exit 90 ;;
     esac
@@ -36,7 +43,12 @@ lsblk() {
 blkid() {
     case $2 in
         UUID) echo "id-${5##*/}" ;;
-        TYPE) if [[ $5 == /dev/data2 ]]; then echo "${SWAP_TYPE-swap}"; else echo ext4; fi ;;
+        TYPE)
+            case $5 in
+                /dev/data2) echo "${SWAP_TYPE-swap}" ;;
+                /dev/data4) echo vfat ;;
+                *) echo ext4 ;;
+            esac ;;
         *) exit 91 ;;
     esac
 }
@@ -109,15 +121,37 @@ class Storage(unittest.TestCase):
         self.assertIn("unknown action", self.plan("/dev/data1:/:mkswap"))
 
     def test_efi_partition_requires_fat(self):
-        for action in ("ext4", "keep"):
-            with self.subTest(action=action):
-                error = self.plan(f"/dev/data1:/boot/efi:{action} /dev/data3:/:ext4")
-                self.assertIn("FAT file system", error)
+        for path in ("/boot/efi", "/efi"):
+            with self.subTest(path=path):
+                for action in ("ext4", "keep"):
+                    error = self.plan(f"/dev/data1:{path}:{action} /dev/data3:/:ext4")
+                    self.assertIn("FAT file system", error)
+                for spec in (f"/dev/data1:{path}:vfat", f"/dev/data4:{path}:keep"):
+                    self.assertEqual(self.plan(f"{spec} /dev/data3:/:ext4", "uefi() { return 0; }"), "")
+
+    def test_uefi_layout_checked_before_installation(self):
+        root = "/dev/data1:/:ext4"
+        self.assertEqual(self.plan(root), "")
+        for disk in ("none", "/dev/data", ""):
+            with self.subTest(boot_disk=disk):
+                error = self.plan(root, f"uefi() {{ return 0; }}; BOOT_DISK={disk}")
+                self.assertIn("EFI system partition", error)
+        error = self.plan(f"{root} /dev/data3:/boot/efi:vfat /dev/data4:/efi:keep")
+        self.assertIn("only one EFI system partition", error)
 
     def test_duplicate_assignments(self):
         for other in ("/dev/data1:/home:keep", "/dev/by-id/root:/boot:ext4", "/dev/data3:/:ext4"):
             with self.subTest(other=other):
                 self.assertIn("more than once", self.plan(f"/dev/data1:/:ext4 {other}"))
+
+    def test_overlapping_storage(self):
+        disk = "/dev/data:/:ext4"
+        child = "/dev/by-id/root:/home:keep"
+        for layout in (f"{disk} {child}", f"{child} {disk}"):
+            with self.subTest(layout=layout):
+                self.assertIn("cannot both be used", self.plan(layout))
+        self.assertEqual(self.plan("/dev/data1:/:ext4 /dev/data3:/home:keep"), "")
+        self.assertIn("cannot check the parent", self.plan(disk, "lsblk() { return 1; }"))
 
     def test_unavailable_devices(self):
         self.assertIn("not a block device", self.plan("/dev/missing:/:ext4"))
@@ -126,7 +160,7 @@ class Storage(unittest.TestCase):
         self.assertIn("read-only", self.plan("/dev/ro:/:ext4"))
         for mounted in ("/mnt", "[SWAP]"):
             self.assertIn("mounted", self.plan("/dev/data1:/:ext4", f"BUSY='{mounted}'"))
-        self.assertIn("cannot check mounts", self.plan("/dev/data1:/:ext4", "lsblk() { [[ $2 == NAME ]]; }"))
+        self.assertIn("cannot check mounts", self.plan("/dev/data1:/:ext4", "lsblk() { [[ $2 == NAME ]] && echo \"$4\"; }"))
 
     def test_console_keymaps(self):
         catalog = LIB.parents[1] / "packages/andesite-base/files/keyboards"

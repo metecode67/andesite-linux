@@ -1,5 +1,5 @@
 # Text mode with the tools most people add first.
-base linux grub efibootmgr intel-ucode linux-firmware
+base linux grub efibootmgr intel-ucode linux-firmware andesite-splash wireless-regdb
 vim tmux git rsync strace lsof man-pages
-iwd wireless-regdb nftables
+iwd nftables
 dbus cryptsetup squashfs-tools mtools libisoburn

@@ -1,6 +1,6 @@
 description = OpenSSH server
 type = process
-command = /usr/bin/sshd -D -e
+command = /usr/bin/sshd -D
 depends-on: sysinit
 depends-on: sshd-keys
 after: network

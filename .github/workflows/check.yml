@@ -25,29 +25,6 @@ jobs:
           sudo apt-get install -qy --no-install-recommends qemu-system-x86 ovmf
           make test-boot-tools
 
-  desktop-current:
-    # Check current GTK APIs as well as the minimum supported versions on 24.04.
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install desktop dependencies
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config \
-            libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.5-dev \
-            libgtk4-layer-shell-dev libgtk4-session-lock-dev libwayland-dev wayland-protocols \
-            libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev xvfb xauth dbus-daemon
-      - name: Build desktop programs
-        run: |
-          meson setup build/shell src/shell --werror --wrap-mode=nodownload
-          ninja -C build/shell -k 0
-          test -x build/shell/browser/andesite-browser
-      - name: Test desktop programs
-        run: meson test -C build/shell --print-errorlogs
-      - name: Test graphical installer recovery
-        run: xvfb-run -a dbus-run-session -- python3 -B tests/installer/check-frontend.py build/shell
-
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -60,37 +37,34 @@ jobs:
             libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl
       - name: Recipes and shell scripts
         run: make lint
-      - name: initramfs parser
-        run: make test-initramfs
+      - name: Test initramfs parsing with dash and BusyBox ash
+        run: |
+          make test-initramfs
+          busybox sh tests/initramfs/test_cmdline.sh
       - name: quarry
         run: sudo tests/quarry/run.sh
       - name: andesited
-        run: sudo tests/daemon/run.sh
+        run: |
+          sudo git config --global --add safe.directory "$PWD"
+          sudo tests/daemon/run.sh
 
   desktop:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04   # 24.04 has no gtk4-layer-shell
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
-      - name: Install desktop build dependencies
+      - name: Install tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config curl \
-            libgtk-4-dev libadwaita-1-dev libwireplumber-0.4-dev libgtksourceview-5-dev \
-            libwebkitgtk-6.0-dev libsqlite3-dev libcrypt-dev libwayland-dev wayland-protocols
-      - name: Build the pinned GTK 4 layer shell library
+          sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config \
+            libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.5-dev \
+            libgtk4-layer-shell-dev libgtk4-session-lock-dev libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev \
+            libegl-dev libgles-dev libgbm-dev libwayland-dev wayland-protocols xvfb xauth dbus-daemon
+      - name: Desktop programs
         run: |
-          # Ubuntu 24.04 lacks the GTK 4 package. Use the distro's verified source.
-          tools/fetch gtk4-layer-shell
-          mkdir -p build/layer-src
-          tar -xf build/sources/gtk4-layer-shell-*.tar.gz -C build/layer-src --strip-components=1
-          meson setup build/layer-build build/layer-src --prefix="$PWD/build/layer" --libdir=lib \
-            --wrap-mode=nodownload -Dexamples=false -Ddocs=false -Dtests=false -Dintrospection=false -Dvapi=false
-          meson install -C build/layer-build
-      - name: Build and test desktop programs
-        run: |
-          export PKG_CONFIG_PATH="$PWD/build/layer/lib/pkgconfig"
-          meson setup build/desktop src/shell --werror -Ddaemon=false --wrap-mode=nodownload
-          meson compile -C build/desktop
-          test -x build/desktop/browser/andesite-browser
-          meson test -C build/desktop --print-errorlogs
+          meson setup /tmp/shell src/shell --werror
+          ninja -C /tmp/shell
+          test -x /tmp/shell/browser/andesite-browser
+          meson test -C /tmp/shell --print-errorlogs
+      - name: Test graphical installer recovery
+        run: xvfb-run -a dbus-run-session -- python3 -B tests/installer/check-frontend.py /tmp/shell

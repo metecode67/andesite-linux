@@ -13,7 +13,7 @@ done
 one() {
 	auto=
 	if [ -s /run/andesite/autologin ]; then read -r u </run/andesite/autologin; auto="--autologin $u"; fi
-	exec agetty $auto -L "${1%%:*}" "${1#*:}" vt220
+	exec agetty $auto --issue-file /etc/issue:/etc/issue.d -L "${1%%:*}" "${1#*:}" vt220
 }
 set -- $list
 if [ $# = 1 ]; then one "$1"; fi

@@ -26,36 +26,39 @@ mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /run
 . /etc/initramfs.conf
 root= rootfstype= rootflags= rootdelay=30 ro=ro init=/usr/bin/init live= copytoram= break= quiet= cryptdevice= modules= splash=
 parse_cmdline() {
-	# Kernel command lines are whitespace separated. Disable pathname expansion
-	# while splitting them, and assign only the options understood by init.
+	# Split on whitespace without expanding wildcard characters against /.
 	set -f
 	for w in $(cat "$1"); do
 		case $w in
-		ro|rw) ro=$w; continue ;;
-		quiet) quiet=1; continue ;;
-		splash) splash=1; continue ;;
-		nosplash) nosplash=1; continue ;;
-		copytoram) copytoram=1; continue ;;
-		break) break=premount; continue ;;
-		esac
-		key=${w%%=*} value=${w#*=}
-		case $key in
-		root) root=$value ;;
-		rootfstype) rootfstype=$value ;;
-		rootflags) rootflags=$value ;;
-		rootdelay) rootdelay=$value ;;
-		init) init=$value ;;
-		live) live=$value ;;
-		break) break=$value ;;
-		cryptdevice) cryptdevice=$value ;;
-		modules) modules=$value ;;
+		root=*) root=${w#*=} ;;
+		rootfstype=*) rootfstype=${w#*=} ;;
+		rootflags=*) rootflags=${w#*=} ;;
+		rootdelay=*)
+			delay=${w#*=}
+			case $delay in ''|*[!0-9]*) continue ;; esac
+			# Arithmetic in wait_for treats a leading zero as octal.
+			while [ "${delay#0}" != "$delay" ]; do delay=${delay#0}; done
+			rootdelay=${delay:-0} ;;
+		init=*) init=${w#*=} ;;
+		live=*) live=${w#*=} ;;
+		cryptdevice=*) cryptdevice=${w#*=} ;;
+		modules=*) modules=${w#*=} ;;
+		ro|rw) ro=$w ;;
+		quiet) quiet=1 ;;
+		splash) splash=1 ;;
+		nosplash) nosplash=1 ;;
+		copytoram) copytoram=1 ;;
+		console=tty[0-9]*) serial= ;;
+		console=*) serial=1 ;; # the last one is where people look and type
+		break) break=premount ;;
+		break=*) break=${w#*=} ;;
 		esac
 	done
 	set +f
 }
 parse_cmdline /proc/cmdline
 
-[ -n "${nosplash-}" ] && splash=
+[ -n "${nosplash-}${serial-}" ] && splash=
 [ -x /bin/andesite-splash ] || splash=
 splash() { [ -n "$splash" ] && [ -S /run/andesite/splash ] && andesite-splash "$@" 2>/dev/null; }
 say() { [ -n "$quiet" ] || echo ":: $*"; }
@@ -87,7 +90,7 @@ resolve() { # device name: print its path when it exists
 		k=${1%%=*} v=${1#*=}
 		[ "$k" = PARTUUID ] || k=PARTNAME
 		for u in /sys/class/block/*/uevent; do
-			if grep -qix "$k=$v" "$u"; then u=${u%/uevent}; echo "/dev/${u##*/}"; return; fi
+			if grep -Fqix "$k=$v" "$u"; then u=${u%/uevent}; echo "/dev/${u##*/}"; return; fi
 		done; return 1 ;;
 	/dev/*) [ -b "$1" ] && echo "$1" ;;
 	*) return 1 ;;
@@ -104,9 +107,12 @@ wait_for() { # device seconds: sets $dev
 	done
 }
 
-[ -n "$splash" ] && andesite-splash daemon
+if [ -n "$splash" ]; then andesite-splash daemon
+elif [ -n "$quiet" ]; then (. /etc/initrd-release; echo; echo "  Starting $PRETTY_NAME"; echo); fi
 say "loading drivers"
-for m in $MODULES_LOAD $(echo "$modules" | tr , ' '); do modprobe -q -b "$m"; done
+set -f
+for m in $MODULES_LOAD $(printf '%s\n' "$modules" | tr , ' '); do modprobe -q -b "$m"; done
+set +f
 coldplug
 [ -s /etc/keymap.bmap ] && loadkmap </etc/keymap.bmap
 at premount
@@ -179,7 +185,7 @@ mount_live() {
 	mount -t squashfs -o ro,loop "$img" $base/rootfs || { rescue "cannot mount $img"; }
 	mount -t tmpfs -o mode=0755,size=75% tmpfs $base/cow
 	mkdir -p $base/cow/upper $base/cow/work
-	mount -t overlay -o lowerdir=$base/rootfs,upperdir=$base/cow/upper,workdir=$base/cow/work overlay /root ||
+	mount -t overlay -o lowerdir=$base/rootfs,upperdir=$base/cow/upper,workdir=$base/cow/work,redirect_dir=on overlay /root ||
 		rescue "cannot mount the overlay"
 	mkdir -p /run/andesite
 	echo "$dev" >/run/andesite/live
@@ -193,6 +199,10 @@ mount_root() {
 	while ! wait_for "$root" "$rootdelay"; do
 		rescue "The root device $root was not found."
 	done
+	case $dev in /dev/dm-*) # /dev/mapper/NAME says more in /proc/mounts
+		m=/dev/mapper/$(cat "/sys/class/block/${dev##*/}/dm/name" 2>/dev/null)
+		[ -b "$m" ] && dev=$m ;;
+	esac
 	type=$rootfstype
 	[ -n "$type" ] || type=$(blkid "$dev" 2>/dev/null | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
 	# Without a type, mount tries every file system the kernel has loaded.
@@ -215,6 +225,7 @@ at init
 
 # Leave with the kernel file systems in place, and forward the arguments the
 # kernel did not know ("single" and the like).
+if [ -n "$quiet" ] && [ "$init" = /usr/bin/init ]; then set -- --quiet --console-level error "$@"; fi
 for m in dev proc sys run; do mkdir -p /root/$m 2>/dev/null; mount --move /$m /root/$m; done
 exec switch_root /root "$init" "$@"
 rescue "switch_root failed"

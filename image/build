@@ -84,19 +84,23 @@ class Image:
         sh("cp", "-a", "--no-preserve=ownership", f"{HERE}/live/.", r)
         (r / "etc/andesite/live").write_text("This file tells programs that they run in the live system.\n")
         (r / "etc/hostname").write_text("andesite-live\n")
-        groups = [g for g in ("wheel", "audio", "video", "input", "render", "seat")
+        groups = [g for g in ("wheel", "adm", "audio", "video", "render", "seat")
                   if re.search(rf"^{g}:", (r / "etc/group").read_text(), re.M)]
         self.chroot("useradd", "-m", "-u", "1000", "-s", "/bin/bash", "-c", "Live user", "-G", ",".join(groups), "live")
         self.chroot("passwd", "-d", "live", stdout=subprocess.DEVNULL)
         with open(r / "etc/doas.conf", "a") as f:
             f.write("\n# Live system: no password.\npermit nopass keepenv :wheel\n")
         self.chroot("service", "enable", "live-setup")
+        if not (r / "usr/bin/iwctl").exists():
+            motd = r / "etc/motd"
+            motd.write_text("".join(x for x in motd.read_text().splitlines(True) if "iwctl" not in x))
         # Generated on each start, or needless in the image.
         for p in ("etc/machine-id", "var/lib/andesite/random-seed"):
             (r / p).unlink(missing_ok=True)
         for p in r.glob("etc/ssh/ssh_host_*"):
             p.unlink()
         shutil.rmtree(r / "var/cache/quarry", ignore_errors=True)
+        (r / "var/lib/quarry/repos/cmdline.db").unlink(missing_ok=True)  # the index of build/repo
 
     def make_boot(self):
         say("making the initramfs and the boot loader")

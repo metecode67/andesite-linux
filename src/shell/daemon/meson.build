@@ -15,5 +15,6 @@ conf = configuration_data({'libexecdir': libexec})
 install_data('org.andesite.System1.conf', install_dir: get_option('datadir') / 'dbus-1/system.d')
 configure_file(input: 'org.andesite.System1.service.in', output: 'org.andesite.System1.service', configuration: conf,
   install_dir: get_option('datadir') / 'dbus-1/system-services')
-configure_file(input: 'andesited.dinit.in', output: 'andesited', configuration: conf,
-  install_dir: 'lib/dinit.d')
+# Not `andesited` in the build directory: that is the program.
+service = configure_file(input: 'andesited.dinit.in', output: 'andesited.dinit', configuration: conf)
+install_data(service, rename: 'andesited', install_dir: 'lib/dinit.d', install_mode: 'rw-r--r--')

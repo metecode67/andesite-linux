@@ -6,7 +6,7 @@ url="https://xkbcommon.org/"
 license="MIT"
 sources=("libxkbcommon-$version.tar.gz::https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-$version.tar.gz")
 sha256=("b50339154ec5351fe985cfa874cd3367e1e656b2688a1f23f3ed856fbb94d6f2")
-depends=(xkeyboard-config)
+depends=(xkeyboard-config musl x11-locale)
 makedepends=(meson)
 
 build() {

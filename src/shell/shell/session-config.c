@@ -216,6 +216,7 @@ void config_write_foot(void)
     g_ascii_formatd(size, sizeof size, "%.1f", 11 * g_settings_get_double(session_settings(), "text-scale"));
     g_autofree char *text = g_strdup_printf(
         "# Written by andesite-session. Your own ~/.config/foot/foot.ini is used instead when it exists.\n"
+        "title=Terminal\n"
         "font=JetBrains Mono:size=%s, Symbols Nerd Font:size=%s\npad=12x10 center\ndpi-aware=no\ninitial-window-size-pixels=900x560\n"
         "initial-color-theme=%s\n\n"
         "[scrollback]\nlines=10000\n\n[cursor]\nstyle=beam\nblink=yes\n\n[mouse]\nhide-when-typing=yes\n\n"

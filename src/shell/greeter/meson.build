@@ -3,6 +3,10 @@ greeter_res = gnome.compile_resources('greeter-resources', 'greeter.gresource.xm
 executable('andesite-greeter', 'main.c', 'client.c', greeter_res,
   dependencies: [andesite_dep], install: true)
 
+executable('gpu-check', 'gpu-check.c',
+  dependencies: [dependency('egl'), dependency('glesv2'), dependency('gbm')],
+  install: true, install_dir: get_option('prefix') / 'lib/andesite')
+
 # The root helper needs only libc.
 executable('andesite-sessiond', 'sessiond.c',
   dependencies: [meson.get_compiler('c').find_library('crypt', required: false)], install: true)

@@ -11,7 +11,7 @@ depends=(musl zlib zstd lz4 popt openssl)
 build() {
 	./configure --prefix=/usr --sysconfdir=/etc --disable-xxhash --without-included-popt \
 		--without-included-zlib --enable-acl-support=no --enable-xattr-support \
-		--with-rrsync=no
+		--with-rrsync=no --disable-idn
 	make
 }
 package() { make DESTDIR="$PKG" install; }

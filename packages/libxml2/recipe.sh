@@ -10,6 +10,7 @@ depends=(zlib)
 makedepends=(meson)
 
 build() {
+	sed -i "s/'git', 'describe'/'false'/" meson.build
 	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --localstatedir=/var --sbindir=bin --buildtype=plain --wrap-mode=nodownload \
 		-Dpython=disabled -Dicu=disabled -Dhttp=disabled -Dzlib=enabled -Dreadline=disabled
 	ninja -C build -j"$JOBS"

@@ -7,6 +7,7 @@ license="PSF-2.0"
 sources=("https://www.python.org/ftp/python/$version/Python-$version.tar.xz")
 sha256=("56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8")
 depends=(musl zlib bzip2 xz zstd libffi openssl expat sqlite ncurses readline util-linux-libs)
+makedepends=(util-linux)
 provides=(python3)
 
 build() {

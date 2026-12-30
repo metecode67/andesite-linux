@@ -118,8 +118,8 @@ min_mib() { case $PROFILE in minimal) echo 2048 ;; standard) echo 3072 ;; *) ech
 device_info() {
 	[[ -b $1 ]] && lsblk -dnrpo NAME,RO,TYPE -- "$1" 2>/dev/null
 }
-check_device() { # device, use, live disk. On success REPLY is the kernel device path.
-	local dev=$1 use=$2 live=$3 info name ro type parents busy
+check_device() { # Return the kernel path in REPLY and the device ancestry in DEVICE_CHAIN.
+	local dev=$1 use=$2 live=$3 info name ro type busy
 	if ! info=$(device_info "$dev") || [[ -z $info ]]; then
 		echo "$dev is not a block device"
 		return 1
@@ -130,9 +130,12 @@ check_device() { # device, use, live disk. On success REPLY is the kernel device
 		echo "$dev is not a whole disk"
 		return 1
 	fi
-	if [[ -n $live ]]; then
-		if ! parents=$(lsblk -nsrpo NAME -- "$dev"); then echo "cannot check the parent of $dev"; return 1; fi
-		if grep -Fxq -- "$live" <<<"$parents"; then
+	if [[ $use == manual || -n $live ]]; then
+		if ! DEVICE_CHAIN=$(lsblk -nsrpo NAME -- "$dev") || [[ -z $DEVICE_CHAIN ]]; then
+			echo "cannot check the parent of $dev"
+			return 1
+		fi
+		if [[ -n $live ]] && grep -Fxq -- "$live" <<<"$DEVICE_CHAIN"; then
 			echo "$dev is on the disk this live system runs from"
 			return 1
 		fi
@@ -154,9 +157,9 @@ valid_mount() {
 }
 
 validate_layout() { # Check the whole plan before formatting any device.
-	local m dev mp act live type
+	local m dev mp act live type parent
 	local -a entries
-	local -A devices=() points=()
+	local -A devices=() points=() parents=()
 	live=$(live_disk)
 	case $MODE in
 	disk)
@@ -178,6 +181,11 @@ validate_layout() { # Check the whole plan before formatting any device.
 			check_device "$dev" manual "$live" || continue
 			if [[ ${devices[$REPLY]+yes} ]]; then echo "$dev is assigned more than once"; fi
 			devices[$REPLY]=1
+			# Sibling partitions are fine. Formatting a disk and one of its
+			# partitions in the same plan would destroy the partition table.
+			while read -r parent; do
+				[[ -z $parent || $parent == "$REPLY" ]] || parents[$parent]=$dev
+			done <<<"$DEVICE_CHAIN"
 			if [[ $mp == swap ]]; then
 				case $act in
 				keep) [[ $(blkid -s TYPE -o value "$dev") == swap ]] ||
@@ -185,12 +193,12 @@ validate_layout() { # Check the whole plan before formatting any device.
 				mkswap) ;;
 				*) echo "swap on $dev needs keep or mkswap" ;;
 				esac
-			elif [[ $mp == /boot/efi ]]; then
+			elif [[ $mp == /boot/efi || $mp == /efi ]]; then
 				case $act in
 				vfat) ;;
 				keep) [[ $(blkid -s TYPE -o value "$dev") == vfat ]] ||
-					echo "$dev must be a FAT file system for /boot/efi" ;;
-				*) echo "$dev must be a FAT file system for /boot/efi" ;;
+					echo "$dev must be a FAT file system for $mp" ;;
+				*) echo "$dev must be a FAT file system for $mp" ;;
 				esac
 			elif [[ $act == keep ]]; then
 				type=$(blkid -s TYPE -o value "$dev")
@@ -199,7 +207,17 @@ validate_layout() { # Check the whole plan before formatting any device.
 				echo "unknown action \"$act\" for $dev"
 			fi
 		done
+		for parent in "${!parents[@]}"; do
+			if [[ ${devices[$parent]+yes} ]]; then
+				echo "$parent and its child ${parents[$parent]} cannot both be used"
+			fi
+		done
 		[[ ${points[/]+yes} ]] || echo "no file system is assigned to /"
+		if [[ ${points[/boot/efi]+yes} && ${points[/efi]+yes} ]]; then
+			echo "assign only one EFI system partition, at /boot/efi or /efi"
+		elif uefi && [[ ! ${points[/boot/efi]+yes} && ! ${points[/efi]+yes} ]]; then
+			echo "UEFI needs an EFI system partition at /boot/efi or /efi"
+		fi
 		if [[ -n $BOOT_DISK && $BOOT_DISK != none ]]; then check_device "$BOOT_DISK" boot "$live"; fi ;;
 	*) echo "MODE must be disk or manual" ;;
 	esac
@@ -428,7 +446,7 @@ configure_system() {
 	if [[ -n $ROOT_PASSWORD ]]; then set_password root "$ROOT_PASSWORD"; fi
 	if [[ -n $USER_NAME ]]; then
 		g=
-		for f in $([[ $USER_ADMIN == yes ]] && echo wheel) video audio input render seat kvm dialout cdrom; do
+		for f in $([[ $USER_ADMIN == yes ]] && echo wheel adm) video audio render seat kvm dialout cdrom; do
 			grep -q "^$f:" "$T/etc/group" && g+=,$f
 		done
 		in_target useradd -m -s /bin/bash -c "$USER_FULLNAME" -G "${g#,}" "$USER_NAME" || fail "Cannot create the user $USER_NAME."
@@ -455,7 +473,7 @@ configure_system() {
 }
 
 install_boot() {
-	local cmd=$KERNEL_OPTIONS dir="$T/boot/efi" esp=0
+	local cmd=$KERNEL_OPTIONS dir="$T/boot/efi"
 	if [[ -n $CRYPT_DEV ]]; then
 		cmd="cryptdevice=UUID=$(blkid -s UUID -o value "$CRYPT_DEV"):cryptroot $cmd"
 		sed -i 's/^CRYPTSETUP=.*/CRYPTSETUP=yes/' "$T/etc/mkinitramfs.conf"
@@ -477,7 +495,6 @@ install_boot() {
 	fi
 	mountpoint -q "$dir" || { dir=$T/efi; mountpoint -q "$dir"; } || dir=
 	if [[ -n $dir ]]; then
-		esp=1
 		# The fallback path, which every firmware tries, and an entry of our own.
 		in_target grub-install --target=x86_64-efi --efi-directory="${dir#"$T"}" --removable --no-nvram ||
 			fail "The UEFI boot loader could not be installed."
@@ -485,8 +502,9 @@ install_boot() {
 			in_target grub-install --target=x86_64-efi --efi-directory="${dir#"$T"}" --bootloader-id=andesite ||
 				log "no boot entry in the firmware; it will use the fallback path"
 		fi
+	elif uefi; then
+		fail "There is no EFI system partition to boot from."
 	fi
-	uefi && ((!esp)) && [[ $BOOT_DISK == none ]] && fail "There is no EFI system partition to boot from."
 	in_target grub-mkconfig -o /boot/grub/grub.cfg || fail "The boot menu could not be written."
 }
 
@@ -546,10 +564,15 @@ human() { numfmt --to=iec-i --suffix=B --format=%.0f "$1" 2>/dev/null || echo "$
 
 ask_keymap() {
 	local -a items=()
-	local k
-	while read -r k; do items+=("$k" "$k"); done < <(find /usr/share/kbd/keymaps -name '*.map.gz' -not -path '*/include/*' 2>/dev/null | sed 's/.*\///;s/\.map\.gz//' | sort -u)
+	local k name seen=' '
+	# Layouts with a name for people first, then every other keymap there is.
+	while IFS=$'\t' read -r name k; do
+		[[ -n $k && $seen != *" $k "* ]] || continue
+		seen+="$k "; items+=("$k" "$(printf '%-32s %s' "$name" "$k")")
+	done < <(awk -F '\t' '!/^#/ && $4 {n = split($4, p, "/"); print $1 "\t" p[n]}' /usr/share/andesite/keyboards)
+	while read -r k; do [[ $seen == *" $k "* ]] || items+=("$k" "$k"); done < <(find /usr/share/kbd/keymaps -name '*.map.gz' -not -path '*/include/*' 2>/dev/null | sed 's/.*\///;s/\.map\.gz//' | sort -u)
 	((${#items[@]})) || return 0
-	ui_menu -f -d "${KEYMAP:-us}" "Keyboard" "Which keyboard layout do you use? Common ones are us, uk, de, fr, es, it, br-abnt2, trq, trf, ru and jp106." "${items[@]}" || return 1
+	ui_menu -f -d "${KEYMAP:-us}" "Keyboard" "Which keyboard layout do you use? Type a few letters of its name." "${items[@]}" || return 1
 	KEYMAP=$REPLY
 	loadkeys -q "$KEYMAP" >/dev/null 2>&1
 	return 0
@@ -670,7 +693,7 @@ ask_users() {
 	done
 	ui_password "Your account" "Password for $USER_NAME:" || return 1
 	USER_PASSWORD=$REPLY USER_ADMIN=yes
-	if ui_yesno -n "Administrator" "$USER_NAME can do everything with \"doas\" and the own password. Do you want a separate password for root as well?"; then
+	if ui_yesno -n "Administrator" "$USER_NAME can do everything with \"doas\" and the password you just chose. Do you want a separate password for root as well?"; then
 		ui_password "Administrator" "Password for root:" || return 1
 		ROOT_PASSWORD=$REPLY
 	else ROOT_PASSWORD=; fi

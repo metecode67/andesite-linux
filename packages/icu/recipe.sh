@@ -9,10 +9,11 @@ sha256=("06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99")
 depends=(gcc-libs)
 
 build() {
+	unset TARGET	# a variable of its makefiles
 	cd source
 	./configure --prefix=/usr --sbindir=/usr/bin --libdir=/usr/lib --mandir=/usr/share/man \
 		--disable-static --disable-samples --disable-tests --with-data-packaging=library
 	make -j"$JOBS"
 }
 
-package() { make -C source DESTDIR="$PKG" install; }
+package() { env -u TARGET make -C source DESTDIR="$PKG" install; }

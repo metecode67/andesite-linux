@@ -35,6 +35,7 @@ def with_bindings():
 
 
 PY = with_bindings()
+CLIENT = (HERE / "client.py").read_text()  # its users need not be able to read this directory
 ANNA, BEN, DAEMON = 1000, 1001, 33  # an administrator, a user, a system account
 
 BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
@@ -53,15 +54,9 @@ class CallError(Exception):
 
 class Client:
     def __init__(self, uid, address):
-        # The test users need access to the bus, not to the checkout under the runner's home.
-        code = (HERE / "client.py").read_text()
-        self.p = subprocess.Popen(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-Ic", code, address],
+        self.p = subprocess.Popen(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-I", "-c", CLIENT, address],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        hello = self.p.stdout.readline()
-        if not hello:
-            self.close()
-            raise RuntimeError(f"bus client for uid {uid} exited before connecting (status {self.p.returncode})")
-        self.name = json.loads(hello)
+        self.name = json.loads(self.p.stdout.readline())
 
     def _do(self, *a):
         self.p.stdin.write(json.dumps(a) + "\n")

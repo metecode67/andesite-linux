@@ -209,9 +209,8 @@ GtkWidget *app_icon(const char *icon, int size)
         image = gtk_image_new_from_gicon(gicon);
     } else {
         /* The package icon stands in for names the theme does not have. */
-        const char *names[] = { *icon ? icon : "package-x-generic", "package-x-generic", NULL };
-        g_autoptr(GIcon) gicon = g_themed_icon_new_from_names((char **)names, -1);
-        image = gtk_image_new_from_gicon(gicon);
+        GtkIconTheme *theme = gtk_icon_theme_get_for_display(gdk_display_get_default());
+        image = gtk_image_new_from_icon_name(*icon && gtk_icon_theme_has_icon(theme, icon) ? icon : "package-x-generic");
     }
     gtk_image_set_pixel_size(GTK_IMAGE(image), size);
     return image;

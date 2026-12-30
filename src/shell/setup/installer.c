@@ -432,7 +432,7 @@ static const FlowPage pages[] = {
 	{ .id = "look", .icon = "applications-graphics-symbolic", .title = N_("Your look"), .lead = N_("You can change it at any time in Settings."), .build = page_look },
 	{ .id = "summary", .title = N_("Ready to install"), .lead = N_("Nothing has been changed so far."), .build = page_summary, .enter = summary_enter, .leave = summary_leave, .next = N_("Install"), .destructive = TRUE },
 	{ .id = "progress", .icon = "andesite-logo", .title = N_("Installing Andesite"), .lead = N_("This takes a few minutes. You can keep using the computer."), .build = page_progress, .enter = install_enter, .next = "", .no_back = TRUE },
-	{ .id = "done", .icon = "emblem-ok-symbolic", .title = N_("Andesite is installed"), .lead = N_("Remove the medium when the computer restarts."), .build = page_done, .next = "", .no_back = TRUE },
+	{ .id = "done", .icon = "object-select-symbolic", .title = N_("Andesite is installed"), .lead = N_("Remove the medium when the computer restarts."), .build = page_done, .next = "", .no_back = TRUE },
 };
 
 static void activate(GApplication *app, gpointer data)

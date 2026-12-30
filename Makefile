@@ -1,4 +1,4 @@
-# Andesite Linux. Needs a Linux host with root; see docs/building.md or `make help`.
+# Andesite Linux. Needs a Linux host with root; see README.md or `make help`.
 SHELL = /bin/bash
 B := $(if $(ANDESITE_BUILD),$(ANDESITE_BUILD),build)
 QUARRY = $(B)/host/bin/quarry
@@ -14,11 +14,12 @@ help:
 	@echo '  make repo        rebuild, sign and check the repository index'
 	@echo '  make iso         live and installer image in build/images'
 	@echo '  make run         boot the image in QEMU'
-	@echo '  make test        recipe lint, shellcheck, quarry tests; boot tests if there is an image'
+	@echo '  make test        lint, installer, initramfs, VM tools and quarry, plus boot tests if there is an image'
+	@echo '  make test-installer test-initramfs test-boot-tools    quick checks without root or an ISO'
 	@echo '  make clean       remove work directories and images; keeps sources, seed and packages'
 	@echo '  make distclean   remove build/ altogether'
 	@echo
-	@echo 'Everything but `make test` needs root. Single packages: tools/mkpkg <name>.'
+	@echo 'Root is needed for bootstrap, packages and images. Single packages: tools/mkpkg <name>.'
 
 host: $(QUARRY)
 
@@ -47,6 +48,7 @@ run:
 lint:
 	tools/lint
 	git ls-files -z | xargs -0 grep -lZE '^#!/bin/(ba)?sh|^#!/usr/bin/env (ba)?sh' | xargs -0r shellcheck -S warning -e SC1090
+	shellcheck -S warning packages/andesite-initramfs/init
 
 .PHONY: test-installer test-boot-tools test-initramfs
 test-installer:

@@ -36,15 +36,30 @@ class Harness(unittest.TestCase):
         ctx = SimpleNamespace(package="bc", port=1234)
         vm = Mock()
         vm.name = "guest"
-        vm.run.side_effect = ["base\ntree", "", "base\nbc\ntree", "", "", "base\ntree"]
+        vm.run.side_effect = ["base\ntree", "", "BAD SIGNATURE", "does not match",
+                              "base\nbc\ntree", "", "", "base\ntree"]
         boot["check_package"](ctx, vm)
         self.assertIn("install bc", vm.run.call_args_list[1].args[0])
-        self.assertIn("remove bc", vm.run.call_args_list[4].args[0])
+        self.assertIn("/badindex", vm.run.call_args_list[2].args[0])
+        self.assertIn("/badpackage", vm.run.call_args_list[3].args[0])
+        self.assertIn("remove bc", vm.run.call_args_list[6].args[0])
         vm.run.reset_mock()
         vm.run.side_effect = ["base\nbc\ntree"]
         with self.assertRaisesRegex(Failure, "already installed"):
             boot["check_package"](ctx, vm)
         vm.run.assert_called_once()
+
+    def test_failed_qemu_startup_releases_resources(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.Popen") as popen:
+            proc = popen.return_value
+            proc.poll.return_value = None
+            with patch.object(VM, "_connect", side_effect=Failure("no monitor")) as connect:
+                with self.assertRaisesRegex(Failure, "no monitor"):
+                    VM(tmp, "failed")
+            self.assertFalse(connect.call_args.args[0].parent.exists())
+            self.assertTrue(popen.call_args.kwargs["stderr"].closed)
+            proc.terminate.assert_called_once()
+            proc.wait.assert_called_once()
 
     def test_launcher(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,6 +79,7 @@ class Harness(unittest.TestCase):
             result = launch("-d", disk)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f"file={disk},if=virtio", result.stdout)
+            self.assertIn("hostfwd=tcp:127.0.0.1:2222-:22", result.stdout)
             self.assertNotIn("-cdrom", result.stdout)
             (d / "images").mkdir()
             old = d / "images/old.iso"

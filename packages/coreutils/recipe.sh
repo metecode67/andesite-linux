@@ -14,5 +14,15 @@ build() {
 		--enable-no-install-program=kill,uptime --without-selinux --without-openssl
 	make
 }
-check() { make NON_ROOT_USERNAME=nobody check-root; }
+# Two tests fail for what the build root is: test-servent wants an /etc/services, and in split/line-bytes
+# the shell itself does not start under the memory limit that was measured for split.
+check() {
+	local rc=0
+	# chroot-credentials expects root to be in a supplementary group.
+	src/chroot --skip-chdir --groups=0 / make NON_ROOT_USERNAME=nobody check-root || rc=1
+	chown -R nobody .
+	src/chroot --skip-chdir --userspec=65534:65534 / env HOME=/tmp \
+		make -k check XFAIL_TESTS="tests/split/line-bytes.sh test-servent" || rc=1
+	return $rc
+}
 package() { make DESTDIR="$PKG" install; }

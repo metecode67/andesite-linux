@@ -14,7 +14,8 @@ window.shell-surface, window.shell-surface button, window.shell-surface label { 
 }
 window.panel .shell-card { opacity: 0; transform: translateY(14px); transition: opacity 120ms ease-out, transform 140ms ease-out; }
 window.panel .shell-card.open { opacity: 1; transform: none; }
-window.dimmed { background-color: alpha(#07090c, 0.55); }
+/* Not `dimmed`: libadwaita has a class of that name, which makes the widget itself translucent. */
+window.shade-behind { background-color: alpha(#07090c, 0.55); }
 .footer { background-color: alpha(@popover_fg_color, 0.045); border-top: 1px solid alpha(@popover_fg_color, 0.07); padding: 8px 14px; }
 .section { font-weight: 700; font-size: 0.88em; opacity: 0.62; margin: 8px 8px 2px 8px; }
 .dialog-box { padding: 24px; }

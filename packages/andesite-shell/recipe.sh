@@ -1,13 +1,13 @@
 name=andesite-shell
 version=$DISTRO_VERSION
-release=2
+release=8
 summary="The Andesite desktop: shell, Settings, Files, Software and other apps"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
 sources=("tree::src/shell")
-depends=(musl glib gtk4 libadwaita gtk4-layer-shell gtksourceview wireplumber wayland
+depends=(musl glib gtk4 libadwaita gtk4-layer-shell gtksourceview wireplumber wayland mesa
 	andesited andesite-artwork andesite-fonts adwaita-icon-theme gsettings-desktop-schemas
-	labwc foot dbus xdg-user-dirs wlr-randr wl-clipboard grim xkeyboard-config tzdata)
+	webp-pixbuf-loader labwc foot dbus desktop-file-utils xdg-user-dirs wlr-randr wl-clipboard grim xkeyboard-config tzdata)
 makedepends=(meson ninja wayland-protocols eudev)
 subpackages=(andesited andesite-greeter andesite-live)
 
@@ -15,9 +15,10 @@ summary_andesited="System service behind the Andesite desktop"
 depends_andesited=(musl glib eudev shadow quarry dinit dbus andesite-base)
 summary_andesite_greeter="Graphical login and first-start assistant"
 depends_andesite_greeter=(musl glib gtk4 libadwaita labwc dbus seatd dinit andesite-splash
-	andesite-artwork andesite-shell andesite-base)
+	andesite-artwork andesite-shell andesite-base wireplumber)
 summary_andesite_live="Welcome window and graphical installer of the live system"
-depends_andesite_live=(musl glib gtk4 libadwaita andesite-shell andesite-installer)
+depends_andesite_live=(musl glib gtk4 libadwaita andesite-shell andesite-installer wireplumber)
+conffiles_andesite_live=(/etc/xdg/autostart/org.andesite.Welcome.desktop)
 
 build() {
 	meson setup build --prefix=/usr --libdir=lib --libexecdir=lib/andesite --sysconfdir=/etc \
@@ -36,6 +37,7 @@ give() {
 		mkdir -p "$SUBPKG/$(dirname "$f")"
 		mv "$PKG/$f" "$SUBPKG/$f"
 	done
+	find "$PKG" -mindepth 1 -type d -empty -delete
 }
 
 package_andesited() {

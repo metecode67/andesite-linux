@@ -18,7 +18,7 @@ static void on_items(GListModel *m, guint at, guint removed, guint added, gpoint
 }
 
 static void on_clear(GtkButton *b, gpointer data) { notify_clear(); }
-static void select_date(GDateTime *now)
+static void show_today(GDateTime *now)
 {
 #if GTK_CHECK_VERSION(4, 20, 0)
     gtk_calendar_set_date(GTK_CALENDAR(calendar), now);
@@ -30,7 +30,7 @@ static void select_date(GDateTime *now)
 static void on_today(GtkButton *b, gpointer data)
 {
     g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    select_date(now);
+    show_today(now);
 }
 
 static void on_opened(gpointer p)
@@ -39,7 +39,7 @@ static void on_opened(gpointer p)
     g_autofree char *d = g_date_time_format(now, "%A"), *full = g_date_time_format(now, "%-d %B %Y");
     gtk_label_set_text(GTK_LABEL(day), d);
     gtk_label_set_text(GTK_LABEL(date), full);
-    select_date(now);
+    show_today(now);
     notify_mark_read();
 }
 

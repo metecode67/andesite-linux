@@ -591,13 +591,6 @@ static void browser_tab_init(BrowserTab *self)
     gtk_orientable_set_orientation(GTK_ORIENTABLE(self), GTK_ORIENTATION_VERTICAL);
 }
 
-static void update_background(BrowserTab *self)
-{
-    gboolean dark = adw_style_manager_get_dark(adw_style_manager_get_default());
-    GdkRGBA c = dark ? (GdkRGBA){ 0.078f, 0.090f, 0.110f, 1 } : (GdkRGBA){ 1, 1, 1, 1 };
-    webkit_web_view_set_background_color(self->view, &c); /* no white flash */
-}
-
 static GtkWidget *flat(const char *icon, const char *tip, GCallback fn, gpointer data)
 {
     GtkWidget *b = gtk_button_new_from_icon_name(icon);
@@ -707,8 +700,8 @@ BrowserTab *browser_tab_new(gboolean private, WebKitWebView *related)
     g_signal_connect_swapped(self->view, "notify::favicon", G_CALLBACK(changed), self);
     g_signal_connect_swapped(self->view, "notify::is-playing-audio", G_CALLBACK(changed), self);
     g_signal_connect_swapped(self->view, "notify::is-muted", G_CALLBACK(changed), self);
-    g_signal_connect_object(adw_style_manager_get_default(), "notify::dark", G_CALLBACK(update_background), self, G_CONNECT_SWAPPED);
-    update_background(self);
+    /* No webkit_web_view_set_background_color(): a colour set there also lies behind pages that choose none, and their text
+     * is black or white by the page's own colour scheme, which WebKit follows by itself. */
     apply_blocking(self);
     fill_start(self);
     return self;

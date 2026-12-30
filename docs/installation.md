@@ -61,15 +61,17 @@ encrypted too.
 
 In the text installer, choose "Use partitions that I have made myself" instead of a
 disk. You can open a shell to run `cfdisk`, and then say what each partition is for
-and whether it is formatted. The system needs
+and whether it is formatted. Check the partition requirements before you continue.
 
-* one partition for `/`,
-* under UEFI, an EFI system partition (FAT) mounted on `/boot/efi`; the one of
-  another system can be kept and shared,
-* under BIOS with a GPT, a 1 MiB partition of the type "BIOS boot". It has no
+* One partition for `/`.
+* Under UEFI, one FAT EFI system partition mounted on `/boot/efi` or `/efi`.
+  Choose `keep` to share an existing EFI partition with another system.
+  Choosing `vfat` formats it and erases its contents.
+* Under BIOS with a GPT, a 1 MiB partition of the type "BIOS boot". It has no
   mount point.
 
 Unmount partitions and disable swap on the target devices before installing.
+Do not assign a disk and one of its partitions in the same plan.
 Give each file system a different mount point. Use absolute paths such as
 `/home` without trailing slashes, `.` or `..` components. The installer checks
 the plan again immediately before it starts writing.

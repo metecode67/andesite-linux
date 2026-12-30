@@ -1,5 +1,5 @@
 """A QEMU virtual machine with a serial console and a screen, for the boot tests."""
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import json
 import os
 import re
@@ -15,13 +15,14 @@ OVMF = [("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
         ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
         ("/usr/share/edk2/x64/OVMF_CODE.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd"),
         ("/usr/share/edk2/ovmf/OVMF_CODE.fd", "/usr/share/edk2/ovmf/OVMF_VARS.fd")]
-KVM = os.access("/dev/kvm", os.W_OK)
+KVM = os.access("/dev/kvm", os.W_OK) and not os.environ.get("ANDESITE_NO_KVM")
 # Everything is many times slower without KVM.
 SLOW = 1 if KVM else 6
 KEYS = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", ".": "dot", ",": "comma", "/": "slash", ";": "semicolon",
         "'": "apostrophe", "\\": "backslash", "[": "bracket_left", "]": "bracket_right", "\t": "tab"}
 SHIFTED = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "&": "7", "*": "8", "(": "9", ")": "0", "_": "minus",
-           "+": "equal", ":": "semicolon", '"': "apostrophe", "?": "slash", ">": "dot", "<": "comma", "|": "backslash"}
+           "+": "equal", ":": "semicolon", '"': "apostrophe", "?": "slash", ">": "dot", "<": "comma", "|": "backslash", "{": "bracket_left",
+           "}": "bracket_right", "~": "grave_accent"}
 
 
 class Failure(Exception):
@@ -36,7 +37,8 @@ class VM:
         self.name, self.log = name, log
         self.buf = ""
         cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", str(memory), "-smp", "2", "-display", "none", "-no-reboot",
-               "-cpu", "host" if KVM else "max", "-accel", "kvm" if KVM else "tcg,thread=multi",
+               # QEMU 8.2 emulates AVX2 gather loads wrongly now and then: Mesa's llvmpipe crashes, and with it pages with WebGL.
+               "-cpu", "host" if KVM else "max,avx2=off", "-accel", "kvm" if KVM else "tcg,thread=multi",
                "-vga", vga,
                "-device", "virtio-rng-pci", "-nic", "user,model=virtio-net-pci",
                "-device", "qemu-xhci", "-device", "usb-tablet"]
@@ -72,7 +74,8 @@ class VM:
             self.ser = resources.enter_context(self._connect(ser))
             self.qmp = resources.enter_context(self._connect(qmp))
             self.qmp.settimeout(30 * SLOW)
-            self.qmp_file = resources.enter_context(self.qmp.makefile("rw"))
+            self.qmp_file = self.qmp.makefile("rw")
+            resources.callback(self._close_monitor)
             if not self.qmp_file.readline():
                 raise Failure(f"{self.name}: qemu closed the monitor during startup")
             self.command("qmp_capabilities")
@@ -99,6 +102,11 @@ class VM:
 
     def close(self):
         self.resources.close()
+
+    def _close_monitor(self):
+        # Flushing the rest of a command can fail if the guest has already exited.
+        with suppress(OSError):
+            self.qmp_file.close()
 
     def _stop(self):
         if self.proc.poll() is None:
@@ -170,6 +178,29 @@ class VM:
         px = data[15:]
         return len({px[i:i + 3] for i in range(0, len(px) - 3, 3 * 97)})
 
+    def is_splash(self):
+        """The logo of the boot menu or the splash: orange, in the middle, at a known height."""
+        path = self.dir / "splash-probe.ppm"
+        self.command("screendump", filename=str(path))
+        data = path.read_bytes()
+        path.unlink()
+        w, h = map(int, data.split(None, 3)[1:3])
+        px = data[len(data) - w * h * 3:]
+        for y in (h * 105 // 800, h * 268 // 800):
+            r, g, b = px[(y * w + w // 2) * 3:][:3]
+            if r > 200 and 100 < g < 170 and b < 100:
+                return True
+        return False
+
+    def accent_at(self, x, y):
+        """Is there something in the accent colour of the desktop at this place of the 1280x800 screen?"""
+        path = self.dir / "accent-probe.ppm"
+        self.command("screendump", filename=str(path))
+        data = path.read_bytes()
+        path.unlink()
+        r, g, b = data[len(data) - 1280 * 800 * 3:][((y + 14) * 1280 + x) * 3:][:3]
+        return r > 190 and 80 < g < 150 and b < 70
+
     def wait_picture(self, name, timeout, at_least=200):
         end = time.time() + timeout * SLOW
         while time.time() < end:
@@ -237,7 +268,7 @@ class VM:
         """Run a command in the shell on the serial line; returns its output."""
         self.buf = ""
         self.send(cmd + "\necho \"@rc=$?@\"\n")
-        m = self.expect(r"(?s)(.*?)@rc=(\d+)@\n", timeout)
+        m = self.expect(r"(?s)\A(.*?)@rc=(\d+)@\n", timeout)
         out = m[1].replace("@@> ", "").strip("\n")
         if check and m[2] != "0":
             raise Failure(f"{self.name}: \"{cmd}\" failed ({m[2]}):\n{out[-1500:]}")

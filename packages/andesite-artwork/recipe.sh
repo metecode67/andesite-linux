@@ -37,5 +37,4 @@ package() {
 	done
 	printf '[Icon Theme]\nName=Andesite\nComment=Andesite cursors\n' > "$PKG/usr/share/icons/Andesite/index.theme"
 	printf '[Icon Theme]\nName=Default\nInherits=Andesite\n' > "$PKG/usr/share/icons/default/index.theme"
-	install -Dm644 "$RECIPE/andesite.svg" "$PKG/usr/share/icons/hicolor/scalable/apps/andesite-logo.svg"
 }

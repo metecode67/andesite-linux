@@ -4,8 +4,12 @@ An independent Linux distribution, compiled from upstream source. It is not
 based on another distribution: the toolchain bootstrap, package manager, package
 recipes, init setup, installer and images are all in this repository.
 
-> **Status: in development.** Version 1.0 is being built. There is no ISO to
-> download yet.
+> **Status: in development.** The images build, start, install and run in a
+> virtual machine, on BIOS and UEFI. Nothing has been tested on a real computer
+> yet. Images to download will be under
+> [Releases](https://github.com/metecode67/andesite-linux/releases).
+
+![The Andesite desktop with the Start menu open](docs/screenshots/start-menu.jpg)
 
 | Area            | Choice |
 |-----------------|--------|
@@ -15,7 +19,7 @@ recipes, init setup, installer and images are all in this repository.
 | Init/services   | dinit |
 | Package manager | `quarry`, written for Andesite in C |
 | Boot loader     | GRUB, for BIOS and UEFI |
-| Desktop         | Wayland, with sway and foot |
+| Desktop         | Andesite's own shell, settings, apps, login screen and installer, on Wayland (labwc, GTK 4) |
 
 ## How it is built
 
@@ -26,5 +30,11 @@ recipes, init setup, installer and images are all in this repository.
 4. **images**: `quarry` assembles the live system and the ISO from the signed
    package repository.
 
+The boot tests in `tests/boot/run` start the finished images in QEMU, install
+from them with both installers, and use the installed system.
+
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the recipe
-format, and [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.
+format, [docs/installation.md](docs/installation.md)
+for installing, [docs/shell.md](docs/shell.md) for how the desktop fits together,
+[docs/releasing.md](docs/releasing.md) for publishing a release,
+and [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.

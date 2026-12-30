@@ -17,4 +17,5 @@ build() {
 
 package() {
 	DESTDIR="$PKG" meson install -C build --no-rebuild
+	install -Dm644 "$RECIPE/pixbuf-loaders.trigger" "$PKG/usr/lib/quarry/triggers/pixbuf-loaders"
 }

@@ -107,12 +107,61 @@ def check_network(vm, port):
     say(f"{vm.name}: network works")
 
 
+def check_defaults(vm):
+    """What somebody who knows Linux looks at first."""
+    out = vm.run("doas find / -xdev -perm -2 ! -type l ! -type s ! -type c ! -perm -1000; doas find /usr /etc -xdev ! -user root", 120)
+    check(not out, f"{vm.name}: world-writable files or files with a strange owner:\n{out}")
+    modes = vm.run("doas stat -c '%a %U %n' /etc/shadow /etc/gshadow /etc/doas.conf /root /var/log/messages /var/log/auth.log")
+    check([m.split()[0] for m in modes.splitlines()] == ["600", "600", "600", "750", "640", "640"], f"{vm.name}: wrong modes:\n{modes}")
+    out = vm.run("doas ss -Htuln")
+    ports = [x.split()[4] for x in out.splitlines() if not re.search(r"(127\.0\.0\.1|\[::1\]):|:(68|546)$", x.split()[4])]
+    check(not ports, f"{vm.name}: open ports: {ports}")
+    check("reboot(8)" in vm.run("man -k reboot"), f"{vm.name}: no manual pages")
+    vm.run("man 1 ls | grep -q 'list directory contents'; test $(sysctl -n kernel.kptr_restrict) = 2")
+    vm.run("bash -lic 'complete -p doas >/dev/null; alias ls' 2>/dev/null | grep -q color; command -v $EDITOR")
+    vm.run(". /etc/os-release; test $ID = andesite; . /usr/lib/os-release; test -n \"$PRETTY_NAME\"")
+    out = vm.run("doas quarry verify | grep -v 'configuration file'", check=False)
+    check("0 problems" in out, f"{vm.name}: {out}")
+    say(f"{vm.name}: permissions, ports, manual pages and package files are in order")
+
+
+def check_ssh(vm):
+    vm.run("doas service enable --now sshd", 90)
+    vm.run("ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519 </dev/null && cp ~/.ssh/id_ed25519.pub ~/.ssh/authorized_keys", 60)
+    out = vm.run("for i in 1 2 3 4 5 6; do ssh -n -o StrictHostKeyChecking=no localhost 'id -un; echo $0' && break; sleep 2; done", 90)
+    check("tess" in out, f"{vm.name}: ssh: {out}")
+    vm.run("doas service disable --now sshd", 60)
+    say(f"{vm.name}: ssh works")
+
+
+def check_kernel_upgrade(ctx, vm):
+    """Installing the kernel again takes the same way as an upgrade."""
+    before = vm.run("stat -c %Y /boot/initramfs-*.img /boot/grub/grub.cfg")
+    vm.run(f"doas quarry --yes --reinstall --repo http://10.0.2.2:{ctx.port}/repo install linux", 600)
+    after = vm.run("stat -c %Y /boot/initramfs-*.img /boot/grub/grub.cfg")
+    check(all(int(b) > int(a) for a, b in zip(before.split(), after.split())), f"{vm.name}: not made again: {before} {after}")
+    vm.run("doas grep -q \"vmlinuz-$(uname -r)\" /boot/grub/grub.cfg")
+    say(f"{vm.name}: the kernel package renewed the initramfs and the boot menu")
+
+
 def power_off(vm, cmd="doas poweroff"):
     vm.send(cmd + "\n")
     vm.wait_off(90)
     log = (vm.dir / "serial.log").read_text(errors="replace")
     check("could not remount / read-only" not in log and "still busy:" not in log, f"{vm.name}: shutdown was not clean")
     say(f"{vm.name}: turned off cleanly")
+
+
+def power_off_seen(vm):
+    """Turn off from the keyboard, with a picture of it if there is time."""
+    vm.type("doas poweroff\n")
+    try:
+        for i in range(9):
+            time.sleep(0.5)
+            vm.screenshot(f"shutdown-{i}")
+    except (Failure, OSError, ValueError):
+        pass
+    vm.wait_off(90)
 
 
 def log_in(vm, user, password):
@@ -146,6 +195,30 @@ def install(ctx, vm, text):
     power_off(vm)
 
 
+def wait_desktop(vm, name, timeout):
+    """Until the login screen or the desktop shows: neither the splash nor a text console."""
+    end = time.time() + timeout * SLOW
+    while time.time() < end:
+        time.sleep(2 * SLOW)
+        vm._read(0.1)
+        # The pointer of the compositor and windows make a picture that stays the same twice.
+        if vm.colors("probe") >= 200 and not vm.is_splash():
+            time.sleep(4 * SLOW)
+            return vm.screenshot(name)
+    vm.screenshot(name + "-timeout")
+    raise Failure(f"{vm.name}: no graphical session")
+
+
+def clicker(vm):
+    """Click at a place on the 1280x800 screen, wait, and take a picture."""
+    def shoot(x, y, name=None, wait=1.0):
+        vm.click(x / 1280, y / 800)
+        time.sleep(wait * SLOW)
+        if name:
+            vm.screenshot(name)
+    return shoot
+
+
 def grub_default(vm):
     vm.expect(r"Linux version|loading drivers|Unlocking|login: |Passphrase", 120)
 
@@ -161,7 +234,7 @@ def check_installed(ctx, vm):
     vm.expect(r"[Pp]assword", 30)
     vm.send(PASSWORD + "\n")
     time.sleep(2 * SLOW)
-    check(vm.run("doas id -u") == "0", f"{vm.name}: doas does not work")
+    check(vm.run("doas id -u").split()[-1:] == ["0"], f"{vm.name}: doas does not work")
     check_services(vm)
 
 
@@ -172,6 +245,9 @@ def check_package(ctx, vm):
 
     check(not installed(), f"{ctx.package} is already installed. Pick another package with --package.")
     vm.run(f"doas quarry --yes --repo http://10.0.2.2:{ctx.port}/repo install {ctx.package}", 180)
+    for bad, text in ("badindex", "BAD SIGNATURE"), ("badpackage", "does not match"):
+        out = vm.run(f"doas quarry clean; doas quarry --yes --repo http://10.0.2.2:{ctx.port}/{bad} --reinstall install {ctx.package}; test $? != 0", 180)
+        check(text in out, f"{vm.name}: a repository with a {bad} was not refused as expected:\n{out}")
     check(installed(), f"{ctx.package} missing after install")
     vm.run(f"quarry verify {ctx.package}")
     vm.run(f"doas quarry --yes remove {ctx.package}", 120)
@@ -190,7 +266,30 @@ def live_bios(ctx, work):
         check_services(vm)
         check_network(vm, ctx.port)
         vm.run("quarry list | head -n 3 && command -v andesite-install")
-        power_off(vm)
+        check_defaults(vm)
+        if ctx.text == "standard":  # from the medium, also when the repository on the network does not answer
+            vm.run("doas quarry -y remove tmux && ! command -v tmux && doas quarry -y install tmux && tmux -V", 180)
+        power_off(vm, "doas reboot")
+
+
+@test()
+def live_splash(ctx, work):
+    """The splash until the text login, and at shutdown."""
+    with VM(work, "live-splash", iso=ctx.iso, log=say) as vm:
+        vm.wait_picture("grub", 60)
+        vm.key("t")  # text mode, the first entry of an image without the desktop
+        seen = 0
+        for i in range(9 * SLOW):
+            if vm.colors("probe") >= 200:
+                seen += 1
+                vm.screenshot("splash")
+            time.sleep(1)
+        check(seen >= 5, "the splash did not stay until the login")
+        vm.screenshot("console")
+        check(vm.colors("probe") > 3, "the text console did not come back")
+        vm.type("doas sh -c 'service list; echo shell-works' >/tmp/out; doas cp /tmp/out /dev/ttyS0\n")
+        vm.expect("shell-works", 30)
+        power_off_seen(vm)
 
 
 @test()
@@ -220,7 +319,10 @@ def install_bios(ctx, work):
                 check("recovering journal" not in vm.run("doas dmesg; doas cat /run/fsck-root.log 2>/dev/null; true"), "the file system was not unmounted")
             else:
                 check_network(vm, ctx.port)
+                check_defaults(vm)
                 check_package(ctx, vm)
+                check_ssh(vm)
+                check_kernel_upgrade(ctx, vm)
             power_off(vm)
 
 
@@ -228,12 +330,17 @@ def install_bios(ctx, work):
 def install_uefi_encrypted(ctx, work):
     disk = ctx.disk("install-luks")
     with VM(work, "install-uefi", uefi=True, iso=ctx.iso, disks=[disk], log=say) as vm:
-        install(ctx, vm, answers(ENCRYPT="yes", PASSPHRASE=PHRASE, PROFILE="minimal"))
+        install(ctx, vm, answers(ENCRYPT="yes", PASSPHRASE=PHRASE, PROFILE="minimal",
+                                 KERNEL_OPTIONS="console=ttyS0,115200 console=tty0"))
     for uefi in (True, False):
         with VM(work, f"encrypted-{'uefi' if uefi else 'bios'}", uefi=uefi, disks=[disk], log=say) as vm:
             time.sleep(20 * SLOW if uefi else 12 * SLOW)
-            # The splash asks on the screen; Escape brings the text forward.
-            vm.wait_picture("passphrase", 120)
+            # The splash asks on the screen. With GRUB on a serial line, a BIOS
+            # stays in VGA text mode, and so does the question.
+            if uefi:
+                vm.wait_picture("passphrase", 120)
+            else:
+                vm.screenshot("passphrase")
             end = time.time() + 60 * SLOW
             while time.time() < end and "login: " not in vm.buf:
                 vm.type(PHRASE + "\n")
@@ -247,50 +354,261 @@ def install_uefi_encrypted(ctx, work):
             power_off(vm)
 
 
+@test()
+def install_interactive(ctx, work):
+    """The dialogs, with the keyboard; UEFI, without a serial console."""
+    disk = ctx.disk("install-interactive")
+
+    def step(text, name=None, wait=0.7):
+        vm.type(text)
+        time.sleep(wait * SLOW)
+        if name:
+            vm.screenshot(name)
+
+    with VM(work, "dialogs", uefi=True, iso=ctx.iso, disks=[disk], log=say) as vm:
+        vm.wait_picture("grub", 90)
+        vm.key("t")
+        time.sleep(5 * SLOW)
+        while vm.is_splash() or vm.colors("probe") < 3:
+            time.sleep(1)
+        time.sleep(5 * SLOW)
+        step("andesite-install\n", "1-welcome", 1.5)
+        step("\n", None, 1.5)
+        step("german", "2-keyboard")
+        vm.key("ctrl", "u")
+        step("us\n", None, 1.5)
+        step("istanbul", "3-time-zone")
+        step("\n", "4-disk", 1.5)
+        step("\n", "5-encryption")
+        step("\n", "6-software")
+        step("\n", "7-remote-login")
+        step("\n")
+        vm.key("ctrl", "u")
+        step("columns\n")
+        step("Tess Tester\n", "8-user")
+        step("\n")
+        step(PASSWORD + "\n")
+        step(PASSWORD + "\n")
+        step("\n", "9-summary", 1)
+        vm.key("left")
+        step("\n")
+        step("erase\n", "10-progress", 10)
+        end = time.time() + 900 * SLOW
+        while not vm.proc.poll() and time.time() < end:  # "Restart now" is the default; keys are ignored before
+            step("\n", None, 5)
+            if vm.proc.poll() is not None:
+                break
+        check(vm.proc.poll() is not None, "the installer did not restart the computer")
+    with VM(work, "columns", uefi=True, disks=[disk], log=say) as vm:
+        vm.wait_picture("grub", 60)
+        time.sleep(30 * SLOW)
+        vm.screenshot("login")
+        step("tess\n", None, 2)
+        step(PASSWORD + "\n", None, 3)
+        step("andesite-fetch\n", "shell", 2)
+        step("doas sh -c 'cat /etc/hostname /etc/vconsole.conf; id tess; echo mode=$(cat /proc/cmdline) >&2' >/tmp/out 2>&1\n", None, 1)
+        step(PASSWORD + "\n", None, 1)
+        step("doas cp /tmp/out /dev/ttyS0\n", None, 1)
+        out = vm.expect(r"(?s)columns(.*)mode=(.*)", 30)
+        check("KEYMAP=us" in out[1] and "10(wheel)" in out[1], f"wrong settings: {out[0]}")
+        power_off_seen(vm)
+
+
 @test("desktop")
 def live_desktop(ctx, work):
     with VM(work, "live-desktop", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
         vm.wait_picture("grub", 90)
         vm.key("ret")
-        time.sleep(8 * SLOW)
-        vm.screenshot("splash")
-        for i in range(8):
-            time.sleep(15 * SLOW)
-            vm.screenshot(f"desktop-{i}")
+        wait_desktop(vm, "welcome", 90)
+        shoot = clicker(vm)
+        shoot(487, 520, "try-it", 3)
+        shoot(525, 776, "start-menu", 3)
+        vm.type("calc")
+        time.sleep(1 * SLOW)
+        vm.screenshot("search")
+        vm.type("\n")
+        time.sleep(3 * SLOW)
+        vm.type("6*7\n")
+        time.sleep(1 * SLOW)
+        vm.screenshot("calculator")
+        # A terminal, to look at the system from inside; its answers come over the serial line.
+        vm.key("meta_l", "ret")
+        time.sleep(3 * SLOW)
+        vm.type("(id -un; pidof labwc andesite-shell && echo session-runs) >/tmp/o; doas cp /tmp/o /dev/ttyS0\n")
+        vm.expect("session-runs", 30)
+        vm.screenshot("terminal")
+        vm.key("meta_l", "l")
+        time.sleep(2 * SLOW)
+        vm.screenshot("locked")
+        vm.type("\n")  # the live user has no password
+        time.sleep(1 * SLOW)
+        power_off_seen(vm)
 
 
 @test("desktop")
-def installed_desktop(ctx, work):
-    disk = ctx.disk("install-desktop", "24G")
-    with VM(work, "install-desktop", iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
-        install(ctx, vm, answers(PROFILE="desktop"))
-    with VM(work, "greeter", uefi=True, disks=[disk], memory=3072, log=say) as vm:
-        vm.expect(r"login: ", 300)
-        time.sleep(15 * SLOW)
-        vm.screenshot("greeter")
+def live_desktop_std_vga(ctx, work):
+    """bochs-drm, the card without any acceleration, on a BIOS."""
+    with VM(work, "live-std-vga", iso=ctx.iso, memory=3072, vga="std", log=say) as vm:
+        vm.wait_picture("grub", 60)
+        vm.key("ret")
+        wait_desktop(vm, "welcome", 90)
+        clicker(vm)(640, 340, "clicked")
+        power_off_from_terminal(vm)
+
+
+@test("desktop")
+def live_browser(ctx, work):
+    """The web browser opens a page of a server on this machine, and the page's script answers after 20 seconds of WebGL."""
+    page = (b"<!doctype html><title>Boot test</title><h1>The browser works</h1><canvas id=c></canvas><script>"
+            b"const g = c.getContext('webgl'), start = Date.now(); let n = 0;"
+            b"setInterval(() => { if (g) { g.clearColor(0.9, 0.5, 0.2, 1); g.clear(g.COLOR_BUFFER_BIT); }"
+            b"  if (Date.now() - start > 20000 && !n++) fetch('/answer?' + (6 * 7) + '-' + !!g); }, 500)</script>")
+    asked = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(page if self.path == "/" else b"")
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with VM(work, "live-browser", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
+            vm.wait_picture("grub", 90)
+            vm.key("ret")
+            wait_desktop(vm, "welcome", 90)
+            vm.key("meta_l", "b")
+            time.sleep(12 * SLOW)
+            vm.screenshot("browser")
+            vm.type(f"http://10.0.2.2:{server.server_port}/\n")
+            end = time.time() + 60 * SLOW
+            while time.time() < end and not any(a.startswith("/answer") for a in asked):
+                time.sleep(1)
+            time.sleep(2 * SLOW)
+            vm.screenshot("page")
+            check(any(a.startswith("/answer?42-") for a in asked), f"the page's script did not answer; asked for: {asked}")
+            say(f"live-browser: {asked[-1]}")
+            power_off_from_terminal(vm)
+    finally:
+        server.shutdown()
+
+
+@test("desktop")
+def live_desktop_nomodeset(ctx, work):
+    """The safe entry of the menu: the picture memory of the firmware, through simpledrm."""
+    with VM(work, "live-nomodeset", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
+        vm.wait_picture("grub", 90)
+        vm.key("g")
+        wait_desktop(vm, "welcome", 90)
+        power_off_from_terminal(vm)
+
+
+def power_off_from_terminal(vm):
+    vm.key("meta_l", "ret")
+    time.sleep(3 * SLOW)
+    vm.type("(cat /proc/cmdline; pidof labwc andesite-shell && echo session-runs) >/tmp/o; doas cp /tmp/o /dev/ttyS0\n")
+    vm.expect("session-runs", 30)
+    vm.screenshot("terminal")
+    power_off_seen(vm)
+
+
+@test("desktop")
+def install_graphical(ctx, work):
+    """The graphical installer with the mouse, then the installed system."""
+    disk = ctx.disk("install-graphical", "24G")
+    with VM(work, "installer", uefi=True, iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
+        vm.wait_picture("grub", 90)
+        vm.key("ret")
+        wait_desktop(vm, "welcome", 90)
+        shoot = clicker(vm)
+        shoot(793, 520, "1-language", 3)
+        for page in ("2-keyboard", "3-time-zone", "4-disk", "5-account"):
+            shoot(1003, 669, page)
+        vm.type("Tess Tester")
+        shoot(550, 379)
+        vm.type(PASSWORD)
+        shoot(550, 434)
+        vm.type(PASSWORD)
+        shoot(1003, 669, "6-look")
+        shoot(1003, 669, "7-summary")
+        shoot(1003, 669, "8-sure")
+        shoot(640, 395, "9-progress", 5)
+        end = time.time() + 900 * SLOW
+        # The page at the end has the button "Restart now" in the accent colour.
+        while time.time() < end and vm.proc.poll() is None:
+            time.sleep(5 * SLOW)
+            if vm.accent_at(640, 451):
+                vm.screenshot("10-done")
+                shoot(640, 451, None, 10)
+        check(vm.proc.poll() is not None, "the installer did not restart the computer")
+    with VM(work, "installed", uefi=True, disks=[disk], memory=3072, log=say) as vm:
+        wait_desktop(vm, "login-screen", 120)
         vm.type("wrong\n")
-        time.sleep(6 * SLOW)
-        vm.screenshot("greeter-wrong-password")
+        time.sleep(3 * SLOW)
+        vm.screenshot("wrong-password")
         vm.type(PASSWORD + "\n")
-        time.sleep(30 * SLOW)
+        time.sleep(20 * SLOW)
         vm.screenshot("desktop")
-        vm.send("tess\n")
-        vm.expect(r"[Pp]assword: ", 60)
-        vm.send(PASSWORD + "\n")
-        vm.prepare_shell()
-        check("andesite-shell" in vm.run("ps -eo user:20,args"), "the desktop does not run")
-        power_off(vm, "su -c poweroff")
+        vm.key("meta_l", "ret")
+        time.sleep(4 * SLOW)
+        vm.type("doas sh -c 'cat /etc/hostname; dinitctl list | grep X; pidof labwc andesite-shell && echo session-runs' >/tmp/o 2>&1\n")
+        time.sleep(1 * SLOW)
+        vm.type(PASSWORD + "\n")
+        time.sleep(1 * SLOW)
+        vm.type("doas cp /tmp/o /dev/ttyS0\n")
+        m = vm.expect(r"(?s)tess-pc(.*)session-runs", 30)
+        check("X" not in m[1], f"services failed: {m[1]}")
+        vm.key("meta_l", "l")
+        time.sleep(2 * SLOW)
+        vm.screenshot("locked")
+        vm.type(PASSWORD + "\n")
+        time.sleep(3 * SLOW)
+        vm.screenshot("unlocked")
+        # Log out: back to the login screen.
+        vm.type("andesite-session call LogOut\n")
+        clicker(vm)(735, 410, None, 3)  # "Log out", after the question about the open window
+        wait_desktop(vm, "logged-out", 40)
+        vm.type(PASSWORD + "\n")
+        time.sleep(15 * SLOW)
+        vm.screenshot("second-login")
+        vm.key("meta_l", "ret")
+        time.sleep(4 * SLOW)
+        power_off_seen(vm)
 
 
 @test("desktop")
 def first_start(ctx, work):
     disk = ctx.disk("first-start", "24G")
     with VM(work, "install-first-start", iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
-        install(ctx, vm, answers(PROFILE="desktop", USER_NAME="", USER_PASSWORD=""))
+        install(ctx, vm, answers(PROFILE="desktop", USER_NAME="", USER_PASSWORD="", KERNEL_OPTIONS=""))
     with VM(work, "first-start", disks=[disk], memory=3072, log=say) as vm:
-        vm.expect(r"login: ", 300)
-        time.sleep(20 * SLOW)
-        vm.screenshot("assistant")
+        wait_desktop(vm, "1-language", 120)
+        shoot = clicker(vm)
+        for page in ("2-keyboard", "3-network", "4-time-zone", "5-account"):
+            shoot(973, 684, page)
+        vm.type("Grace Hopper")
+        shoot(550, 395)
+        vm.type(PASSWORD)
+        shoot(550, 450)
+        vm.type(PASSWORD)
+        shoot(973, 684, "6-look")
+        shoot(973, 684, "desktop", 12)
+        vm.key("meta_l", "ret")
+        time.sleep(4 * SLOW)
+        vm.type("doas sh -c 'cat /etc/hostname; id grace; readlink /etc/localtime; ls /etc/andesite' >/tmp/o 2>&1\n")
+        time.sleep(1 * SLOW)
+        vm.type(PASSWORD + "\n")
+        time.sleep(1 * SLOW)
+        vm.type("doas cp /tmp/o /dev/ttyS0\n")
+        m = vm.expect(r"(?s)grace-pc(.*New_York.*)", 30)
+        check("10(wheel)" in m[1] and "first-start" not in m[1], f"the assistant left this: {m[0]}")
+        power_off_seen(vm)
 
 
 # --- main ---------------------------------------------------------------------------
@@ -306,9 +624,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         else:
             super().do_GET()
 
+    def copyfile(self, source, outputfile):
+        # /badindex and /badpackage are the repository after somebody changed it.
+        name = os.path.basename(self.path)
+        if (self.path.startswith("/badindex/") and name == "andesite.db") or (self.path.startswith("/badpackage/") and name.endswith(".qpk")):
+            data = bytearray(source.read())
+            data[len(data) // 2] ^= 1
+            outputfile.write(data)
+        else:
+            super().copyfile(source, outputfile)
+
     def translate_path(self, path):
         name = os.path.basename(path)
-        return str(BUILD / "repo" / name) if path.startswith("/repo/") else "/nonexistent"
+        return str(BUILD / "repo" / name) if re.match(r"/(repo|badindex|badpackage)/", path) else "/nonexistent"
 
     def log_message(self, *_):
         pass

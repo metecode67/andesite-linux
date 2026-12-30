@@ -173,11 +173,17 @@ ui_menu() {
 		*)
 			if ((filter)); then
 				case $KEY in bs) pat=${pat%?} ;; clear) pat= ;; ?) pat+=$KEY ;; esac
+				# The best first: the name itself, then what starts with the text.
+				local -a start=() rest=()
 				show=()
 				for i in "${!labels[@]}"; do
 					local l=${labels[i],,} p=${pat,,}
-					[[ ${l//_/ } == *"${p//_/ }"* ]] && show+=("$i")
+					l=${l//_/ } p=${p//_/ }
+					if [[ -n $p && ${tags[i],,} == "$p" ]]; then show+=("$i")
+					elif [[ $l == "$p"* ]]; then start+=("$i")
+					elif [[ $l == *"$p"* ]]; then rest+=("$i"); fi
 				done
+				show+=("${start[@]}" "${rest[@]}")
 				cur=0 top=0
 			fi ;;
 		esac

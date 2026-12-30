@@ -195,7 +195,8 @@ static void load_apps(Monitor *m)
     if (!exe || !g_app_info_should_show(l->data))
       continue;
     char *base = g_path_get_basename(exe);
-    if (!strcmp(base, "sh") || !strcmp(base, "env") || !strcmp(base, "bash") || g_str_has_prefix(base, "python"))
+    if (!strcmp(base, "sh") || !strcmp(base, "env") || !strcmp(base, "bash") || g_str_has_prefix(base, "python") ||
+        !strcmp(base, "andesite-session")) /* starts programs, but is the session itself */
       g_free(base);
     else
       g_hash_table_insert(m->apps, base, g_object_ref(l->data));

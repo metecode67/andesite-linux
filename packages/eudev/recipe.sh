@@ -7,7 +7,7 @@ license="GPL-2.0-only LGPL-2.1-or-later"
 sources=("https://github.com/eudev-project/eudev/releases/download/v$version/eudev-$version.tar.gz")
 sha256=("ccd413076d331ca0e59a33e6f0e1613fba117af7d8a27d34530e88825ba24579")
 depends=(musl kmod util-linux-libs andesite-base)
-makedepends=(gperf pkgconf)
+makedepends=(util-linux gperf pkgconf)
 provides=(libudev udev)
 conffiles=(/etc/udev/udev.conf)
 

@@ -7,7 +7,8 @@ GRUB_TIMEOUT_STYLE=menu
 # Kernel options: always, and only for the normal entries.
 GRUB_CMDLINE_LINUX=""
 GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3"
-GRUB_GFXMODE=auto
+# "auto" alone gives 640x480 on some BIOS computers.
+GRUB_GFXMODE=1280x800,1024x768,auto
 GRUB_GFXPAYLOAD_LINUX=keep
 GRUB_THEME=/usr/share/grub/themes/andesite/theme.txt
 GRUB_DISABLE_OS_PROBER=true
