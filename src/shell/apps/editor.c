@@ -87,7 +87,7 @@ static void update_title(Doc *d)
   adw_tab_page_set_title(d->page, name);
   g_autofree char *tip = path ? g_markup_escape_text(path, -1) : NULL;
   adw_tab_page_set_tooltip(d->page, tip ? tip : "");
-  g_autoptr(GIcon) icon = modified(d) ? g_themed_icon_new("document-modified-symbolic") : NULL;
+  g_autoptr(GIcon) icon = modified(d) ? g_themed_icon_new("media-record-symbolic") : NULL;
   adw_tab_page_set_icon(d->page, icon);
   if (current(d->editor) != d)
     return;
