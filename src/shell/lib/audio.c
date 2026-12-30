@@ -11,6 +11,7 @@ struct _AndesiteAudio {
     WpCore *core;
     WpObjectManager *nodes;
     WpPlugin *mixer, *defaults;
+    GFile *socket_file;
     GFileMonitor *socket;
     guint retry_id;
 #endif
@@ -85,11 +86,21 @@ static void drop_core(AndesiteAudio *self)
 
 static gboolean drop_later(gpointer data)
 {
-    drop_core(data);
+    AndesiteAudio *self = data;
+    if (self->core && !wp_core_is_connected(self->core)) {
+        drop_core(self);
+        /* A replacement socket may already have appeared before disconnect. */
+        if (!self->retry_id && g_file_query_exists(self->socket_file, NULL))
+            self->retry_id = g_timeout_add(500, on_retry, self);
+    }
     return G_SOURCE_REMOVE;
 }
 
-static void on_disconnected(WpCore *core, AndesiteAudio *self) { g_idle_add(drop_later, self); }
+static void on_disconnected(WpCore *core, AndesiteAudio *self)
+{
+    if (core == self->core)
+        g_idle_add(drop_later, self);
+}
 
 static void on_plugins_ready(AndesiteAudio *self)
 {
@@ -119,6 +130,8 @@ static void on_mixer_loaded(GObject *core, GAsyncResult *result, gpointer data)
     g_autoptr(GError) error = NULL;
     if (!wp_core_load_component_finish(WP_CORE(core), result, &error))
         g_message("sound: %s", error->message);
+    if (ANDESITE_AUDIO(data)->core != WP_CORE(core))
+        return;
     wp_core_load_component(WP_CORE(core), "libwireplumber-module-default-nodes-api", "module", NULL, NULL, NULL, on_defaults_loaded, data);
 }
 
@@ -156,19 +169,24 @@ static void load_plugins(AndesiteAudio *self)
 
 static void connect_core(AndesiteAudio *self)
 {
-    g_clear_object(&self->core);
+    if (self->core) {
+        if (wp_core_is_connected(self->core))
+            return;
+        drop_core(self);
+    }
 #if HAVE_WIREPLUMBER >= 5
     self->core = wp_core_new(NULL, NULL, NULL);
 #else
     self->core = wp_core_new(NULL, NULL);
 #endif
+    if (!self->core)
+        return;
     g_signal_connect(self->core, "disconnected", G_CALLBACK(on_disconnected), self);
     if (!wp_core_connect(self->core)) { /* not running yet: on_socket() tries again */
         g_signal_handlers_disconnect_by_data(self->core, self);
         g_clear_object(&self->core);
         /* On a busy computer the socket can be there well before the server answers. */
-        g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), "pipewire-0", NULL);
-        if (g_file_test(path, G_FILE_TEST_EXISTS) && !self->retry_id)
+        if (!self->retry_id && g_file_query_exists(self->socket_file, NULL))
             self->retry_id = g_timeout_add_seconds(2, on_retry, self);
         return;
     }
@@ -183,12 +201,18 @@ static void connect_core(AndesiteAudio *self)
 static void andesite_audio_init(AndesiteAudio *self)
 {
     wp_init(WP_INIT_ALL);
-    g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), "pipewire-0", NULL);
-    g_autoptr(GFile) file = g_file_new_for_path(path);
-    self->socket = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
+    const char *runtime = g_getenv("PIPEWIRE_RUNTIME_DIR");
+    g_autofree char *path = g_build_filename(runtime && *runtime ? runtime : g_get_user_runtime_dir(), "pipewire-0", NULL);
+    self->socket_file = g_file_new_for_path(path);
+    self->socket = g_file_monitor_file(self->socket_file, G_FILE_MONITOR_NONE, NULL, NULL);
     if (self->socket)
         g_signal_connect(self->socket, "changed", G_CALLBACK(on_socket), self);
-    connect_core(self);
+    /* Start quietly on machines without sound. Registering the monitor before
+     * checking the socket also covers a server starting during login. Custom
+     * remotes and inherited connections need no local pipewire-0 socket. */
+    if (!self->socket || g_getenv("PIPEWIRE_REMOTE") || g_getenv("PIPEWIRE_FD") ||
+        g_file_query_exists(self->socket_file, NULL))
+        connect_core(self);
 }
 
 static const char *media_class(AndesiteAudioKind kind)
