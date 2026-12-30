@@ -32,7 +32,7 @@ static const char usage_text[] =
 "\n"
 "  -y, --yes           do not ask\n"
 "  -q, --quiet         print less\n"
-"      --porcelain     list, info: records for programs; changes: progress lines\n"
+"      --porcelain     list, info, --dry-run: records for programs; changes: progress lines\n"
 "      --root DIR      work on the system in DIR\n"
 "      --repo URL|DIR  use only this repository\n"
 "      --key FILE      trust only this public key (repeatable)\n"
@@ -44,6 +44,7 @@ static const char usage_text[] =
 "      --overwrite     take over files that belong to no package\n"
 "      --cascade       remove: also everything that depends on the packages\n"
 "      --autoremove    remove: also dependencies that are then no longer needed\n"
+"      --dry-run       preview package changes without modifying the system\n"
 "      --download-only fetch packages, change nothing\n"
 "  -V, --version  -h, --help\n"
 "\n"
@@ -312,7 +313,7 @@ static int cmd_verify(const list *a)
 	return bad != 0;
 }
 
-enum { O_ROOT = 256, O_REPO, O_KEY, O_UNSIGNED, O_NOSCRIPTS, O_NOREFRESH, O_NOSYNC, O_REINSTALL, O_OVERWRITE, O_CASCADE, O_DOWNLOAD, O_PORCELAIN, O_AUTOREMOVE };
+enum { O_ROOT = 256, O_REPO, O_KEY, O_UNSIGNED, O_NOSCRIPTS, O_NOREFRESH, O_NOSYNC, O_REINSTALL, O_OVERWRITE, O_CASCADE, O_DOWNLOAD, O_DRYRUN, O_PORCELAIN, O_AUTOREMOVE };
 
 int main(int argc, char **argv)
 {
@@ -323,7 +324,7 @@ int main(int argc, char **argv)
 		{ "allow-unsigned", 0, 0, O_UNSIGNED }, { "no-scripts", 0, 0, O_NOSCRIPTS },
 		{ "no-refresh", 0, 0, O_NOREFRESH }, { "no-sync", 0, 0, O_NOSYNC }, { "reinstall", 0, 0, O_REINSTALL },
 		{ "overwrite", 0, 0, O_OVERWRITE }, { "cascade", 0, 0, O_CASCADE }, { "download-only", 0, 0, O_DOWNLOAD },
-		{ "porcelain", 0, 0, O_PORCELAIN }, { "autoremove", 0, 0, O_AUTOREMOVE }, { 0 }
+		{ "dry-run", 0, 0, O_DRYRUN }, { "porcelain", 0, 0, O_PORCELAIN }, { "autoremove", 0, 0, O_AUTOREMOVE }, { 0 }
 	};
 	const char *root = "/";
 	bool e = false, u = false, r = false;
@@ -347,6 +348,7 @@ int main(int argc, char **argv)
 		case O_REINSTALL: opt.reinstall = true; break;
 		case O_OVERWRITE: opt.overwrite = true; break;
 		case O_CASCADE: opt.cascade = true; break;
+		case O_DRYRUN: opt.dry_run = true; break;
 		case O_DOWNLOAD: opt.download_only = true; break;
 		case O_AUTOREMOVE: opt.autoremove = true; break;
 		case O_PORCELAIN: opt.porcelain = opt.quiet = true; break;
@@ -376,6 +378,12 @@ int main(int argc, char **argv)
 	if (args.n < cmds[k].min || args.n > cmds[k].max)
 		die("wrong number of arguments for '%s' (try 'quarry --help')", cmd);
 
+	if (opt.dry_run && strcmp(cmd, "install") && strcmp(cmd, "upgrade") && strcmp(cmd, "remove") && strcmp(cmd, "autoremove"))
+		die("--dry-run is for install, upgrade, remove and autoremove");
+	if (opt.dry_run && opt.download_only)
+		die("--dry-run and --download-only cannot be combined");
+	bool changes = cmds[k].changes && !opt.dry_run;
+
 	if (!strcmp(cmd, "keygen"))
 		return cmd_keygen(args.v[0], args.v[1]);
 	if (!strcmp(cmd, "sign"))
@@ -397,11 +405,11 @@ int main(int argc, char **argv)
 		printf("good signature by %s\n", name);
 		return 0;
 	}
-	if (cmds[k].changes && geteuid() != 0 && !strcmp(root_path, "/"))
+	if (changes && geteuid() != 0 && !strcmp(root_path, "/"))
 		die("'%s' changes the system and must run as root (try: doas quarry %s)", cmd, cmd);
 
 	repos_configure();
-	db_open(cmds[k].changes);
+	db_open(changes);
 
 	if (!strcmp(cmd, "clean"))
 		return cache_clean();
@@ -444,9 +452,9 @@ int main(int argc, char **argv)
 	if (sync) {
 		keys_load(&opt.keys);
 		failed = repos_sync();
-	}
-	if (!sync || failed)
+	} else {
 		repos_load();
+	}
 	if (!strcmp(cmd, "sync"))
 		return failed != 0;
 	if (!strcmp(cmd, "search"))
@@ -457,7 +465,7 @@ int main(int argc, char **argv)
 		return cmd_info(&args);
 	if (!strcmp(cmd, "list"))
 		return cmd_list(e, u, r);
-	if (opt.repo_url && failed)
+	if (failed && (opt.repo_url || (opt.dry_run && !any_index())))
 		return 1;
 	if (!local_only && !any_index() && !sync) {
 		note("no repository index here yet; fetching it");

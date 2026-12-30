@@ -552,6 +552,98 @@ class Basics(Base):
         self.assertEqual(self.installed(), {"app": "1.0-1", "lib": "2-1"})
 
 
+class Preview(Base):
+    def snapshot(self):
+        return {str(p.relative_to(self.root)): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                for p in self.root.rglob("*")}
+
+    def test_install(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.index()
+        out = self.r("--dry-run", "install", "app")
+        self.assertIn("Install (2)", out)
+        self.assertIn("Disk space", out)
+        self.assertNotIn("Proceed?", out)
+        self.assertEqual(self.r("--porcelain", "--dry-run", "install", "app").splitlines(),
+                         ["install\tlib\t-\t1.0-1", "install\tapp\t-\t1.0-1"])
+        self.r("--dry-run", "install", "missing", ok=False)
+        self.assertEqual(self.snapshot(), {})
+
+    def test_preview_without_yes_and_local_files(self):
+        archive = self.pkg("app")
+        plan = self.q("--root", self.root, "--dry-run", "install", archive, root=False)
+        self.assertIn("Install (1)", plan)
+        self.assertNotIn("Proceed?", plan)
+        self.assertEqual(self.snapshot(), {})
+
+    def test_partial_refresh_keeps_fresh_and_cached_indexes(self):
+        other = self.t / "other"
+        other.mkdir()
+        shutil.move(self.pkg("dependency"), other)
+        self.index(repo=other)
+        self.pkg("app", depend="dependency")
+        self.index()
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "other.repo").write_text(f"url = {other}\n")
+        (conf / "main.repo").write_text(f"url = {self.repo}\n")
+        args = ["--key", self.t / "k.pub"]
+        self.q(*args, "sync")
+        self.q("install", "app")
+        self.pkg("app", "2.0-1", depend="dependency")
+        self.index()
+        (other / "andesite.db").unlink()
+        before = self.snapshot()
+        result = self.q(*args, "--dry-run", "upgrade")
+        self.assertIn("cannot fetch", result)
+        self.assertIn("app 1.0-1 -> 2.0-1", result)
+        self.assertEqual(self.snapshot(), before)
+        self.assertNotIn("Upgrade (", self.q("--dry-run", "--no-refresh", "upgrade"))
+        self.q(*args, "upgrade")
+        self.assertEqual(self.installed(), {"app": "2.0-1", "dependency": "1.0-1"})
+
+    def test_verify_index(self):
+        self.pkg("app")
+        self.index(sign=False)
+        self.assertIn("no signature", self.r("--dry-run", "install", "app", ok=False))
+        self.assertEqual(self.snapshot(), {})
+
+    def test_upgrade_and_removal(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.install("app")
+        self.pkg("lib", "2.0-1")
+        self.index()
+        before = self.snapshot()
+        self.assertEqual(self.r("--dry-run", "--porcelain", "upgrade"), "upgrade\tlib\t1.0-1\t2.0-1\n")
+        self.assertEqual(self.q("--dry-run", "--porcelain", "remove", "--autoremove", "app").splitlines(),
+                         ["remove\tapp\t1.0-1\t-", "remove\tlib\t1.0-1\t-"])
+        self.q("--dry-run", "remove", "lib", ok=False)
+        self.assertEqual(self.snapshot(), before)
+        self.q("remove", "app")
+        before = self.snapshot()
+        self.assertEqual(self.q("--dry-run", "--porcelain", "autoremove"), "remove\tlib\t1.0-1\t-\n")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_explicit_and_no_changes(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.pkg("extra")
+        self.install("app")
+        before = self.snapshot()
+        self.assertEqual(self.r("--dry-run", "--porcelain", "install", "lib"), "explicit\tlib\t1.0-1\t1.0-1\n")
+        self.assertEqual(self.r("--dry-run", "--porcelain", "install", "lib", "extra").splitlines(),
+                         ["explicit\tlib\t1.0-1\t1.0-1", "install\textra\t-\t1.0-1"])
+        self.assertEqual(self.r("--dry-run", "--porcelain", "install", "app"), "")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_reject_unsupported_commands(self):
+        for command in (["sync"], ["mark", "explicit", "app"], ["clean"], ["--download-only", "install", "app"]):
+            self.assertIn("--dry-run", self.q("--dry-run", *command, ok=False))
+        self.assertEqual(self.snapshot(), {})
+
+
 class Porcelain(Base):
     def records(self, *args):
         return [andesite.parse_info(x) for x in self.r("--porcelain", *args).split("\n\n") if "name = " in x]
@@ -768,12 +860,17 @@ class Trust(Base):
         self.index()
         (self.root / "etc/quarry.d").mkdir(parents=True)
         (self.root / "etc/quarry.d/main.repo").write_text(f"url = file://{self.repo}\n")
+        self.q("--key", self.t / "k.pub", "sync")
+        self.q("install", "a")
         old = {f: (self.repo / f).read_bytes() for f in ("andesite.db", "andesite.db.sig")}
         self.pkg("a", "2.0-1")
         self.index()
         self.q("--key", self.t / "k.pub", "sync")
         for f, data in old.items():
             (self.repo / f).write_bytes(data)
+        plan = self.q("--key", self.t / "k.pub", "--dry-run", "upgrade")
+        self.assertIn("older index", plan)
+        self.assertIn("a 1.0-1 -> 2.0-1", plan)
         self.assertIn("older index", self.q("--key", self.t / "k.pub", "sync", ok=False))
         self.assertIn("a 2.0-1", self.q("list", "-r"))
 
@@ -1011,6 +1108,13 @@ class Http(Base):
 
     def h(self, *args, **kw):
         return self.q("--repo", self.url, "--key", self.t / "k.pub", *args, **kw)
+
+    def test_preview_fetches_only_the_index(self):
+        self.pkg("a")
+        self.index()
+        self.assertIn("Install (1)", self.h("--dry-run", "install", "a"))
+        self.assertEqual(self.hits, ["/andesite.db", "/andesite.db.sig"])
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_download_and_cache(self):
         self.pkg("a++", files={"usr/bin/a": F("x")})

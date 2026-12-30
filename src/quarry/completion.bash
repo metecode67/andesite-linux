@@ -10,7 +10,7 @@ _quarry() {
 	done
 	if [[ $cur == -* ]]; then
 		mapfile -t COMPREPLY < <(compgen -W "--yes --quiet --root --repo --key --allow-unsigned --no-scripts --no-refresh
-			--no-sync --reinstall --overwrite --cascade --autoremove --download-only --help --version" -- "$cur")
+			--no-sync --reinstall --overwrite --cascade --autoremove --dry-run --porcelain --download-only --help --version" -- "$cur")
 		return
 	fi
 	case $cmd in

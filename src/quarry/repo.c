@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -194,18 +195,22 @@ static bool curl(const char *url, int fd, const pkg *p, uint64_t done, uint64_t 
 	return false;
 }
 
-static char *fetch_text(const repo *r, const char *file, size_t *len, int cache)
+/* Even a preview can need a fresh signed index. Use an anonymous file so
+ * fetching it never needs write access to the system or a named cache file. */
+static char *fetch_text(const repo *r, const char *file, size_t *len)
 {
 	if (starts(r->url, "file://"))
 		return read_at(AT_FDCWD, xasprintf("%s/%s", r->url + 7, file), len);
-	int fd = openat(cache, "index.part", O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+	int fd = memfd_create("quarry-index", MFD_CLOEXEC);
 	if (fd < 0)
-		die("cannot write to /" CACHE_DIR ": %s", strerror(errno));
-	bool ok = curl(url_join(r->url, file), fd, NULL, 0, 0);
-	close(fd);
-	char *t = ok ? read_at(cache, "index.part", len) : NULL;
-	unlinkat(cache, "index.part", 0);
-	return t;
+		die("cannot create a temporary index: %s", strerror(errno));
+	if (!curl(url_join(r->url, file), fd, NULL, 0, 0)) {
+		close(fd);
+		return NULL;
+	}
+	if (lseek(fd, 0, SEEK_SET) < 0)
+		die("cannot rewind the index: %s", strerror(errno));
+	return read_fd(fd, file, len);
 }
 
 static void repo_parse(repo *r, char *data, size_t len)
@@ -234,31 +239,26 @@ static void repo_parse(repo *r, char *data, size_t len)
 	}
 }
 
-static int repos_dir(void)
-{
-	int fd = fs_dir(STATE_DIR "/repos", true);
-	if (fd < 0)
-		die("/" STATE_DIR "/repos: %s", strerror(errno));
-	return fd;
-}
-
 int repos_sync(void)
 {
 	if (!nrepos)
 		die("no repositories are configured in /" REPO_DIR);
-	int dir = repos_dir(), cache = fs_dir(CACHE_DIR, true), failed = 0;
-	if (cache < 0)
-		die("/" CACHE_DIR ": %s", strerror(errno));
+	int dir = fs_dir(STATE_DIR "/repos", !opt.dry_run), failed = 0;
+	if (dir < 0 && (!opt.dry_run || errno != ENOENT))
+		die("/" STATE_DIR "/repos: %s", strerror(errno));
 	for (size_t i = 0; i < nrepos; i++) {
 		repo *r = &repos[i];
 		size_t len = 0, oldlen;
-		char *db = fetch_text(r, INDEX, &len, cache);
+		char *name = xasprintf("%s.db", r->name), *old = dir < 0 ? NULL : read_at(dir, name, &oldlen);
+		char *db = fetch_text(r, INDEX, &len);
 		if (!db) {
 			warn("cannot fetch the index of %s from %s", r->name, r->url);
+			if (old && !opt.repo_url)
+				repo_parse(r, old, oldlen);
 			failed++;
 			continue;
 		}
-		char *sig = r->signature_required || starts(r->url, "file://") ? fetch_text(r, INDEX ".sig", NULL, cache) : NULL;
+		char *sig = r->signature_required || starts(r->url, "file://") ? fetch_text(r, INDEX ".sig", NULL) : NULL;
 		const char *key;
 		if (r->signature_required) {
 			if (!keys_count())
@@ -268,23 +268,23 @@ int repos_sync(void)
 			if (!sig_verify(db, len, sig, &key))
 				die("the index of %s has a BAD SIGNATURE; not using it", r->name);
 		}
-		char *name = xasprintf("%s.db", r->name), *old = read_at(dir, name, &oldlen);
 		bool same = old && oldlen == len && !memcmp(old, db, len);
 		repo prev = { .name = r->name };
 		if (old && !opt.repo_url)
 			repo_parse(&prev, old, oldlen);
 		repo_parse(r, db, len);
 		if (prev.serial > r->serial) {
+			repo_parse(r, old, oldlen);
 			warn("%s offers an older index than the one already here (a stale mirror?); keeping the newer one", r->name);
 			failed++;
 			continue;
 		}
-		if (!same)
+		if (!same && !opt.dry_run)
 			write_at(dir, name, db, len, true);
 		note("%s: %zu packages%s", r->name, r->npkgs, same ? ", unchanged" : "");
 	}
-	close(dir);
-	close(cache);
+	if (dir >= 0)
+		close(dir);
 	return failed;
 }
 

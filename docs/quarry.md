@@ -8,6 +8,7 @@ followed by how it works inside.
 ```sh
 quarry search editor            # look for something
 quarry info vim                 # what is it, what does it need
+quarry --dry-run install vim    # preview dependencies and disk usage
 doas quarry install vim         # install it and its dependencies
 doas quarry remove vim          # and remove it again
 doas quarry autoremove          # drop dependencies nothing needs any more
@@ -23,6 +24,13 @@ Requesting an already installed dependency with `quarry install` marks it as
 explicit, so `autoremove` will keep it. Download-only, declined and rejected
 requests leave the reason unchanged. Use `quarry mark dependency <name>` to
 let `autoremove` manage it again.
+
+Use `--dry-run` with `install`, `upgrade`, `remove` or `autoremove` to see
+the plan without root access. Quarry can fetch and verify a fresh index
+in memory. It leaves the cache and installed files untouched. Checks that
+require package contents, including file conflicts, happen during installation.
+For scripts, add `--porcelain` to get tab-separated actions, package names,
+old versions and new versions. A dash means there is no version on that side.
 
 After an upgrade, look for `*.new` files in `/etc`: they are new defaults for
 configuration you have changed. Merge what you want and delete them.
