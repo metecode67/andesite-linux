@@ -8,6 +8,7 @@
 Logs, disks and screenshots are left in build/test/boot/NAME. Without KVM the
 tests take their time: about an hour in all."""
 import argparse
+import array
 import concurrent.futures
 import http.server
 import os
@@ -454,6 +455,38 @@ def live_desktop_std_vga(ctx, work):
         wait_desktop(vm, "welcome", 90)
         clicker(vm)(640, 340, "clicked")
         power_off_from_terminal(vm)
+
+
+def loudest(wav):
+    """The highest of the 16-bit samples in a WAV file that QEMU wrote; 0 is silence."""
+    data = wav.read_bytes()[44:] if wav.is_file() else b""
+    samples = array.array("h", data[:len(data) & ~1])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return max(map(abs, samples), default=0)
+
+
+@test("desktop")
+def screen_reader(ctx, work):
+    """The keys that start speech in the live system, and whether the sound card gets to play it."""
+    speech = Path(work) / "speech.wav"
+    with VM(work, "screen-reader", iso=ctx.iso, memory=3072, log=say,
+            extra=["-audiodev", f"wav,id=sound,path={speech}", "-device", "intel-hda", "-device", "hda-output,audiodev=sound"]) as vm:
+        vm.wait_picture("grub", 60)
+        vm.key("ret")
+        wait_desktop(vm, "welcome", 90)
+        vm.key("meta_l", "alt", "s")
+        end = time.time() + 60 * SLOW
+        while time.time() < end and loudest(speech) < 1000:
+            time.sleep(2)
+            vm.key("tab")
+        vm.screenshot("spoken-to")
+        vm.key("meta_l", "ret")
+        time.sleep(4 * SLOW)
+        vm.type("(pgrep -f /usr/bin/orca && echo reader-runs) >/tmp/o; doas cp /tmp/o /dev/ttyS0\n")
+        vm.expect("reader-runs", 30)
+        check(loudest(speech) > 1000, "the screen reader runs, but nothing was to be heard")
+        power_off_seen(vm)
 
 
 @test("desktop")
