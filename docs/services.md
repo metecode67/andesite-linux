@@ -111,15 +111,35 @@ restart = on-failure
 
 * Install the file with mode 644 to `/usr/lib/dinit.d`, helper scripts to
   `/usr/lib/PACKAGE`.
-* `/run` and `/tmp` are empty at boot. Ship `/usr/lib/tmpfiles.d/PACKAGE.conf`:
+* `/run` is volatile; `/tmp` is a tmpfs by default. Ship
+  `/usr/lib/tmpfiles.d/PACKAGE.conf` for necessary directories and files:
 
   ```
   d /run/example     0750 example example -
   d /var/lib/example 0700 example example -
   ```
 
-  Types are those of systemd's tmpfiles.d: `d D e f F w L p c b C z Z r R`, with
-  `+` variants. Ages are ignored.
+  The boot-time `tmpfiles` service reads these files. The directories must not
+  be assumed to exist on an already running system immediately after installing
+  the package. If you need them before the next boot, after creating the service
+  user run:
+
+  ```sh
+  doas /usr/lib/andesite/tmpfiles /usr/lib/tmpfiles.d/PACKAGE.conf
+  ```
+
+  Pass the exact configuration file rather than reprocessing every package's
+  rules. If an override of that filename exists, use `/etc/tmpfiles.d` first,
+  then `/run/tmpfiles.d`, then `/usr/lib/tmpfiles.d` (the boot-time search order).
+
+  Andesite implements a subset of systemd's tmpfiles.d syntax, not all of its
+  semantics. Use `d` for directories and `f` for files that should be created
+  only if missing (owner and mode may still be updated). In particular, `D`
+  creates a directory like `d` does; `F` and `f+` truncate an existing file,
+  `w+` appends to an existing file, and `L+` removes and replaces an existing
+  path, even if it is a directory. The age field is ignored: it does not schedule cleanup.
+  Do not rely on other modifiers or copy a systemd rule without checking it
+  against [the Andesite implementation](../packages/andesite-init/tmpfiles).
 * Create accounts and enable services in `install.sh`. Both commands also work
   while an image is assembled and do nothing the second time:
 
