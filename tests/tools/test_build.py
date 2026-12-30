@@ -1,4 +1,4 @@
-"""Build tool checks that work in an ordinary checkout, without mounts or root."""
+"""Overlay checks plus a native integration test when the seed is available."""
 import os
 from pathlib import Path
 import sys
@@ -92,3 +92,7 @@ package() { install -Dm755 hello "$PKG/usr/bin/hello"; }
                 self.assertIn("check failed with status 42", result.stderr)
                 self.assertEqual(a.sha256_file(package), digest)
                 self.assertEqual(list(Path(overlay).iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

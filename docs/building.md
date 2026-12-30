@@ -65,7 +65,9 @@ sudo make iso
 ```
 
 - Bootstrap builds the cross compiler and checks the native seed. After an
-  interruption, rerun the same command to skip completed steps.
+  interruption, rerun the same command to skip completed steps. On a seed
+  from before the Bash working directory fix, remove the `bash` and `check`
+  stamps in `build/stage1.stamps/` and rerun bootstrap to refresh the shell.
 - `--self-host` rebuilds the packages compiled with the stage1 seed using
   Andesite's own packages. Check that `build/repo/.seed-built` is empty
   before assembling the image.
