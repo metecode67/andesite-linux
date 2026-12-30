@@ -540,7 +540,10 @@ def update_index(repo=None):
     blocks, new_stamps = {}, {}
     for q in sorted(repo.glob("*.qpk")):
         st = q.stat()
-        stamp = [st.st_size, st.st_mtime_ns]
+        # Size and mtime are insufficient after an atomic replacement that
+        # restores the old mtime. Inode and ctime make the metadata cache
+        # invalidate on normal replacements without hashing every package.
+        stamp = [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
         text = None
         if stamps.get(q.name, [None])[0] == stamp and q.name in old:
             text = stamps[q.name][1]

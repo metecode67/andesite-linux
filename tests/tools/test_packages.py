@@ -84,6 +84,21 @@ class Recipes(unittest.TestCase):
         archive.write_bytes(bytes([original[0] ^ 1]) + original[1:])
         self.assertEqual(self.tool("buildall", "-n"), "build app 1-1\n")
 
+    def test_index_cache_detects_atomic_replacement(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        archive, = (self.build / "repo").glob("*.qpk")
+        cache = self.build / "repo/.cache.json"
+        before = cache.read_text()
+        stat = archive.stat()
+        replacement = archive.with_name(".replacement.qpk")
+        replacement.write_bytes(archive.read_bytes())
+        os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        os.replace(replacement, archive)
+        os.utime(archive, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.update_index()")
+        self.assertNotEqual(cache.read_text(), before)
+
     def test_ties_use_output_name_and_real_packages_win(self):
         self.recipe("bundle", "subpackages=(zzz)\nprovides_zzz=(api)\npackage_zzz() { :; }")
         self.recipe("lib", "provides=(api)")
