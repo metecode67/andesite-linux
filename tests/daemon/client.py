@@ -20,9 +20,14 @@ def reply(x):
 
 
 def conv(sig, x):
+    if sig == "ay":
+        # Construct even a large icon in one operation. The generic variant
+        # constructor would build a separate Python object for each byte.
+        data = GLib.Bytes.new(bytes.fromhex(x))
+        return GLib.Variant.new_from_bytes(GLib.VariantType.new("ay"), data, True)
     if sig == "a{sv}":
-        return {k: GLib.Variant(*t) for k, t in x.items()}
-    return bytes.fromhex(x) if sig == "ay" else x
+        x = {k: GLib.Variant(*t) for k, t in x.items()}
+    return GLib.Variant(sig, x)
 
 
 def pump(seconds=0.0):
@@ -46,7 +51,7 @@ for line in sys.stdin:
                     n = next(i for i in range(1, len(rest) + 1) if GLib.VariantType.string_is_valid(rest[:i]))
                     types.append(rest[:n])
                     rest = rest[n:]
-                params = GLib.Variant(sig, tuple(conv(t, x) for t, x in zip(types, args)))
+                params = GLib.Variant.new_tuple(*(conv(t, x) for t, x in zip(types, args, strict=True)))
             v = bus.call_sync(NAME, path or PATH, NAME + "." + iface, method, params, None, 0, 60000, None)
             reply(["ok", v.unpack()])
         elif op == "get":
