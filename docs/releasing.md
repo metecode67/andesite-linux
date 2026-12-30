@@ -53,8 +53,8 @@ while the required caches and artifacts are still available.
 
 A failure **in** `publish` is different. The script uploads packages to
 `packages` first, replaces its index and signature, and attempts to remove
-obsolete packages. Only then does it upload files to the versioned release, which is
-kept as a draft until all uploads finish. A failed publish job therefore does
+obsolete packages. Only then does it create the versioned release as a draft and upload its files,
+marking the release public after the uploads finish. A failed publish job therefore does
 not mean that the public package repository was left unchanged. It may have
 been partly updated.
 
@@ -64,12 +64,12 @@ repository healthy. If uploads failed temporarily and no newer run has
 published packages in the meantime, rerun the failed publish job in the
 original workflow run to reuse its image and repository artifacts. Do not
 rerun an older publication over newer packages, or start a new release with
-the same tag; the initial name check rejects an existing tag. Confirm success of the
-publish job and the versioned release's final state before announcing it.
+the same tag; the initial name check rejects an existing tag. Confirm success
+of the publish job and the versioned release's final state before announcing it.
 
-The key is only in the steps that check it and that build and sign the
-package indexes and finished images, not in the jobs that compile the packages. Only the last job
-may write to the repository.
+The official secret key is provided only to the key-checking and image-building
+steps, not to the jobs that compile the packages. Only the last job may write to
+the repository.
 
 ## By hand
 
