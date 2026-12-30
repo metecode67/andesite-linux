@@ -1,6 +1,6 @@
 name=desktop-tiling
 version=$DISTRO_VERSION
-release=1
+release=2
 summary="An additional session: the tiling compositor sway with matching tools"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
@@ -13,6 +13,10 @@ build() {
 	cd "$SRC/out"
 	gcc $CFLAGS -Wall -Wextra $LDFLAGS -o desktop-status "$RECIPE/src/status.c"
 	gcc $CFLAGS -Wall -Wextra $LDFLAGS -o desktop-focused "$RECIPE/src/focused.c" -ljson-c
+}
+
+check() {
+	sh "$RECIPE/test-screenshot.sh"
 }
 
 package() {
