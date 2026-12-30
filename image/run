@@ -1,20 +1,32 @@
 #!/bin/bash
-# shellcheck disable=SC1007,SC1010,SC1091,SC2034,SC2046,SC2054,SC3013
-# Start an image in QEMU.  image/run [-u] [-s] [-d DISK] [ISO] [-- qemu options]
+# shellcheck disable=SC2054
+# Start an image in QEMU.  image/run [-u] [-s] [-d DISK] [-D | ISO] [-- qemu options]
 #   -u  UEFI instead of BIOS     -s  serial console in this terminal, no window
-#   -d  also attach this disk image (made with 12 GiB if it is not there)
+#   -d  attach a disk image (create a 12 GiB qcow2 disk when installing from an ISO)
+#   -D  boot only the existing disk given with -d, without an ISO
 set -euo pipefail
-cd "$(dirname "$(readlink -f "$0")")/.."
-B=${ANDESITE_BUILD:-build}
-uefi='' serial='' disk=''
-while getopts usd:h o; do
-	case $o in u) uefi=1 ;; s) serial=1 ;; d) disk=$OPTARG ;; *) sed -n '3,6s/^# *//p' "$0"; exit 2 ;; esac
+B=${ANDESITE_BUILD:-"$(dirname "$(readlink -f "$0")")/../build"}
+uefi='' serial='' disk='' disk_only=''
+while getopts usDd:h o; do
+	case $o in
+	u) uefi=1 ;; s) serial=1 ;; d) disk=$OPTARG ;; D) disk_only=1 ;;
+	h) sed -n '3,6s/^# *//p' "$0"; exit 0 ;;
+	*) sed -n '3,6s/^# *//p' "$0" >&2; exit 2 ;;
+	esac
 done
-shift $((OPTIND - 1))
+# getopts consumes -- when it comes before the optional ISO argument.
+prev=$((OPTIND - 1))
+separator=
+if ((prev)) && [[ ${!prev} == -- ]]; then separator=1; fi
+shift "$prev"
 iso=
-if [[ $# -gt 0 && $1 != -- ]]; then iso=$1; shift; fi
-[[ ${1-} == -- ]] && shift
-if [[ -z $iso ]]; then
+if [[ -z $separator && $# -gt 0 ]]; then
+	iso=$1; shift
+	[[ ${1-} == -- ]] && shift
+fi
+if [[ $disk_only ]]; then
+	[[ -f $disk && -z $iso ]] || { echo "-D needs an existing disk image (-d) and no ISO" >&2; exit 2; }
+elif [[ -z $iso ]]; then
 	for f in "$B"/images/*.iso; do
 		[[ -f $f && ( -z $iso || $f -nt $iso ) ]] && iso=$f
 	done
@@ -22,14 +34,14 @@ elif [[ ! -f $iso ]]; then
 	echo "image/run: cannot find $iso" >&2
 	exit 1
 fi
-[[ -n $iso || -n $disk ]] || { echo "no image; run: make iso" >&2; exit 1; }
-args=(-m 3G -smp 2 -device virtio-rng-pci -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22)
-if [[ -w /dev/kvm ]]; then args+=(-enable-kvm -cpu host); else args+=(-cpu max); fi
-[[ -z $iso ]] || args+=(-cdrom "$iso")
 if [[ -n $disk ]]; then
-	[[ -e $disk ]] || qemu-img create -f qcow2 "$disk" 12G
-	args+=(-drive "file=$disk,if=virtio")
+	[[ -f $disk || ( ! -e $disk && ! -L $disk ) ]] || { echo "not a disk image: $disk" >&2; exit 2; }
+	[[ ! $disk -ef $iso ]] || { echo "the disk and ISO must be different files" >&2; exit 2; }
 fi
+[[ -n $iso || -f $disk ]] || { echo "no image; run: make iso" >&2; exit 1; }
+args=(-m 3G -smp 2 -device virtio-rng-pci -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22)
+if [[ -w /dev/kvm && -z ${ANDESITE_NO_KVM:-} ]]; then args+=(-enable-kvm -cpu host); else args+=(-cpu max,avx2=off); fi
+[[ -z $iso ]] || args+=(-cdrom "$iso" -boot once=d)
 if [[ $uefi ]]; then
 	code=
 	for f in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd \
@@ -37,7 +49,11 @@ if [[ $uefi ]]; then
 	[[ $code ]] || { echo "OVMF is not installed" >&2; exit 1; }
 	vars=$(mktemp); trap 'rm -f "$vars"' EXIT
 	cp "${code/CODE/VARS}" "$vars"
-	args+=(-machine q35 -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$vars")
+	args+=(-machine q35 -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=${vars//,/,,}")
+fi
+if [[ -n $disk ]]; then
+	[[ -e $disk ]] || qemu-img create -f qcow2 -- "$disk" 12G
+	args+=(-drive "file=${disk//,/,,},if=virtio")
 fi
 if [[ $serial ]]; then args+=(-nographic); else args+=(-vga virtio -device virtio-sound-pci); fi
 qemu-system-x86_64 "${args[@]}" "$@"

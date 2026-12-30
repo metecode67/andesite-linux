@@ -82,8 +82,24 @@ sudo make iso
 ## Boot in QEMU
 
 Install QEMU for x86, qemu-img and xorriso. UEFI tests also need OVMF.
-KVM speeds up the tests when available. To see the available tests and run
-a single BIOS boot against the newest image, use
+To try an installation on a disposable virtual disk, run the first command,
+install Andesite in the guest, then shut it down. The second command boots
+only the installed disk, even while the ISO is still in `build/images`.
+
+```sh
+image/run -u -d ./test.qcow2
+image/run -u -D -d ./test.qcow2
+```
+
+Omit `-u` for BIOS. Without `-D` the launcher picks the newest ISO unless
+you supply its path. It creates a 12 GiB disk only when an ISO is available.
+Paths you supply are relative to your current directory. Use `-s` for a
+serial console and `--` for extra QEMU options, as in
+`image/run -s -- -snapshot`. KVM is used when available. Set
+`ANDESITE_NO_KVM=1` to run with software emulation.
+
+To see the available tests and run a single BIOS boot against the newest
+image, use
 
 ```sh
 tests/boot/run --list
