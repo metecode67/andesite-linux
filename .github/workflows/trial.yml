@@ -1,49 +1,23 @@
-# Temporary, on this branch alone: do the new packages build with Andesite's own toolchain?
+# Temporary, on this branch alone.
 name: Trial
 on: { push: { branches: [claude/screen-reader-trial] } }
 permissions: { contents: read }
 concurrency: { group: trial, cancel-in-progress: true }
-env: { ANDESITE_JOBS: 3, ANDESITE_UNSIGNED: 1 }
 jobs:
-  sources:
+  kmod:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/prepare
       - run: |
-          rc=0
-          for p in at-spi2-core dotconf espeak-ng gobject-introspection gobject-typelibs gtk3 libsndfile orca python-cairo python-dasbus python-gobject sonic speech-dispatcher; do
-            if out=$(tools/fetch "$p" 2>&1); then good="$good $p"; else
-              rc=1; out="$out $(tools/fetch --hash "$p" 2>&1 | tail -4)"
-              echo "::error title=$p::${out//$'\n'/%0A}"
-            fi
-          done
-          echo "::notice title=checksums match::$good"
-          exit $rc
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy: { fail-fast: false, matrix: { include: [ { name: voice, packages: speech-dispatcher python-dasbus at-spi2-core }, { name: desktop, packages: orca labwc } ] } }
-    name: ${{ matrix.name }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/prepare
-      - uses: actions/cache/restore@v6
-        with:
-          path: stage1.tar.zst
-          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf', 'packages/musl/*.patch') }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v6
-        with: { path: build/repo, key: repo-none, restore-keys: repo- }
-      - run: |
-          sudo tar -C build -I zstd -xf stage1.tar.zst && rm stage1.tar.zst
-          sudo --preserve-env=ANDESITE_UNSIGNED,ANDESITE_JOBS tools/buildall --time-limit 340 ${{ matrix.packages }} 2>&1 | tee all.log
-          exit ${PIPESTATUS[0]}
+          mkdir -p t; exec > >(tee t/log) 2>&1; set -x
+          tools/fetch kmod autoconf automake libtool m4 >/dev/null
+          cd t; tar tvf ../build/sources/kmod-34.tar.xz | grep -E -- '->|m4/|gtk-doc'
+          tar xf ../build/sources/kmod-34.tar.xz
+          grep -rn -i "gtk.doc" kmod-34/configure.ac kmod-34/Makefile.am kmod-34/libkmod/docs/Makefile.am | head -20
+          ( for p in autoconf-2.73 automake-1.20 libtool-2.6.2; do tar xf ../build/sources/$p.tar.xz; (cd $p; ./configure --prefix=$PWD/../p && make -j4 && make install); export PATH=$PWD/p/bin:$PATH; done ) > build.log 2>&1 || tail -5 build.log
+          export PATH=$PWD/p/bin:$PATH; automake --version | head -1
+          cp -a kmod-34 a; cp -a kmod-34 b
+          (cd a; autoreconf -fi 2>&1 | tail -5)
+          (cd b; find . -xtype l -print -delete; autoreconf -fi 2>&1 | tail -8 && ./configure --disable-manpages >/dev/null 2>&1; echo configure $?)
       - if: always()
-        run: |
-          tail -c 3000 all.log | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g;s/^/::notice title=end of the build::/' ; echo
-          for f in $(grep -oE 'build/logs/[^ ]+\.log' all.log | sort -u | head -6); do
-            sudo tail -c 3500 "$f" | sed ":a;N;\$!ba;s/%/%25/g;s/\n/%0A/g;s|^|::error title=$(basename "$f")::|"; echo
-          done
-          grep -h "^==> warning\|warning: " build/logs/{at-spi2-core,dotconf,espeak-ng,gobject-introspection,gobject-typelibs,gtk3,libsndfile,orca,python-cairo,python-dasbus,python-gobject,sonic,speech-dispatcher,labwc}.log 2>/dev/null | grep -iv "\.c:\|\.h:" | head -40 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g;s/^/::notice title=warnings::/'
-          ls -l build/repo/{at-spi2-core,dotconf,espeak-ng,gobject,gtk3,libsndfile,orca,python-,sonic,speech,labwc}*.qpk 2>/dev/null | awk '{print $5, $9}' | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g;s/^/::notice title=packages::/'
+        run: grep -v '^+' t/log | tail -c 9000 | split -C 3500 - part. ; for f in part.*; do sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g;s/^/::notice title=kmod::/' $f; echo; done
