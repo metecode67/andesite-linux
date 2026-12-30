@@ -11,8 +11,8 @@
   <schema id="org.andesite.desktop" path="/org/andesite/desktop/">
     <!-- Look -->
     <key name="color-scheme" enum="org.andesite.ColorScheme"><default>'dark'</default><summary>Dark, light, or by time of day</summary></key>
-    <key name="accent" enum="org.andesite.Accent"><default>'ember'</default><summary>Accent colour</summary></key>
-    <key name="wallpaper" type="s"><default>''</default><summary>Picture file; empty for the default of the colour scheme</summary></key>
+    <key name="accent" enum="org.andesite.Accent"><default>'ember'</default><summary>Accent color</summary></key>
+    <key name="wallpaper" type="s"><default>''</default><summary>Picture file; empty for the default of the color scheme</summary></key>
     <key name="wallpaper-fit" enum="org.andesite.WallpaperFit"><default>'fill'</default></key>
     <key name="text-scale" type="d"><range min="0.75" max="2.0"/><default>1.0</default><summary>Text size</summary></key>
     <key name="display-scale" type="a{sd}"><default>{}</default><summary>Scale of each display, by connector name</summary></key>

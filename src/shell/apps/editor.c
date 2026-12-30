@@ -833,7 +833,7 @@ static Editor *editor_new(GtkApplication *app)
   gtk_menu_button_set_direction(GTK_MENU_BUTTON(e->language), GTK_ARROW_UP);
   gtk_widget_add_css_class(e->language, "flat");
   gtk_widget_add_css_class(e->language, "caption");
-  gtk_widget_set_tooltip_text(e->language, "Kind of text, for the colours");
+  gtk_widget_set_tooltip_text(e->language, "Kind of text, for the colors");
   gtk_box_append(GTK_BOX(bottom), e->status);
   gtk_box_append(GTK_BOX(bottom), e->language);
 

@@ -9,12 +9,12 @@ static void update(gpointer data)
     Up *u = data;
     gint64 n = andesite_get_int("Packages", "Updates", 0), last = andesite_get_int("Packages", "LastCheck", 0);
     gboolean busy = u->job && !andesite_job_is_finished(u->job);
-    g_autofree char *title = busy ? g_strdup(u->refresh_only ? "Looking for updates…" : "Updating…") : n > 1 ? g_strdup_printf("%d updates are ready", (int)n) : g_strdup(n ? "One update is ready" : "Andesite is up to date");
+    g_autofree char *title = busy ? g_strdup(u->refresh_only ? "Looking for updates…" : "Updating…") : n > 1 ? g_strdup_printf("%d updates are ready", (int)n) : g_strdup(n ? "One update is ready" : last ? "Andesite is up to date" : "Updates have not been checked yet");
     g_autoptr(GDateTime) then = last ? g_date_time_new_from_unix_local(last) : NULL;
-    g_autofree char *when = then ? g_date_time_format(then, "Last checked %e %B, %H:%M") : g_strdup("Not checked yet");
+    g_autofree char *when = then ? g_date_time_format(then, "Last checked %e %B, %H:%M") : g_strdup("See if something newer is available");
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(u->status), title);
     adw_action_row_set_subtitle(ADW_ACTION_ROW(u->status), busy ? andesite_job_get_message(u->job) : when);
-    gtk_image_set_from_icon_name(GTK_IMAGE(u->icon), n || busy ? "software-update-available-symbolic" : "object-select-symbolic");
+    gtk_image_set_from_icon_name(GTK_IMAGE(u->icon), n || busy || !last ? "software-update-available-symbolic" : "object-select-symbolic");
     gtk_button_set_label(GTK_BUTTON(u->button), busy ? "Cancel" : n ? "Update all" : "Check now");
     if (n && !busy)
         gtk_widget_add_css_class(u->button, "suggested-action");

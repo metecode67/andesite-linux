@@ -300,6 +300,7 @@ GtkWidget *page_users_new(void)
     gtk_button_set_child(GTK_BUTTON(add), adw_button_content_new());
     adw_button_content_set_icon_name(ADW_BUTTON_CONTENT(gtk_button_get_child(GTK_BUTTON(add))), "list-add-symbolic");
     adw_button_content_set_label(ADW_BUTTON_CONTENT(gtk_button_get_child(GTK_BUTTON(add))), "Add account");
+    gtk_widget_set_valign(add, GTK_ALIGN_CENTER);
     g_signal_connect(add, "clicked", G_CALLBACK(on_add), NULL);
     adw_preferences_group_set_title(group, "Accounts");
     adw_preferences_group_set_header_suffix(group, add);

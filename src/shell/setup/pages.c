@@ -456,7 +456,7 @@ GtkWidget *page_look(Flow *f)
 		g_signal_connect(b, "toggled", G_CALLBACK(scheme_toggled), f);
 		gtk_box_append(GTK_BOX(cards), b);
 	}
-	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *l = gtk_label_new(_("Accent colour"));
+	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *l = gtk_label_new(_("Accent color"));
 	gtk_widget_add_css_class(l, "heading");
 	gtk_widget_set_halign(row, GTK_ALIGN_CENTER);
 	g_autoptr(GString) css = g_string_new(NULL);

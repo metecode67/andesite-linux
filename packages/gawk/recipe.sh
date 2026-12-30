@@ -14,7 +14,14 @@ build() {
 	./configure --prefix=/usr --libdir=/usr/lib --libexecdir=/usr/lib --sysconfdir=/etc --disable-nls
 	make
 }
-check() { make check; }
+# Four of the tests cannot pass here: testext (musl words an error message differently), case-check (musl's
+# case table has no pair for U+1E9E), clos1way6 (order of two lines) and pma (refuses to run as root).
+check() {
+	make check && return
+	(cd test && echo _*) | tr ' ' '\n' | grep -vxE '_(testext|case-check|clos1way6|pma)' || return 0
+	PAGER=cat make -C test diffout
+	return 1
+}
 package() {
 	make DESTDIR="$PKG" install
 	rm "$PKG/etc/profile.d/gawk.csh"

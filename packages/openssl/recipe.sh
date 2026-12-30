@@ -18,7 +18,11 @@ build() {
 	make
 }
 
-check() { make test HARNESS_JOBS="$JOBS"; }
+check() {
+	local skip=
+	[ -e /proc/net/if_inet6 ] || skip=-test_bio_dgram # opens an IPv6 socket
+	make test HARNESS_JOBS="$JOBS" TESTS="$skip"
+}
 
 package() {
 	make DESTDIR="$PKG" install_sw install_ssldirs install_man_docs
