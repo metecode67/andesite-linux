@@ -511,7 +511,8 @@ ask_disk() {
 	ui_menu -d "${DISK:-}" "Disk" "Where should $NAME go? The disk you choose will be erased completely, but not before you have confirmed it." "${items[@]}" || return 1
 	if [[ $REPLY == manual ]]; then MODE=manual ENCRYPT=no; ask_manual; return; fi
 	MODE=disk DISK=$REPLY
-	if ui_yesno -n "Encryption" "Encrypt the disk? You will type a passphrase each time the computer starts. Without it nobody can read your files, not even you." "Encrypt" "Do not encrypt"; then
+	ui_ask_bool -n "Encryption" "Encrypt the disk? You will type a passphrase each time the computer starts. Without it nobody can read your files, not even you." "Encrypt" "Do not encrypt" || return 1
+	if [[ $REPLY == yes ]]; then
 		ui_password "Encryption" "Choose a passphrase of several words." || return 1
 		ENCRYPT=yes PASSPHRASE=$REPLY
 	else ENCRYPT=no PASSPHRASE=; fi
@@ -569,7 +570,8 @@ ask_profile() {
 	check_profile desktop >/dev/null && items+=(desktop "Desktop    the Andesite desktop on Wayland, with a terminal, browser and sound")
 	ui_menu -d "$PROFILE" "Software" "What should be installed? You can add packages later with quarry." "${items[@]}" || return 1
 	PROFILE=$REPLY
-	if ui_yesno -n "Remote login" "Start the SSH server, so that you can log in over the network?"; then SSH=yes; else SSH=no; fi
+	ui_ask_bool -n "Remote login" "Start the SSH server, so that you can log in over the network?" || return 1
+	SSH=$REPLY
 }
 ask_users() {
 	while :; do
@@ -587,7 +589,8 @@ ask_users() {
 	done
 	ui_password "Your account" "Password for $USER_NAME:" || return 1
 	USER_PASSWORD=$REPLY USER_ADMIN=yes
-	if ui_yesno -n "Administrator" "$USER_NAME can do everything with \"doas\" and the password you just chose. Do you want a separate password for root as well?"; then
+	ui_ask_bool -n "Administrator" "$USER_NAME can do everything with \"doas\" and the password you just chose. Do you want a separate password for root as well?" || return 1
+	if [[ $REPLY == yes ]]; then
 		ui_password "Administrator" "Password for root:" || return 1
 		ROOT_PASSWORD=$REPLY
 	else ROOT_PASSWORD=; fi
