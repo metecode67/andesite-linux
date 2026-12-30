@@ -22,7 +22,7 @@ done
 glib-compile-schemas "$tmp/schemas"
 export XDG_RUNTIME_DIR=$tmp/run HOME=${MOCK_HOME:-$tmp/home} XDG_CONFIG_HOME=${MOCK_HOME:-$tmp/home}/.config
 export GSETTINGS_SCHEMA_DIR=$tmp/schemas GSETTINGS_BACKEND=keyfile GSK_RENDERER=cairo GDK_BACKEND=wayland
-export XDG_DATA_DIRS=$here/../../src/shell/data:$build/data:/usr/local/share:/usr/share
+export XDG_DATA_DIRS=$here/../../src/shell/data:$build/data:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 LIBSEAT_BACKEND=noop XDG_CURRENT_DESKTOP=Andesite
 unset DISPLAY WAYLAND_DISPLAY
 for b in system session; do
@@ -31,8 +31,9 @@ done
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/run/system DBUS_SESSION_BUS_ADDRESS=unix:path=$tmp/run/session
 for _ in {1..50}; do [ -S "$tmp/run/system" ] && [ -S "$tmp/run/session" ] && break; sleep 0.05; done
 "$here/andesited-mock" & pids+=($!)
+gdbus wait --system --timeout 10 org.andesite.System1 || { echo "mock service did not start" >&2; exit 1; }
 if ((compositor)); then
-  mkdir -p "$tmp/labwc"; [ -d "${LABWC_CONFIG:-}" ] && cp -r "$LABWC_CONFIG/." "$tmp/labwc/"
+  mkdir -p "$tmp/labwc"; [ -d "${LABWC_CONFIG:-}" ] && cp -R "$LABWC_CONFIG/." "$tmp/labwc/"
   labwc -C "$tmp/labwc" >"$tmp/labwc.log" 2>&1 & pids+=($!)
   for _ in {1..100}; do s=$(find "$tmp/run" -name 'wayland-*' ! -name '*.lock' -printf '%f\n' | head -1); [ -n "$s" ] && break; sleep 0.05; done
   [ -n "$s" ] || { cat "$tmp/labwc.log" >&2; exit 1; }
@@ -41,8 +42,13 @@ if ((compositor)); then
 fi
 if [ -n "${SHELL_CMD:-}" ]; then bash -c "$SHELL_CMD" & pids+=($!); sleep 1; fi
 if [ -n "$shot" ]; then
-  "$@" & pids+=($!)
+  "$@" & app=$!; pids+=("$app")
   sleep "$wait"
+  if ! kill -0 "$app" 2>/dev/null; then
+    echo "program exited before screenshot: $1" >&2
+    wait "$app"
+    exit 1
+  fi
   grim "$shot"; echo "screenshot: $shot"
 else
   "$@"

@@ -1,0 +1,65 @@
+"""Check the session launcher and mock runner without a display or compositor."""
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+TOP = Path(__file__).resolve().parents[2]
+RUN = TOP / "tests/mock/run"
+TILING = TOP / "packages/desktop-tiling/bin/start-tiling"
+MOCK_TOOLS = ("dbus-daemon", "gdbus", "glib-compile-schemas")
+
+
+class DesktopLaunch(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        self.env = dict(os.environ, HOME=scratch.name, PATH=f"{scratch.name}:{os.environ['PATH']}")
+        for key in ("WAYLAND_DISPLAY", "SHELL_CMD", "MOCK_HOME"):
+            self.env.pop(key, None)
+
+    def stub(self, name, script):
+        path = self.home / name
+        path.write_text("#!/bin/sh\n" + script + "\n")
+        path.chmod(0o755)
+
+    def test_tiling_runtime_directory(self):
+        runtime = self.home / "runtime with spaces"
+        self.env.update(XDG_RUNTIME_DIR=str(runtime), XDG_STATE_HOME=str(self.home), WLR_BACKENDS="headless")
+        self.stub("dbus-run-session", 'echo "$* $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP"')
+        result = subprocess.run(["sh", TILING], env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
+        log = self.home / "andesite/desktop.log"
+        self.assertEqual(log.read_text().strip(), "-- sway wayland sway")
+        self.stub("id", f"echo {os.getuid() + 1}")
+        result = subprocess.run(["sh", TILING], env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("belongs to somebody else", result.stderr)
+
+    @unittest.skipUnless(importlib.util.find_spec("gi") and all(map(shutil.which, MOCK_TOOLS)),
+                         "needs PyGObject, D-Bus and GLib tools")
+    def test_mock_is_ready_and_early_exits_fail(self):
+        result = subprocess.run([RUN, "-m", self.home, "gdbus", "introspect", "--system",
+                                 "--dest", "org.andesite.System1", "--object-path", "/org/andesite/System1"],
+                                env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("interface org.andesite.System1.Locale", result.stdout)
+        shot = self.home / "shot.png"
+        self.stub("grim", 'touch "$1"')
+        for code in (0, 7):
+            result = subprocess.run([RUN, "-m", "-s", shot, "-w", "0.2", self.home,
+                                     "sh", "-c", f"exit {code}"],
+                                    env=self.env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, code or 1, result.stderr)
+            self.assertIn("program exited before screenshot", result.stderr)
+            self.assertFalse(shot.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
