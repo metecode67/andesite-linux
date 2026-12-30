@@ -18,3 +18,6 @@ andesite_dep = declare_dependency(
   # Keep the resource constructor, which nothing refers to by name.
   link_whole: andesite_lib,
   dependencies: [gio, gtk, adw, wp])
+
+audio_test = executable('test-audio', 'test-audio.c', dependencies: andesite_dep)
+test('audio', audio_test)
