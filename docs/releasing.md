@@ -37,7 +37,7 @@ trusts the official key will not trust indexes signed by the temporary one.
 |---|---|
 | sources | Checks the release name and key if publishing, downloads the source archives |
 | bootstrap | The cross toolchain and the seed system |
-| packages 1 to 6 | The packages, in turns of up to six hours; those with nothing left to do end at once |
+| packages 1 to 8 | The packages, in turns of up to six hours; those with nothing left to do end at once |
 | image | Signs the package index, builds the standard and desktop images, starts and installs them in virtual machines |
 | publish | Updates the live release `packages`, from which installed systems download, then uploads the ISO and source assets to the versioned release |
 

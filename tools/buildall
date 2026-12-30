@@ -153,6 +153,7 @@ def main():
                     ok.append(n)
                 else:
                     failed[n] = f"see build/logs/{n}.log"
+                    andesite.say(f"FAILED  {n}")  # and again at the end
                     broken_recipe[n] = hashes[n]
             # A failed package whose recipe was changed meanwhile gets another try.
             if broken_recipe and time.time() - looked > 5:
