@@ -90,7 +90,11 @@ ui_text() { # row: print UI_TEXT from there
 ui_key() { # sets KEY to a character or a name
 	local k rest
 	KEY=
-	IFS= read -rsn1 -d '' k || { [[ -n $k ]] || { KEY=eof; return; }; }
+	# With no byte to consume, returning to a dialog would redraw it forever.
+	if ! IFS= read -rsn1 -d '' k && [[ -z $k ]]; then
+		ui_stop
+		exit 1
+	fi
 	case $k in
 	$'\e')
 		if IFS= read -rsn1 -t 0.05 -d '' rest; then
@@ -111,7 +115,6 @@ ui_key() { # sets KEY to a character or a name
 	[[:cntrl:]]) KEY=none ;;
 	*) KEY=$k ;;
 	esac
-	[[ $KEY == eof ]] && { ui_stop; exit 1; }
 	return 0
 }
 

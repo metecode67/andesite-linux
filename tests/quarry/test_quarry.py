@@ -433,6 +433,34 @@ class Basics(Base):
         (self.root / "etc/quarry.d/main.repo").write_text("nonsense\n")
         self.assertIn("main.repo:1", self.q("list", ok=False))
 
+    def test_repository_priority_for_versioned_requests(self):
+        # An older local override must not be silently replaced with the
+        # shadowed upstream copy just because a request has a version bound.
+        upstream = self.t / "upstream"
+        upstream.mkdir()
+        shutil.move(self.pkg("lib", "2-1"), upstream)
+        shutil.move(self.pkg("app", depend="lib>=2"), upstream)
+        self.pkg("lib", "1-1")
+        self.index(repo=upstream)
+        self.index()
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "upstream.repo").write_text(f"url = file://{upstream}\n")
+        local = conf / "00-local.repo"
+        local.write_text(f"url = file://{self.repo}\n")
+        self.q("--key", self.t / "k.pub", "sync")
+
+        self.q("install", "lib>=2", ok=False)
+        self.assertIn("lib>=2", self.q("install", "app", ok=False))
+        self.assertEqual(self.installed(), {})
+        self.q("install", "lib")
+        self.assertEqual(self.installed(), {"lib": "1-1"})
+
+        # Removing the override exposes the already synced upstream copy.
+        local.unlink()
+        self.q("install", "app")
+        self.assertEqual(self.installed(), {"app": "1.0-1", "lib": "2-1"})
+
 
 class Porcelain(Base):
     def records(self, *args):
