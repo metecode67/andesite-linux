@@ -226,7 +226,7 @@ class VM:
         """Run a command in the shell on the serial line; returns its output."""
         self.buf = ""
         self.send(cmd + "\necho \"@rc=$?@\"\n")
-        m = self.expect(r"(?s)(.*?)@rc=(\d+)@\n", timeout)
+        m = self.expect(r"(?s)\A(.*?)@rc=(\d+)@\n", timeout)
         out = m[1].replace("@@> ", "").strip("\n")
         if check and m[2] != "0":
             raise Failure(f"{self.name}: \"{cmd}\" failed ({m[2]}):\n{out[-1500:]}")

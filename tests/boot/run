@@ -235,6 +235,8 @@ def live_bios(ctx, work):
         check_network(vm, ctx.port)
         vm.run("quarry list | head -n 3 && command -v andesite-install")
         check_defaults(vm)
+        if ctx.text == "standard":  # from the medium, also when the repository on the network does not answer
+            vm.run("doas quarry -y remove tmux && ! command -v tmux && doas quarry -y install tmux && tmux -V", 180)
         power_off(vm, "doas reboot")
 
 
