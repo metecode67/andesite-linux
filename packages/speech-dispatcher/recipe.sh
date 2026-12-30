@@ -7,7 +7,7 @@ license="GPL-2.0-or-later AND LGPL-2.1-or-later"
 sources=("https://github.com/brailcom/speechd/releases/download/$version/speech-dispatcher-$version.tar.gz")
 sha256=("b14a5238d287d2dcce4dd42bbd66ca65fa228e7e683708267f7b34036f7ba4b4")
 depends=(musl glib dotconf libsndfile espeak-ng pipewire)
-makedepends=(pkgconf python)
+makedepends=(pkgconf python gettext)
 conffiles=(/etc/speech-dispatcher/clients/emacs.conf /etc/speech-dispatcher/modules/espeak-ng.conf
 	/etc/speech-dispatcher/speechd.conf)
 
