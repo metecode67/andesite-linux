@@ -1,6 +1,6 @@
 name=desktop-tiling
 version=$DISTRO_VERSION
-release=2
+release=3
 summary="An additional session: the tiling compositor sway with matching tools"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
