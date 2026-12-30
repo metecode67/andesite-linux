@@ -167,7 +167,20 @@ valid_keymap() {
 }
 
 valid_mount() {
+	# mount_kernel supplies these trees inside the target.
+	case $1 in /dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/run|/run/*) return 1 ;; esac
 	[[ $1 == / || ( $1 =~ ^(/[A-Za-z0-9._-]+)+$ && ! $1 =~ (^|/)\.\.?(/|$) ) ]]
+}
+
+check_formatter() {
+	local tool
+	case $1 in
+	ext4|btrfs|xfs) tool=mkfs.$1 ;;
+	vfat) tool=mkfs.fat ;;
+	mkswap) tool=mkswap ;;
+	*) return 0 ;;
+	esac
+	command -v "$tool" >/dev/null || echo "cannot format $2 without $tool"
 }
 
 validate_layout() { # Check the whole plan before formatting any device.
@@ -200,6 +213,7 @@ validate_layout() { # Check the whole plan before formatting any device.
 			while read -r parent; do
 				[[ -z $parent || $parent == "$REPLY" ]] || parents[$parent]=$dev
 			done <<<"$DEVICE_CHAIN"
+			type=$act
 			if [[ $mp == swap ]]; then
 				case $act in
 				keep) [[ $(blkid -s TYPE -o value "$dev") == swap ]] ||
@@ -220,6 +234,10 @@ validate_layout() { # Check the whole plan before formatting any device.
 			elif [[ $act != @(ext4|vfat|btrfs|xfs) ]]; then
 				echo "unknown action \"$act\" for $dev"
 			fi
+			if [[ $mp == / && $type == @(vfat|msdos|exfat) ]]; then
+				echo "FAT cannot be used for /"
+			fi
+			check_formatter "$act" "$dev"
 		done
 		for parent in "${!parents[@]}"; do
 			if [[ ${devices[$parent]+yes} ]]; then
@@ -711,7 +729,8 @@ ask_manual() {
 				fi
 				continue
 			fi
-			items=(keep "Keep the file system and its files" ext4 "Format as ext4" vfat "Format as FAT32 (for /boot/efi)")
+			items=(keep "Keep the file system and its files" ext4 "Format as ext4")
+			[[ $d == / ]] || items+=(vfat "Format as FAT32 (for /boot/efi)")
 			command -v mkfs.btrfs >/dev/null && items+=(btrfs "Format as btrfs")
 			command -v mkfs.xfs >/dev/null && items+=(xfs "Format as xfs")
 			ui_menu -d "$([[ $d == / ]] && echo ext4 || echo keep)" "$p" "Formatting erases everything on $p." "${items[@]}" || { unset "mp[$p]" "act[$p]"; continue; }
