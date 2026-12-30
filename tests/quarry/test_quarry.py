@@ -260,6 +260,31 @@ class Basics(Base):
         self.r("install", "y")
         self.assertIn("mta-a", self.installed())
 
+    def test_repository_check_versioned_providers(self):
+        self.pkg("a-bare", "9.0-1", provide="api")
+        self.pkg("b-range", provide="api>=3")
+        self.pkg("c-old", "9.0-1", provide="api=1")
+        self.pkg("client", depend="api>=2")
+
+        def check():
+            return subprocess.run([sys.executable, TOP / "tools/mkrepo", "--check", self.repo],
+                                  env=os.environ | {"ANDESITE_BUILD": str(self.t / "build"), "ANDESITE_UNSIGNED": "1"},
+                                  capture_output=True, text=True)
+
+        r = check()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("client: dependency api>=2 is not in the repository", r.stdout)
+
+        self.pkg("d-good", provide="api=2.0-3")
+        self.pkg("e-good", provide="api=3.0")
+        r = check()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        idx = andesite.Index(self.repo / andesite.DB)
+        self.assertEqual(idx.find("api"), "a-bare")
+        self.assertEqual(idx.closure(["client"]), (["d-good", "client"], []))
+        self.assertEqual(idx.find("api>2.0-3"), "e-good")
+        self.assertIsNone(idx.find("api>3.0"))
+
     def test_build_index_agrees_with_quarry_on_providers(self):
         self.pkg("early", "9.0-1", provide=["mail", "other=8"])
         self.pkg("legacy", provide="mail=1.0")
