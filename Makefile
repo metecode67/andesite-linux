@@ -10,6 +10,7 @@ help:
 	@echo 'Andesite Linux build'
 	@echo
 	@echo '  make bootstrap   cross toolchain and the stage1 seed (once)'
+	@echo '  make test-tools  exercise package tools without root'
 	@echo '  make packages    build every package that is not up to date (PKGS="a b" for some)'
 	@echo '  make repo        rebuild, sign and check the repository index'
 	@echo '  make iso         live and installer image in build/images'
@@ -18,7 +19,7 @@ help:
 	@echo '  make clean       remove work directories and images; keeps sources, seed and packages'
 	@echo '  make distclean   remove build/ altogether'
 	@echo
-	@echo 'Everything but `make test` needs root. Single packages: tools/mkpkg <name>.'
+	@echo 'Root is needed for bootstrap, packages and images. Single packages: tools/mkpkg <name>.'
 
 host: $(QUARRY)
 

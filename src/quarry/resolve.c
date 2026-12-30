@@ -292,6 +292,7 @@ static plan finish(void)
 plan resolve_install(const list *targets)
 {
 	final_init();
+	list requested = { 0 };
 	for (size_t i = 0; i < targets->n; i++) {
 		const char *t = targets->v[i];
 		pkg *p;
@@ -309,7 +310,8 @@ plan resolve_install(const list *targets)
 			p = candidate(&d, NULL);
 			if (have && pkg_satisfies(have, &d) && (!p || (vercmp(p->version, have->version) <= 0 && !opt.reinstall))) {
 				note("%s %s is already installed", have->name, have->version);
-				db_set_reason(have, true);
+				if (!have->explicit_ && !list_has(&requested, have->name))
+					list_add(&requested, have->name);
 				continue;
 			}
 			if (!p) {
@@ -327,7 +329,19 @@ plan resolve_install(const list *targets)
 		p->explicit_ = true;
 		select_pkg(p);
 	}
-	return finish();
+	/* Resolving the rest of the request can still fail, upgrade or replace
+	 * an already installed dependency. Leave disk changes to the transaction. */
+	plan t = finish();
+	for (size_t i = 0; i < requested.n; i++) {
+		pkg *p = map_get(&final.by_name, requested.v[i]);
+		if (!p)
+			p = map_get(&why, requested.v[i]);
+		if (p && p->installed)
+			list_add(&t.promote, p->name);
+		else if (p)
+			p->explicit_ = true;
+	}
+	return t;
 }
 
 plan resolve_upgrade(const list *names)
