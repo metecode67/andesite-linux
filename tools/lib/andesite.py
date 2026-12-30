@@ -604,11 +604,16 @@ def update_index(repo=None):
         # restores the old mtime. Inode and ctime make the metadata cache
         # invalidate on normal replacements without hashing every package.
         stamp = [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
-        text = None
-        if stamps.get(q.name, [None])[0] == stamp and q.name in old:
-            text = stamps[q.name][1]
-        if text is None:
-            text = read_pkginfo(q).strip() + f"\nfile = {q.name}\ncsize = {st.st_size}\nsha256 = {sha256_file(q)}\n"
+        was, text = stamps.get(q.name, [None, None]) if q.name in old else (None, None)
+        if was != stamp:
+            digest = f"sha256 = {sha256_file(q)}\n"
+            if was and was[:2] == stamp[:2] and digest not in text:
+                # A rebuilt package has a new mtime. This one was damaged, for example in a cache.
+                # Under its old checksum buildall builds it again, and quarry refuses it.
+                warn(f"{q.name} is damaged: its content changed since it was built")
+                stamp = was
+            else:
+                text = read_pkginfo(q).strip() + f"\nfile = {q.name}\ncsize = {st.st_size}\n{digest}"
         name, ver = (parse_info(text)[k][0] for k in ("name", "version"))
         if name in blocks and vercmp(blocks[name][0], ver) >= 0:
             continue

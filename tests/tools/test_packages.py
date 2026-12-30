@@ -112,6 +112,20 @@ class Recipes(unittest.TestCase):
         self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.update_index()")
         self.assertNotEqual(cache.read_text(), before)
 
+    def test_damaged_package_keeps_its_checksum(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        archive, = (self.build / "repo").glob("*.qpk")
+        was, data = archive.stat(), bytearray(archive.read_bytes())
+        data[-1] ^= 1
+        archive.unlink()  # as when a cache is unpacked: a new file with the old time
+        archive.write_bytes(data)
+        os.utime(archive, ns=(was.st_atime_ns, was.st_mtime_ns))
+        for _ in range(2):  # it is not forgotten either
+            self.assertIn("is damaged", self.run_command(
+                sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.update_index()"))
+            self.assertEqual(self.tool("buildall", "-n"), "build app 1-1\n")
+
     def test_ties_use_output_name_and_real_packages_win(self):
         self.recipe("bundle", "subpackages=(zzz)\nprovides_zzz=(api)\npackage_zzz() { :; }")
         self.recipe("lib", "provides=(api)")
