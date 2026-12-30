@@ -421,11 +421,13 @@ find_repo() {
 	return 0
 }
 # Use exactly the same package selection before and after preparing the disk.
-INSTALL_LIST=()
+INSTALL_LIST=() REPO_ARGS=()
 select_packages() {
 	local line extra v p
 	local -a fields
 	find_repo
+	if [[ -n $REPO ]]; then REPO_ARGS=(--repo "$REPO")
+	else REPO_ARGS=(--repo-dir /etc/quarry.d); fi
 	INSTALL_LIST=()
 	while IFS= read -r line || [[ -n $line ]]; do
 		read -ra fields <<<"${line%%#*}"
@@ -451,26 +453,29 @@ select_packages() {
 		fi
 	done
 }
-check_archives() (
+check_packages() (
 	# For local repositories Quarry reads the archives in place. A fresh
 	# package database includes dependencies already present on the live ISO.
-	local root
+	local root mode=$1
 	root=$(mktemp -d) || exit 1
 	trap 'rm -rf -- "$root"' EXIT
-	quarry --quiet --yes --no-sync --root "$root" --repo "$REPO" --download-only -- install "${INSTALL_LIST[@]}"
+	quarry --quiet --yes --no-sync --root "$root" "${REPO_ARGS[@]}" "$mode" -- install "${INSTALL_LIST[@]}"
 )
 prepare_packages() {
 	select_packages || return 1
 	case $REPO in
-	''|http://*|https://*) return 0 ;;
-	*) check_archives ;;
+	''|http://*|https://*)
+		# Keep --check offline. Before installing, verify the network
+		# indexes and resolve dependencies without downloading packages.
+		[[ -n $check ]] || check_packages --dry-run ;;
+	*) check_packages --download-only ;;
 	esac
 }
 install_packages() {
 	# The kernel hook runs once, when the configuration is complete.
 	mkdir -p "$T/etc/andesite" || return 1
 	: >"$T/etc/andesite/no-kernel-hook" || return 1
-	run quarry --yes --root "$T" ${REPO:+--repo "$REPO"} -- install "${INSTALL_LIST[@]}"
+	run quarry --yes --root "$T" "${REPO_ARGS[@]}" -- install "${INSTALL_LIST[@]}"
 }
 mount_kernel() {
 	mkdir -p "$T"/{dev,proc,sys,run}

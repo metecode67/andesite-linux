@@ -35,6 +35,7 @@ static const char usage_text[] =
 "      --porcelain     list, info, --dry-run: records for programs; changes: progress lines\n"
 "      --root DIR      work on the system in DIR\n"
 "      --repo URL|DIR  use only this repository\n"
+"      --repo-dir DIR  install: read .repo files from DIR on the host\n"
 "      --key FILE      trust only this public key (repeatable)\n"
 "      --allow-unsigned  accept unsigned repositories\n"
 "      --no-scripts    do not run install scripts\n"
@@ -313,14 +314,14 @@ static int cmd_verify(const list *a)
 	return bad != 0;
 }
 
-enum { O_ROOT = 256, O_REPO, O_KEY, O_UNSIGNED, O_NOSCRIPTS, O_NOREFRESH, O_NOSYNC, O_REINSTALL, O_OVERWRITE, O_CASCADE, O_DOWNLOAD, O_DRYRUN, O_PORCELAIN, O_AUTOREMOVE };
+enum { O_ROOT = 256, O_REPO, O_REPODIR, O_KEY, O_UNSIGNED, O_NOSCRIPTS, O_NOREFRESH, O_NOSYNC, O_REINSTALL, O_OVERWRITE, O_CASCADE, O_DOWNLOAD, O_DRYRUN, O_PORCELAIN, O_AUTOREMOVE };
 
 int main(int argc, char **argv)
 {
 	static const struct option longs[] = {
 		{ "yes", 0, 0, 'y' }, { "quiet", 0, 0, 'q' }, { "version", 0, 0, 'V' }, { "help", 0, 0, 'h' },
 		{ "explicit", 0, 0, 'e' }, { "upgradable", 0, 0, 'u' }, { "available", 0, 0, 'r' },
-		{ "root", 1, 0, O_ROOT }, { "repo", 1, 0, O_REPO }, { "key", 1, 0, O_KEY },
+		{ "root", 1, 0, O_ROOT }, { "repo", 1, 0, O_REPO }, { "repo-dir", 1, 0, O_REPODIR }, { "key", 1, 0, O_KEY },
 		{ "allow-unsigned", 0, 0, O_UNSIGNED }, { "no-scripts", 0, 0, O_NOSCRIPTS },
 		{ "no-refresh", 0, 0, O_NOREFRESH }, { "no-sync", 0, 0, O_NOSYNC }, { "reinstall", 0, 0, O_REINSTALL },
 		{ "overwrite", 0, 0, O_OVERWRITE }, { "cascade", 0, 0, O_CASCADE }, { "download-only", 0, 0, O_DOWNLOAD },
@@ -340,6 +341,7 @@ int main(int argc, char **argv)
 		case 'r': r = true; break;
 		case O_ROOT: root = optarg; break;
 		case O_REPO: opt.repo_url = optarg; break;
+		case O_REPODIR: opt.repo_dir = optarg; break;
 		case O_KEY: list_add(&opt.keys, optarg); break;
 		case O_UNSIGNED: opt.allow_unsigned = true; break;
 		case O_NOSCRIPTS: opt.no_scripts = true; break;
@@ -382,6 +384,8 @@ int main(int argc, char **argv)
 		die("--dry-run is for install, upgrade, remove and autoremove");
 	if (opt.dry_run && opt.download_only)
 		die("--dry-run and --download-only cannot be combined");
+	if (opt.repo_dir && (opt.repo_url || strcmp(cmd, "install")))
+		die("use --repo-dir with install and without --repo");
 	bool changes = cmds[k].changes && !opt.dry_run;
 
 	if (!strcmp(cmd, "keygen"))
@@ -447,7 +451,8 @@ int main(int argc, char **argv)
 	bool local_only = !strcmp(cmd, "install");
 	for (size_t i = 0; i < args.n; i++)
 		local_only = local_only && ends(args.v[i], ".qpk");
-	bool sync = !strcmp(cmd, "sync") || (!strcmp(cmd, "upgrade") && !opt.no_refresh) || (opt.repo_url && cmds[k].changes);
+	bool explicit_repo = opt.repo_url || opt.repo_dir;
+	bool sync = !strcmp(cmd, "sync") || (!strcmp(cmd, "upgrade") && !opt.no_refresh) || (explicit_repo && cmds[k].changes);
 	int failed = 0;
 	if (sync) {
 		keys_load(&opt.keys);
@@ -465,7 +470,7 @@ int main(int argc, char **argv)
 		return cmd_info(&args);
 	if (!strcmp(cmd, "list"))
 		return cmd_list(e, u, r);
-	if (failed && (opt.repo_url || (opt.dry_run && !any_index())))
+	if (failed && (explicit_repo || (opt.dry_run && !any_index())))
 		return 1;
 	if (!local_only && !any_index() && !sync) {
 		note("no repository index here yet; fetching it");

@@ -658,6 +658,47 @@ class Preview(Base):
         self.q(*args, "upgrade")
         self.assertEqual(self.installed(), {"app": "2.0-1", "dependency": "1.0-1"})
 
+    def test_install_from_host_repository_definitions(self):
+        self.pkg("app")
+        self.index()
+        repos = self.t / "host repos"
+        repos.mkdir()
+        (repos / "main.repo").write_text(f"url = {self.repo}\n")
+        (repos / "disabled.repo").write_text("enabled = no\n")
+        args = ["--repo-dir", repos, "--key", self.t / "k.pub"]
+        self.assertIn("Install (1)", self.q(*args, "--dry-run", "install", "app"))
+        self.r("--repo-dir", repos, "install", "app", ok=False)
+        self.q("--repo-dir", self.t / "missing", "install", "app", ok=False)
+        self.q(*args, "sync", ok=False)
+        self.assertEqual(self.snapshot(), {})
+        self.q(*args, "install", "app")
+        self.assertEqual(self.installed(), {"app": "1.0-1"})
+        self.assertFalse((self.root / "etc/quarry.d").exists())
+        self.assertFalse((self.root / "var/lib/quarry/repos/main.db").exists())
+
+    def test_host_indexes_are_isolated_from_target_cache(self):
+        self.pkg("original")
+        self.index()
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "main.repo").write_text(f"url = {self.repo}\n")
+        self.q("--key", self.t / "k.pub", "sync")
+        cached = self.root / "var/lib/quarry/repos/main.db"
+        data = cached.read_bytes()
+        self.pkg("new")
+        self.index()
+        host = self.t / "host"
+        host.mkdir()
+        (host / "main.repo").write_text(f"url = {self.repo}\n")
+        args = ["--repo-dir", host, "--key", self.t / "k.pub"]
+        self.q(*args, "install", "new")
+        self.assertEqual(cached.read_bytes(), data)
+        self.assertNotIn("new", self.q("list", "-r"))
+        (self.repo / "andesite.db.sig").unlink()
+        self.q(*args, "--dry-run", "install", "original", ok=False)
+        (self.repo / "andesite.db").unlink()
+        self.q(*args, "--dry-run", "install", "original", ok=False)
+
     def test_verify_index(self):
         self.pkg("app")
         self.index(sign=False)
@@ -1170,6 +1211,32 @@ class Http(Base):
         self.assertIn("Install (1)", self.h("--dry-run", "install", "a"))
         self.assertEqual(self.hits, ["/andesite.db", "/andesite.db.sig"])
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_network_installer_checks_resolution_before_installing(self):
+        self.pkg("base")
+        self.index()
+        (self.t / "profiles").mkdir()
+        (self.t / "profiles/minimal").write_text("base\n")
+        script = r"""
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LIB=$TEST_ROOT REPO=$TEST_URL PROFILE=minimal PACKAGES=$TEST_EXTRA check=$TEST_CHECK
+quarry() { "$QUARRY" --key "$TEST_ROOT/k.pub" "$@"; }
+prepare_packages
+"""
+        def prepare(check="", extra=""):
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(TOP / "src/installer"), TEST_ROOT=str(self.t),
+                       TEST_URL=self.url, TEST_CHECK=check, TEST_EXTRA=extra, QUARRY=QUARRY,
+                       ASAN_OPTIONS="detect_leaks=0:exitcode=77", UBSAN_OPTIONS="halt_on_error=1:exitcode=77")
+            return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30)
+
+        self.assertEqual(prepare(check="1").returncode, 0)
+        self.assertEqual(self.hits, [])
+        self.assertEqual(prepare().returncode, 0)
+        self.assertEqual(self.hits, ["/andesite.db", "/andesite.db.sig"])
+        failed = prepare(extra="missing")
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn("missing", failed.stderr)
+        self.assertEqual(self.hits, ["/andesite.db", "/andesite.db.sig"] * 2)
 
     def test_download_and_cache(self):
         self.pkg("a++", files={"usr/bin/a": F("x")})

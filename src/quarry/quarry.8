@@ -89,6 +89,17 @@ Paths and symbolic links never lead out of it.
 Install scripts run inside it.
 .It Fl -repo Ar url
 Use only this repository: a URL or a directory.
+.It Fl -repo-dir Ar dir
+With
+.Cm install ,
+read repository definitions from
+.Ar dir
+on the host, including when installing into a fresh
+.Fl -root .
+Fetch fresh indexes and hold them in memory.
+Leave the target's repository definitions and index cache untouched.
+This option cannot be combined with
+.Fl -repo .
 .It Fl -key Ar file
 Trust only this public key.
 May be repeated.

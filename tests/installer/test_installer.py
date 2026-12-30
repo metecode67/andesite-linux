@@ -120,6 +120,23 @@ class Storage(unittest.TestCase):
     def plan(self, mounts, before=""):
         return self.shell(f"{before}\nMOUNTS='{mounts}'\nvalidate_layout")
 
+    def test_empty_target_uses_live_repositories_for_both_steps(self):
+        calls = self.shell(r"""
+find_repo() { REPO=; }
+quarry() { echo "$*"; }
+run() { "$@"; }
+PROFILE=minimal
+check=1
+prepare_packages || exit 1
+check=
+prepare_packages || exit 1
+install_packages
+""").splitlines()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--repo-dir /etc/quarry.d --dry-run -- install", calls[0])
+        self.assertIn("--repo-dir /etc/quarry.d -- install", calls[1])
+        self.assertEqual(calls[0].split(" -- install ")[1], calls[1].split(" -- install ")[1])
+
     def test_layout(self):
         self.assertEqual(self.plan("/dev/data2:swap:keep /dev/data1:/:ext4 /dev/data3:/home:keep"), "")
         for mp in ("relative", "/../tmp", "/home/..", "/./boot", "/var//lib", "/boot/", "/home/*", ""):

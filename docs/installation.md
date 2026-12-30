@@ -148,7 +148,7 @@ doas andesite-install --answers ./answers --check
 | `ROOT_PASSWORD` | empty: root cannot log in | |
 | `SSH` | start the SSH server at boot | `no` |
 | `KERNEL_OPTIONS` | added to the kernel command line | |
-| `REPO` | package repository, a URL or directory | the medium |
+| `REPO` | package repository, a URL or directory | the medium, then the live system’s repositories |
 | `FINISH` | `reboot`, `poweroff` or `nothing` | `nothing` |
 
 An example is in `/usr/share/doc/andesite-install/answers.example`. For a local
@@ -158,7 +158,13 @@ against the index before preparing the disk. This includes extra packages,
 firmware selected for this machine and `cryptsetup` for encrypted installations.
 Reading the archives can take a few minutes on slow media. The installer
 reads them in place and removes its temporary package database afterwards.
-`--check` leaves remote HTTP(S) repositories alone.
+
+For a network installation, set `REPO` to an HTTP(S) URL. If the medium
+has no package directory and `REPO` is empty, the installer uses the live
+system's `/etc/quarry.d/` files. With these sources, `--check` stays offline.
+After confirmation and before preparing the disk, the installer fetches the
+indexes and checks that it can resolve the entire package list. It downloads
+the packages during installation, so keep the network connected.
 
 For a computer without a screen, add `sshd=PASSWORD` to the kernel command line of
 the live system: it sets the password of the user `live` and starts the SSH

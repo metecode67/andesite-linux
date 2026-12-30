@@ -1,11 +1,11 @@
 name=andesite-installer
 version=$DISTRO_VERSION
-release=9
+release=10
 summary="Installs Andesite on a disk, with dialogs or from an answer file"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
 sources=("tree::src/installer")
-depends=(bash coreutils grep sed gawk findutils util-linux e2fsprogs dosfstools cryptsetup eudev kbd tzdata quarry)
+depends=(bash coreutils grep sed gawk findutils util-linux e2fsprogs dosfstools cryptsetup eudev kbd tzdata "quarry>=1.0-7")
 
 package() {
 	install -Dm 755 andesite-install "$PKG/usr/bin/andesite-install"
