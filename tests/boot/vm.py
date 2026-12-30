@@ -1,4 +1,5 @@
 """A QEMU virtual machine with a serial console and a screen, for the boot tests."""
+from contextlib import ExitStack, suppress
 import json
 import os
 import re
@@ -34,18 +35,15 @@ class VM:
         self.dir = Path(work) / name
         self.dir.mkdir(parents=True, exist_ok=True)
         self.name, self.log = name, log
-        self.buf, self.serial_log = "", open(self.dir / "serial.log", "ab")
-        # Not in self.dir: the path of a socket can have 107 characters, and a CI checkout is deep.
-        self.sockets = tempfile.TemporaryDirectory(prefix="andesite-vm-", dir="/tmp")
-        ser, qmp = Path(self.sockets.name) / "serial.sock", Path(self.sockets.name) / "qmp.sock"
+        self.buf = ""
         cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", str(memory), "-smp", "2", "-display", "none", "-no-reboot",
                # QEMU 8.2 emulates AVX2 gather loads wrongly now and then: Mesa's llvmpipe crashes, and with it pages with WebGL.
                "-cpu", "host" if KVM else "max,avx2=off", "-accel", "kvm" if KVM else "tcg,thread=multi",
-               "-vga", vga, "-serial", f"unix:{ser},server=on,wait=off", "-qmp", f"unix:{qmp},server=on,wait=off",
+               "-vga", vga,
                "-device", "virtio-rng-pci", "-nic", "user,model=virtio-net-pci",
                "-device", "qemu-xhci", "-device", "usb-tablet"]
         if uefi:
-            code, var = next((p for p in OVMF if os.path.exists(p[0])), (None, None))
+            code, var = next((p for p in OVMF if all(os.path.isfile(f) for f in p)), (None, None))
             if not code:
                 raise Failure("OVMF is not installed on this host")
             self.vars = self.dir / "vars.fd"
@@ -62,15 +60,26 @@ class VM:
         for i, d in enumerate(disks):
             cmd += ["-drive", f"if=none,id=hd{i},format=qcow2,file={d},discard=unmap,cache=unsafe",
                     "-device", f"virtio-blk-pci,drive=hd{i},bootindex={order + i}"]
-        cmd += list(extra)
-        (self.dir / "command").write_text(" ".join(map(str, cmd)) + "\n")
-        self.err = open(self.dir / "qemu.err", "wb")
-        self.proc = subprocess.Popen(list(map(str, cmd)), stdin=subprocess.DEVNULL, stdout=self.err, stderr=self.err)
-        self.ser = self._connect(ser)
-        self.qmp = self._connect(qmp)
-        self.qmp_file = self.qmp.makefile("rw")
-        self.qmp_file.readline()
-        self.command("qmp_capabilities")
+        # AF_UNIX has a short path limit. Logs and screenshots can be in a
+        # deeply nested build directory, but control sockets must not be.
+        with ExitStack() as resources:
+            sockets = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="andesite-vm-", dir="/tmp")))
+            ser, qmp = sockets / "serial.sock", sockets / "qmp.sock"
+            cmd += ["-serial", f"unix:{ser},server=on,wait=off", "-qmp", f"unix:{qmp},server=on,wait=off", *extra]
+            (self.dir / "command").write_text(" ".join(map(str, cmd)) + "\n")
+            self.serial_log = resources.enter_context(open(self.dir / "serial.log", "ab"))
+            self.err = resources.enter_context(open(self.dir / "qemu.err", "wb"))
+            self.proc = subprocess.Popen(list(map(str, cmd)), stdin=subprocess.DEVNULL, stdout=self.err, stderr=self.err)
+            resources.callback(self._stop)
+            self.ser = resources.enter_context(self._connect(ser))
+            self.qmp = resources.enter_context(self._connect(qmp))
+            self.qmp.settimeout(30 * SLOW)
+            self.qmp_file = self.qmp.makefile("rw")
+            resources.callback(self._close_monitor)
+            if not self.qmp_file.readline():
+                raise Failure(f"{self.name}: qemu closed the monitor during startup")
+            self.command("qmp_capabilities")
+            self.resources = resources.pop_all()
 
     def _connect(self, path):
         for _ in range(100):
@@ -92,18 +101,21 @@ class VM:
         self.close()
 
     def close(self):
+        self.resources.close()
+
+    def _close_monitor(self):
+        # Flushing the rest of a command can fail if the guest has already exited.
+        with suppress(OSError):
+            self.qmp_file.close()
+
+    def _stop(self):
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-        for f in (self.qmp_file, self.ser, self.qmp, self.serial_log, self.err):
-            try:
-                f.close()
-            except OSError:  # the unsent rest of a command
-                pass
-        self.sockets.cleanup()
+                self.proc.wait()
 
     # --- monitor ---
 

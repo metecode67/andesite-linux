@@ -10,6 +10,21 @@ concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  installer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test installer answers and device selection
+        run: |
+          make test-installer
+          sudo tests/installer/check-loop.sh
+      - name: Exercise QEMU and the boot test harness
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86 ovmf
+          make test-boot-tools
+
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -26,6 +41,10 @@ jobs:
         run: tools/buildall --dry-run
       - name: Text installer dialogs
         run: make test-installer-ui
+      - name: Test initramfs parsing with dash and BusyBox ash
+        run: |
+          make test-initramfs
+          busybox sh tests/initramfs/test_cmdline.sh
       - name: quarry
         run: sudo tests/quarry/run.sh
       - name: andesited
@@ -44,9 +63,12 @@ jobs:
           sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config \
             libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.5-dev \
             libgtk4-layer-shell-dev libgtk4-session-lock-dev libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev \
-            libegl-dev libgles-dev libgbm-dev libwayland-dev wayland-protocols
+            libegl-dev libgles-dev libgbm-dev libwayland-dev wayland-protocols xvfb xauth dbus-daemon
       - name: Desktop programs
         run: |
           meson setup /tmp/shell src/shell --werror
           ninja -C /tmp/shell
+          test -x /tmp/shell/browser/andesite-browser
           meson test -C /tmp/shell --print-errorlogs
+      - name: Test graphical installer recovery
+        run: xvfb-run -a dbus-run-session -- python3 -B tests/installer/check-frontend.py /tmp/shell

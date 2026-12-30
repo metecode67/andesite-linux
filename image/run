@@ -14,9 +14,16 @@ shift $((OPTIND - 1))
 iso=
 if [[ $# -gt 0 && $1 != -- ]]; then iso=$1; shift; fi
 [[ ${1-} == -- ]] && shift
-[[ -n $iso ]] || iso=$(ls -t "$B"/images/*.iso 2>/dev/null | head -n 1)
+if [[ -z $iso ]]; then
+	for f in "$B"/images/*.iso; do
+		[[ -f $f && ( -z $iso || $f -nt $iso ) ]] && iso=$f
+	done
+elif [[ ! -f $iso ]]; then
+	echo "image/run: cannot find $iso" >&2
+	exit 1
+fi
 [[ -n $iso || -n $disk ]] || { echo "no image; run: make iso" >&2; exit 1; }
-args=(-m 3G -smp 2 -device virtio-rng-pci -nic user,model=virtio-net-pci,hostfwd=tcp::2222-:22)
+args=(-m 3G -smp 2 -device virtio-rng-pci -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22)
 if [[ -w /dev/kvm ]]; then args+=(-enable-kvm -cpu host); else args+=(-cpu max); fi
 [[ -z $iso ]] || args+=(-cdrom "$iso")
 if [[ -n $disk ]]; then
@@ -26,7 +33,7 @@ fi
 if [[ $uefi ]]; then
 	code=
 	for f in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd \
-		/usr/share/edk2/ovmf/OVMF_CODE.fd; do [[ -e $f ]] && { code=$f; break; }; done
+		/usr/share/edk2/ovmf/OVMF_CODE.fd; do [[ -r $f && -r ${f/CODE/VARS} ]] && { code=$f; break; }; done
 	[[ $code ]] || { echo "OVMF is not installed" >&2; exit 1; }
 	vars=$(mktemp); trap 'rm -f "$vars"' EXIT
 	cp "${code/CODE/VARS}" "$vars"

@@ -15,7 +15,10 @@ help:
 	@echo '  make repo        rebuild, sign and check the repository index'
 	@echo '  make iso         live and installer image in build/images'
 	@echo '  make run         boot the image in QEMU'
-	@echo '  make test        recipe lint, shellcheck, quarry tests; boot tests if there is an image'
+	@echo '  make test        lint, image planning, installer, initramfs, VM tools and quarry'
+	@echo '                   also boot tests if there is an image and daemon tests as root'
+	@echo '  Quick checks without root or an ISO'
+	@echo '  make test-image test-installer test-installer-ui test-initramfs test-boot-tools'
 	@echo '  make clean       remove work directories and images; keeps sources, seed and packages'
 	@echo '  make distclean   remove build/ altogether'
 	@echo
@@ -71,8 +74,19 @@ test-installer-repo: $(QUARRY)
 lint:
 	tools/lint
 	git ls-files -z | xargs -0 grep -lZE '^#!/bin/(ba)?sh|^#!/usr/bin/env (ba)?sh' | xargs -0r shellcheck -S warning -e SC1090
+	shellcheck -S warning packages/andesite-initramfs/init
 
-test: lint
+.PHONY: test-installer test-boot-tools test-initramfs
+test-installer:
+	python3 -B tests/installer/test_installer.py
+
+test-boot-tools:
+	python3 -B tests/boot/test_harness.py
+
+test-initramfs:
+	tests/initramfs/test_cmdline.sh
+
+test: lint test-installer test-boot-tools test-initramfs
 	tests/quarry/run.sh
 	@if [ $$(id -u) = 0 ]; then tests/daemon/run.sh; else echo 'not root: andesited tests skipped'; fi
 	@if compgen -G '$(B)/images/*.iso' >/dev/null && [ -x tests/boot/run ]; then tests/boot/run; \

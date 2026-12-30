@@ -91,27 +91,46 @@ encrypted too.
 
 In the text installer, choose "Use partitions that I have made myself" instead of a
 disk. You can open a shell to run `cfdisk`, and then say what each partition is for
-and whether it is formatted. The system needs
+and whether it is formatted. Check the partition requirements before you continue.
 
-* one partition for `/`,
-* under UEFI, an EFI system partition (FAT) mounted on `/boot/efi`; the one of
-  another system can be kept and shared,
-* under BIOS with a GPT, a 1 MiB partition of the type "BIOS boot". It has no
+* One partition for `/`.
+* Under UEFI, one FAT EFI system partition mounted on `/boot/efi` or `/efi`.
+  Choose `keep` to share an existing EFI partition with another system.
+  Choosing `vfat` formats it and erases its contents.
+* Under BIOS with a GPT, a 1 MiB partition of the type "BIOS boot". It has no
   mount point.
+
+Unmount partitions and disable swap on the target devices before installing.
+Do not assign a disk and one of its partitions in the same plan.
+Give each file system a different mount point. Use absolute paths such as
+`/home` without trailing slashes, `.` or `..` components. The installer checks
+the plan again immediately before it starts writing.
+
+Use `swap:keep` for an **existing swap partition**. To erase a partition and
+initialize it as swap, select **Create swap** or specify `swap:mkswap` in the
+answer file. Either option disables automatic creation of a swap file.
 
 ## Without questions
 
 `andesite-install --answers FILE` takes the answers from a file and **erases the
 disk it names without asking**. `--check` only tests the file. Lines are
 `KEY=value`, taken literally; `#` starts a comment line. With `-` as the file, the
-answers are read from standard input.
+answers are read from standard input. Each key can appear once. Keep the file
+under 64 KiB and restrict access to it because it contains passwords.
+
+Check the settings before installing. This command only reads the file and
+probes the selected devices.
+
+```sh
+doas andesite-install --answers ./answers --check
+```
 
 | Key | Meaning | Default |
 |-----|---------|---------|
 | `MODE` | `disk` (erase `DISK`) or `manual` (use `MOUNTS`) | `disk` |
 | `DISK` | the disk, such as `/dev/sda` | |
 | `ENCRYPT`, `PASSPHRASE` | `yes` for LUKS2, and its passphrase | `no` |
-| `MOUNTS` | `DEVICE:MOUNTPOINT:ACTION`, separated by spaces; the mount point can be `swap`, the action is `keep`, `ext4`, `vfat`, `btrfs` or `xfs` | |
+| `MOUNTS` | `DEVICE:MOUNTPOINT:ACTION`, separated by spaces. Use `swap:keep` or `swap:mkswap` for swap. File system actions are `keep`, `ext4`, `vfat`, `btrfs` or `xfs` | |
 | `BOOT_DISK` | with `manual`: disk for the BIOS loader, or `none` | disk of `/` |
 | `SWAP` | swap file in MiB, `0`, or `auto` | `auto` |
 | `HOSTNAME`, `TIMEZONE` | | `andesite`, `UTC` |
