@@ -204,6 +204,7 @@ static GtkWidget *result_row(SearchResult *r)
     gtk_widget_add_css_class(button, "result");
     gtk_widget_set_hexpand(button, TRUE);
     g_object_set_data_full(G_OBJECT(button), "target", g_strdup(r->target), g_free);
+    g_object_set_data_full(G_OBJECT(button), "name", g_strdup(r->title), g_free);
     g_signal_connect(button, "clicked", G_CALLBACK(on_result), GINT_TO_POINTER(r->kind));
     if (r->kind == RESULT_APP)
         add_app_menu(button, r->target);
@@ -233,6 +234,7 @@ static GtkWidget *first_result(void)
 static void mark_first(void)
 {
     static GtkWidget *marked;
+    static char *said;
     if (marked) {
         gtk_widget_remove_css_class(marked, "first");
         g_object_remove_weak_pointer(G_OBJECT(marked), (gpointer *)&marked);
@@ -241,6 +243,12 @@ static void mark_first(void)
     if (marked) {
         gtk_widget_add_css_class(marked, "first");
         g_object_add_weak_pointer(G_OBJECT(marked), (gpointer *)&marked);
+        /* What Enter would open; the focus stays in the search field. */
+        const char *name = g_object_get_data(G_OBJECT(marked), "name");
+        if (g_strcmp0(name, said) != 0)
+            andesite_say(entry, name);
+        g_free(said);
+        said = g_strdup(name);
     }
 }
 
@@ -496,6 +504,7 @@ static void run_activate(GtkEntry *e, gpointer data)
     }
     gtk_label_set_text(GTK_LABEL(run_error), g_error_matches(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT) ? "There is no such command." : error->message);
     gtk_widget_set_visible(run_error, TRUE);
+    andesite_say(run_entry, gtk_label_get_text(GTK_LABEL(run_error)));
 }
 
 static void run_opened(gpointer p)
@@ -514,6 +523,7 @@ void start_run(void)
         gtk_box_append(GTK_BOX(box), heading("Run"));
         run_entry = gtk_entry_new();
         gtk_entry_set_placeholder_text(GTK_ENTRY(run_entry), "Command, folder or file");
+        andesite_label(run_entry, "Command, folder or file");
         g_signal_connect(run_entry, "activate", G_CALLBACK(run_activate), NULL);
         run_error = gtk_label_new(NULL);
         gtk_widget_add_css_class(run_error, "error");
@@ -521,7 +531,7 @@ void start_run(void)
         gtk_label_set_wrap(GTK_LABEL(run_error), TRUE);
         gtk_box_append(GTK_BOX(box), run_entry);
         gtk_box_append(GTK_BOX(box), run_error);
-        run_panel = panel_new("run", box, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, run_opened, NULL);
+        run_panel = panel_new("run", "Run", box, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, run_opened, NULL);
     }
     panel_toggle(run_panel, NULL);
 }
@@ -536,6 +546,7 @@ void start_init(void)
     entry = gtk_search_entry_new();
     gtk_search_entry_set_search_delay(GTK_SEARCH_ENTRY(entry), 60);
     g_object_set(entry, "placeholder-text", "Search apps, settings, files and software", NULL);
+    andesite_label(entry, "Search apps, settings, files and software");
     g_signal_connect(entry, "search-changed", G_CALLBACK(on_search), NULL);
     g_signal_connect(entry, "activate", G_CALLBACK(on_search_enter), NULL);
     g_signal_connect(entry, "stop-search", G_CALLBACK(on_search_escape), NULL);
@@ -595,7 +606,7 @@ void start_init(void)
     gtk_box_append(GTK_BOX(footer), footer_button("system-shutdown-symbolic", "Power", G_CALLBACK(on_power)));
     gtk_box_append(GTK_BOX(root), footer);
 
-    panel = panel_new("start", root, GTK_ALIGN_CENTER, GTK_ALIGN_END, on_opened, on_closed);
+    panel = panel_new("start", "Start", root, GTK_ALIGN_CENTER, GTK_ALIGN_END, on_opened, on_closed);
     apps_watch(NULL, fill_pins, NULL);
     apps_watch(NULL, fill_all, NULL);
     g_signal_connect(andesite_settings(), "changed::start-pins", G_CALLBACK(on_pins), NULL);

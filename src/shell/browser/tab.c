@@ -662,6 +662,7 @@ BrowserTab *browser_tab_new(gboolean private, WebKitWebView *related)
     self->find_bar = gtk_search_bar_new();
     GtkWidget *find = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     self->find_entry = gtk_search_entry_new();
+    andesite_label(self->find_entry, "Find in page");
     gtk_widget_set_size_request(self->find_entry, 300, -1);
     self->find_count = gtk_label_new(NULL);
     gtk_label_set_width_chars(GTK_LABEL(self->find_count), 11);

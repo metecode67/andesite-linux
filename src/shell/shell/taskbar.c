@@ -574,7 +574,7 @@ static void bar_new(GdkMonitor *monitor)
     Bar *bar = g_new0(Bar, 1);
     bar->monitor = monitor;
     bar->by_key = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, task_free);
-    bar->window = layer_window_new("taskbar", GTK_LAYER_SHELL_LAYER_TOP, monitor);
+    bar->window = layer_window_new("taskbar", "Taskbar", GTK_LAYER_SHELL_LAYER_TOP, monitor);
     gtk_layer_set_anchor(bar->window, GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
     gtk_layer_set_anchor(bar->window, GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
     gtk_layer_set_anchor(bar->window, GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);

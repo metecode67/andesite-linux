@@ -72,6 +72,7 @@ static void create_window(GtkApplication *app)
     adw_header_bar_pack_start(ADW_HEADER_BAR(header), ui.button);
     ui.entry = gtk_search_entry_new();
     gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(ui.entry), "Search apps and other software");
+    andesite_label(ui.entry, "Search apps and other software");
     gtk_widget_set_hexpand(ui.entry, TRUE);
     adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 520);
     adw_clamp_set_child(ADW_CLAMP(clamp), ui.entry);

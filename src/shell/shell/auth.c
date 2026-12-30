@@ -41,6 +41,7 @@ static void show_error(const char *text)
     gtk_widget_add_css_class(entry, "error");
     gtk_editable_set_text(GTK_EDITABLE(entry), "");
     gtk_widget_grab_focus(entry);
+    andesite_say(entry, text);
 }
 
 static void on_unlocked(GObject *source, GAsyncResult *result, gpointer data)
@@ -90,7 +91,7 @@ static gboolean on_key(GtkEventControllerKey *c, guint key, guint code, GdkModif
 
 static void build(void)
 {
-    window = layer_window_new("auth", GTK_LAYER_SHELL_LAYER_OVERLAY, NULL);
+    window = layer_window_new("auth", current->reason, GTK_LAYER_SHELL_LAYER_OVERLAY, NULL);
     gtk_widget_add_css_class(GTK_WIDGET(window), "shade-behind");
     for (int e = 0; e < GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; e++)
         gtk_layer_set_anchor(window, e, TRUE);
@@ -138,11 +139,14 @@ static void build(void)
         }
         who = gtk_drop_down_new(G_LIST_MODEL(g_steal_pointer(&names)), NULL);
         gtk_drop_down_set_selected(GTK_DROP_DOWN(who), me);
+        andesite_label(who, "Administrator");
         gtk_box_append(GTK_BOX(box), who);
     }
     entry = gtk_password_entry_new();
     gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(entry), TRUE);
     g_object_set(entry, "placeholder-text", "Password", NULL);
+    andesite_label(entry, "Password");
+    andesite_describe(entry, text); /* the focus starts here, below what it is about */
     g_signal_connect(entry, "activate", G_CALLBACK(on_allow), NULL);
     gtk_box_append(GTK_BOX(box), entry);
     error_label = gtk_label_new(NULL);

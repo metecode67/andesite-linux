@@ -46,17 +46,14 @@ static void mark_scheme(GtkWidget *box)
     g_autofree char *now = g_settings_get_string(andesite_settings(), "color-scheme");
     for (GtkWidget *b = gtk_widget_get_first_child(box); b; b = gtk_widget_get_next_sibling(b)) {
         GtkWidget *preview = g_object_get_data(G_OBJECT(b), "preview");
-        if (g_str_equal(g_object_get_data(G_OBJECT(b), "nick"), now))
-            gtk_widget_add_css_class(preview, "selected");
-        else
-            gtk_widget_remove_css_class(preview, "selected");
+        andesite_option_mark(b, g_str_equal(g_object_get_data(G_OBJECT(b), "nick"), now), preview);
         gtk_widget_queue_draw(preview);
     }
 }
 
 static void add_scheme(GtkWidget *box, const char *nick, const char *title)
 {
-    GtkWidget *button = gtk_button_new(), *inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8), *area = gtk_drawing_area_new();
+    GtkWidget *button = andesite_option_new(title), *inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8), *area = gtk_drawing_area_new();
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 170);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 108);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_scheme, (gpointer)nick, NULL);
@@ -87,10 +84,7 @@ static void mark_accent(GtkWidget *box)
     g_autofree char *now = g_settings_get_string(andesite_settings(), "accent");
     int i = 0;
     for (GtkWidget *b = gtk_widget_get_first_child(box); b; b = gtk_widget_get_next_sibling(b), i++)
-        if (g_str_equal(swatches[i].nick, now))
-            gtk_widget_add_css_class(b, "selected");
-        else
-            gtk_widget_remove_css_class(b, "selected");
+        andesite_option_mark(b, g_str_equal(swatches[i].nick, now), NULL);
 }
 
 static GtkWidget *accent_row(void)
@@ -100,12 +94,11 @@ static GtkWidget *accent_row(void)
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Accent color");
     gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
     for (guint i = 0; i < G_N_ELEMENTS(swatches); i++) {
-        GtkWidget *button = gtk_button_new();
+        GtkWidget *button = andesite_option_new(swatches[i].title);
         g_autofree char *name = g_strdup_printf("swatch-%s", swatches[i].nick);
         gtk_widget_add_css_class(button, "accent-swatch");
         gtk_widget_set_name(button, name);
         gtk_widget_set_tooltip_text(button, swatches[i].title);
-        gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, swatches[i].title, -1);
         g_signal_connect(button, "clicked", G_CALLBACK(on_accent), (gpointer)swatches[i].nick);
         g_string_append_printf(css, "#%s { background: %s; }\n", name, swatches[i].color);
         gtk_box_append(GTK_BOX(box), button);
@@ -128,16 +121,15 @@ static void mark_wallpaper(GtkWidget *flow)
     g_autofree char *now = g_settings_get_string(andesite_settings(), "wallpaper");
     for (GtkWidget *c = gtk_widget_get_first_child(flow); c; c = gtk_widget_get_next_sibling(c)) {
         GtkWidget *button = gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(c));
-        if (g_strcmp0(g_object_get_data(G_OBJECT(button), "path"), now) == 0)
-            gtk_widget_add_css_class(button, "selected");
-        else
-            gtk_widget_remove_css_class(button, "selected");
+        andesite_option_mark(button, g_strcmp0(g_object_get_data(G_OBJECT(button), "path"), now) == 0, NULL);
     }
 }
 
 static void add_wallpaper(GtkWidget *flow, const char *path, const char *shown)
 {
-    GtkWidget *button = gtk_button_new(), *picture;
+    g_autofree char *base = g_path_get_basename(shown);
+    const char *title = *path ? base : "Changes with dark and light";
+    GtkWidget *button = andesite_option_new(title), *picture;
     char *copy = g_strdup(path);
     g_autoptr(GError) error = NULL;
     /* Decode small: wallpapers are large */
@@ -157,8 +149,7 @@ static void add_wallpaper(GtkWidget *flow, const char *path, const char *shown)
     gtk_widget_add_css_class(button, "flat");
     gtk_widget_add_css_class(button, "andesite-preview");
     gtk_widget_set_overflow(button, GTK_OVERFLOW_HIDDEN);
-    g_autofree char *base = g_path_get_basename(shown);
-    gtk_widget_set_tooltip_text(button, *path ? base : "Changes with dark and light");
+    gtk_widget_set_tooltip_text(button, title);
     g_object_set_data_full(G_OBJECT(button), "path", copy, g_free);
     g_signal_connect(button, "clicked", G_CALLBACK(on_wallpaper), copy);
     gtk_flow_box_append(GTK_FLOW_BOX(flow), button);

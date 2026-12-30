@@ -58,6 +58,8 @@ static void row_bind(GtkSignalListItemFactory *f, GtkListItem *li, Choice *c)
 	GtkWidget *t = gtk_widget_get_first_child(gtk_list_item_get_child(li)), *d = gtk_widget_get_next_sibling(t);
 	gtk_label_set_text(GTK_LABEL(t), c->titles[i]);
 	gtk_label_set_text(GTK_LABEL(d), c->details ? c->details[i] : "");
+	g_autofree char *spoken = g_strjoin(", ", c->titles[i], c->details && *c->details[i] ? c->details[i] : NULL, NULL);
+	gtk_list_item_set_accessible_label(li, spoken);
 }
 
 static void activated(GtkListView *v, guint pos, Choice *c)
@@ -98,6 +100,7 @@ GtkWidget *choice_list(Flow *flow, const char *const *titles, const char *const 
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10), *scroll = gtk_scrolled_window_new();
 	c->search = gtk_search_entry_new();
 	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(c->search), _("Search"));
+	andesite_label(c->search, _("Search"));
 	g_signal_connect(c->search, "search-changed", G_CALLBACK(search_changed), c);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), c->view);
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);

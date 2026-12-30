@@ -525,6 +525,7 @@ static Doc *doc_new(Editor *e)
   d->buffer = gtk_source_buffer_new(NULL);
   d->view = gtk_source_view_new_with_buffer(d->buffer);
   gtk_widget_add_css_class(d->view, "editor-text");
+  andesite_label(d->view, "Text");
   gtk_text_view_set_monospace(GTK_TEXT_VIEW(d->view), TRUE);
   gtk_text_view_set_left_margin(GTK_TEXT_VIEW(d->view), 8);
   gtk_text_view_set_right_margin(GTK_TEXT_VIEW(d->view), 8);
@@ -866,6 +867,7 @@ static Editor *editor_new(GtkApplication *app)
   adw_header_bar_pack_end(ADW_HEADER_BAR(header), save_button);
 
   e->search = gtk_search_entry_new();
+  andesite_label(e->search, "Find");
   gtk_widget_set_size_request(e->search, 300, -1);
   g_signal_connect(e->search, "search-changed", G_CALLBACK(on_search_text), e);
   g_signal_connect(e->search, "activate", G_CALLBACK(on_search_enter), e);
@@ -880,6 +882,7 @@ static Editor *editor_new(GtkApplication *app)
   e->replace = gtk_entry_new();
   gtk_widget_set_size_request(e->replace, 300, -1);
   gtk_entry_set_placeholder_text(GTK_ENTRY(e->replace), "Replace with");
+  andesite_label(e->replace, "Replace with");
   e->replace_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
   GtkWidget *one = gtk_button_new_with_mnemonic("_Replace"), *every = gtk_button_new_with_mnemonic("Replace _All");
   gtk_actionable_set_action_name(GTK_ACTIONABLE(one), "win.replace-one");

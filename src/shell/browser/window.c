@@ -236,7 +236,10 @@ static void add_suggestion(BrowserWindow *self, const char *icon, const char *ti
     gtk_box_append(GTK_BOX(line), a);
     gtk_box_append(GTK_BOX(line), b);
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), line);
+    g_autofree char *spoken = g_strconcat(title, ", ", sub, NULL);
+    andesite_label(row, spoken);
     g_object_set_data_full(G_OBJECT(row), "uri", g_strdup(uri), g_free);
+    g_object_set_data_full(G_OBJECT(row), "spoken", g_steal_pointer(&spoken), g_free);
     gtk_list_box_append(GTK_LIST_BOX(self->list), row);
 }
 
@@ -283,8 +286,10 @@ static gboolean on_entry_key(GtkEventControllerKey *c, guint key, guint code, Gd
     GtkListBoxRow *row = gtk_list_box_get_selected_row(GTK_LIST_BOX(self->list));
     int at = row ? gtk_list_box_row_get_index(row) : -1;
     row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(self->list), key == GDK_KEY_Down ? at + 1 : MAX(at - 1, 0));
-    if (row)
+    if (row) {
         gtk_list_box_select_row(GTK_LIST_BOX(self->list), row);
+        andesite_say(self->entry, g_object_get_data(G_OBJECT(row), "spoken")); /* the focus stays here */
+    }
     return TRUE;
 }
 
@@ -569,6 +574,7 @@ static void browser_window_init(BrowserWindow *self)
     self->entry = gtk_entry_new();
     gtk_widget_add_css_class(self->entry, "address");
     gtk_entry_set_placeholder_text(GTK_ENTRY(self->entry), "Search or enter an address");
+    andesite_label(self->entry, "Address or search");
     gtk_entry_set_input_purpose(GTK_ENTRY(self->entry), GTK_INPUT_PURPOSE_URL);
     gtk_widget_set_hexpand(self->entry, TRUE);
     adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 760);

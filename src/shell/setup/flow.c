@@ -44,6 +44,9 @@ void flow_go(Flow *f, guint page)
 	flow_set_ready(f, TRUE);
 	if (p->enter)
 		p->enter(f);
+	/* The focus stays on the button, so nothing else tells that the page has changed. */
+	g_autofree char *spoken = g_strjoin(". ", _(p->title), p->lead ? _(p->lead) : NULL, NULL);
+	andesite_say(f->window, spoken);
 }
 
 void flow_next(Flow *f)

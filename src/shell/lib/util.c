@@ -89,6 +89,38 @@ void andesite_toast(GtkWidget *widget, const char *format, ...)
     adw_toast_overlay_add_toast(ADW_TOAST_OVERLAY(overlay), toast);
 }
 
+void andesite_label(gpointer widget, const char *text)
+{
+    gtk_accessible_update_property(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
+}
+
+void andesite_describe(gpointer widget, const char *text)
+{
+    gtk_accessible_update_property(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, text, -1);
+}
+
+void andesite_say(gpointer widget, const char *text)
+{
+    if (text && *text && gtk_widget_get_mapped(widget))
+        gtk_accessible_announce(GTK_ACCESSIBLE(widget), text, GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
+}
+
+GtkWidget *andesite_option_new(const char *label)
+{
+    GtkWidget *b = g_object_new(GTK_TYPE_BUTTON, "accessible-role", GTK_ACCESSIBLE_ROLE_RADIO, NULL);
+    andesite_label(b, label);
+    andesite_option_mark(b, FALSE, NULL);
+    return b;
+}
+
+void andesite_option_mark(GtkWidget *option, gboolean chosen, GtkWidget *look)
+{
+    if (chosen) gtk_widget_add_css_class(look ? look : option, "selected");
+    else gtk_widget_remove_css_class(look ? look : option, "selected");
+    gtk_accessible_update_state(GTK_ACCESSIBLE(option), GTK_ACCESSIBLE_STATE_CHECKED,
+                                chosen ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE, -1);
+}
+
 const char *andesite_wifi_icon(guint strength, gboolean secured)
 {
     static const char *const open[] = { "network-wireless-signal-none-symbolic", "network-wireless-signal-weak-symbolic",

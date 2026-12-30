@@ -60,7 +60,7 @@ void apps_popup_menu(GtkWidget *widget, GDesktopAppInfo *app, double x, double y
 /* --- panel.c: a card that opens at an edge and closes on a click elsewhere --- */
 typedef struct Panel Panel;
 /* `opened` runs each time before it shows, `closed` after it hides; both may be NULL. */
-Panel *panel_new(const char *name, GtkWidget *content, GtkAlign halign, GtkAlign valign,
+Panel *panel_new(const char *name, const char *title, GtkWidget *content, GtkAlign halign, GtkAlign valign,
                  AndesiteFunc opened, AndesiteFunc closed);
 void panel_open(Panel *self, GdkMonitor *monitor);        /* NULL: where the user is */
 void panel_close(Panel *self);
@@ -69,7 +69,7 @@ gboolean panel_is_open(Panel *self);
 GtkWindow *panel_window(Panel *self);
 void panels_close_all(void);
 void panels_watch(gpointer lifetime, AndesiteFunc fn, gpointer data);
-GtkWindow *layer_window_new(const char *name, GtkLayerShellLayer layer, GdkMonitor *monitor);
+GtkWindow *layer_window_new(const char *name, const char *title, GtkLayerShellLayer layer, GdkMonitor *monitor);
 /* Run `fn` for each monitor now and whenever one is connected. */
 typedef void (*MonitorFunc)(GdkMonitor *monitor);
 void monitors_each(MonitorFunc fn);

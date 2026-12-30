@@ -113,6 +113,7 @@ void library_show(BrowserWindow *window, const char *page)
     l->stack = adw_view_stack_new();
     l->entry = gtk_search_entry_new();
     g_object_set(l->entry, "placeholder-text", "Search titles and addresses", NULL);
+    andesite_label(l->entry, "Search titles and addresses");
     for (int i = 0; i < 2; i++) {
         GtkWidget *scroll = gtk_scrolled_window_new(), *clamp = adw_clamp_new(), *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *empty = gtk_label_new(i ? "No bookmarks yet" : "No pages here");
         l->lists[i] = gtk_list_box_new();

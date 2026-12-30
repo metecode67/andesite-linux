@@ -7,7 +7,13 @@ static GtkWidget *list, *empty, *clear_button, *calendar, *day, *date, *quiet;
 gboolean center_is_open(void) { return panel && panel_is_open(panel); }
 void center_toggle(GdkMonitor *monitor) { panel_toggle(panel, monitor); }
 
-static GtkWidget *card(gpointer item, gpointer data) { return notify_card_new(item, FALSE); }
+static GtkWidget *card(gpointer item, gpointer data)
+{
+    GtkWidget *row = gtk_list_box_row_new(), *c = notify_card_new(item, FALSE);
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), c);
+    andesite_label(row, g_object_get_data(G_OBJECT(c), "spoken"));
+    return row;
+}
 
 static void on_items(GListModel *m, guint at, guint removed, guint added, gpointer data)
 {
@@ -115,5 +121,5 @@ void center_init(void)
 
     g_signal_connect(notify_history(), "items-changed", G_CALLBACK(on_items), NULL);
     on_items(notify_history(), 0, 0, 0, NULL);
-    panel = panel_new("center", root, GTK_ALIGN_END, GTK_ALIGN_END, on_opened, NULL);
+    panel = panel_new("center", "Notifications and calendar", root, GTK_ALIGN_END, GTK_ALIGN_END, on_opened, NULL);
 }

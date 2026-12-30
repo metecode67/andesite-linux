@@ -104,6 +104,18 @@ gboolean andesite_settings_matches(const AndesiteSettingsEntry *entry, const cha
 /* A toast in the nearest AdwToastOverlay above `widget`. */
 void andesite_toast(GtkWidget *widget, const char *format, ...) G_GNUC_PRINTF(2, 3);
 
+/* For screen readers. What `widget` is called, where it shows no text of its own that says so: an entry
+ * (its placeholder does not count), a list row, a toggle. And what else there is to know about it. */
+void andesite_label(gpointer widget, const char *text);
+void andesite_describe(gpointer widget, const char *text);
+/* Say something that happens away from the focus. `widget` must be on the screen. */
+void andesite_say(gpointer widget, const char *text);
+
+/* A button for one of several things to choose from. Marking it chosen adds the class "selected"
+ * and tells screen readers; `look` is what gets the class, NULL for the button itself. */
+GtkWidget *andesite_option_new(const char *label);
+void       andesite_option_mark(GtkWidget *option, gboolean chosen, GtkWidget *look);
+
 /* Icon names for state. */
 const char *andesite_wifi_icon(guint strength, gboolean secured);
 const char *andesite_battery_icon(double percent, const char *state);

@@ -59,7 +59,7 @@ void power_log_out(void)
         gtk_box_append(GTK_BOX(box), buttons);
         g_signal_connect(no, "clicked", G_CALLBACK(on_cancel), NULL);
         g_signal_connect(yes, "clicked", G_CALLBACK(on_confirm), NULL);
-        confirm = panel_new("confirm", box, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, NULL, NULL);
+        confirm = panel_new("confirm", "Log out", box, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, NULL, NULL);
     }
     g_autofree char *text = n == 1 ? g_strdup("One window is open. Work that is not saved will be lost.")
         : g_strdup_printf("%u windows are open. Work that is not saved will be lost.", n);
@@ -120,7 +120,7 @@ void power_menu(void)
             if (i == 0) first = b;
             if (i == 1) suspend = b;
         }
-        menu = panel_new("power", row, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, on_opened, NULL);
+        menu = panel_new("power", "Power", row, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, on_opened, NULL);
     }
     panel_toggle(menu, NULL);
 }
