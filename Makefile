@@ -41,6 +41,13 @@ repo: $(QUARRY)
 iso: $(QUARRY)
 	image/build
 
+# The image plan uses the local repository index; no root or ISO tools needed.
+.PHONY: test-image
+test-image:
+	python3 tests/image/test_plan.py
+
+test: test-image
+
 run:
 	image/run
 
