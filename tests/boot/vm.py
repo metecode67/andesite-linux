@@ -6,6 +6,7 @@ import select
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -34,9 +35,9 @@ class VM:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.name, self.log = name, log
         self.buf, self.serial_log = "", open(self.dir / "serial.log", "ab")
-        ser, qmp = self.dir / "serial.sock", self.dir / "qmp.sock"
-        for s in (ser, qmp):
-            s.unlink(missing_ok=True)
+        # Not in self.dir: the path of a socket can have 107 characters, and a CI checkout is deep.
+        self.sockets = tempfile.TemporaryDirectory(prefix="andesite-vm-", dir="/tmp")
+        ser, qmp = Path(self.sockets.name) / "serial.sock", Path(self.sockets.name) / "qmp.sock"
         cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", str(memory), "-smp", "2", "-display", "none", "-no-reboot",
                # QEMU 8.2 emulates AVX2 gather loads wrongly now and then: Mesa's llvmpipe crashes, and with it pages with WebGL.
                "-cpu", "host" if KVM else "max,avx2=off", "-accel", "kvm" if KVM else "tcg,thread=multi",
@@ -102,6 +103,7 @@ class VM:
                 f.close()
             except OSError:  # the unsent rest of a command
                 pass
+        self.sockets.cleanup()
 
     # --- monitor ---
 
