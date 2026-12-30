@@ -1,4 +1,4 @@
-# Andesite Linux. Needs a Linux host with root; see docs/building.md or `make help`.
+# Andesite Linux. Needs a Linux host with root; see README.md or `make help`.
 SHELL = /bin/bash
 B := $(if $(ANDESITE_BUILD),$(ANDESITE_BUILD),build)
 QUARRY = $(B)/host/bin/quarry

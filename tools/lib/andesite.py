@@ -474,6 +474,15 @@ def vercmp_op(have, op, want):
     return {"=": c == 0, ">=": c >= 0, "<=": c <= 0, ">": c > 0, "<": c < 0}[op]
 
 
+SEEDED = ".seed-built"
+
+
+def seed_built():
+    """Recipes whose packages in build/repo were compiled by the stage1 seed, oldest first."""
+    f = REPO / SEEDED
+    return f.read_text().split() if f.exists() else []
+
+
 def host_quarry():
     q = BUILD / "host/bin/quarry"
     return q if q.exists() else None
@@ -527,7 +536,8 @@ def update_index(repo=None):
     serial = head if was == body and head.startswith("serial = ") else f"serial = {int(time.time())}"
     data = f"{serial}\n\n{body}".encode()
     sig = repo / (DB + ".sig")
-    key = signing_key() if host_quarry() else None
+    # ANDESITE_UNSIGNED: machines that only build packages need not have the secret key.
+    key = signing_key() if host_quarry() and not os.environ.get("ANDESITE_UNSIGNED") else None
     if key:
         fd, tmp = tempfile.mkstemp(dir=repo, prefix=".tmp.")
         os.write(fd, data)
@@ -938,6 +948,7 @@ class Builder:
             lower.append(".empty")
         self._lower = lower
         self.log(f"root: {'packages only' if clean else 'stage1 seed'} + {' '.join(names) or 'nothing'}")
+        self.clean = clean
         # Install scripts of the dependencies (caches and the like) run before the build.
         scripts = []
         for n in names:
@@ -1049,6 +1060,8 @@ class Builder:
             for n, i in old.pkgs.items():
                 if i.get("base", [""])[0] == r.name and n not in trees:
                     (REPO / i["file"][0]).unlink(missing_ok=True)
+            seeded = [n for n in seed_built() if n != r.name] + ([] if self.clean else [r.name])
+            write_atomic(REPO / SEEDED, "".join(n + "\n" for n in seeded).encode())
             update_index()
             collect_layers()
         return dests
