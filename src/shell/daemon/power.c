@@ -183,7 +183,7 @@ static void sleep_thread(GTask *t, gpointer src, gpointer data, GCancellable *ca
 		g_task_return_error(t, g_steal_pointer(&error));
 }
 
-static void slept(GObject *o, GAsyncResult *res, gpointer call)
+static void slept(GObject *o, GAsyncResult *res, gpointer unused)
 {
 	g_autoptr(GError) error = NULL;
 	gboolean ok = g_task_propagate_boolean(G_TASK(res), &error);
@@ -192,26 +192,22 @@ static void slept(GObject *o, GAsyncResult *res, gpointer call)
 	refresh_power();
 	if (!ok)
 		g_warning("suspend: %s", error->message);
-	if (call && ok)
-		call_return(call, NULL);
-	else if (call)
-		call_fail(call, ERR_FAILED, "The computer could not go to sleep");
 }
 
-static gboolean sleep_now(gpointer call)
+static gboolean sleep_now(gpointer unused)
 {
-	g_autoptr(GTask) t = g_task_new(NULL, NULL, slept, call);
+	g_autoptr(GTask) t = g_task_new(NULL, NULL, slept, NULL);
 	g_task_run_in_thread(t, sleep_thread);
 	return G_SOURCE_REMOVE;
 }
 
-static gboolean start_sleep(Call *c)
+static gboolean start_sleep(void)
 {
 	if (sleeping || !can_suspend())
 		return FALSE;
 	sleeping = TRUE;
 	emit("Power", "AboutToSleep", NULL);
-	g_timeout_add(1000, sleep_now, c); /* time to lock the screen */
+	g_timeout_add(1000, sleep_now, NULL); /* time to lock the screen */
 	return TRUE;
 }
 
@@ -219,8 +215,11 @@ static void do_suspend(Call *c)
 {
 	if (sleeping)
 		call_fail(c, ERR_BUSY, "Already going to sleep");
-	else if (!start_sleep(c))
+	else if (!start_sleep())
 		call_fail(c, ERR_UNAVAILABLE, "This computer cannot sleep");
+	else
+		/* Do not wait for the wake-up: the call would outlast its timeout. */
+		call_return(c, NULL);
 }
 
 static void do_poweroff(Call *c)
@@ -278,13 +277,13 @@ static gboolean input_event(gint fd, GIOCondition cond, gpointer node)
 			gboolean closed = ev[i].value != 0;
 			prop_set("Power", "LidClosed", g_variant_new_boolean(closed));
 			if (closed && !external_display())
-				start_sleep(NULL);
+				start_sleep();
 		} else if (ev[i].type == EV_KEY && ev[i].value == 1 && !session_running()) {
 			if (ev[i].code == KEY_POWER) {
 				g_message("power button");
 				RUN(NULL, NULL, NULL, "poweroff");
 			} else if (ev[i].code == KEY_SLEEP || ev[i].code == KEY_SUSPEND)
-				start_sleep(NULL);
+				start_sleep();
 		}
 	}
 	return G_SOURCE_CONTINUE;
