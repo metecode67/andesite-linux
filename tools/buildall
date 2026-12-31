@@ -3,6 +3,7 @@
 
 While it runs, a package that failed is tried again as soon as its recipe is changed."""
 import argparse
+import math
 import os
 import subprocess
 import sys
@@ -128,9 +129,11 @@ def main():
     a = ap.parse_args()
     if a.parallel < 1:
         ap.error("--parallel must be at least 1")
+    if a.time_limit is not None and (a.time_limit < 0 or not math.isfinite(a.time_limit * 60)):
+        ap.error("--time-limit must be a finite non-negative number of minutes")
     # Checking recipe hashes and cached archives uses the same budget as building.
     start = time.monotonic()
-    deadline = start + a.time_limit * 60 if a.time_limit else None
+    deadline = start + a.time_limit * 60 if a.time_limit is not None else None
     andesite.make_dirs()
     recipes, graph, bad, seq, edges, built = survey(a.name)
     if a.check:

@@ -43,6 +43,24 @@ class Overlay(unittest.TestCase):
 
 
 class BuildDeadline(unittest.TestCase):
+    def test_zero_time_limit_never_launches_a_package(self):
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        for cached, seeded, status in ((False, False, 3), (True, True, 3), (True, False, 0)):
+            built = {"demo"} if cached else set()
+            plan = {"demo": SimpleNamespace(hash="fixture")}, {}, {}, ["demo"], {"demo": set()}, built
+            clock = SimpleNamespace(monotonic=lambda: 100)
+            with self.subTest(cached=cached, seeded=seeded), \
+                    mock.patch.dict(main.__globals__, time=clock, survey=lambda _: plan), \
+                    mock.patch.object(sys, "argv", ["buildall", "--time-limit", "0", "--self-host"]), \
+                    mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
+                    mock.patch.object(a, "seed_built", return_value=["demo"] if seeded else []), \
+                    mock.patch("subprocess.Popen", side_effect=AssertionError("started beyond zero budget")) as start, \
+                    mock.patch("subprocess.run", side_effect=AssertionError("rebuilt beyond zero budget")) as rebuild:
+                self.assertEqual(main(), status)
+                start.assert_not_called()
+                rebuild.assert_not_called()
+
     def test_cache_survey_can_exhaust_either_build_phase(self):
         with mock.patch.object(a, "main"):
             main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
