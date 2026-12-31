@@ -194,10 +194,11 @@ static void canvas_init(Canvas *c)
 typedef struct {
   GtkWidget *window, *stack, *view, *status, *previous, *next, *title, *header;
   Canvas *canvas;
-  GFile *file;
-  GPtrArray *files;               /* of GFile, the pictures of the folder */
+  GFile *file, *folder;
+  GPtrArray *files;               /* basenames of the pictures in folder */
   int index;
-  GCancellable *loading;
+  gint64 pending_steps;
+  GCancellable *loading, *listing;
   GdkPixbufAnimationIter *animation;
   guint frame;
 } Viewer;
@@ -365,44 +366,126 @@ static void show(Viewer *v, GFile *f)
   g_task_run_in_thread(t, load_thread);
 }
 
+typedef struct { char *name, *key; } Picture;
+
+static void clear_picture(gpointer data)
+{
+  Picture *p = data;
+  g_free(p->name);
+  g_free(p->key);
+}
+
 static int by_name(gconstpointer a, gconstpointer b)
 {
-  g_autofree char *x = g_file_get_basename(*(GFile **)a), *y = g_file_get_basename(*(GFile **)b);
-  g_autofree char *kx = g_utf8_collate_key_for_filename(x, -1), *ky = g_utf8_collate_key_for_filename(y, -1);
-  return strcmp(kx, ky);
+  const Picture *x = a, *y = b;
+  return strcmp(x->key, y->key);
 }
 
-/* The other pictures of the folder, for back and forth. */
-static void list_folder(Viewer *v)
+/* Only the worker touches the list until it is sorted and the position of
+ * the opened picture is known. Build each natural sort key just once. */
+static void folder_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
-  g_autoptr(GFile) dir = g_file_get_parent(v->file);
-  g_clear_pointer(&v->files, g_ptr_array_unref);
-  v->files = g_ptr_array_new_with_free_func(g_object_unref);
-  v->index = -1;
-  g_autoptr(GFileEnumerator) en = dir ? g_file_enumerate_children(dir, "standard::name,standard::is-hidden,standard::content-type", 0, NULL, NULL) : NULL;
+  GPtrArray *files = data;
+  g_autoptr(GFile) dir = g_file_get_parent(source);
+  g_autoptr(GFileEnumerator) en = dir ? g_file_enumerate_children(dir,
+    "standard::name,standard::is-hidden,standard::content-type", 0, cancel, NULL) : NULL;
+  g_autoptr(GArray) pictures = g_array_new(FALSE, FALSE, sizeof(Picture));
+  g_array_set_clear_func(pictures, clear_picture);
   GFileInfo *info;
-  while (en && (info = g_file_enumerator_next_file(en, NULL, NULL))) {
+  while (en && (info = g_file_enumerator_next_file(en, cancel, NULL))) {
     const char *type = g_file_info_get_content_type(info);
-    if (type && g_str_has_prefix(type, "image/") && !g_file_info_get_is_hidden(info))
-      g_ptr_array_add(v->files, g_file_get_child(dir, g_file_info_get_name(info)));
+    if (type && g_str_has_prefix(type, "image/") && !g_file_info_get_is_hidden(info)) {
+      const char *name = g_file_info_get_name(info);
+      g_autofree char *shown = g_filename_display_name(name);
+      Picture p = { g_strdup(name), g_utf8_collate_key_for_filename(shown, -1) };
+      g_array_append_val(pictures, p);
+    }
     g_object_unref(info);
   }
-  g_ptr_array_sort(v->files, by_name);
-  for (guint i = 0; i < v->files->len; i++)
-    if (g_file_equal(v->files->pdata[i], v->file))
-      v->index = i;
+  if (g_task_return_error_if_cancelled(task))
+    return;
+  g_array_sort(pictures, by_name);
+  int index = -1;
+  g_autofree char *current = g_file_get_basename(source);
+  for (guint i = 0; i < pictures->len; i++) {
+    if (g_task_return_error_if_cancelled(task))
+      return;
+    Picture *p = &g_array_index(pictures, Picture, i);
+    if (g_str_equal(p->name, current))
+      index = i;
+    g_ptr_array_add(files, g_steal_pointer(&p->name));
+  }
+  g_task_return_int(task, index);
 }
 
-static void go(Viewer *v, int by)
+static void go(Viewer *v, gint64 by)
 {
+  if (v->listing) {
+    v->pending_steps += by;
+    return;
+  }
   if (!v->files || !v->files->len)
     return;
-  int n = (int)v->files->len;
+  gint64 n = v->files->len;
   if (v->index < 0 || v->index >= n)
-    v->index = by < 0 ? n - 1 : 0;
-  else
-    v->index = (v->index + by + n) % n;
-  show(v, v->files->pdata[v->index]);
+    v->index = by > 0 ? -1 : 0;
+  v->index = (v->index + by % n + n) % n;
+  g_autoptr(GFile) f = g_file_get_child(v->folder, v->files->pdata[v->index]);
+  show(v, f);
+}
+
+static gboolean next_after_trash(Viewer *v)
+{
+  if (v->index >= 0)
+    g_ptr_array_remove_index(v->files, v->index);
+  if (!v->files || !v->files->len)
+    return FALSE;
+  v->index = MIN(v->index, (int)v->files->len - 1);
+  go(v, 0);
+  return TRUE;
+}
+
+static void folder_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+  GTask *task = G_TASK(result);
+  /* A newer open or a closed window invalidates the whole result. */
+  if (g_cancellable_is_cancelled(g_task_get_cancellable(task)))
+    return;
+  Viewer *v = data;
+  g_clear_object(&v->listing);
+  v->index = g_task_propagate_int(task, NULL);
+  v->folder = g_file_get_parent(G_FILE(source));
+  v->files = g_ptr_array_ref(g_task_get_task_data(task));
+  if (!v->file) /* Trashed while the folder was being read. */
+    next_after_trash(v);
+  else if (v->pending_steps && v->files->len)
+    go(v, v->pending_steps);
+  else if (!v->loading)
+    update(v);
+}
+
+static void cancel_listing(Viewer *v)
+{
+  if (v->listing)
+    g_cancellable_cancel(v->listing);
+  g_clear_object(&v->listing);
+  v->pending_steps = 0;
+}
+
+static void list_folder(Viewer *v)
+{
+  cancel_listing(v);
+  g_clear_object(&v->folder);
+  g_clear_pointer(&v->files, g_ptr_array_unref);
+  v->index = -1;
+  gtk_widget_set_visible(v->previous, FALSE);
+  gtk_widget_set_visible(v->next, FALSE);
+  if (!g_file_is_native(v->file))
+    return;
+  v->listing = g_cancellable_new();
+  g_autoptr(GTask) t = g_task_new(v->file, v->listing, folder_ready, v);
+  g_task_set_task_data(t, g_ptr_array_new_with_free_func(g_free), (GDestroyNotify)g_ptr_array_unref);
+  g_task_run_in_thread(t, folder_thread);
 }
 
 static void open_file(Viewer *v, GFile *f)
@@ -520,13 +603,8 @@ static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
     return;
   }
   andesite_toast(v->view, "Moved to the trash");
-  if (v->index >= 0)
-    g_ptr_array_remove_index(v->files, v->index);
-  if (v->files->len) {
-    v->index = MIN(v->index, (int)v->files->len - 1);
-    go(v, 0);
+  if (next_after_trash(v))
     return;
-  }
   stop(v);
   g_clear_object(&v->file);
   canvas_set_texture(v->canvas, NULL, TRUE);
@@ -557,10 +635,15 @@ static void viewer_free(gpointer data)
 {
   Viewer *v = data;
   g_clear_object(&v->file);
+  g_clear_object(&v->folder);
   g_clear_pointer(&v->files, g_ptr_array_unref);
   g_free(v);
 }
-static void on_destroy(GtkWidget *w, gpointer v) { stop(v); }
+static void on_destroy(GtkWidget *w, gpointer v)
+{
+  cancel_listing(v);
+  stop(v);
+}
 
 static GtkWidget *button(const char *icon, const char *tip, const char *action)
 {
