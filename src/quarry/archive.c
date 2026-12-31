@@ -272,6 +272,28 @@ const char *stage_name(size_t i)
 	return n[k];
 }
 
+/* Record directories touched before journal/plan exists, so recovery can undo them. */
+static void note_staged_dir(char kind, const char *path, mode_t mode)
+{
+	char line[4200];
+	int len = snprintf(line, sizeof line, "%c\t%s\t%04o\n", kind, path, (unsigned)mode);
+	if (len < 0 || (size_t)len >= sizeof line)
+		die("directory path is too long: %s", path);
+	int fd = openat(state_fd, "journal/dirs", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0644);
+	if (fd < 0)
+		die("cannot journal directory /%s: %s", path, strerror(errno));
+	for (size_t off = 0; off < (size_t)len;) {
+		ssize_t n = write(fd, line + off, (size_t)len - off);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			die("cannot journal directory /%s: %s", path, strerror(errno));
+		off += (size_t)n;
+	}
+	if (close(fd))
+		die("cannot journal directory /%s: %s", path, strerror(errno));
+}
+
 static void set_mode(int fd, const char *path, mode_t mode)
 {
 	/* chown clears setuid bits, so the mode comes last. */
@@ -345,12 +367,22 @@ void archive_stage(pkg *p)
 			bool fresh = !mkdirat(dir, base, 0700);
 			if (!fresh && errno != EEXIST)
 				die("cannot create /%s: %s", e->path, strerror(errno));
+			if (fresh)
+				note_staged_dir('C', e->path, e->mode);
 			entry *o = old ? map_get(&old->index, e->path) : NULL;
 			/* Leave the mode of existing directories alone unless this package sets a new, special one. */
 			if (fresh || (o ? o->mode != e->mode : e->mode != 0755)) {
 				int fd = fs_open(e->path, O_RDONLY | O_DIRECTORY, 0);
 				if (fd < 0)
 					die("cannot open /%s: %s", e->path, strerror(errno));
+				if (!fresh) {
+					struct stat st;
+					if (fstat(fd, &st))
+						die("cannot stat /%s: %s", e->path, strerror(errno));
+					mode_t old_mode = st.st_mode & 07777;
+					if (old_mode != e->mode)
+						note_staged_dir('M', e->path, old_mode);
+				}
 				set_mode(fd, e->path, e->mode);
 				close(fd);
 			}

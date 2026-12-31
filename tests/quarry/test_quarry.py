@@ -1218,6 +1218,20 @@ class Interruptions(Base):
         self.q("clean")
         self.assert_clean()
 
+    def test_interrupted_staging_removes_new_directories_and_restores_modes(self):
+        data = self.root / "opt/data"
+        data.mkdir(parents=True)
+        data.chmod(0o755)
+        self.pkg("a", files={"opt/data": D(0o700), "opt/data/f": F("x"), "new/dir/f": F("x")})
+        self.index()
+        self.r("install", "a", ok=None, env={"QUARRY_CRASH": "staged"})
+        self.q("clean")
+        self.assertFalse((self.root / "new").exists())
+        self.assertEqual(stat.S_IMODE(data.stat().st_mode), 0o755)
+        self.assertFalse((data / "f").exists())
+        self.assertEqual(self.installed(), {})
+        self.assert_clean()
+
     def test_interrupted_removal(self):
         self.pkg("a")
         self.install("a")
