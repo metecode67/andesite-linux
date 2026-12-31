@@ -68,6 +68,12 @@ class Recipes(unittest.TestCase):
         for n in ("0", "-1"):
             self.assertIn("--parallel", self.tool("buildall", "-p", n, "-n", status=2))
 
+    def test_invalid_build_deadlines(self):
+        self.recipe("app")
+        for minutes in ("-1", "nan", "inf", "-inf", "1e308"):
+            with self.subTest(minutes=minutes):
+                self.assertIn("--time-limit", self.tool("buildall", f"--time-limit={minutes}", "-n", status=2))
+
     def test_license_expressions(self):
         good = ('"MIT"', '"GPL-2.0-or-later AND LGPL-2.1-or-later"', '"Apache-2.0 OR MIT"',
                 '"GPL-3.0-only WITH GCC-exception-3.1"', '"(MIT OR Apache-2.0) AND BSD-3-Clause"',
