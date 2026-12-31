@@ -7,8 +7,14 @@ if [ "$tty" = tty1 ]; then
 	# The graphical login has this terminal while it runs. "text" on the kernel
 	# command line or a greeter that does not start bring the prompt back.
 	if [ -L /etc/dinit.d/login.d/greeter ] && ! cmdline_has text; then
-		sleep 5
-		while dinitctl is-started greeter >/dev/null 2>&1; do sleep 3; done
+		# dinit-monitor sleeps until the greeter stops. It ends itself then, or right
+		# away if its first report says that the greeter has stopped already.
+		while
+			sh -c 'exec dinit-monitor --initial --str-started -0 --str-stopped -TERM --str-failed -TERM \
+				--command "kill %s $$" greeter'
+			sleep 1 # "service restart greeter" brings it back
+			dinitctl is-started greeter
+		do :; done >/dev/null 2>&1
 	fi
 	splash quit
 	# Left by a graphical login that gave up. Shown once, below a clean top line.
