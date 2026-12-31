@@ -970,11 +970,12 @@ def layer_for(info):
         if not d.exists():
             try:
                 st = archive.stat()
-                digest = sha256_file(archive)
+                verified = (stat.S_ISREG(st.st_mode) and
+                            info.get("csize") == [str(st.st_size)] and
+                            info.get("sha256") == [sha256_file(archive)])
             except OSError as e:
                 raise Error(f"cannot read {archive.name}: {e}")
-            if not stat.S_ISREG(st.st_mode) or info.get("csize") != [str(st.st_size)] or \
-                    info.get("sha256") != [digest]:
+            if not verified:
                 raise Error(f"{archive.name} is damaged: its content changed since it was built")
             tmp = LAYERS / f".{lid}.{os.getpid()}"
             shutil.rmtree(tmp, ignore_errors=True)
