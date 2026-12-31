@@ -1,7 +1,6 @@
 /* Screenshots with grim, and small pictures of windows for the taskbar. */
 #include "shell.h"
 #include "screenshot-file.h"
-#include <gio/gunixoutputstream.h>
 #include <glib/gstdio.h>
 
 typedef struct { ShotFunc done; gpointer data; char *path; GdkTexture *full; } Shot;
@@ -55,13 +54,19 @@ static void failed(Shot *s, const char *why)
     shot_finish(s, FALSE);
 }
 
-static int open_output(Shot *s, GError **error)
+static void output_dir_stem(char **dir, char **stem)
 {
     const char *pictures = g_get_user_special_dir(G_USER_DIRECTORY_PICTURES);
     g_autofree char *fallback = g_build_filename(g_get_home_dir(), "Pictures", NULL);
-    g_autofree char *dir = g_build_filename(pictures ? pictures : fallback, "Screenshots", NULL);
+    *dir = g_build_filename(pictures ? pictures : fallback, "Screenshots", NULL);
     g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    g_autofree char *stem = g_date_time_format(now, "Screenshot %Y-%m-%d %H-%M-%S");
+    *stem = g_date_time_format(now, "Screenshot %Y-%m-%d %H-%M-%S");
+}
+
+static int open_output(Shot *s, GError **error)
+{
+    g_autofree char *dir = NULL, *stem = NULL;
+    output_dir_stem(&dir, &stem);
     return screenshot_file_create(dir, stem, &s->path, error);
 }
 
@@ -94,40 +99,71 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer da
     cairo_stroke(cr);
 }
 
+typedef struct { GdkTexture *full; int px, py, pw, ph; char *dir, *stem; } Crop;
+
+static void crop_free(gpointer data)
+{
+    Crop *job = data;
+    g_clear_object(&job->full);
+    g_free(job->dir);
+    g_free(job->stem);
+    g_free(job);
+}
+
+static void crop_thread(GTask *task, gpointer source, gpointer data, GCancellable *c)
+{
+    Crop *job = data;
+    int tw = gdk_texture_get_width(job->full), th = gdk_texture_get_height(job->full);
+    gsize stride = (gsize)tw * 4;
+    guchar *pixels = g_malloc(stride * th);
+    gdk_texture_download(job->full, pixels, stride);
+    guchar *part = g_malloc((gsize)job->pw * 4 * job->ph);
+    for (int row = 0; row < job->ph; row++)
+        memcpy(part + (gsize)row * job->pw * 4, pixels + (gsize)(job->py + row) * stride + (gsize)job->px * 4, (gsize)job->pw * 4);
+    g_free(pixels);
+    g_autoptr(GBytes) bytes = g_bytes_new_take(part, (gsize)job->pw * 4 * job->ph);
+    g_autoptr(GdkTexture) out = gdk_memory_texture_new(job->pw, job->ph, GDK_MEMORY_DEFAULT, bytes, (gsize)job->pw * 4);
+    g_autoptr(GBytes) png = gdk_texture_save_to_png_bytes(out);
+    if (!png) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "The picture could not be encoded.");
+        return;
+    }
+    char *path = NULL;
+    g_autoptr(GError) error = NULL;
+    if (!screenshot_file_write(job->dir, job->stem, png, &path, &error)) {
+        g_task_return_error(task, g_steal_pointer(&error));
+        return;
+    }
+    g_task_return_pointer(task, path, g_free);
+}
+
+static void on_cropped(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Shot *s = data;
+    g_autoptr(GError) error = NULL;
+    char *path = g_task_propagate_pointer(G_TASK(result), &error);
+    if (!path) {
+        failed(s, error ? error->message : "The picture could not be saved.");
+        return;
+    }
+    s->path = path;
+    saved(s);
+}
+
 static void crop(Shot *s, double x, double y, double w, double h, double shown_w, double shown_h)
 {
     int tw = gdk_texture_get_width(s->full), th = gdk_texture_get_height(s->full);
     double sx = tw / shown_w, sy = th / shown_h;
-    int px = CLAMP((int)(x * sx), 0, tw - 1), py = CLAMP((int)(y * sy), 0, th - 1);
-    int pw = CLAMP((int)(w * sx + 0.5), 1, tw - px), ph = CLAMP((int)(h * sy + 0.5), 1, th - py);
-    gsize stride = (gsize)tw * 4;
-    guchar *pixels = g_malloc(stride * th);
-    gdk_texture_download(s->full, pixels, stride);
-    guchar *part = g_malloc((gsize)pw * 4 * ph);
-    for (int row = 0; row < ph; row++)
-        memcpy(part + (gsize)row * pw * 4, pixels + (gsize)(py + row) * stride + (gsize)px * 4, (gsize)pw * 4);
-    g_free(pixels);
-    g_autoptr(GBytes) bytes = g_bytes_new_take(part, (gsize)pw * 4 * ph);
-    g_autoptr(GdkTexture) out = gdk_memory_texture_new(pw, ph, GDK_MEMORY_DEFAULT, bytes, (gsize)pw * 4);
-    g_autoptr(GBytes) png = gdk_texture_save_to_png_bytes(out);
-    if (!png) {
-        failed(s, "The picture could not be encoded.");
-        return;
-    }
-    g_autoptr(GError) error = NULL;
-    int fd = open_output(s, &error);
-    if (fd < 0) {
-        failed(s, error->message);
-        return;
-    }
-    g_autoptr(GOutputStream) stream = g_unix_output_stream_new(fd, TRUE);
-    gsize size;
-    const void *encoded = g_bytes_get_data(png, &size);
-    if (!g_output_stream_write_all(stream, encoded, size, NULL, NULL, &error) ||
-        !g_output_stream_close(stream, NULL, &error))
-        failed(s, error->message);
-    else
-        saved(s);
+    Crop *job = g_new0(Crop, 1);
+    job->full = g_object_ref(s->full);
+    job->px = CLAMP((int)(x * sx), 0, tw - 1);
+    job->py = CLAMP((int)(y * sy), 0, th - 1);
+    job->pw = CLAMP((int)(w * sx + 0.5), 1, tw - job->px);
+    job->ph = CLAMP((int)(h * sy + 0.5), 1, th - job->py);
+    output_dir_stem(&job->dir, &job->stem);
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, on_cropped, s);
+    g_task_set_task_data(task, job, crop_free);
+    g_task_run_in_thread(task, crop_thread);
 }
 
 static void drag_begin(GtkGestureDrag *g, double x, double y, GtkWidget *area)
@@ -226,6 +262,33 @@ static void on_grim(GObject *source, GAsyncResult *result, gpointer data)
         saved(s);
 }
 
+static void on_decoded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Shot *s = data;
+    g_autoptr(GError) error = NULL;
+    GdkTexture *texture = g_task_propagate_pointer(G_TASK(result), &error);
+    if (!texture) {
+        failed(s, error ? error->message : "The picture could not be decoded.");
+        return;
+    }
+    s->full = texture;
+    if (chooser)
+        shot_finish(s, FALSE);
+    else
+        choose(s);
+}
+
+static void decode_thread(GTask *task, gpointer source, gpointer data, GCancellable *c)
+{
+    GBytes *png = data;
+    g_autoptr(GError) error = NULL;
+    GdkTexture *texture = gdk_texture_new_from_bytes(png, &error);
+    if (texture)
+        g_task_return_pointer(task, texture, g_object_unref);
+    else
+        g_task_return_error(task, g_steal_pointer(&error));
+}
+
 static void on_area(GObject *source, GAsyncResult *result, gpointer data)
 {
     Shot *s = data;
@@ -236,10 +299,13 @@ static void on_area(GObject *source, GAsyncResult *result, gpointer data)
         failed(s, error->message);
         return;
     }
-    s->full = gdk_texture_new_from_bytes(png, &error);
-    if (!s->full) failed(s, error->message);
-    else if (chooser) shot_finish(s, FALSE);
-    else choose(s);
+    if (chooser) {
+        shot_finish(s, FALSE);
+        return;
+    }
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, on_decoded, s);
+    g_task_set_task_data(task, g_steal_pointer(&png), (GDestroyNotify)g_bytes_unref);
+    g_task_run_in_thread(task, decode_thread);
 }
 
 void screenshot_take(const char *mode, ShotFunc done, gpointer data)
