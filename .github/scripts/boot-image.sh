@@ -12,7 +12,7 @@ esac
 # Match the filenames written by images.sh.
 . ./distro.conf
 rc=0
-tests/boot/run "${requirements[@]}" "build/images/andesite-${DISTRO_VERSION}${suffix}-x86_64.iso" || rc=$?
+tests/boot/run --expect-profile "$1" "${requirements[@]}" "build/images/andesite-${DISTRO_VERSION}${suffix}-x86_64.iso" || rc=$?
 
 # Move only the test directories. Keep the disk files in their usual location
 # for reuse.
