@@ -751,6 +751,25 @@ static void test_names(void)
   wipe(d);
 }
 
+/* Copying a named pipe over an existing file follows the conflict answer. */
+static void fifo_replace(const char *s, const char *d)
+{
+  put(d, "pipe", "old");
+  g_autofree char *pipe = at(s, "pipe"), *target = at(d, "pipe");
+  g_assert_no_errno(mkfifo(pipe, 0600));
+  g_assert_no_errno(chmod(pipe, 0666));
+  Answer a = { CONFLICT_REPLACE };
+  run_ok(OP_COPY, pipe, d, &a);
+  struct stat st;
+  g_assert_no_errno(lstat(target, &st));
+  g_assert_true(S_ISFIFO(st.st_mode));
+  g_assert_cmpint(st.st_mode & 0777, ==, 0666);
+  g_assert_true(have(s, "pipe"));
+  wipe(pipe);
+  wipe(target);
+}
+static void test_fifo_replace(void) { on_both(fifo_replace); }
+
 static void test_xattr(void)
 {
   g_autofree char *d = fresh(disk), *sub = at(d, "sub"), *f = at(d, "f"), *t = at(d, "sub/f");
@@ -796,6 +815,7 @@ int main(int argc, char **argv)
   g_test_add_func("/ops/delete-links", test_delete_links);
   g_test_add_func("/ops/delete-read-errors", test_delete_errors);
   g_test_add_func("/ops/trash", test_trash);
+  g_test_add_func("/ops/fifo-replace", test_fifo_replace);
   g_test_add_func("/ops/ordinary-files-folder", test_ordinary_files_folder);
   g_test_add_func("/ops/trash-like-folder", test_trash_like_folder);
   g_test_add_func("/ops/trash-info-paths", test_trash_info_paths);

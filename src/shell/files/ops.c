@@ -530,6 +530,19 @@ static gboolean copy_link(const char *from, const char *to, gboolean replace, co
   return commit(temp, to, replace, error);
 }
 
+static gboolean copy_fifo(const char *to, gboolean replace, const struct stat *st, GError **error)
+{
+  g_autofree char *temp = temp_name(to);
+  if (mkfifo(temp, st->st_mode & 0777))
+    return fail(error, errno, to, "Cannot create");
+  int fd = open(temp, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+  if (fd >= 0) {
+    copy_metadata(fd, fd, st);
+    close(fd);
+  }
+  return commit(temp, to, replace, error);
+}
+
 static GPtrArray *list_dir(const char *path, GError **error)
 {
   int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -652,7 +665,7 @@ retry_stat:
     else if (S_ISDIR(st.st_mode))
       ok = merge || mkdir(*to, 0700) == 0 || fail(error, errno, *to, "Cannot create the folder");
     else if (S_ISFIFO(st.st_mode))
-      ok = (!replace && mkfifo(*to, st.st_mode & 0777) == 0) || fail(error, replace ? EEXIST : errno, *to, "Cannot create");
+      ok = copy_fifo(*to, replace, &st, error);
     else {
       g_autofree char *name = g_filename_display_name(from);
       g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "“%s” is a device or socket and cannot be copied", name);
