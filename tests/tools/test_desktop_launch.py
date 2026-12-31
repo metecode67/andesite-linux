@@ -94,6 +94,15 @@ class DesktopLaunch(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("belongs to somebody else", result.stderr)
 
+    def test_tiling_empty_state_home_uses_home(self):
+        runtime = self.home / "runtime"
+        self.env.update(XDG_RUNTIME_DIR=str(runtime), XDG_STATE_HOME="", WLR_BACKENDS="headless")
+        self.stub("dbus-run-session", 'echo "$* $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP"')
+        result = subprocess.run(["sh", TILING], env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.home / ".local/state/andesite/desktop.log"
+        self.assertEqual(log.read_text().strip(), "-- sway wayland sway")
+
     @unittest.skipUnless(importlib.util.find_spec("gi") and all(map(shutil.which, MOCK_TOOLS)),
                          "needs PyGObject, D-Bus and GLib tools")
     def test_mock_is_ready_and_early_exits_fail(self):
