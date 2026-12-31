@@ -76,6 +76,7 @@ test: test-installer-ui
 
 test-installer-ui:
 	python3 -B tests/installer/test_text_ui.py
+	python3 -B tests/installer/test_ui_password.py
 
 .PHONY: test-installer-repo
 test: test-installer-repo
