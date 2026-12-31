@@ -13,14 +13,11 @@ typedef struct {
 
 static gboolean degrees(Calc *c) { return gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(c->deg)); }
 
-static void update(Calc *c)
+static void update_preview(Calc *c)
 {
   const char *text = gtk_editable_get_text(GTK_EDITABLE(c->entry));
   long double v;
   gtk_widget_remove_css_class(c->result, "error");
-  if (c->setting)
-    return;
-  c->fresh = FALSE;
   /* A preview while typing; mistakes are only reported by "=". */
   if (*text && calc_eval(text, degrees(c), c->ans, &v, NULL)) {
     g_autofree char *s = calc_format(v, TRUE);
@@ -28,6 +25,23 @@ static void update(Calc *c)
   } else {
     gtk_label_set_label(GTK_LABEL(c->result), "");
   }
+}
+
+static void update(Calc *c)
+{
+  if (c->setting)
+    return;
+  c->fresh = FALSE;
+  update_preview(c);
+}
+
+/* Changing the angle unit must not turn a shown result into an edited one:
+ * the next digit still starts a new sum. */
+static void on_degrees(GtkToggleButton *button, gpointer data)
+{
+  Calc *c = data;
+  if (!c->setting)
+    update_preview(c);
 }
 
 static void set_text(Calc *c, const char *text)
@@ -291,7 +305,7 @@ static void on_activate(GApplication *app, gpointer data)
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(c->deg), TRUE);
   gtk_widget_set_tooltip_text(c->deg, "Angles in degrees; off: in radians");
   gtk_widget_set_focus_on_click(c->deg, FALSE);
-  g_signal_connect_swapped(c->deg, "toggled", G_CALLBACK(update), c);
+  g_signal_connect(c->deg, "toggled", G_CALLBACK(on_degrees), c);
   adw_header_bar_pack_start(ADW_HEADER_BAR(header), c->deg);
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
   adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), box);
