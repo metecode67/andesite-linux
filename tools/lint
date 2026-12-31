@@ -11,6 +11,50 @@ import andesite  # noqa: E402
 
 OPTIONS = {"nostrip", "noparallel", "nocheck", "net"}
 KNOWN_FN = {"post_install", "post_upgrade", "pre_remove", "post_remove"}
+SPDX_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]*$")
+
+
+def license_error(value):
+    """Return a description when value is not a plausible SPDX expression."""
+    if not value or value.startswith("custom:"):
+        return None  # reported as empty, or deliberately free-form
+    tokens = re.findall(r"\(|\)|[^\s()]+", value)
+    i = 0
+
+    def term():
+        nonlocal i
+        if i >= len(tokens):
+            raise ValueError
+        if tokens[i] == "(":
+            i += 1
+            expression()
+            if i >= len(tokens) or tokens[i] != ")":
+                raise ValueError
+            i += 1
+            return
+        if tokens[i] in ("AND", "OR", "WITH") or not SPDX_ID.fullmatch(tokens[i]):
+            raise ValueError
+        i += 1
+        if i < len(tokens) and tokens[i] == "WITH":
+            i += 1
+            if i >= len(tokens) or tokens[i] in ("AND", "OR", "WITH") or not SPDX_ID.fullmatch(tokens[i]):
+                raise ValueError
+            i += 1
+
+    def expression():
+        nonlocal i
+        term()
+        while i < len(tokens) and tokens[i] in ("AND", "OR"):
+            i += 1
+            term()
+
+    try:
+        expression()
+        if i != len(tokens):
+            raise ValueError
+    except ValueError:
+        return f"bad license expression {value!r}; use SPDX identifiers joined by AND, OR or WITH"
+    return None
 
 
 def lint(name, known):
@@ -23,6 +67,9 @@ def lint(name, known):
     for f in ("summary", "url", "license"):
         if not getattr(r, f):
             err.append(f"{f} is empty")
+    problem = license_error(r.license)
+    if problem:
+        err.append(problem)
     if len(r.summary) > 80 or r.summary.endswith("."):
         wrn.append("summary should be under 80 characters and without a full stop")
     for fn, url, sha in srcs:
