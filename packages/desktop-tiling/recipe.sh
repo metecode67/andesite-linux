@@ -1,10 +1,10 @@
 name=desktop-tiling
 version=$DISTRO_VERSION
-release=9
+release=16
 summary="An additional session: the tiling compositor sway with matching tools"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
-depends=(sway swaybg swayidle swaylock foot fuzzel mako grim slurp wl-clipboard seatd dbus json-c notify-send
+depends=(sway swaybg swayidle swaylock foot fuzzel mako grim slurp wl-clipboard seatd dbus json-c notify-send doas
 	andesite-artwork andesite-fonts coreutils grep sed gawk procps-ng util-linux nnn swayimg)
 conffiles=(/etc/sway/config /etc/xdg/foot/foot.ini /etc/xdg/fuzzel/fuzzel.ini /etc/swaylock/config /etc/andesite/mako.conf)
 
