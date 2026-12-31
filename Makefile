@@ -15,7 +15,7 @@ help:
 	@echo '  make repo        rebuild, sign and check the repository index'
 	@echo '  make iso         live and installer image in build/images'
 	@echo '  make run         boot the image in QEMU'
-	@echo '  make test        lint, image planning, installer, initramfs, VM tools and quarry'
+	@echo '  make test        lint, image planning, installer, initramfs, splash, sysuser, service, quarry'
 	@echo '                   also boot tests if there is an image and daemon tests as root'
 	@echo '  Quick checks without root or an ISO'
 	@echo '  make test-image test-installer test-installer-ui test-initramfs test-boot-tools test-sysuser test-service test-splash'
