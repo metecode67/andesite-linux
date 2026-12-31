@@ -45,11 +45,12 @@ shell_call() {
 launch shell/andesite-shell Shell1
 check_app Shell1
 # Wait for the shell's own interface as well as GApplication.
-for _ in {1..50}; do
-    if gdbus call --session --timeout=3 -d org.andesite.Shell1 -o /org/andesite/Shell1 \
-        -m org.freedesktop.DBus.Properties.Get org.andesite.Shell1 Locked 2>/dev/null | grep -q false; then break; fi
-    sleep 0.1
-done
+ready() {
+    gdbus call --session --timeout=3 -d org.andesite.Shell1 -o /org/andesite/Shell1 \
+        -m org.freedesktop.DBus.Properties.Get org.andesite.Shell1 Locked 2>/dev/null | grep -q false
+}
+for _ in {1..50}; do ready && break; sleep 0.1; done
+ready || { echo "shell not ready or locked" >&2; exit 1; }
 shell_call ToggleStart
 shot Shell1 start
 shell_call ToggleStart
