@@ -16,12 +16,12 @@ class Recipes(unittest.TestCase):
         self.packages = Path(tmp.name) / "packages"
         self.build = Path(tmp.name) / "build"
 
-    def recipe(self, name, body="", version="1"):
+    def recipe(self, name, body="", version="1", license="MIT"):
         directory = self.packages / name
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "recipe.sh").write_text(
             f"name={name}\nversion={version}\nrelease=1\nsummary=Example\n"
-            f"url=https://example.org/\nlicense=MIT\n{body}\n")
+            f"url=https://example.org/\nlicense={license}\n{body}\n")
 
     def tool(self, command, *args, status=0):
         return self.run_command(TOP / "tools" / command, *args, status=status)
@@ -67,6 +67,22 @@ class Recipes(unittest.TestCase):
         self.recipe("app")
         for n in ("0", "-1"):
             self.assertIn("--parallel", self.tool("buildall", "-p", n, "-n", status=2))
+
+    def test_license_expressions(self):
+        good = ('"MIT"', '"GPL-2.0-or-later AND LGPL-2.1-or-later"', '"Apache-2.0 OR MIT"',
+                '"GPL-3.0-only WITH GCC-exception-3.1"', '"(MIT OR Apache-2.0) AND BSD-3-Clause"',
+                '"custom: Intel Microcode License"', '"LicenseRef-Proprietary"')
+        bad = ('"GPL-2.0-only LGPL-2.1-only"', '"MIT AND"', '"MIT and Apache-2.0"', '"MIT, Apache-2.0"',
+               '"(MIT OR Apache-2.0"', '"MIT WITH"')
+        for license in good:
+            with self.subTest(license=license):
+                self.recipe("app", license=license)
+                self.tool("lint")
+        for license in bad:
+            with self.subTest(license=license):
+                self.recipe("app", license=license)
+                out = self.tool("lint", status=1)
+                self.assertIn("bad license expression", out)
 
     def test_metapackage_needs_no_seed_rebuild(self):
         self.recipe("base", "depends=(runtime)")
