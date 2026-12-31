@@ -2,12 +2,12 @@
  * which then lets the asking program through for a few minutes. */
 #include "shell.h"
 
-typedef struct { char *bus_name, *program, *reason; GIcon *icon; AuthFunc done; gpointer data; } Request;
+typedef struct { char *bus_name, *program, *reason; GIcon *icon; AuthFunc done; gpointer data; gboolean in_flight; } Request;
 
 static GQueue queue = G_QUEUE_INIT;
 static Request *current;
 static GtkWindow *window;
-static GtkWidget *entry, *error_label, *allow, *who, *spinner;
+static GtkWidget *entry, *error_label, *allow, *deny, *who, *spinner;
 static GPtrArray *admins; /* names */
 
 static void next(void);
@@ -24,13 +24,17 @@ static void request_free(Request *r)
 static void finish(gboolean granted)
 {
     Request *r = g_steal_pointer(&current);
+    if (!r)
+        return;
     if (window) {
         gtk_editable_set_text(GTK_EDITABLE(entry), "");
         gtk_window_destroy(window);
         window = NULL;
     }
     r->done(granted, r->data);
-    request_free(r);
+    /* An unlock request already sent still has our callback: keep its Request alive. */
+    if (!r->in_flight)
+        request_free(r);
     next();
 }
 
@@ -46,16 +50,21 @@ static void show_error(const char *text)
 
 static void on_unlocked(GObject *source, GAsyncResult *result, gpointer data)
 {
+    Request *r = data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
-    if (!current || data != current)
-        return; /* cancelled meanwhile */
+    r->in_flight = FALSE;
+    if (r != current) {
+        request_free(r); /* cancelled meanwhile; never confuse it with a later Request */
+        return;
+    }
     if (reply) {
         finish(TRUE);
         return;
     }
     gtk_widget_set_sensitive(entry, TRUE);
     gtk_widget_set_sensitive(allow, TRUE);
+    gtk_widget_set_sensitive(deny, TRUE);
     gtk_spinner_stop(GTK_SPINNER(spinner));
     g_autofree char *name = g_dbus_error_get_remote_error(error), *text = andesite_error_text(error);
     if (g_strcmp0(name, "org.andesite.Error.AuthFailed") == 0)
@@ -73,18 +82,27 @@ static void on_allow(GtkWidget *w, gpointer data)
         admin = admins->pdata[0];
     gtk_widget_set_sensitive(entry, FALSE);
     gtk_widget_set_sensitive(allow, FALSE);
+    gtk_widget_set_sensitive(deny, FALSE);
     gtk_spinner_start(GTK_SPINNER(spinner));
+    current->in_flight = TRUE;
     andesite_call("Auth", "UnlockFor",
                   g_variant_new("(sss)", current->bus_name, admin, gtk_editable_get_text(GTK_EDITABLE(entry))),
                   NULL, NULL, on_unlocked, current);
 }
 
-static void on_deny(GtkWidget *w, gpointer data) { finish(FALSE); }
+static void on_deny(GtkWidget *w, gpointer data)
+{
+    if (current && current->in_flight)
+        return; /* the password has already been sent; wait for the answer */
+    finish(FALSE);
+}
 
 static gboolean on_key(GtkEventControllerKey *c, guint key, guint code, GdkModifierType mods, gpointer data)
 {
     if (key != GDK_KEY_Escape)
         return FALSE;
+    if (!current || current->in_flight)
+        return TRUE;
     finish(FALSE);
     return TRUE;
 }
@@ -156,7 +174,8 @@ static void build(void)
     gtk_widget_set_visible(error_label, FALSE);
     gtk_box_append(GTK_BOX(box), error_label);
 
-    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10), *deny = gtk_button_new_with_label("Deny");
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    deny = gtk_button_new_with_label("Deny");
     GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     spinner = gtk_spinner_new();
     allow = gtk_button_new();
