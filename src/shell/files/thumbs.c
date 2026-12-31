@@ -141,16 +141,18 @@ static void work(gpointer data, gpointer unused)
   Request *r = data;
   if (!g_cancellable_is_cancelled(r->cancellable)) {
     g_autofree char *uri = g_filename_to_uri(r->path, NULL, NULL);
-    g_autofree char *sum = g_compute_checksum_for_string(G_CHECKSUM_MD5, uri, -1);
-    g_autofree char *name = g_strconcat(sum, ".png", NULL);
-    g_autofree char *cached = g_build_filename(g_get_user_cache_dir(), "thumbnails", "large", name, NULL);
-    g_autoptr(GdkPixbuf) p = load_cached(cached, uri, r->mtime);
-    if (!p)
-      p = make(r->path, cached, uri, r->mtime);
-    if (p) {
-      g_autoptr(GBytes) bytes = gdk_pixbuf_read_pixel_bytes(p);
-      r->texture = gdk_memory_texture_new(gdk_pixbuf_get_width(p), gdk_pixbuf_get_height(p),
-        gdk_pixbuf_get_has_alpha(p) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8, bytes, gdk_pixbuf_get_rowstride(p));
+    if (uri) {
+      g_autofree char *sum = g_compute_checksum_for_string(G_CHECKSUM_MD5, uri, -1);
+      g_autofree char *name = g_strconcat(sum, ".png", NULL);
+      g_autofree char *cached = g_build_filename(g_get_user_cache_dir(), "thumbnails", "large", name, NULL);
+      g_autoptr(GdkPixbuf) p = load_cached(cached, uri, r->mtime);
+      if (!p)
+        p = make(r->path, cached, uri, r->mtime);
+      if (p) {
+        g_autoptr(GBytes) bytes = gdk_pixbuf_read_pixel_bytes(p);
+        r->texture = gdk_memory_texture_new(gdk_pixbuf_get_width(p), gdk_pixbuf_get_height(p),
+          gdk_pixbuf_get_has_alpha(p) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8, bytes, gdk_pixbuf_get_rowstride(p));
+      }
     }
   }
   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, deliver, r, NULL);
