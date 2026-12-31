@@ -248,8 +248,16 @@ static void pending_add(const char *name, const char *fn, const char *arg)
 {
 	size_t n = 0;
 	char *old = read_at(state_fd, "pending", &n), *line = xasprintf("%s %s %s\n", name, fn, arg);
-	if (old && strstr(old, line))
-		return;
+	size_t line_len = strlen(line);
+	for (char *s = old; s && *s;) {
+		char *nl = strchr(s, '\n');
+		if (!nl)
+			break;
+		size_t len = (size_t)(nl - s) + 1;
+		if (len == line_len && !memcmp(s, line, len))
+			return;
+		s = nl + 1;
+	}
 	buf b = { 0 };
 	buf_add(&b, old, n);
 	buf_add(&b, line, strlen(line));

@@ -1162,6 +1162,13 @@ class Scripts(Base):
         self.assertIn("mounted", self.log.read_text())
         self.assertEqual(subprocess.run(["findmnt", "-R", self.root / "proc"], stdout=subprocess.DEVNULL).returncode, 1)
 
+    def test_script_queue_compares_complete_lines(self):
+        # The dependency is queued first, and its line ends with the dependent's line.
+        self.pkg("ba", install=self.script("ba"))
+        self.pkg("a", depend="ba", install=self.script("a"))
+        self.install("a", "sh")
+        self.assertEqual(self.log.read_text().splitlines(), ["ba post_install ", "a post_install "])
+
     def test_failure_and_no_scripts(self):
         self.pkg("a", install="post_install() { exit 3; }")
         self.assertIn("status 3", self.install("a", "sh"))
