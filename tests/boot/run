@@ -427,7 +427,7 @@ def install_interactive(ctx, work):
         end = time.time() + 900 * SLOW
         while vm.proc.poll() is None and time.time() < end:  # "Restart now" is the default; keys are ignored before
             step("\n", None, 5)
-        check(vm.proc.poll() is not None, "the installer did not restart the computer")
+        check(vm.shutdown_complete(), "the installer did not restart the computer")
     with VM(work, "columns", uefi=True, disks=[disk], log=say) as vm:
         vm.wait_picture("grub", 60)
         time.sleep(30 * SLOW)
@@ -690,7 +690,7 @@ def install_graphical(ctx, work):
             if vm.accent_at(640, 451):
                 vm.screenshot("10-done")
                 shoot(640, 451, None, 10)
-        check(vm.proc.poll() is not None, "the installer did not restart the computer")
+        check(vm.shutdown_complete(), "the installer did not restart the computer")
     with VM(work, "installed", uefi=True, disks=[disk], memory=3072, log=say) as vm:
         wait_desktop(vm, "login-screen", 120)
         vm.type("wrong\n")
