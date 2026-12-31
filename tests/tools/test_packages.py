@@ -44,6 +44,43 @@ class Recipes(unittest.TestCase):
         self.assertEqual(plan.splitlines(), ["build suite 1-1", "build frontend 1-1"])
         self.assertEqual(self.tool("buildall", "-n", "driver-lib"), "build suite 1-1\n")
 
+    def test_targeted_build_ignores_unrelated_unreadable_recipe(self):
+        self.recipe("app", "depends=(runtime)")
+        self.recipe("runtime")
+        self.recipe("unfinished", "name=wrong")
+        self.assertEqual(self.tool("buildall", "-n", "app"),
+                         "build runtime 1-1\nbuild app 1-1\n")
+        for name in ("runtime", "app"):
+            self.run_command(sys.executable, "-B", "-c",
+                             f"from tools.lib import andesite as a; a.Builder(a.Recipe({name!r})).build()")
+        self.assertIn("built 0, failed 0, skipped 0", self.tool("buildall", "app"))
+        for args in ((), ("--self-host", "app")):
+            self.assertIn("unfinished: recipe says name=wrong",
+                          self.tool("buildall", "-n", *args, status=1))
+
+    def test_targeted_build_rejects_unreadable_dependencies(self):
+        self.recipe("broken", "name=wrong")
+        self.recipe("app", "depends=(library)")
+        for body in ("depends=('broken>=1')", "makedepends=(broken)",
+                     "subpackages=(library-extra)\ndepends_library_extra=(broken)\n"
+                     "package_library_extra() { :; }"):
+            with self.subTest(body=body):
+                self.recipe("library", body)
+                plan = self.tool("buildall", "-n", "app", status=1)
+                self.assertIn("broken: recipe says name=wrong", plan)
+                self.assertIn("library: no recipe satisfies dependency broken", plan)
+                self.assertIn("skipped app: needs library",
+                              self.tool("buildall", "app", status=1))
+        # A known provider or split package cannot conceal a broken recipe
+        # bearing the requested name, even for a versioned request.
+        for body in ("provides=(broken=2)", "subpackages=(broken)\npackage_broken() { :; }"):
+            with self.subTest(provider=body):
+                self.recipe("alternative", body, version="2")
+                for target in ("broken", "broken>=1", "app"):
+                    self.assertIn("broken: recipe says name=wrong",
+                                  self.tool("buildall", "-n", target, status=1))
+        self.assertIn("no recipe for: absent", self.tool("buildall", "-n", "absent", status=1))
+
     def test_unavailable_version(self):
         self.recipe("runtime", "provides=(api=1)")
         for dep in ("runtime>=2", "api>=2"):
@@ -56,12 +93,16 @@ class Recipes(unittest.TestCase):
         self.recipe("suite", "subpackages=(driver)\nprovides_driver=('bad==2')\npackage_driver() { :; }")
         self.assertIn("bad==2", self.tool("lint", status=1))
         self.assertIn("bad==2", self.tool("buildall", "-n", status=1))
+        self.recipe("app")
+        self.assertIn("bad==2", self.tool("buildall", "-n", "app", status=1))
 
     def test_duplicate_output(self):
         self.recipe("suite", "subpackages=(driver)\npackage_driver() { :; }")
         self.recipe("driver")
         self.assertIn("duplicate package driver", self.tool("lint", status=1))
         self.assertIn("duplicate package driver", self.tool("buildall", "-n", status=1))
+        self.recipe("app")
+        self.assertIn("duplicate package driver", self.tool("buildall", "-n", "app", status=1))
 
     def test_invalid_parallelism(self):
         self.recipe("app")

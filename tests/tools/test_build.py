@@ -51,7 +51,7 @@ class BuildDeadline(unittest.TestCase):
             plan = {"demo": SimpleNamespace(hash="fixture")}, {}, {}, ["demo"], {"demo": set()}, built
             clock = SimpleNamespace(monotonic=lambda: 100)
             with self.subTest(cached=cached, seeded=seeded), \
-                    mock.patch.dict(main.__globals__, time=clock, survey=lambda _: plan), \
+                    mock.patch.dict(main.__globals__, time=clock, survey=lambda _, **kw: plan), \
                     mock.patch.object(sys, "argv", ["buildall", "--time-limit", "0", "--self-host"]), \
                     mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
                     mock.patch.object(a, "seed_built", return_value=["demo"] if seeded else []), \
@@ -67,7 +67,7 @@ class BuildDeadline(unittest.TestCase):
         for cached, seeded, status in ((False, False, 3), (True, True, 3), (True, False, 0)):
             elapsed = 0
 
-            def survey(_):
+            def survey(_, **kw):
                 nonlocal elapsed
                 # The complete minute is spent planning, before a package starts.
                 elapsed = 60
@@ -94,7 +94,7 @@ class BuildDeadline(unittest.TestCase):
                 return "fixture"
 
         plan = {"demo": SlowRecipe()}, {}, {}, ["demo"], {"demo": set()}, set()
-        with mock.patch.dict(main.__globals__, time=clock, survey=lambda _: plan), \
+        with mock.patch.dict(main.__globals__, time=clock, survey=lambda _, **kw: plan), \
                 mock.patch.object(sys, "argv", ["buildall", "--time-limit", "1"]), \
                 mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
                 mock.patch("subprocess.Popen", side_effect=AssertionError("started after deadline")):
@@ -112,7 +112,7 @@ class BuildDeadline(unittest.TestCase):
                 if "building demo" in message:
                     clock.monotonic = lambda: 60
 
-            with self.subTest(seeded=seeded), mock.patch.dict(main.__globals__, time=clock, survey=lambda _: plan), \
+            with self.subTest(seeded=seeded), mock.patch.dict(main.__globals__, time=clock, survey=lambda _, **kw: plan), \
                     mock.patch.object(sys, "argv", ["buildall", "--time-limit", "1", "--self-host"]), \
                     mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say", side_effect=slow_log) as log, \
                     mock.patch.object(a, "seed_built", return_value=["demo"] if seeded else []), \
@@ -146,7 +146,7 @@ class BuildDispatch(unittest.TestCase):
 
         # After the first slot frees up, load briefly prevents starting extra.
         loads = iter([0, 2, 0])
-        with mock.patch.dict(main.__globals__, survey=lambda _: plan), \
+        with mock.patch.dict(main.__globals__, survey=lambda _, **kw: plan), \
                 mock.patch.object(sys, "argv", ["buildall", "-p", "2", "-l", "1"]), \
                 mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
                 mock.patch("subprocess.Popen", start), mock.patch("os.getloadavg", lambda: (next(loads), 0, 0)), \
@@ -168,7 +168,7 @@ class BuildDispatch(unittest.TestCase):
             started.append(cmd[-1])
             return subprocess.Popen(["false"])
 
-        with mock.patch.dict(main.__globals__, survey=lambda _: plan, subprocess=SimpleNamespace(Popen=start)), \
+        with mock.patch.dict(main.__globals__, survey=lambda _, **kw: plan, subprocess=SimpleNamespace(Popen=start)), \
                 mock.patch.object(sys, "argv", ["buildall"]), mock.patch.object(a, "make_dirs"), \
                 mock.patch.object(a, "say"), mock.patch("builtins.print") as output:
             self.assertEqual(main(), 1)
@@ -190,7 +190,7 @@ class BuildCheck(unittest.TestCase):
         with mock.patch.object(a, "main"):
             main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
 
-        def survey(_):
+        def survey(_, **kw):
             app = SimpleNamespace(hash="fixture", subpackages=[], fullversion="1-1")
             return {"app": app}, {}, {}, ["app"], {"app": set()}, {"app"}
 
@@ -220,7 +220,7 @@ class BuildCheck(unittest.TestCase):
         with mock.patch.object(a, "main"):
             main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
 
-        def survey(_):
+        def survey(_, **kw):
             edited = "app" in started
             seq = ["kept", "lib", "app"]
             recipes = {n: SimpleNamespace(hash=f"{n}-{int(edited and n != 'kept')}",
@@ -260,7 +260,7 @@ class BuildCheck(unittest.TestCase):
         with mock.patch.object(a, "main"):
             main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
 
-        def survey(_):
+        def survey(_, **kw):
             app = SimpleNamespace(hash="fixture", subpackages=[], fullversion="1-1")
             return {"app": app}, {}, {}, ["app"], {"app": set()}, {"app"}
 

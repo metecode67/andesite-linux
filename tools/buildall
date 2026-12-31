@@ -15,22 +15,36 @@ import andesite  # noqa: E402
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 
-def load_graph(targets):
+def load_graph(targets, *, strict=False):
     """recipes, and for each the recipes it needs: {name: (hard, soft)}"""
-    recipes, names, bad = {}, andesite.PackageNames(), {}
+    recipes, names, unreadable = {}, andesite.PackageNames(), {}
     for n in andesite.all_recipes():
         try:
             recipes[n] = andesite.Recipe(n)
         except andesite.Error as e:
-            bad[n] = str(e)
+            unreadable[n] = str(e)
             continue
         names.add_recipe(recipes[n])
+    # A named build needs its dependency closure, not a successful read of
+    # every recipe under development. Still validate the global output/provider
+    # map above, and keep all read errors for whole-tree or self-hosted builds.
+    bad = dict(unreadable) if strict or not targets else {}
+
+    def find(dep):
+        m = andesite.DEP_RE.fullmatch(dep)
+        if m and m[1] in unreadable:
+            # Do not silently substitute a provider or split package for an
+            # unreadable recipe of the explicitly requested name.
+            bad[m[1]] = unreadable[m[1]]
+            return None, True
+        return names.find(dep), False
+
     graph, todo, unknown = {}, [], []
     for target in targets or recipes:
-        owner = names.find(target)
+        owner, broken = find(target)
         if owner:
             todo.append(owner)
-        elif target not in bad:
+        elif not broken:
             unknown.append(target)
     if unknown:
         raise andesite.Error("no recipe for: " + " ".join(unknown))
@@ -43,7 +57,7 @@ def load_graph(targets):
         def resolve(deps):
             out = set()
             for d in deps:
-                owner = names.find(d)
+                owner, _ = find(d)
                 if owner is None:
                     bad.setdefault(n, f"{n}: no recipe satisfies dependency {d}")
                 elif owner != n:
@@ -87,8 +101,8 @@ def order(graph):
     return result, edges
 
 
-def survey(targets):
-    recipes, graph, bad = load_graph(targets)
+def survey(targets, *, strict=False):
+    recipes, graph, bad = load_graph(targets, strict=strict)
     seq, edges = order(graph)
     index = andesite.Index()
     return recipes, graph, bad, seq, edges, {n for n in seq if andesite.is_built(recipes[n], index)}
@@ -135,7 +149,7 @@ def main():
     start = time.monotonic()
     deadline = start + a.time_limit * 60 if a.time_limit is not None else None
     andesite.make_dirs()
-    recipes, graph, bad, seq, edges, built = survey(a.name)
+    recipes, graph, bad, seq, edges, built = survey(a.name, strict=a.self_host)
     if a.check:
         # check() runs inside the build root, so an up-to-date package must be
         # built again to run it.
@@ -169,7 +183,7 @@ def main():
             if broken_recipe and time.monotonic() - looked > 5:
                 looked = time.monotonic()
                 if any(changed(n, h) for n, h in broken_recipe.items()):
-                    recipes, graph, bad, seq, edges, built = survey(a.name)
+                    recipes, graph, bad, seq, edges, built = survey(a.name, strict=a.self_host)
                     if a.check:
                         # Retain only packages checked in this invocation that
                         # still match the current recipe and repository.
