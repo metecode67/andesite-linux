@@ -218,6 +218,66 @@ print("uncached")
         self.assertIn("damaged", output)
         self.assertIn("uncached", output)
 
+    def test_layer_cache_rejects_bad_type_or_size_before_hashing(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c",
+                         "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        script = """
+import os
+import sys
+from unittest.mock import patch
+sys.path.insert(0, "tools/lib")
+import andesite as a
+info = a.Index().pkgs["app"]
+archive = a.REPO / info["file"][0]
+layer = a.LAYERS / info["sha256"][0][:10]
+for kind in ("fifo", "wrong-size"):
+    archive.unlink()
+    if kind == "fifo":
+        os.mkfifo(archive)
+    else:
+        archive.write_bytes(b"")
+    # A FIFO has no writer. Fail deterministically if hashing is attempted,
+    # rather than waiting on an open() that blocks in the broken code.
+    with patch.object(a, "sha256_file", side_effect=AssertionError("hashed " + kind)):
+        try:
+            a.layer_for(info)
+        except a.Error as e:
+            assert "damaged" in str(e), e
+        else:
+            raise AssertionError("accepted " + kind)
+    assert not layer.exists()
+    print("refused", kind)
+"""
+        output = self.run_command(sys.executable, "-B", "-c", script)
+        self.assertEqual(output, "refused fifo\nrefused wrong-size\n")
+
+    def test_layer_cache_verifies_equal_size_archive(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c",
+                         "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        script = """
+import sys
+sys.path.insert(0, "tools/lib")
+import andesite as a
+info = a.Index().pkgs["app"]
+archive = a.REPO / info["file"][0]
+original = archive.read_bytes()
+archive.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+assert archive.stat().st_size == int(info["csize"][0])
+try:
+    a.layer_for(info)
+except a.Error as e:
+    assert "damaged" in str(e), e
+else:
+    raise AssertionError("accepted equal-size corruption")
+assert not (a.LAYERS / info["sha256"][0][:10]).exists()
+archive.write_bytes(original)
+assert (a.LAYERS / a.layer_for(info)).is_dir()
+print("verified")
+"""
+        self.assertEqual(self.run_command(sys.executable, "-B", "-c", script), "verified\n")
+
     def test_check_plans_to_rebuild_built_package(self):
         self.recipe("app")
         self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
