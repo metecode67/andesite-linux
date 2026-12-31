@@ -28,7 +28,7 @@ Choose the command for the change you want:
 | --- | --- |
 | Start or stop it now, without changing the boot setting | `doas service start sshd` or `doas service stop sshd` |
 | Start it at boot, without starting it now | `doas service enable sshd` |
-| Remove it from startup, without stopping it now | `doas service disable sshd` |
+| Remove its boot link, without stopping it now | `doas service disable sshd` |
 | Enable it at boot and start it now | `doas service enable --now sshd` |
 | Disable it at boot and stop it now | `doas service disable --now sshd` |
 | Restart it, or start it if stopped | `doas service restart sshd` |
@@ -38,6 +38,11 @@ With `--now`, the boot setting is handled first. A failure does not undo boot
 setting changes that have already succeeded. After a failed command, use
 `service list` to check the **AT BOOT** column before retrying. The name-first
 form also works, for example `doas service sshd restart`.
+
+**AT BOOT** shows whether a service has its own boot link. A `-` does not
+prevent dinit from starting it as a dependency. For example, `iwd` requires
+`dbus`, so enabling `iwd` can start `dbus` at boot even without a link for
+`dbus` itself.
 
 ### Check the firewall before changing it
 
@@ -66,8 +71,10 @@ changed configuration.
    `/etc/crypttab` and swap, `tmpfiles` creates volatile files. `modules`,
    `sysctl`, `hostname`, `hwclock`, `random-seed`, `loopback`, `vconsole` and
    `syslogd` do what their names say.
-3. `network` starts the enabled network managers (`dhcpcd`, `iwd`).
-4. `services` starts everything enabled in `/etc/dinit.d/boot.d`.
+3. `network` waits for the services linked in `/etc/dinit.d/network.d`,
+   such as `dhcpcd` when enabled. An IP address may arrive later.
+4. `services` starts the services linked in `/etc/dinit.d/boot.d`. Enabling
+   `iwd` puts its link here; its service file still orders it before `network`.
 5. `login` starts the login prompts on tty1 to tty6, the graphical login if it is
    installed, and prompts on serial lines named by `console=ttyS0` and the like on
    the kernel command line.
