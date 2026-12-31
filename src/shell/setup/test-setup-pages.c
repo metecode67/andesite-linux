@@ -1,6 +1,8 @@
 /* The time zone page reads a zone file for every city; that must happen off the
  * main loop so the page opens at once and stays responsive. */
 #include "setup.h"
+#include "account-names.h"
+#include <glib/gi18n.h>
 #include <glib/gstdio.h>
 
 static GtkWidget *find_widget(GtkWidget *widget, GType type)
@@ -33,9 +35,101 @@ static gboolean loaded(Flow *f, GtkWidget *box, guint expected)
 	return g_list_model_get_n_items(G_LIST_MODEL(model)) == expected && f->a.timezone && g_str_equal(f->a.timezone, "America/New_York");
 }
 
+/* Only this test binary redirects the snapshot loader. Production callers
+ * still read their own local system databases; fixtures never touch them. */
+static const char *fixture_passwd, *fixture_group;
+AccountNames *__real_account_names_read(const char *passwd_path, const char *group_path);
+
+AccountNames *__wrap_account_names_read(const char *passwd_path, const char *group_path)
+{
+	g_assert_cmpstr(passwd_path, ==, "/etc/passwd");
+	g_assert_cmpstr(group_path, ==, "/etc/group");
+	return __real_account_names_read(fixture_passwd, fixture_group);
+}
+
+static void collect_entry_rows(GtkWidget *widget, GPtrArray *rows)
+{
+	if (G_TYPE_CHECK_INSTANCE_TYPE(widget, ADW_TYPE_ENTRY_ROW))
+		g_ptr_array_add(rows, widget);
+	for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child))
+		collect_entry_rows(child, rows);
+}
+
+static GtkWidget *find_account_note(GtkWidget *widget)
+{
+	if (GTK_IS_LABEL(widget) && gtk_widget_has_css_class(widget, "warning"))
+		return widget;
+	for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+		GtkWidget *found = find_account_note(child);
+		if (found)
+			return found;
+	}
+	return NULL;
+}
+
+static void test_account_names(void)
+{
+	g_autofree char *dir = g_dir_make_tmp("andesite-account-ui-XXXXXX", NULL);
+	g_assert_nonnull(dir);
+	g_autofree char *passwd = g_build_filename(dir, "passwd", NULL), *group = g_build_filename(dir, "group", NULL);
+	fixture_passwd = passwd;
+	fixture_group = group;
+	g_assert_true(g_file_set_contents(passwd, "root:x:0:0::/root:/bin/bash\nmessagebus:x:12:12::/:/bin/false\n", -1, NULL));
+	g_assert_true(g_file_set_contents(group, "root:x:0:\nwheel:x:10:\n", -1, NULL));
+
+	g_autoptr(GtkWidget) next = g_object_ref_sink(gtk_button_new());
+	Flow f = { .assistant = TRUE, .next = next };
+	g_autoptr(GtkWidget) window = g_object_ref_sink(gtk_window_new());
+	GtkWidget *page = page_account(&f);
+	gtk_window_set_child(GTK_WINDOW(window), page);
+	page_account_enter(&f);
+	g_autoptr(GPtrArray) rows = g_ptr_array_new();
+	collect_entry_rows(page, rows);
+	g_assert_cmpuint(rows->len, ==, 5);
+	GtkEditable *full = rows->pdata[0], *user = rows->pdata[1], *pass = rows->pdata[2], *again = rows->pdata[3];
+	GtkWidget *note = find_account_note(page);
+	g_assert_nonnull(note);
+	gtk_editable_set_text(full, "Ada Lovelace");
+	gtk_editable_set_text(pass, "fixture");
+	gtk_editable_set_text(again, "fixture");
+
+	const char *taken[] = { "messagebus", "wheel", "greeter" };
+	for (guint i = 0; i < G_N_ELEMENTS(taken); i++) {
+		gtk_editable_set_text(user, taken[i]);
+		g_assert_false(gtk_widget_get_sensitive(next));
+		g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(note)), ==,
+				_("This account name is already in use or reserved. Choose another name."));
+	}
+	gtk_editable_set_text(user, "bad:name");
+	g_assert_false(gtk_widget_get_sensitive(next));
+	gtk_editable_set_text(user, "andesite-fresh");
+	g_assert_true(gtk_widget_get_sensitive(next));
+
+	/* The local snapshot is refreshed on returning to the page. */
+	g_assert_true(g_file_set_contents(group, "root:x:0:\nandesite-fresh:x:10:\n", -1, NULL));
+	page_account_enter(&f);
+	g_assert_false(gtk_widget_get_sensitive(next));
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(note)), ==,
+			_("This account name is already in use or reserved. Choose another name."));
+	g_assert_cmpint(g_unlink(group), ==, 0);
+	gtk_editable_set_text(user, "another-fresh");
+	page_account_enter(&f);
+	g_assert_false(gtk_widget_get_sensitive(next));
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(note)), ==, _("Could not check account names. Go back and try again."));
+	g_assert_true(g_file_set_contents(group, "root:x:0:\n", -1, NULL));
+	page_account_enter(&f);
+	g_assert_true(gtk_widget_get_sensitive(next));
+
+	gtk_window_destroy(GTK_WINDOW(window));
+	fixture_passwd = fixture_group = NULL;
+	g_assert_cmpint(g_unlink(passwd), ==, 0);
+	g_assert_cmpint(g_unlink(group), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
-	gtk_init();
+	adw_init();
 
 	g_autofree char *dir = g_dir_make_tmp("andesite-zones-XXXXXX", NULL);
 	g_assert_nonnull(dir);
@@ -76,6 +170,9 @@ int main(int argc, char **argv)
 	g_unlink(path);
 	g_rmdir(dir);
 	g_free(f.a.language);
+
+	test_account_names();
+
 	g_print("ok\n");
 	return 0;
 }
