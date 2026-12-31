@@ -904,6 +904,57 @@ class Upgrades(Base):
         self.q("remove", "b")
         self.assertFalse((self.root / "usr").exists())
 
+    def test_conffile_moves_between_packages(self):
+        # Which of the two comes first in the transaction must not matter.
+        for first, second in (("a", "b"), ("b", "a")):
+            for edited, new, want in ((False, "one", {"x.conf": "one"}), (False, "two", {"x.conf": "two"}),
+                                      (True, "one", {"x.conf": "mine"}), (True, "two", {"x.conf": "mine", "x.conf.new": "two"})):
+                with self.subTest(first=first, edited=edited, new=new):
+                    shutil.rmtree(self.root)
+                    self.root.mkdir()
+                    self.pkg(first, "1-1", files={"etc/x.conf": F("one"), f"usr/bin/{first}": F("")}, conffile="/etc/x.conf")
+                    self.pkg(second, "1-1")
+                    self.install("a", "b")
+                    if edited:
+                        (self.root / "etc/x.conf").write_text("mine")
+                    self.pkg(first, "2-1")
+                    self.pkg(second, "2-1", files={"etc/x.conf": F(new)}, conffile="/etc/x.conf")
+                    self.index()
+                    self.r("upgrade")
+                    self.assertEqual({p.name: p.read_text() for p in (self.root / "etc").iterdir()}, want)
+
+    def test_moving_file_is_never_missing(self):
+        for point in ("renamed", "recorded"):  # of a, which comes first
+            with self.subTest(point=point):
+                shutil.rmtree(self.root)
+                self.root.mkdir()
+                self.pkg("a", "1-1", files={"usr/lib/x.so": F("1"), "usr/bin/a": F("")})
+                self.pkg("b", "1-1", files={"usr/bin/b": F("")})
+                self.install("a", "b")
+                self.pkg("a", "2-1", files={"usr/bin/a": F("")})
+                self.pkg("b", "2-1", files={"usr/lib/x.so": F("2"), "usr/bin/b": F("")})
+                self.pkg("c")
+                self.index()
+                self.r("upgrade", ok=None, env={"QUARRY_CRASH": point})
+                self.assertEqual(self.read("usr/lib/x.so"), "1")
+                self.r("install", "c")
+                self.assertEqual(self.installed(), {"a": "2-1", "b": "1-1", "c": "1.0-1"})
+                self.assertEqual(self.read("usr/lib/x.so"), "1")
+                self.r("upgrade")
+                self.assertEqual(self.read("usr/lib/x.so"), "2")
+                self.assertFalse((self.root / "var/lib/quarry/moving").exists())
+                self.assert_clean()
+
+    def test_file_is_no_longer_a_conffile(self):
+        self.pkg("a", "1-1", files={"etc/a": F("1"), "etc/b": F("1")}, conffile=["/etc/a", "/etc/b"])
+        self.install("a")
+        (self.root / "etc/a").write_text("mine")
+        self.pkg("a", "2-1", files={"etc/a": F("2"), "etc/b": F("2")})
+        self.index()
+        self.r("upgrade")
+        self.assertEqual({p.name: p.read_text() for p in (self.root / "etc").iterdir()},
+                         {"a": "2", "a.saved": "mine", "b": "2"})
+
     def test_hardlinks_upgrade(self):
         for v in ("1-1", "2-1", "3-1"):
             self.pkg("a", v, files={"usr/bin/a": F(v), "usr/bin/b": H("usr/bin/a"), "usr/bin/c": H("usr/bin/a")})

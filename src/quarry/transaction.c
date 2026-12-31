@@ -343,6 +343,47 @@ static bool owned_by_other(const manifest *mine, const char *path)
 	return o && o->n > (mine && map_get(&mine->index, path) ? 1 : 0);
 }
 
+/* --- files that move from one package to another ---
+ * The old owner may be upgraded first. It leaves such a file in place, so that it is never
+ * missing. /var/lib/quarry/moving lists them for as long as no package has them. */
+
+static map moving; /* where it is -> path in its new package */
+
+static void moving_load(void)
+{
+	char *path = read_at(state_fd, "moving", NULL);
+	for (char *next; path && (next = strchr(path, '\n')); path = next) {
+		*next++ = 0;
+		if (path_ok(path))
+			map_set(&moving, fs_real(path), path);
+	}
+}
+
+static void moving_save(void)
+{
+	buf b = { 0 };
+	for (size_t i = 0; i < moving.cap; i++)
+		if (moving.e[i].key)
+			buf_printf(&b, "%s\n", (char *)moving.e[i].val);
+	if (b.n)
+		write_at(state_fd, "moving", b.p, b.n, true);
+}
+
+static void moving_done(void)
+{
+	map left = { 0 };
+	for (size_t i = 0; i < moving.cap; i++)
+		if (moving.e[i].key && !owned_by_other(NULL, moving.e[i].val) && !owned_by_other(NULL, moving.e[i].key))
+			map_set(&left, moving.e[i].key, moving.e[i].val);
+	if (!moving.n || left.n == moving.n)
+		return;
+	moving = left;
+	if (left.n)
+		moving_save();
+	else
+		unlinkat(state_fd, "moving", 0);
+}
+
 static bool hash_at(int dir, const char *base, char hex[65])
 {
 	int fd = openat(dir, base, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -409,15 +450,18 @@ static size_t check_files(plan *t)
 			if (own) {
 				/* Fine if its owner is replaced, removed, or no longer has the file. */
 				pkg *next = map_get(&leaving, own->name);
-				if (next && (next->installed || next == p || !map_get(&next->files->index, e->path)))
+				if (next && (next->installed || next == p || !map_get(&next->files->index, e->path))) {
+					if (next != p)
+						map_set(&moving, real, (void *)e->path);
 					continue;
+				}
 				if (!strcmp(own->name, p->name))
 					continue;
 				fprintf(stderr, "  /%s belongs to %s (%s has it too)\n", e->path, own->name, p->name);
 				bad++;
 				continue;
 			}
-			if (opt.overwrite || list_has(&p->conffile, e->path))
+			if (opt.overwrite || list_has(&p->conffile, e->path) || map_get(&moving, real))
 				continue;
 			char hex[65];
 			if (e->type == 'f' && S_ISREG(st.st_mode) && (uint64_t)st.st_size == e->size &&
@@ -432,7 +476,8 @@ static size_t check_files(plan *t)
 
 /* --- one package --- */
 
-/* R: rename into place. N: rename to <name>.new. S: discard the new file. -: directory. */
+/* R: rename into place. N: rename to <name>.new. S: discard the new file. -: directory.
+ * B: rename into place, but keep the present file as <name>.saved. */
 static char *decide(pkg *p, pkg *old)
 {
 	manifest *om = old ? db_files(old) : NULL;
@@ -440,34 +485,35 @@ static char *decide(pkg *p, pkg *old)
 	for (size_t i = 0; i < p->files->n; i++) {
 		entry *e = &p->files->e[i];
 		ops[i] = e->type == 'd' ? '-' : 'R';
-		if (e->type != 'f' || !list_has(&p->conffile, e->path))
+		if (e->type != 'f')
+			continue;
+		/* The file may be moving here from another package. */
+		pkg *from = om && map_get(&om->index, e->path) ? old : owner_before(e->path);
+		entry *o = from ? map_get(&db_files(from)->index, e->path) : NULL;
+		bool conf = list_has(&p->conffile, e->path);
+		if (!conf && !(o && list_has(&from->conffile, e->path)))
 			continue;
 		const char *base;
 		int dir = fs_parent(e->path, false, &base);
 		struct stat st;
-		entry *o = om ? map_get(&om->index, e->path) : NULL;
-		if (!o) { /* the file may be moving here from another package */
-			pkg *own = owner_before(e->path);
-			if (own)
-				o = map_get(&db_files(own)->index, e->path);
-		}
 		bool same = o && o->type == 'f' && !strcmp(o->sha256, e->sha256);
 		if (dir < 0 || fstatat(dir, base, &st, AT_SYMLINK_NOFOLLOW)) {
-			if (o)
+			if (o && conf)
 				ops[i] = same ? 'S' : 'N'; /* the administrator deleted it: respect that */
 			continue;
 		}
 		char hex[65];
+		char keep = !conf ? 'B' : same ? 'S' : 'N';
 		if (!S_ISREG(st.st_mode) || !hash_at(dir, base, hex)) {
-			ops[i] = same ? 'S' : 'N';
+			ops[i] = keep;
 			continue;
 		}
 		if (!strcmp(hex, e->sha256))
-			ops[i] = 'S';
+			ops[i] = conf ? 'S' : 'R';
 		else if (o && o->type == 'f' && !strcmp(hex, o->sha256))
 			ops[i] = 'R';
 		else
-			ops[i] = same ? 'S' : 'N';
+			ops[i] = keep;
 		if (ops[i] == 'S' && !o)
 			ops[i] = 'R'; /* adopt identical file with our mode */
 	}
@@ -508,6 +554,8 @@ static void remove_old_files(manifest *old, manifest *new, const list *conf)
 		}
 		/* Reached through a link: the real file may be another package's. */
 		char *real = fs_real(e->path);
+		if (map_get(&moving, real))
+			continue;
 		if (strcmp(real, e->path) && ((new && map_get(&new->index, real)) || owned_by_other(NULL, real)))
 			continue;
 		if (e->type == 'f' && list_has(conf, e->path) && hash_at(dir, base, hex) && strcmp(hex, e->sha256)) {
@@ -597,6 +645,10 @@ static void commit(const char *name)
 			if (!(r = renameat(dir, tmp, dir, xasprintf("%s.new", base))))
 				note("/%s was changed here; the new version is /%s.new", e->path, e->path);
 		} else {
+			/* Without the new file this has been done already: base is no longer the old one. */
+			if (ops[i] == 'B' && !faccessat(dir, tmp, F_OK, AT_SYMLINK_NOFOLLOW) &&
+			    !renameat(dir, base, dir, xasprintf("%s.saved", base)))
+				note("/%s was changed; kept as /%s.saved", e->path, e->path);
 			r = renameat(dir, tmp, dir, base);
 			/* rename() does nothing when both are links to one file already */
 			if (!r)
@@ -709,6 +761,7 @@ static void remove_one(pkg *p)
 void transaction_recover(void)
 {
 	size_t n;
+	moving_load();
 	if (!faccessat(state_fd, "journal", F_OK, 0)) {
 		char *info = read_at(state_fd, "journal/info", &n);
 		char *files = info ? read_at(state_fd, "journal/files", NULL) : NULL;
@@ -854,6 +907,7 @@ int transaction_run(plan *t)
 	if (check_files(t))
 		die("file conflicts; nothing was changed%s", opt.overwrite ? "" : " (--overwrite takes over files that belong to no package)");
 
+	moving_save();
 	progress(start, false, "Installing");
 	/* From here on, stop only between packages. */
 	struct sigaction sa = { .sa_handler = on_signal };
@@ -880,6 +934,7 @@ int transaction_run(plan *t)
 	progress(99, false, "Finishing");
 	int failed = pending_run();
 	flush_disk();
+	moving_done();
 	if (interrupted)
 		die("interrupted after %zu of %zu packages; the packages handled so far are complete", k, total);
 	if (failed)
