@@ -201,6 +201,33 @@ LIST
         self.assertEqual(r.returncode, 1)
         self.assertIn("the service manager is not running", r.stderr)
 
+    def test_logs_match_service_names_literally(self):
+        (self.etc / "watch+usb").write_text(
+            "description = Watch USB\n"
+            "type = process\n"
+            "command = /usr/bin/watch+usb --foreground\n")
+        log = self.root / "messages"
+        auth = self.root / "auth.log"
+        log.write_text(
+            "2026-12-31T00:00:00 host watch+usb[123]: inserted\n"
+            "2026-12-31T00:00:00 host watchusb[124]: another service\n"
+            "2026-12-31T00:00:00 host watch+usb: no pid\n")
+        auth.write_text("")
+        local = self.root / "service-logs"
+        local.write_text(SERVICE.read_text()
+                         .replace("/etc/dinit.d", str(self.etc))
+                         .replace("/run/dinitctl", str(self.root / "no-dinitctl"))
+                         .replace("/var/log/messages", str(log))
+                         .replace("/var/log/auth.log", str(auth)))
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
+        r = subprocess.run(["sh", str(local), "logs", "watch+usb"], env=env, text=True,
+                           capture_output=True, timeout=5)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [
+            "2026-12-31T00:00:00 host watch+usb[123]: inserted",
+            "2026-12-31T00:00:00 host watch+usb: no pid",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

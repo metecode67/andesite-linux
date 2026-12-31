@@ -21,6 +21,7 @@ Usage: service <command> [name...]
 U
 }
 die() { echo "service: $*" >&2; exit 1; }
+ere_escape() { printf '%s' "$1" | sed 's/[][\\.^$*+?(){}|]/\\&/g'; }
 find_file() { # name: path of the description; a template "getty" serves "getty@tty1"
 	for D in "$etc" $dirs; do
 		[ -f "$D/$1" ] && { echo "$D/$1"; return; }
@@ -129,7 +130,9 @@ do_logs() {
 	cmd=$(sed -n 's/^command *[=:] *//p' "$s" | head -n1); cmd=${cmd%% *}; cmd=${cmd##*/}
 	if online && grep -q '^log-type *[=:] *buffer' "$s"; then dinitctl catlog "$1" 2>/dev/null; fi
 	lf=$(sed -n 's/^logfile *[=:] *//p' "$s"); [ -n "$lf" ] && [ -r "$lf" ] && cat "$lf"
-	pat=" ($1|${cmd:-$1})(\\[[0-9]+\\])?: "
+	svc=$(ere_escape "$1")
+	bin=$(ere_escape "${cmd:-$1}")
+	pat=" ($svc|$bin)(\\[[0-9]+\\])?: "
 	[ -r $log ] && cat /var/log/auth.log $log 2>/dev/null | grep -aE "$pat"
 	[ $f ] && [ -r $log ] && exec sh -c 'tail -q -n 0 -F /var/log/auth.log "$1" | grep --line-buffered -aE "$2"' sh $log "$pat"
 	:
