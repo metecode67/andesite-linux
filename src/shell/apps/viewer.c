@@ -372,7 +372,11 @@ static void go(Viewer *v, int by)
 {
   if (!v->files || !v->files->len)
     return;
-  v->index = (v->index + by + (int)v->files->len) % (int)v->files->len;
+  int n = (int)v->files->len;
+  if (v->index < 0 || v->index >= n)
+    v->index = by < 0 ? n - 1 : 0;
+  else
+    v->index = (v->index + by + n) % n;
   show(v, v->files->pdata[v->index]);
 }
 

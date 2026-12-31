@@ -13,10 +13,14 @@ foreach id, a : app_sources
 endforeach
 
 test('calculator', executable('test-calc', 'test-calc.c', 'calc.c', dependencies: gio + [libm]), protocol: 'tap')
+test('monitor', executable('test-monitor', 'test-monitor.c', dependencies: [andesite_dep, libm]), protocol: 'tap')
+test('procs', executable('test-procs', 'test-procs.c', 'procs.c', dependencies: gio), protocol: 'tap')
 
 # Use a private bus and display on development hosts. The distribution
 # itself is Wayland-only and does not need X11 to build the editor.
 if desktop_tests
   editor_test = executable('test-editor', 'test-editor.c', dependencies: [andesite_dep, sourceview])
   test('editor', test_session, args: [editor_test], timeout: 45)
+  viewer_test = executable('test-viewer', 'test-viewer.c', dependencies: [andesite_dep, libm])
+  test('viewer', test_session, args: [viewer_test], timeout: 45)
 endif
