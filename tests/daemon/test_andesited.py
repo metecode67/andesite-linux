@@ -474,6 +474,18 @@ class Users(Base):
         self.denied("InvalidArgument", self.anna, "Users.DeleteUser", "sb", "www", True)
         self.denied("NotAllowed", self.anna, "Users.DeleteUser", "sb", "anna", True)  # the last administrator
 
+    def test_delete_failure_keeps_settings(self):
+        self.unlock(self.anna)
+        self.anna.call("Users.SetAutologin", "s", "ben")
+        self.ben.call("Users.SetIcon", "say", "ben", png().hex())
+        icon = Path(self.user("ben")["icon"])
+        (self.bin / "userdel").unlink()
+        self.fake("userdel", "echo 'userdel: cannot remove user' >&2\nexit 1")
+        self.denied("Failed", self.anna, "Users.DeleteUser", "sb", "ben", True)
+        self.assertEqual(self.read("etc/andesite/autologin"), "ben\n")
+        self.assertTrue(icon.is_file())
+        self.assertIsNotNone(self.user("ben"))
+
     def test_password(self):
         self.denied("AuthFailed", self.ben, "Users.SetPassword", "sss", "ben", "wrong", "new")
         self.ben.call("Users.SetPassword", "sss", "ben", "hunter2", "new")
