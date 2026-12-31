@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 
@@ -64,6 +65,57 @@ class TextDialogs(unittest.TestCase):
             with self.subTest(key=key):
                 r = self.run_ui('ui_yesno "Confirm" "Proceed?"', key)
                 self.assertEqual(r.returncode, status, r.stderr)
+
+    def check_user(self, name, *, missing="", answers=False):
+        # Exercise the production awk checks against deterministic account
+        # data. Do not read or change the host's account/group databases.
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp)
+            if missing != "passwd":
+                (fixture / "passwd").write_text(
+                    "root:x:0:0:root:/root:/bin/bash\n"
+                    "service:x:999:999::/:/sbin/nologin\n"
+                    "live:x:1000:1000::/home/live:/bin/bash\n")
+            if missing != "group":
+                (fixture / "group").write_text("root:x:0:\nwheel:x:10:\naudio:x:18:\n")
+            harness = r'''
+. "$1"
+fixture=$2
+awk() {
+    local -a args=("$@")
+    case "${args[-1]}" in
+        /etc/passwd|/etc/group) args[-1]="$fixture/${args[-1]##*/}" ;;
+    esac
+    command awk "${args[@]}"
+}
+if [[ $4 == yes ]]; then
+    validate_layout() { :; }
+    check_profile() { :; }
+    USER_NAME=$3 USER_PASSWORD=fixture
+    validate
+else
+    valid_user "$3"
+fi
+'''
+            return subprocess.run(
+                ["bash", "-uc", harness, "test", str(UI.with_name("andesite-install")),
+                 str(fixture), name, "yes" if answers else "no"],
+                env=dict(os.environ, ANDESITE_INSTALL_LIB=str(UI.parent)),
+                text=True, capture_output=True, timeout=3)
+
+    def test_user_names_cannot_use_existing_groups(self):
+        for name, status in (("wheel", 1), ("audio", 1), ("root", 1), ("service", 1),
+                             ("live", 0), ("fresh", 0), ("bad:name", 1)):
+            with self.subTest(name=name):
+                r = self.check_user(name)
+                self.assertEqual(r.returncode, status, r.stderr)
+        self.assertIn("cannot be used as a user name", self.check_user("wheel", answers=True).stdout)
+
+    def test_user_names_fail_closed_when_account_lookup_fails(self):
+        for missing in ("passwd", "group"):
+            with self.subTest(missing=missing):
+                r = self.check_user("fresh", missing=missing)
+                self.assertNotEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":
