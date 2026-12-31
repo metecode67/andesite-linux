@@ -1,6 +1,6 @@
 name=pipewire
 version=1.6.12
-release=2
+release=3
 summary="Audio and video server"
 url="https://pipewire.org/"
 license="MIT"
