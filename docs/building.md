@@ -22,8 +22,8 @@ the plan with a package name, for example `tools/buildall -n andesite-shell`.
 The build tool tests create their own temporary recipes and package cache.
 
 `make test` runs lint, image planning, the build tool, installer, initramfs,
-boot-tool, sysuser, service and CA certificate tests, plus two builds of the
-Quarry suite, one plain and one with sanitizers. As root it also runs the daemon
+boot-tool, boot-splash, sysuser, service and CA certificate tests, plus two
+builds of the Quarry suite, one plain and one with sanitizers. As root it also runs the daemon
 suite. An ISO in `build/images` enables the QEMU tests. For the desktop build
 and the exact test dependencies used on Ubuntu, see
 [the checks workflow](../.github/workflows/check.yml).
