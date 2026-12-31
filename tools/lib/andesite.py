@@ -375,29 +375,52 @@ def check_member(name):
         raise Error(f"unsafe path in archive: {name}")
 
 
+def check_zip_link(root, member, target):
+    # Check both the lexical target and its resolution through existing links.
+    check_member(posixpath.normpath(posixpath.join(str(member.relative_to(root).parent), target)))
+    try:
+        if target and (member.parent / target).resolve().is_relative_to(root):
+            return
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise Error(f"unsafe path in archive: {member.relative_to(root)}")
+
+
 def extract(archive, dest):
     """Unpack an upstream archive; True if it was one."""
     n = archive.name
     if n.endswith(".zip"):
+        root = Path(dest).resolve()
+        links = []
         with zipfile.ZipFile(archive) as z:
             for i in z.infolist():
                 check_member(i.filename)
+                parts = Path(i.filename).parts
+                # ZipFile silently strips parent components, which changes
+                # where a checked member (and any relative link) is placed.
+                if not parts or ".." in parts:
+                    raise Error(f"unsafe path in archive: {i.filename}")
+                member = root
+                for part in parts:
+                    member /= part
+                    # Other archives may already have populated the source
+                    # tree. Never write through an existing symbolic link.
+                    if member.is_symlink():
+                        raise Error(f"unsafe path in archive: {i.filename}")
                 mode = i.external_attr >> 16
                 if stat.S_ISLNK(mode):
-                    # zipfile.extract() sanitizes the member name, but a
-                    # symlink can still make a later member write outside
-                    # dest.  Resolve its target relative to the link and
-                    # reject anything that leaves the extraction root.
                     target = z.read(i).decode()
-                    check_member(posixpath.normpath(posixpath.join(
-                        posixpath.dirname(i.filename), target)))
-                out = z.extract(i, dest)
+                    check_zip_link(root, member, target)
+                    links.append((member, target))
+                out = z.extract(i, root)
                 if stat.S_ISLNK(mode):
-                    target = Path(out).read_text()
                     os.unlink(out)
                     os.symlink(target, out)
                 elif mode & 0o777 and not i.is_dir():
                     os.chmod(out, mode & 0o777)
+        # A forward link can resolve differently after later entries exist.
+        for member, target in links:
+            check_zip_link(root, member, target)
         return True
     if not re.search(r"\.(tar(\.[a-z0-9]+)?|tgz|tbz2?|txz|tzst|crate)$", n):
         return False
