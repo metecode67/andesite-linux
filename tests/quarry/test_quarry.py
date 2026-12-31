@@ -553,6 +553,26 @@ class Basics(Base):
         (self.root / "var/lib/private").chmod(0o755)
         self.assertIn("/var/lib/private: mode differs", self.q("verify", "a", ok=False))
 
+    def test_verify_stricter_directories(self):
+        # A running system: /proc is 0555, and two packages share a directory that one of them wants private.
+        self.pkg("a", files={"proc": D(), "var/lib/shared": D(), "tmp": D(0o1777)})
+        self.pkg("b", files={"var/lib/shared": D(0o700)})
+        self.install("a", "b")
+        (self.root / "proc").chmod(0o555)
+        self.assertEqual((self.root / "var/lib/shared").stat().st_mode & 0o7777, 0o700)
+        self.assertIn("0 problems", self.q("verify"))
+        (self.root / "tmp").chmod(0o777)
+        self.assertIn("/tmp: mode differs", self.q("verify", ok=False))
+
+    def test_verify_ignores_the_mode_of_a_mounted_file_system(self):
+        self.pkg("a", files={"srv": D()})
+        self.install("a")
+        r = subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=0777", "none", str(self.root / "srv")], stderr=subprocess.PIPE)
+        if r.returncode:
+            self.skipTest("cannot mount here")
+        self.addCleanup(subprocess.run, ["umount", str(self.root / "srv")], check=True)
+        self.assertIn("0 problems", self.q("verify"))
+
     def test_verify(self):
         self.pkg("a", files={"usr/bin/a": F("a", 0o755), "usr/bin/b": L("a"), "etc/a": F("a")}, conffile="/etc/a")
         self.install("a")
