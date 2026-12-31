@@ -878,14 +878,31 @@ static gboolean delete_at(FileOp *op, int dirfd, const char *name, const char *p
     if (st.st_uid == geteuid() && (st.st_mode & 0700) != 0700)
       fchmod(fd, 0700); /* read-only folders of our own, as in the Go module cache */
     int dup_fd = dup(fd);
-    DIR *d = dup_fd < 0 ? NULL : fdopendir(dup_fd);
+    if (dup_fd < 0) {
+      int e = errno;
+      close(fd);
+      return fail(error, e, path, "Cannot read the folder");
+    }
+    DIR *d = fdopendir(dup_fd);
+    if (!d) {
+      int e = errno;
+      close(dup_fd);
+      close(fd);
+      return fail(error, e, path, "Cannot read the folder");
+    }
     g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
     struct dirent *e;
-    while (d && (e = readdir(d)))
+    errno = 0;
+    while ((e = readdir(d)))
       if (strcmp(e->d_name, ".") && strcmp(e->d_name, ".."))
         g_ptr_array_add(names, g_strdup(e->d_name));
-    if (d)
-      closedir(d);
+    int read_errno = errno;
+    if (closedir(d) && !read_errno)
+      read_errno = errno;
+    if (read_errno) {
+      close(fd);
+      return fail(error, read_errno, path, "Cannot read the folder");
+    }
     for (guint i = 0; i < names->len; i++) {
       g_autofree char *p = g_build_filename(path, names->pdata[i], NULL);
       while (!delete_at(op, fd, names->pdata[i], p, error))

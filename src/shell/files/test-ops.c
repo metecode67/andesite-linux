@@ -449,6 +449,38 @@ static TroubleAnswer on_trouble(FileOp *op, const char *path, const GError *erro
   return t->answer;
 }
 
+/* Failing to open the directory stream must be an error, not a silent success. */
+static gboolean fail_dup;
+int __real_dup(int fd);
+int __wrap_dup(int fd)
+{
+  if (fail_dup) {
+    errno = EMFILE;
+    return -1;
+  }
+  return __real_dup(fd);
+}
+
+static void test_delete_read_error(void)
+{
+  g_autofree char *d = fresh(disk);
+  put(d, "folder/file", "keep");
+  g_autofree char *folder = at(d, "folder");
+  const char *paths[] = { folder, NULL };
+  FileOp *op = file_op_new(OP_DELETE, paths, NULL);
+  g_autoptr(GError) e = NULL;
+  fail_dup = TRUE;
+  gboolean ok = file_op_run(op, NULL, &e);
+  fail_dup = FALSE;
+  g_assert_false(ok);
+  g_assert_error(e, G_IO_ERROR, G_IO_ERROR_TOO_MANY_OPEN_FILES);
+  assert_text(d, "folder/file", "keep");
+  file_op_free(op);
+  wipe(folder);
+  wipe(d);
+}
+static void test_delete_errors(void) { test_delete_read_error(); }
+
 /* A socket cannot be copied: skipping it must keep it, and move the rest. */
 static void trouble(const char *s, const char *d)
 {
@@ -762,6 +794,7 @@ int main(int argc, char **argv)
   g_test_add_func("/ops/full", test_full);
   g_test_add_func("/ops/trouble", test_trouble);
   g_test_add_func("/ops/delete-links", test_delete_links);
+  g_test_add_func("/ops/delete-read-errors", test_delete_errors);
   g_test_add_func("/ops/trash", test_trash);
   g_test_add_func("/ops/ordinary-files-folder", test_ordinary_files_folder);
   g_test_add_func("/ops/trash-like-folder", test_trash_like_folder);
