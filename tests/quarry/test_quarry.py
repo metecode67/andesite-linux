@@ -1154,6 +1154,53 @@ class Interruptions(Base):
                     self.assertEqual(self.installed(), {"a": "2-1"})
                     self.assert_clean()
 
+    def test_stage_record_precedes_journal_info(self):
+        # Manifest order is usr, usr/bin, usr/bin/a. A legacy name beside a
+        # destination is user data, not a temporary of the new transaction.
+        p = make_qpk(self.t / "a.qpk", "a", "1-1", {"usr/bin/a": F("a")})
+        (self.root / "usr/bin").mkdir(parents=True)
+        legacy = self.root / "usr/bin/.quarry~2"
+        legacy.write_text("keep")
+        self.q("install", p, ok=False, env={"QUARRY_CRASH": "journal-info"})
+        journal = self.root / "var/lib/quarry/journal"
+        self.assertTrue((journal / "info").is_file())
+        self.q("clean")
+        self.assertTrue(legacy.is_file())
+        self.assertEqual(legacy.read_text(), "keep")
+        self.assertFalse(journal.exists())
+        self.assertEqual(self.installed(), {})
+        self.assertFalse((self.root / "usr/bin/a").exists())
+
+    def test_legacy_stage_recovery(self):
+        p = make_qpk(self.t / "a.qpk", "a", "1-1", {"usr/bin/a": F("a")})
+        self.q("install", p, ok=False, env={"QUARRY_CRASH": "staged"})
+        marker = self.root / "var/lib/quarry/journal/stage"
+        prefix = marker.read_text()
+        self.assertRegex(prefix, r"^\.quarry-[0-9a-f]{16}~$")
+        legacy = self.root / "usr/bin/.quarry~2"
+        (self.root / f"usr/bin/{prefix}2").rename(legacy)
+        marker.unlink()  # Old Quarry journal layout and staging name.
+        self.q("clean")
+        self.assertFalse(legacy.exists())
+        self.assertEqual(self.installed(), {})
+        self.assert_clean()
+
+    def test_incomplete_stage_record_is_rejected(self):
+        p = make_qpk(self.t / "a.qpk", "a", "1-1", {"usr/bin/a": F("a")})
+        self.q("install", p, ok=False, env={"QUARRY_CRASH": "staged"})
+        journal = self.root / "var/lib/quarry/journal"
+        marker = journal / "stage"
+        prefix = marker.read_text()
+        for broken in (prefix[:-1].encode(), prefix.encode() + b"\x00junk"):
+            with self.subTest(record=broken):
+                marker.write_bytes(broken)
+                self.assertIn("bad staging prefix", self.q("clean", ok=False))
+                self.assertTrue(journal.exists())
+                self.assertEqual(self.read(f"usr/bin/{prefix}2"), "a")
+        marker.write_text(prefix)
+        self.q("clean")
+        self.assert_clean()
+
     def test_interrupted_removal(self):
         self.pkg("a")
         self.install("a")

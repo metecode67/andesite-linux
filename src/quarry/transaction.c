@@ -496,13 +496,14 @@ static void remove_old_files(const char *name, manifest *old, manifest *new, con
 
 static void load_stage_prefix(void)
 {
-	char *p = read_at(state_fd, "journal/stage", NULL);
+	size_t len;
+	char *p = read_at(state_fd, "journal/stage", &len);
 	stage_prefix_reset();
 	if (p) {
-		char *nl = strchr(p, '\n');
-		if (nl)
-			*nl = 0;
+		if (strlen(p) != len)
+			die("bad staging prefix in /" STATE_DIR "/journal");
 		stage_prefix_set(p);
+		free(p);
 	}
 }
 
@@ -598,9 +599,12 @@ static void install_one(pkg *p)
 	if (p->install)
 		write_at(j, "install", p->install, strlen(p->install), false);
 	char *info = xasprintf("%sreason = %s\n", p->info, p->explicit_ ? "explicit" : "dependency");
-	write_at(j, "info", info, strlen(info), true);
+	/* Recovery treats a journal with info but no stage as legacy. Publish
+	 * the durable stage marker first so new journals never look legacy. */
 	stage_prefix_new();
-	write_at(j, "stage", stage_prefix_get(), strlen(stage_prefix_get()), false);
+	write_at(j, "stage", stage_prefix_get(), strlen(stage_prefix_get()), true);
+	write_at(j, "info", info, strlen(info), true);
+	crash_point("journal-info");
 	crash_point("journal");
 	archive_stage(p);
 	crash_point("staged");

@@ -250,7 +250,7 @@ const char *stage_prefix_get(void)
 
 void stage_prefix_set(const char *s)
 {
-	if (!*s || strlen(s) >= sizeof stage_prefix || strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789-~._") != strlen(s))
+	if (strlen(s) != 25 || strncmp(s, ".quarry-", 8) || strspn(s + 8, "0123456789abcdef") != 16 || s[24] != '~')
 		die("bad staging prefix in /" STATE_DIR "/journal");
 	strcpy(stage_prefix, s);
 }
