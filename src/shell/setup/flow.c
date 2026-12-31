@@ -66,7 +66,7 @@ static void back(Flow *f)
 static gboolean close_request(GtkWindow *w, Flow *f)
 {
 	/* Not while the disk is being written, and never on the first start. */
-	return f->assistant || (f->pages[f->at].next && !*f->pages[f->at].next);
+	return f->assistant || f->pages[f->at].block_close;
 }
 
 static void destroyed(GtkWidget *w, Flow *f) { g_cancellable_cancel(f->cancel); }

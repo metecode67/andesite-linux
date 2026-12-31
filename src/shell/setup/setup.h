@@ -28,6 +28,7 @@ typedef struct {
 	const char *next;               /* label of the button; NULL: "Next"; "": no buttons */
 	gboolean destructive;
 	gboolean no_back;
+	gboolean block_close;           /* keep the window open while this page works */
 } FlowPage;
 
 struct _Flow {
