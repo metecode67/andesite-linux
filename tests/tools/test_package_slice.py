@@ -17,17 +17,17 @@ class PackageSlice(unittest.TestCase):
         self.root = Path(tmp.name)
         self.build = self.root / "build"
         self.packages = self.root / "packages"
-        self.recipe = self.packages / "app/recipe.sh"
+        self.recipe = self.packages / "base-devel/recipe.sh"
         self.recipe.parent.mkdir(parents=True)
-        self.recipe.write_text("name=app\nversion=1\nrelease=1\nsummary=Example\n"
+        self.recipe.write_text("name=base-devel\nversion=1\nrelease=1\nsummary=Example\n"
                                "url=https://example.invalid\nlicense=MIT\nsubpackages=(app-data)\n")
         self.env = dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_PACKAGES=str(self.packages),
                         ANDESITE_UNSIGNED="1")
 
-    def build_cache(self):
+    def build_cache(self, name="base-devel"):
         # Real metapackage and subpackage plus the index and empty seed list.
         subprocess.run([sys.executable, "-B", "-c",
-                        "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()"],
+                        f"from tools.lib import andesite as a; a.Builder(a.Recipe({name!r})).build()"],
                        cwd=TOP, env=self.env, capture_output=True, check=True, timeout=15)
 
     def ready(self, expected, cwd=TOP):
@@ -44,6 +44,14 @@ class PackageSlice(unittest.TestCase):
             f.write("# changed input even with the same version\n")
         self.ready(False)
 
+    def test_all_other_packages_current_but_base_devel_missing(self):
+        other = self.packages / "other"
+        self.recipe.parent.rename(other)
+        recipe = other / "recipe.sh"
+        recipe.write_text(recipe.read_text().replace("name=base-devel", "name=other"))
+        self.build_cache("other")
+        self.ready(False)
+
     def test_equal_size_corrupt_or_missing_subpackage(self):
         self.build_cache()
         sub, = (self.build / "repo").glob("app-data-*.qpk")
@@ -56,7 +64,7 @@ class PackageSlice(unittest.TestCase):
     def test_seeded_or_missing_marker_never_skips(self):
         self.build_cache()
         marker = self.build / "repo/.seed-built"
-        marker.write_text("app\n")
+        marker.write_text("base-devel\n")
         self.ready(False)
         marker.unlink()
         self.ready(False)
@@ -70,8 +78,8 @@ class PackageSlice(unittest.TestCase):
         # Even a planner that prints plausible rows before it fails is not proof.
         planner = self.root / "tools/buildall"
         planner.parent.mkdir()
-        for script in (":", "echo 'ok app 1-1'; exit 1",
-                       "echo 'build app 1-1'; echo 'ok other 1-1'"):
+        for script in (":", "echo 'ok base-devel 1-1'; exit 1",
+                       "echo 'build app 1-1'; echo 'ok base-devel 1-1'"):
             with self.subTest(script=script):
                 planner.write_text("#!/bin/sh\n" + script + "\n")
                 planner.chmod(0o755)
