@@ -645,6 +645,26 @@ static void test_ordinary_files_folder(void)
   wipe(d);
 }
 
+/* Metadata must be a plain, small file: never follow a link to read it. */
+static void test_trash_info_links(void)
+{
+  g_autofree char *home = g_build_filename(g_get_user_data_dir(), "Trash", NULL);
+  g_autofree char *files = g_build_filename(home, "files", NULL);
+  g_autofree char *infos = g_build_filename(home, "info", NULL);
+  g_assert_no_errno(g_mkdir_with_parents(files, 0700));
+  g_assert_no_errno(g_mkdir_with_parents(infos, 0700));
+  put(home, "files/linked-item", "data");
+  put(home, "outside.info", "[Trash Info]\nPath=/home/user/evil\nDeletionDate=2026-01-01T00:00:00\n");
+  g_autofree char *outside = g_build_filename(home, "outside.info", NULL);
+  g_autofree char *info = g_build_filename(infos, "linked-item.trashinfo", NULL);
+  g_assert_no_errno(symlink(outside, info));
+  g_autofree char *item = g_build_filename(files, "linked-item", NULL);
+  g_assert_null(trash_original_path(item));
+  g_assert_no_errno(g_unlink(info));
+  g_assert_no_errno(g_unlink(outside));
+  wipe(item);
+}
+
 /* A project folder named like a drive's trash folder is not the trash. */
 static void test_trash_like_folder(void)
 {
@@ -799,6 +819,7 @@ int main(int argc, char **argv)
   g_test_add_func("/ops/ordinary-files-folder", test_ordinary_files_folder);
   g_test_add_func("/ops/trash-like-folder", test_trash_like_folder);
   g_test_add_func("/ops/trash-info-paths", test_trash_info_paths);
+  g_test_add_func("/ops/trash-info-links", test_trash_info_links);
   g_test_add_func("/ops/trash-matching", test_trash_matching);
   g_test_add_func("/ops/names", test_names);
   g_test_add_func("/ops/xattr", test_xattr);

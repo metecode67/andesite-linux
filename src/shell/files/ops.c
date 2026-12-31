@@ -1127,16 +1127,50 @@ static char *trash_top(const char *trash)
   return up;
 }
 
+#define TRASH_INFO_MAX (64 << 10)
+
+/* Read the metadata without following a link, blocking on a pipe or reading an
+ * endless device that happens to be named .trashinfo. */
+static char *read_trash_info(const char *path)
+{
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0)
+    return NULL;
+  struct stat st;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > TRASH_INFO_MAX) {
+    close(fd);
+    return NULL;
+  }
+  size_t size = (size_t)st.st_size, got = 0;
+  char *text = g_malloc(size + 1);
+  while (got < size) {
+    ssize_t n = read(fd, text + got, size - got);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n < 0) {
+      close(fd);
+      g_free(text);
+      return NULL;
+    }
+    if (n == 0)
+      break;
+    got += (size_t)n;
+  }
+  close(fd);
+  text[got] = 0;
+  return text;
+}
+
 static TrashItem *read_info(const char *trash, const char *name)
 {
   g_autofree char *base = g_strconcat(name, ".trashinfo", NULL);
   g_autofree char *info = g_build_filename(trash, "info", base, NULL);
   g_autofree char *home = home_trash();
   gboolean at_home = !strcmp(trash, home);
-  g_autofree char *text = NULL;
+  g_autofree char *text = read_trash_info(info);
   TrashItem *item = g_new0(TrashItem, 1);
   item->path = g_build_filename(trash, "files", name, NULL);
-  if (!g_file_get_contents(info, &text, NULL, NULL))
+  if (!text)
     return item;
   /* Not GKeyFile: it would unescape backslashes in Path. */
   g_auto(GStrv) lines = g_strsplit(text, "\n", 0);
