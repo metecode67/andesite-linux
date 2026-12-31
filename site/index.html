@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Andesite Linux</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Andesite is an independent Linux distribution, compiled from upstream source, with a desktop, apps, package manager and installer of its own. In development.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#c6d4e3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1016" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://metecode67.github.io/andesite-linux/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Andesite Linux">
+<meta property="og:description" content="An independent Linux distribution, compiled from source, with a desktop of its own. In development.">
+<meta property="og:url" content="https://metecode67.github.io/andesite-linux/">
+<meta property="og:image" content="https://metecode67.github.io/andesite-linux/img/card.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Andesite desktop: Files and Calculator over a landscape of dark basalt columns">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icons/andesite.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face{font-family:Inter;src:url(fonts/inter.woff2) format("woff2");font-weight:400 700;font-display:optional}
+
+/* The colours are the desktop's own: src/shell/lib/style.c, and the sky of its two wallpapers. */
+:root{color-scheme:light dark;
+  --sky:#c6d4e3;--ground:#f3f5f8;--card:#fff;--ink:#1b2027;--dim:#4d5868;--line:#cfd6e0;
+  --accent:#a94a0c;--on-accent:#fff;--band:#1b2027;--band-ink:#eef1f5;--band-dim:#b4bdca;--glow:#f59a55}
+@media (prefers-color-scheme:dark){:root{
+  --sky:#0d1016;--ground:#14171c;--card:#20252d;--ink:#e3e8f0;--dim:#a3adbd;--line:#2f3743;
+  --accent:#f59a55;--on-accent:#14171c;--band:#20252d}}
+
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--ground);color:var(--ink);font:17px/1.6 Inter,system-ui,sans-serif;overflow-wrap:break-word}
+img{display:block;max-width:100%;height:auto}
+h1,h2,h3,p,ul,ol,dl,dd,figure{margin:0;padding:0}
+h1,h2{font-weight:650;letter-spacing:-.025em;line-height:1.08}
+h1,h2,h3{text-wrap:balance}
+h1{font-size:clamp(2.5rem,1.6rem + 3.9vw,4.4rem)}
+h2{font-size:clamp(1.9rem,1.4rem + 1.9vw,2.9rem)}
+h3{font-size:1.2rem;font-weight:650;letter-spacing:-.01em;line-height:1.3}
+p{text-wrap:pretty}
+a{color:var(--accent);text-underline-offset:.18em;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:4px}
+code,pre{font:.92em/1.6 ui-monospace,"JetBrains Mono",SFMono-Regular,Menlo,Consolas,monospace}
+.wide{width:min(1200px,100% - 2*max(20px,5vw));margin-inline:auto}
+.text{max-width:62ch}
+.whole{white-space:nowrap}
+.lead{font-size:1.16rem;line-height:1.55;color:var(--dim)}
+section{padding-block:clamp(64px,8vw,120px)}
+.skip{position:absolute;left:-999px;top:8px;z-index:2;background:var(--card);color:var(--ink);padding:10px 16px;border-radius:8px}
+.skip:focus{left:12px}
+
+.button{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;text-decoration:none;background:var(--accent);color:var(--on-accent)}
+.button:hover{filter:brightness(1.08)}
+.button.quiet{background:none;color:inherit;box-shadow:inset 0 0 0 1.5px color-mix(in srgb,currentColor 45%,transparent)}
+.buttons{display:flex;flex-wrap:wrap;gap:12px}
+
+/* The first screen is the desktop itself: the page's sky runs on into the wallpaper's. */
+.sky{background:var(--sky)}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 28px;padding-block:14px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:650;color:inherit;text-decoration:none;min-height:44px}
+nav{display:flex;flex-wrap:wrap;gap:0 24px;margin-inline:-6px}
+nav a{display:inline-flex;align-items:center;min-height:44px;padding-inline:6px;color:inherit;text-decoration:none}
+nav a:hover{text-decoration:underline}
+.intro{position:relative;z-index:1;padding-top:clamp(28px,4.5vw,64px)}
+.intro .lead{max-width:36em;margin-block:20px 28px;color:inherit}
+.state{margin-top:18px;font-size:.95rem}
+.hero img{width:100%;margin-top:calc(-1*min(14vw,400px))}
+@media (max-width:640px){
+  body{font-size:16px}
+  .hero img{margin-top:-16vw}
+  nav{gap:0 14px}
+  nav .extra{display:none}
+}
+
+.second{padding-bottom:0}
+.second .text{padding-bottom:clamp(36px,4.5vw,64px)}
+.second .lead{margin-top:18px}
+.second img{width:100%}
+@media (max-width:640px){.second img{aspect-ratio:1;object-fit:cover;object-position:76% 50%}}
+
+.details{display:grid;grid-template-columns:7fr 5fr;gap:clamp(40px,5vw,72px) clamp(24px,3.5vw,48px);align-items:start}
+.details h2{grid-column:1/-1;max-width:18ch}
+.details figure{display:grid;gap:18px}
+.details img{width:100%;border-radius:14px}
+.details figcaption p{margin-top:6px;color:var(--dim);max-width:46ch}
+.details .start{grid-column:1/-1;grid-template-columns:7fr 5fr;gap:18px clamp(24px,3.5vw,48px);align-items:center}
+.details kbd{font:inherit;font-weight:600;color:var(--ink);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 .4em}
+@media (max-width:760px){.details,.details .start{grid-template-columns:1fr}}
+
+.apps{border-top:1px solid var(--line)}
+.apps ul{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:32px 40px;margin-top:44px}
+.apps li{display:grid;grid-template-columns:52px 1fr;gap:16px}
+.apps li p{color:var(--dim);line-height:1.5}
+.reader{margin-top:44px;font-size:1.16rem;line-height:1.55}
+
+.rules{background:var(--band);color:var(--band-ink)}
+.rules a{color:var(--glow)}
+.rules :focus-visible{outline-color:var(--glow)}
+.rules .lead{color:var(--band-dim);margin-top:18px}
+.rules ol{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:36px 48px;margin-block:48px 40px}
+.rules li{border-top:3px solid var(--glow);padding-top:18px}
+.rules li h3{font-size:1.45rem;letter-spacing:-.02em;line-height:1.2;margin-bottom:10px}
+.rules li p{color:var(--band-dim)}
+
+.inside .cols,.now .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:48px clamp(32px,6vw,96px);margin-top:44px}
+.inside .lead{margin-top:18px}
+.parts div{display:grid;grid-template-columns:9.5em 1fr;gap:4px 16px;padding-block:11px;border-top:1px solid var(--line)}
+.parts div:last-child{border-bottom:1px solid var(--line)}
+.parts dt{color:var(--dim)}
+.parts dd{font-weight:600}
+@media (max-width:420px){.parts div{grid-template-columns:1fr}}
+.steps{padding-left:1.4em;display:grid;gap:14px}
+.steps li{padding-left:.3em}
+.steps li::marker{color:var(--accent);font-weight:650}
+.steps b{font-weight:650}
+.more{margin-top:20px}
+pre{margin:28px 0 0;padding:18px 20px;border-radius:12px;background:var(--card);border:1px solid var(--line);overflow-x:auto;tab-size:4}
+pre i{font-style:normal;color:var(--dim)}
+
+.now{border-top:1px solid var(--line)}
+.now ul{padding-left:1.2em;margin-top:16px;display:grid;gap:12px}
+.now li::marker{color:var(--accent)}
+
+.get{background:var(--sky)}
+.get .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:48px clamp(32px,6vw,96px)}
+.get .lead{color:inherit;margin-block:18px 28px}
+.get h3,.inside h3{margin-bottom:14px}
+.get .needs{margin-top:28px}
+.get .steps li::marker,.get p>a:not(.button){color:inherit}
+
+footer{padding-block:40px 56px;font-size:.95rem;color:var(--dim)}
+footer ul{list-style:none;display:flex;flex-wrap:wrap;gap:0 28px;margin-bottom:16px}
+footer li a{display:inline-flex;align-items:center;min-height:44px}
+footer p+p{margin-top:6px}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+
+<div class="sky">
+  <header class="wide">
+    <a class="brand" href="#main"><img src="icons/andesite.svg" alt="" width="32" height="32">Andesite Linux</a>
+    <nav aria-label="Main">
+      <a href="#desktop">Desktop</a>
+      <a href="#inside">Inside</a>
+      <a href="#now">Status</a>
+      <a href="#get">Download</a>
+      <a class="extra" href="https://github.com/metecode67/andesite-linux">Source</a>
+    </nav>
+  </header>
+</div>
+
+<main id="main">
+<div class="hero sky">
+  <div class="intro wide">
+    <h1>Linux with a desktop of its own</h1>
+    <p class="lead">Andesite is an independent distribution, compiled from upstream source. Its desktop, apps, package manager and installer are written for it and work as one system.</p>
+    <p class="buttons"><a class="button" href="#get">Get Andesite</a> <a class="button quiet" href="https://github.com/metecode67/andesite-linux">View the source</a></p>
+    <p class="state">In development. It runs in virtual machines and has not been tested on a real computer yet.</p>
+  </div>
+  <picture>
+    <source media="(max-width:640px) and (prefers-color-scheme:dark)" srcset="img/phone-dark.avif" type="image/avif" width="1000" height="1154">
+    <source media="(max-width:640px)" srcset="img/phone-light.avif" type="image/avif" width="1000" height="1154">
+    <source media="(prefers-color-scheme:dark)" srcset="img/desktop-dark-1440.avif 1440w, img/desktop-dark-2560.avif 2560w" sizes="100vw" type="image/avif">
+    <source srcset="img/desktop-light-1440.avif 1440w, img/desktop-light-2560.avif 2560w" sizes="100vw" type="image/avif">
+    <source media="(prefers-color-scheme:dark)" srcset="img/desktop-dark.webp" type="image/webp">
+    <img src="img/desktop-light.webp" width="1440" height="900" fetchpriority="high" alt="The Andesite desktop. Files shows the home folder, Calculator shows 128 times 1.2, and a taskbar at the bottom has Start, the apps and the clock. The wallpaper is a landscape of hexagonal rock columns, some of them glowing orange.">
+  </picture>
+</div>
+
+<section class="second" id="desktop">
+  <div class="wide"><div class="text">
+    <h2>Prefer a menu bar and a dock?</h2>
+    <p class="lead">Andesite starts with everything in one bar at the bottom. One click in Settings turns that into a menu bar at the top and a dock, with all your windows still open. You can switch back at any time.</p>
+  </div></div>
+  <picture>
+    <source media="(prefers-color-scheme:dark)" srcset="img/dock-dark-1440.avif 1440w, img/dock-dark-2560.avif 2560w" sizes="(max-width:640px) 160vw, 100vw" type="image/avif">
+    <source srcset="img/dock-light-1440.avif 1440w, img/dock-light-2560.avif 2560w" sizes="(max-width:640px) 160vw, 100vw" type="image/avif">
+    <source media="(prefers-color-scheme:dark)" srcset="img/dock-dark.webp" type="image/webp">
+    <img src="img/dock-light.webp" width="1440" height="900" loading="lazy" alt="The same desktop in its other style: a menu bar at the top, a dock with the apps and the trash at the bottom, round window buttons on the left, and dunes as the wallpaper. Text Editor shows a package recipe in front of Files.">
+  </picture>
+</section>
+
+<section>
+  <div class="wide details">
+    <h2>Every part follows the same settings</h2>
+    <figure>
+      <picture>
+        <source media="(prefers-color-scheme:dark)" srcset="img/look-dark.avif" type="image/avif">
+        <source srcset="img/look-light.avif" type="image/avif">
+        <source media="(prefers-color-scheme:dark)" srcset="img/look-dark.webp" type="image/webp">
+        <img src="img/look-light.webp" width="1500" height="1024" loading="lazy" alt="Settings, on the page Look: the desktop style, light, dark or by time of day, nine accent colours, and the wallpaper.">
+      </picture>
+      <figcaption><h3>Your colours, everywhere</h3><p>Light, dark or by time of day, nine accent colours, text size and wallpaper. The desktop and all its apps change at once, without a restart.</p></figcaption>
+    </figure>
+    <figure>
+      <picture>
+        <source media="(prefers-color-scheme:dark)" srcset="img/quick-dark.avif" type="image/avif">
+        <source srcset="img/quick-light.avif" type="image/avif">
+        <source media="(prefers-color-scheme:dark)" srcset="img/quick-dark.webp" type="image/webp">
+        <img src="img/quick-light.webp" width="900" height="860" loading="lazy" alt="Quick settings above the clock: network, dark mode, night light, do not disturb, power saver and the volume.">
+      </picture>
+      <figcaption><h3>The everyday switches</h3><p>Network, sound, dark mode, night light and do not disturb are together, next to the clock.</p></figcaption>
+    </figure>
+    <figure class="start">
+      <picture>
+        <source media="(prefers-color-scheme:dark)" srcset="img/search-dark.avif" type="image/avif">
+        <source srcset="img/search-light.avif" type="image/avif">
+        <source media="(prefers-color-scheme:dark)" srcset="img/search-dark.webp" type="image/webp">
+        <img src="img/search-light.webp" width="1400" height="820" loading="lazy" alt="Start with the word text typed in. It lists the app Text Editor, the setting Text size and the file Welcome text.txt.">
+      </picture>
+      <figcaption><h3>One search for all of it</h3><p>Press <kbd>Super</kbd>, the key with the Windows or Command logo, and type. Start looks through apps, settings and files, and offers software you have not installed yet. It does sums as well: <span class="whole">200 + 10%</span> gives 220.</p></figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="apps">
+  <div class="wide">
+    <h2>The apps it comes with</h2>
+    <ul>
+      <li><img src="icons/files.svg" alt="" width="52" height="52" loading="lazy"><div><h3>Files</h3><p>Folders, tabs, search, drives and archives.</p></div></li>
+      <li><img src="icons/browser.svg" alt="" width="52" height="52" loading="lazy"><div><h3>Web Browser</h3><p>Built on WebKitGTK. Blocks known advertising and tracking hosts, and has private windows.</p></div></li>
+      <li><img src="icons/software.svg" alt="" width="52" height="52" loading="lazy"><div><h3>Software</h3><p>Install, update and remove apps.</p></div></li>
+      <li><img src="icons/settings.svg" alt="" width="52" height="52" loading="lazy"><div><h3>Settings</h3><p>Everything from <span class="whole">Wi-Fi</span> to accounts, with a search of its own.</p></div></li>
+      <li><img src="icons/texteditor.svg" alt="" width="52" height="52" loading="lazy"><div><h3>Text Editor</h3><p>Notes and code, with colours for the syntax.</p></div></li>
+      <li><img src="icons/terminal.svg" alt="" width="52" height="52" loading="lazy"><div><h3>Terminal</h3><p>For commands, in the colours of the desktop.</p></div></li>
+      <li><img src="icons/calculator.svg" alt="" width="52" height="52" loading="lazy"><div><h3>Calculator</h3><p>With functions and a history.</p></div></li>
+      <li><img src="icons/imageviewer.svg" alt="" width="52" height="52" loading="lazy"><div><h3>Image Viewer</h3><p>Look at your pictures.</p></div></li>
+      <li><img src="icons/monitor.svg" alt="" width="52" height="52" loading="lazy"><div><h3>System Monitor</h3><p>See what runs and how busy the computer is.</p></div></li>
+    </ul>
+    <p class="text reader">The Orca screen reader is included as well. <b>Super+Alt+S</b> turns it on, on the login screen and in the installer too.</p>
+  </div>
+</section>
+
+<section class="rules">
+  <div class="wide">
+    <h2>Performance comes first</h2>
+    <p class="lead text">When two ways of doing something are both correct, Andesite takes the more responsive one. The project has written rules for that:</p>
+    <ol>
+      <li><h3>A click shows its effect at once</h3><p>Nothing may block the part of a program that draws and listens, even when the result itself takes longer.</p></li>
+      <li><h3>When nothing happens, nothing runs</h3><p>Programs wait for an event and do not keep checking for one. No animation runs out of sight.</p></li>
+      <li><h3>Faster has to be measured</h3><p>A change that claims to be faster comes with numbers from before and after, on the same machine.</p></li>
+    </ol>
+    <p><a href="https://github.com/metecode67/andesite-linux/blob/main/AGENTS.md#what-comes-first">Read the rules in full</a></p>
+  </div>
+</section>
+
+<section class="inside" id="inside">
+  <div class="wide">
+    <h2>Not based on another distribution</h2>
+    <p class="lead text">The compiler setup, the package manager, the recipes for more than 250 packages, the installer and the images are all in one repository.</p>
+    <div class="cols">
+      <dl class="parts">
+        <div><dt>Kernel</dt><dd>Linux 6.18 LTS</dd></div>
+        <div><dt>C library</dt><dd>musl</dd></div>
+        <div><dt>Services</dt><dd>dinit</dd></div>
+        <div><dt>Packages</dt><dd>Quarry, written for Andesite in C</dd></div>
+        <div><dt>Desktop</dt><dd>Wayland, with labwc and GTK 4</dd></div>
+        <div><dt>Sound</dt><dd>PipeWire</dd></div>
+        <div><dt>Boot loader</dt><dd>GRUB, for BIOS and UEFI</dd></div>
+        <div><dt>Computers</dt><dd>64-bit PCs (x86-64)</dd></div>
+      </dl>
+      <div>
+        <h3>From source to a system you can start</h3>
+        <ol class="steps">
+          <li>A cross compiler is built, and with it a small seed system.</li>
+          <li>Packages are compiled inside Andesite itself, each in a clean environment without a network. Every source archive is the authors’ own and is checked against a fixed checksum.</li>
+          <li>The packages go into a signed repository, and Quarry puts the images together from that.</li>
+        </ol>
+<pre tabindex="0" aria-label="Examples of Quarry commands"><code>quarry search editor        <i># look for something</i>
+doas quarry install vim     <i># install it</i>
+doas quarry upgrade         <i># update everything</i>
+quarry verify               <i># is anything damaged?</i></code></pre>
+        <p class="more"><a href="https://github.com/metecode67/andesite-linux/blob/main/docs/ARCHITECTURE.md">How Andesite is put together</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="now" id="now">
+  <div class="wide">
+    <h2>Where it stands</h2>
+    <div class="cols">
+      <div>
+        <h3>Works in virtual machines</h3>
+        <ul>
+          <li>The images build, start, install and run, on BIOS and UEFI.</li>
+          <li>You can try the desktop from the disc or USB stick, or install it with a graphical or a text installer.</li>
+          <li>The installer can encrypt the system. It then asks for a passphrase when it starts.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Untested or missing</h3>
+        <ul>
+          <li>Real computers. Drivers for common graphics, Wi-Fi, Bluetooth and sound are included, but nobody has tried them there yet.</li>
+          <li>Video calls and copy-protected video in the web browser.</li>
+          <li>Speech in the terminal and before the login screen, and braille.</li>
+          <li>Other languages: Andesite’s own programs are in English only.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- True with an empty releases page and with test versions on it. Rewrite the first paragraph
+     and the line under the headline when the first finished release is out. -->
+<section class="get" id="get">
+  <div class="wide cols">
+    <div>
+      <h2>Get Andesite</h2>
+      <p class="lead">There is no finished release yet. Images to download, test versions included, appear on the releases page when they are ready. If you find none there, the first one is still being built.</p>
+      <p class="buttons"><a class="button" href="https://github.com/metecode67/andesite-linux/releases">Open the releases page</a> <a class="button quiet" href="https://github.com/metecode67/andesite-linux/blob/main/docs/building.md">Build it yourself</a></p>
+      <p class="needs"><b>You need</b> a virtual machine or a spare 64-bit PC with BIOS or UEFI, 2 GB of memory, and 8 GB of disk space to install it. Secure Boot has to be off.</p>
+    </div>
+    <div>
+      <h3>When there is an image</h3>
+      <ol class="steps">
+        <li>Download the desktop ISO and <code>SHA256SUMS</code>, and check that the download is complete.</li>
+        <li>Attach the ISO to a virtual machine, or write it to a USB stick. That erases the stick.</li>
+        <li>Start from it and choose <b>Try it</b> or <b>Install</b>. Installing needs no network. <b>It erases the whole disk you choose.</b></li>
+      </ol>
+      <p class="more"><a href="https://github.com/metecode67/andesite-linux/blob/main/docs/installation.md">Installation guide</a></p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="wide">
+  <ul>
+    <li><a href="https://github.com/metecode67/andesite-linux">Source code</a></li>
+    <li><a href="https://github.com/metecode67/andesite-linux/tree/main/docs">Documentation</a></li>
+    <li><a href="https://github.com/metecode67/andesite-linux/issues">Report a problem</a></li>
+    <li><a href="https://github.com/metecode67/andesite-linux/blob/main/CONTRIBUTING.md">Contribute</a></li>
+  </ul>
+  <p>Andesite’s own code is under the <a href="https://github.com/metecode67/andesite-linux/blob/main/LICENSE">MIT licence</a>. The software it includes keeps its own licences.</p>
+  <p>The pictures show the desktop of 31 December 2026 in a test session. This page has no scripts, cookies or trackers.</p>
+</footer>
+</body>
+</html>
