@@ -96,6 +96,32 @@ void fs_forget(void)
 	cached_dir = NULL;
 }
 
+/* /usr, /var or /boot can be file systems of their own. */
+static struct { dev_t dev; int fd; } *disks;
+static size_t ndisks;
+
+void fs_will_sync(int fd)
+{
+	struct stat st;
+	if (fstat(fd, &st))
+		return;
+	for (size_t i = 0; i < ndisks; i++)
+		if (disks[i].dev == st.st_dev)
+			return;
+	disks = xrealloc(disks, ndisks + 1, sizeof *disks);
+	disks[ndisks].dev = st.st_dev;
+	if ((disks[ndisks].fd = fcntl(fd, F_DUPFD_CLOEXEC, 0)) < 0)
+		die("cannot open %s: %s", root_path, strerror(errno));
+	ndisks++;
+}
+
+void fs_sync(void)
+{
+	for (size_t i = 0; !opt.no_sync && i < ndisks; i++)
+		if (syncfs(disks[i].fd))
+			die("cannot write to %s: %s", root_path, strerror(errno));
+}
+
 int fs_parent(const char *path, bool create, const char **base)
 {
 	const char *slash = strrchr(path, '/');
@@ -112,6 +138,7 @@ int fs_parent(const char *path, bool create, const char **base)
 		return -1;
 	}
 	fs_forget();
+	fs_will_sync(fd);
 	cached_dir = dir;
 	return cached_fd = fd;
 }
@@ -199,6 +226,16 @@ void write_at(int dir, const char *name, const void *data, size_t len, bool atom
 			fsync(dir);
 	}
 	free(tmp);
+}
+
+void sync_at(int dir, const char *name)
+{
+	if (opt.no_sync)
+		return;
+	int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0 || fsync(fd))
+		die("cannot write %s: %s", name, strerror(errno));
+	close(fd);
 }
 
 void remove_tree_at(int dir, const char *name)

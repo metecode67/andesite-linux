@@ -10,7 +10,10 @@ import hashlib
 import http.server
 import io
 import os
+import random
+import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -587,6 +590,19 @@ class Basics(Base):
         self.assertIn("missing", self.out)
         self.assertIn("points elsewhere", self.out)
 
+    def test_checksums(self):
+        # Every length around the block size, and one that is read in several pieces.
+        # With and without the processor's own SHA-256; make_qpk has Python's.
+        sizes = [*range(200), 65535, 65536, 300001]
+        data = random.Random(1).randbytes(max(sizes))
+        self.pkg("a", files={f"usr/a/{n}": F(data[:n]) for n in sizes})
+        self.index()
+        for i, env in enumerate(({}, {"QUARRY_PORTABLE_SHA": "1"})):
+            self.r("--reinstall", "install", "a", env=env)
+            self.assertIn("0 problems", self.q("verify", env=env))
+            (self.root / "usr/a/300001").write_bytes(data[1:300002 - i])
+            self.assertIn("contents differ", self.q("verify", env=env, ok=False))
+
     def test_installed_database_must_be_readable(self):
         # An uninitialised root is empty, but an invalid inventory is not.
         record_dir = self.root / "var/lib/quarry/installed"
@@ -848,6 +864,21 @@ class Porcelain(Base):
 
 
 class Upgrades(Base):
+    def test_disk_space_counts_what_is_replaced(self):
+        v = os.statvfs(self.t)
+        size = lambda share: f"name = {{}}\nversion = {{}}\nsize = {int(v.f_bavail * v.f_frsize * share)}\n"  # noqa: E731
+        big = {n: size(0.4) for n in "abc"}
+        for n in "abc":
+            self.pkg(n, "1-1", info=big[n].format(n, "1-1"))
+            self.install(n)
+        for n in "abc":
+            self.pkg(n, "2-1", info=big[n].format(n, "2-1"))
+        self.index()
+        self.r("upgrade")  # one after the other: 0.4 of the free space, not 1.2
+        self.pkg("d", info=size(0.7).format("d", "1.0-1"))
+        self.pkg("e", info=size(0.7).format("e", "1.0-1"))
+        self.assertIn("not enough disk space", self.install("d", "e", ok=False))
+
     def test_upgrade_removes_old_files(self):
         self.pkg("a", "1.0-1", files={"usr/lib/a/old": F("1"), "usr/lib/a/both": F("1"), "usr/lib/gone/x": F("1")})
         self.install("a")
@@ -873,6 +904,83 @@ class Upgrades(Base):
                 self.assertEqual(self.read("usr/bin/tool"), "2")
                 self.assert_clean()
                 self.q("remove", "a", "b")
+
+    def test_shared_directories(self):
+        for n in "abc":
+            self.pkg(n, files={"usr/share/x": D(), f"usr/share/x/{n}": F(n), f"usr/share/{n}/f": F(n)})
+        self.install("a", "b", "c")
+        self.pkg("a", "2.0-1", files={"usr/share/x/a2": F("a")})
+        self.pkg("b", "2.0-1", files={"usr/share/b/f": F("b")})
+        self.index()
+        self.r("upgrade")
+        self.assertEqual(sorted(str(p.relative_to(self.root / "usr/share")) for p in (self.root / "usr/share").rglob("*")),
+                         ["b", "b/f", "c", "c/f", "x", "x/a2", "x/c"])
+        self.assert_clean()
+        self.q("remove", "a", "c")
+        self.assertEqual([p.name for p in (self.root / "usr/share").iterdir()], ["b"])
+        self.q("remove", "b")
+        self.assertFalse((self.root / "usr").exists())
+
+    def test_link_becomes_directory(self):
+        self.pkg("a", "1-1", files={"usr/lib/a-1/x": F("1"), "usr/lib/a-1/y": F("1"), "usr/lib/a": L("a-1")})
+        self.install("a")
+        self.pkg("a", "2-1", files={"usr/lib/a/x": F("2"), "usr/lib/a/z": F("2")})
+        self.index()
+        self.r("upgrade")
+        self.assertEqual((self.read("usr/lib/a/x"), self.read("usr/lib/a/z")), ("2", "2"))
+        self.assertFalse((self.root / "usr/lib/a/y").exists())
+        self.assert_clean()
+
+    def test_conffile_moves_between_packages(self):
+        # Which of the two comes first in the transaction must not matter.
+        for first, second in (("a", "b"), ("b", "a")):
+            for edited, new, want in ((False, "one", {"x.conf": "one"}), (False, "two", {"x.conf": "two"}),
+                                      (True, "one", {"x.conf": "mine"}), (True, "two", {"x.conf": "mine", "x.conf.new": "two"})):
+                with self.subTest(first=first, edited=edited, new=new):
+                    shutil.rmtree(self.root)
+                    self.root.mkdir()
+                    self.pkg(first, "1-1", files={"etc/x.conf": F("one"), f"usr/bin/{first}": F("")}, conffile="/etc/x.conf")
+                    self.pkg(second, "1-1")
+                    self.install("a", "b")
+                    if edited:
+                        (self.root / "etc/x.conf").write_text("mine")
+                    self.pkg(first, "2-1")
+                    self.pkg(second, "2-1", files={"etc/x.conf": F(new)}, conffile="/etc/x.conf")
+                    self.index()
+                    self.r("upgrade")
+                    self.assertEqual({p.name: p.read_text() for p in (self.root / "etc").iterdir()}, want)
+
+    def test_moving_file_is_never_missing(self):
+        for point in ("renamed", "recorded"):  # of a, which comes first
+            with self.subTest(point=point):
+                shutil.rmtree(self.root)
+                self.root.mkdir()
+                self.pkg("a", "1-1", files={"usr/lib/x.so": F("1"), "usr/bin/a": F("")})
+                self.pkg("b", "1-1", files={"usr/bin/b": F("")})
+                self.install("a", "b")
+                self.pkg("a", "2-1", files={"usr/bin/a": F("")})
+                self.pkg("b", "2-1", files={"usr/lib/x.so": F("2"), "usr/bin/b": F("")})
+                self.pkg("c")
+                self.index()
+                self.r("upgrade", ok=None, env={"QUARRY_CRASH": point})
+                self.assertEqual(self.read("usr/lib/x.so"), "1")
+                self.r("install", "c")
+                self.assertEqual(self.installed(), {"a": "2-1", "b": "1-1", "c": "1.0-1"})
+                self.assertEqual(self.read("usr/lib/x.so"), "1")
+                self.r("upgrade")
+                self.assertEqual(self.read("usr/lib/x.so"), "2")
+                self.assertFalse((self.root / "var/lib/quarry/moving").exists())
+                self.assert_clean()
+
+    def test_file_is_no_longer_a_conffile(self):
+        self.pkg("a", "1-1", files={"etc/a": F("1"), "etc/b": F("1")}, conffile=["/etc/a", "/etc/b"])
+        self.install("a")
+        (self.root / "etc/a").write_text("mine")
+        self.pkg("a", "2-1", files={"etc/a": F("2"), "etc/b": F("2")})
+        self.index()
+        self.r("upgrade")
+        self.assertEqual({p.name: p.read_text() for p in (self.root / "etc").iterdir()},
+                         {"a": "2", "a.saved": "mine", "b": "2"})
 
     def test_hardlinks_upgrade(self):
         for v in ("1-1", "2-1", "3-1"):
@@ -1252,12 +1360,93 @@ class Interruptions(Base):
         self.assertEqual(self.installed(), {})
         self.assert_clean()
 
+    def test_replaced_package_goes_after_a_crash(self):
+        self.pkg("old", files={"usr/bin/x": F("1"), "usr/lib/old": F("1")})
+        self.pkg("m")
+        self.install("old", "m")
+        self.pkg("new", files={"usr/bin/x": F("2")}, replace="old")
+        self.pkg("m", "2-1")
+        for point in ("staged", "recorded", "removing"):  # m comes first, then new; then old is removed
+            with self.subTest(point=point):
+                self.pkg("m", f"{len(point)}-1")
+                self.index()
+                self.r("upgrade", ok=None, env={"QUARRY_CRASH": point})
+                self.r("upgrade")
+                self.assertEqual(sorted(self.installed()), ["m", "new"])
+                self.assertFalse((self.root / "usr/lib/old").exists())
+                self.assertEqual(self.read("usr/bin/x"), "2")
+                self.assertFalse((self.root / "var/lib/quarry/removing").exists())
+                self.assert_clean()
+                self.pkg("old", "1.1-1", files={"usr/lib/old": F("1")})
+                self.index()
+                self.q("remove", "new")
+                self.r("install", "old")
+
+    def test_failure_while_unpacking_leaves_nothing(self):
+        def damage(members, manifest):
+            members[-1] = tar_member("usr/lib/z", data=b"wrong")
+        self.pkg("a")
+        self.pkg("b", files={"usr/lib/y": F("fine"), "usr/lib/z": F("right")}, tamper=damage)
+        self.assertIn("checksum of usr/lib/z", self.install("a", "b", ok=False))
+        self.assertEqual(self.installed(), {"a": "1.0-1"})
+        self.assertFalse((self.root / "usr/lib").exists())
+        self.assert_clean()
+
+    def test_output_reader_gone(self):
+        # "quarry upgrade | head", or a daemon that restarts: the operation goes on.
+        for n in "abc":
+            self.pkg(n)
+        self.index()
+        p = subprocess.Popen([QUARRY, "--root", self.root, "-y", "--no-sync", "--repo", self.repo, "--key", self.t / "k.pub", "install", "a", "b", "c"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
+        while b"(1/3)" not in p.stdout.readline():
+            pass
+        p.stdout.close()
+        p.wait()
+        self.assertEqual(sorted(self.installed()), ["a", "b", "c"])
+        self.assert_clean()
+
+    def test_recovery_does_not_undo_the_version_before(self):
+        # Its record, which has just been replaced, says which directories were new when it was installed.
+        private = self.root / "var/lib/private"
+        private.mkdir(parents=True)
+        for v in ("1-1", "2-1"):
+            self.pkg("a", v, files={"var/lib/private": D(0o700), "srv/empty": D(), "usr/bin/a": F(v)})
+            self.index()
+            self.r("install", "a", ok=None, env={"QUARRY_CRASH": "recorded"} if v == "2-1" else {})
+        self.q("clean")
+        self.assertEqual(self.installed(), {"a": "2-1"})
+        self.assertTrue((self.root / "srv/empty").is_dir())
+        self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o700)
+        self.assertEqual(sorted(p.name for p in (self.root / "var/lib/quarry/installed/a").iterdir()), ["files", "info"])
+        self.assert_clean()
+
+    def test_moved_conffile_is_kept_after_a_crash(self):
+        # Its new package does not mark it as configuration, and its old one no longer has it.
+        self.pkg("a", "1-1", files={"etc/x": F("one"), "usr/bin/a": F("")}, conffile="/etc/x")
+        self.pkg("b", "1-1")
+        self.install("a", "b")
+        (self.root / "etc/x").write_text("mine")
+        self.pkg("a", "2-1")
+        self.pkg("b", "2-1", files={"etc/x": F("two")})
+        self.index()
+        self.r("upgrade", ok=None, env={"QUARRY_CRASH": "recorded"})
+        self.r("upgrade")
+        self.assertEqual((self.read("etc/x"), self.read("etc/x.saved")), ("two", "mine"))
+        self.assertFalse((self.root / "var/lib/quarry/moving").exists())
+
     def test_interrupted_removal(self):
         self.pkg("a")
         self.install("a")
         self.q("remove", "a", ok=False, env={"QUARRY_CRASH": "removing"})
         self.assertEqual(self.installed(), {"a": "1.0-1"})
         self.q("remove", "a")
+        self.assertEqual(self.installed(), {})
+        self.pkg("b")
+        self.install("a", "b")
+        self.q("remove", "a", "b", ok=False, env={"QUARRY_CRASH": "removing"})
+        self.assertEqual(len(self.installed()), 2)
+        self.q("clean")  # half of it is gone: the rest follows
         self.assertEqual(self.installed(), {})
 
     def test_concurrent_runs_wait(self):
@@ -1269,6 +1458,141 @@ class Interruptions(Base):
         self.assertEqual([p.wait() for p in ps], [0] * 6)
         self.assertEqual(sorted(self.installed()), list("abcdef"))
         self.assert_clean()
+
+
+class PowerLoss(Base):
+    """Like Interruptions, but what was not synced is lost too, as far as a file system may lose it: the
+    file is there, because names and modes go through the journal in order, and it is empty."""
+    SHIM = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static struct { dev_t dev; ino_t ino; int fd; } unsynced[4096];
+static int n;
+static void synced(dev_t dev, ino_t ino)
+{
+	for (int i = 0; i < n; i++)
+		if (unsynced[i].fd >= 0 && unsynced[i].dev == dev && (!ino || unsynced[i].ino == ino)) {
+			close(unsynced[i].fd);
+			unsynced[i].fd = -1;
+		}
+}
+ssize_t write(int fd, const void *b, size_t len)
+{
+	struct stat st;
+	char path[64];
+	if (fd > 2 && !fstat(fd, &st) && S_ISREG(st.st_mode) && n < 4096) {
+		synced(st.st_dev, st.st_ino);
+		snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+		unsynced[n].dev = st.st_dev;
+		unsynced[n].ino = st.st_ino;
+		unsynced[n++].fd = open(path, O_WRONLY | O_CLOEXEC);
+	}
+	return ((ssize_t (*)(int, const void *, size_t))dlsym(RTLD_NEXT, "write"))(fd, b, len);
+}
+int fsync(int fd)
+{
+	struct stat st;
+	if (!fstat(fd, &st) && S_ISREG(st.st_mode))
+		synced(st.st_dev, st.st_ino);
+	return 0;
+}
+int syncfs(int fd)
+{
+	struct stat st;
+	if (!fstat(fd, &st))
+		synced(st.st_dev, 0);
+	return 0;
+}
+void _exit(int code)
+{
+	for (int i = 0; code == 99 && i < n; i++)
+		if (unsynced[i].fd >= 0 && ftruncate(unsynced[i].fd, 0))
+			perror("ftruncate");
+	for (;;)
+		syscall(SYS_exit_group, code);
+}
+"""
+
+    def setUp(self):
+        super().setUp()
+        (self.t / "shim.c").write_text(self.SHIM)
+        subprocess.run(["cc", "-shared", "-fPIC", "-o", self.t / "shim.so", self.t / "shim.c", "-ldl"], check=True)
+        self.env = dict(os.environ, LD_PRELOAD=str(self.t / "shim.so"), NO_COLOR="1",
+                        ASAN_OPTIONS="detect_leaks=0:verify_asan_link_order=0")
+
+    def files(self, v):
+        return {**{f"usr/share/a/{v}/{i}": F(f"{v}{i}") for i in range(10)}, "usr/bin/a": F(v, 0o755), "usr/bin/b": L("a"), "etc/a.conf": F(v)}
+
+    def check(self, point, upgrade, run):
+        self.pkg("a", "1-1", files=self.files("1"), conffile="/etc/a.conf")
+        self.index()
+        if upgrade:
+            run(self.repo_args("install", "a"), 0)
+        self.pkg("a", "2-1", files=self.files("2"), conffile="/etc/a.conf")
+        self.index()
+        tree = ["find", self.root, "-path", self.root / "var", "-prune", "-o", "-printf", "%P %M %l\\n"]
+        before = run(tree, 0)
+        run(self.repo_args(*(["upgrade"] if upgrade else ["install", "a"])), 99, dict(self.env, QUARRY_CRASH=point))
+        run([QUARRY, "--root", self.root, "clean"], 0)
+        have = run([QUARRY, "--root", self.root, "list"], 0).strip()
+        self.assertEqual(have, "a 2-1" if point not in ("journal-info", "journal", "staged") else "a 1-1" if upgrade else "")
+        self.assertIn("0 problems", run([QUARRY, "--root", self.root, "verify"], 0))
+        if have != "a 2-1":
+            self.assertEqual(sorted(run(tree, 0).split("\n")), sorted(before.split("\n")))
+        if have:
+            self.assertIn("/usr/bin/a\n", run([QUARRY, "--root", self.root, "files", "a"], 0))
+        left = run(["find", self.root, "-name", ".quarry*", "-o", "-name", "journal", "-o", "-name", "*.tmp~"], 0)
+        self.assertEqual(left, "")
+
+    def repo_args(self, *args):
+        return [QUARRY, "--root", self.root, "--yes", "--repo", self.repo, "--key", self.t / "k.pub", *args]
+
+    def run_here(self, cmd, code, env=None):
+        r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, env=env or self.env)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_every_point(self):
+        for upgrade in (False, True):
+            for point in ("journal-info", "journal", "staged", "planned", "renaming", "renamed", "removed", "recorded"):
+                with self.subTest(point=point, upgrade=upgrade):
+                    shutil.rmtree(self.root)
+                    self.root.mkdir()
+                    self.check(point, upgrade, self.run_here)
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs root")
+    def test_separate_file_systems(self):
+        # /usr and /var mounted for one shell and its children only; it reads commands from here.
+        (self.root / "usr").mkdir()
+        (self.root / "var").mkdir()
+        script = 'mount -t tmpfs none "$0/usr" && mount -t tmpfs none "$0/var" && echo ready || exit 1\n' \
+                 'while read -r cmd; do eval "$cmd"; rc=$?; echo; echo "status $rc"; done'
+        for point in ("staged", "planned", "recorded"):
+            with self.subTest(point=point):
+                sh = subprocess.Popen(["unshare", "-m", "sh", "-c", script, self.root], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, text=True)
+                self.addCleanup(sh.communicate)
+                if sh.stdout.readline() != "ready\n":
+                    self.skipTest("cannot mount here")
+
+                def run(cmd, code, env=None):
+                    env = env or self.env
+                    line = ["env", *(f"{k}={env[k]}" for k in ("LD_PRELOAD", "ASAN_OPTIONS", "QUARRY_CRASH") if k in env), *cmd]
+                    sh.stdin.write(shlex.join(map(str, line)) + "\n")
+                    sh.stdin.flush()
+                    out = ""
+                    while not (x := sh.stdout.readline()).startswith("status "):
+                        self.assertTrue(x, out)
+                        out += x
+                    self.assertEqual(x, f"status {code}\n", out)
+                    return out[:-1]
+                self.check(point, False, run)
+                sh.communicate()
 
 
 @unittest.skipUnless(os.geteuid() == 0, "needs root")
@@ -1348,6 +1672,24 @@ class Scripts(Base):
         for text in ("full path", "there is no /usr/bin/gone", "fails: trigger failed (status 1)"):
             self.assertIn(text, out)
         self.assertFalse((self.root / "var/lib/quarry/changed").exists())
+
+    def test_script_interrupted_with_quarry(self):
+        # Ctrl+C reaches the whole process group, a shutdown every process.
+        self.pkg("a", install='post_install() { [ -e /go ] || { echo started; sleep 60; }; echo a >>/log; }')
+        self.pkg("b", install=self.script("b"))
+        self.index()
+        p = subprocess.Popen([QUARRY, "--root", self.root, "-y", "--no-sync", "--repo", self.repo, "--key", self.t / "k.pub", "install", "a", "b", "sh"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"),
+                             start_new_session=True)
+        while (line := p.stdout.readline()) and b"started" not in line:
+            pass
+        os.killpg(p.pid, signal.SIGTERM)
+        p.communicate()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(self.log.exists())
+        (self.root / "go").touch()
+        self.q("clean")
+        self.assertEqual(self.log.read_text().splitlines(), ["a", "b post_install "])
 
     def test_script_survives_crash(self):
         self.pkg("a", install=self.script("a"))

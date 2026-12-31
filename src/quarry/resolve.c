@@ -156,6 +156,7 @@ static bool settle(void)
 				if (q->explicit_)
 					p->explicit_ = true;
 				map_set(&why, q->name, p);
+				q->successor = p;
 				set_drop(&final, q);
 				return true;
 			}
@@ -409,6 +410,8 @@ plan resolve_remove(const list *names)
 	final_init();
 	for (size_t i = 0; i < names->n; i++) {
 		pkg *p = db_find(names->v[i]);
+		if (!p && list_has(&removed_late, names->v[i]))
+			continue;
 		if (!p)
 			die("%s is not installed", names->v[i]);
 		set_drop(&final, p);

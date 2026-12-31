@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __x86_64__
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
 
 static bool color(int fd)
 {
@@ -25,12 +29,18 @@ static void vmsg(FILE *f, const char *col, const char *label, const char *fmt, v
 	fflush(f);
 }
 
+void (*on_die)(void);
+
 void die(const char *fmt, ...)
 {
 	va_list ap;
+	void (*last)(void) = on_die;
 	va_start(ap, fmt);
 	vmsg(stderr, "\033[1;31m", "error:", fmt, ap);
 	va_end(ap);
+	on_die = NULL;
+	if (last)
+		last();
 	exit(1);
 }
 
@@ -226,24 +236,91 @@ static const uint32_t K[64] = {
 
 #define ROR(x, n) ((x) >> (n) | (x) << (32 - (n)))
 
-static void sha256_block(uint32_t h[8], const uint8_t *p)
+static void sha256_portable(uint32_t h[8], const uint8_t *p, size_t blocks)
 {
-	uint32_t w[64], s[8];
-	for (int i = 0; i < 16; i++)
-		w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
-	for (int i = 16; i < 64; i++)
-		w[i] = w[i - 16] + w[i - 7] + (ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ w[i - 15] >> 3) +
-		       (ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ w[i - 2] >> 10);
-	memcpy(s, h, sizeof s);
-	for (int i = 0; i < 64; i++) {
-		uint32_t t1 = s[7] + (ROR(s[4], 6) ^ ROR(s[4], 11) ^ ROR(s[4], 25)) + ((s[4] & s[5]) ^ (~s[4] & s[6])) + K[i] + w[i];
-		uint32_t t2 = (ROR(s[0], 2) ^ ROR(s[0], 13) ^ ROR(s[0], 22)) + ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]));
-		memmove(s + 1, s, 7 * sizeof *s);
-		s[4] += t1;
-		s[0] = t1 + t2;
+	uint32_t w[64];
+	for (; blocks--; p += 64) {
+		for (int i = 0; i < 16; i++)
+			w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
+		for (int i = 16; i < 64; i++)
+			w[i] = w[i - 16] + w[i - 7] + (ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ w[i - 15] >> 3) +
+			       (ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ w[i - 2] >> 10);
+		uint32_t s0 = h[0], s1 = h[1], s2 = h[2], s3 = h[3], s4 = h[4], s5 = h[5], s6 = h[6], s7 = h[7];
+/* The variables change places from round to round instead of their values. */
+#define ROUND(a, b, c, d, e, f, g, h, i) \
+	h += (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + (g ^ (e & (f ^ g))) + K[i] + w[i]; \
+	d += h; \
+	h += (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) | (c & (a | b)))
+		for (int i = 0; i < 64; i += 8) {
+			ROUND(s0, s1, s2, s3, s4, s5, s6, s7, i);
+			ROUND(s7, s0, s1, s2, s3, s4, s5, s6, i + 1);
+			ROUND(s6, s7, s0, s1, s2, s3, s4, s5, i + 2);
+			ROUND(s5, s6, s7, s0, s1, s2, s3, s4, i + 3);
+			ROUND(s4, s5, s6, s7, s0, s1, s2, s3, i + 4);
+			ROUND(s3, s4, s5, s6, s7, s0, s1, s2, i + 5);
+			ROUND(s2, s3, s4, s5, s6, s7, s0, s1, i + 6);
+			ROUND(s1, s2, s3, s4, s5, s6, s7, s0, i + 7);
+		}
+#undef ROUND
+		h[0] += s0, h[1] += s1, h[2] += s2, h[3] += s3, h[4] += s4, h[5] += s5, h[6] += s6, h[7] += s7;
 	}
-	for (int i = 0; i < 8; i++)
-		h[i] += s[i];
+}
+
+#ifdef __x86_64__
+/* The same with the SHA instructions, which most processors since about 2019 have. */
+__attribute__((target("sha,sse4.1")))
+static void sha256_x86(uint32_t h[8], const uint8_t *p, size_t blocks)
+{
+	const __m128i order = _mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203);
+	__m128i t = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)h), 0xb1);
+	__m128i s1 = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)(h + 4)), 0x1b);
+	__m128i s0 = _mm_alignr_epi8(t, s1, 8); /* a b e f; s1 has c d g h */
+	s1 = _mm_blend_epi16(s1, t, 0xf0);
+	for (; blocks--; p += 64) {
+		__m128i a = s0, b = s1, w[4];
+		for (int i = 0; i < 4; i++)
+			w[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16 * i)), order);
+#pragma GCC unroll 16
+		for (int i = 0; i < 16; i++) {
+			__m128i k = _mm_add_epi32(w[i & 3], _mm_loadu_si128((const __m128i *)(K + 4 * i)));
+			s1 = _mm_sha256rnds2_epu32(s1, s0, k);
+			s0 = _mm_sha256rnds2_epu32(s0, s1, _mm_shuffle_epi32(k, 0x0e));
+			w[i & 3] = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]),
+								      _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4)), w[(i + 3) & 3]);
+		}
+		s0 = _mm_add_epi32(s0, a);
+		s1 = _mm_add_epi32(s1, b);
+	}
+	t = _mm_shuffle_epi32(s0, 0x1b);
+	s1 = _mm_shuffle_epi32(s1, 0xb1);
+	_mm_storeu_si128((__m128i *)h, _mm_blend_epi16(t, s1, 0xf0));
+	_mm_storeu_si128((__m128i *)(h + 4), _mm_alignr_epi8(s1, t, 8));
+}
+
+static bool has_sha(void)
+{
+	unsigned a, b, c, d;
+#ifdef QUARRY_TEST
+	if (getenv("QUARRY_PORTABLE_SHA"))
+		return false;
+#endif
+	return __get_cpuid(1, &a, &b, &c, &d) && c & bit_SSSE3 && c & bit_SSE4_1 &&
+	       __get_cpuid_count(7, 0, &a, &b, &c, &d) && b & bit_SHA;
+}
+#endif
+
+static void sha256_blocks(uint32_t h[8], const uint8_t *p, size_t blocks)
+{
+#ifdef __x86_64__
+	static int fast = -1;
+	if (fast < 0)
+		fast = has_sha();
+	if (fast) {
+		sha256_x86(h, p, blocks);
+		return;
+	}
+#endif
+	sha256_portable(h, p, blocks);
 }
 
 void sha256_init(sha256_ctx *c)
@@ -257,9 +334,9 @@ void sha256_update(sha256_ctx *c, const void *data, size_t n)
 	c->len += n;
 	while (n) {
 		if (!c->fill && n >= 64) {
-			sha256_block(c->h, p);
-			p += 64;
-			n -= 64;
+			sha256_blocks(c->h, p, n / 64);
+			p += n & ~(size_t)63;
+			n &= 63;
 			continue;
 		}
 		size_t k = 64 - c->fill < n ? 64 - c->fill : n;
@@ -267,7 +344,7 @@ void sha256_update(sha256_ctx *c, const void *data, size_t n)
 		p += k;
 		n -= k;
 		if ((c->fill += k) == 64) {
-			sha256_block(c->h, c->block);
+			sha256_blocks(c->h, c->block, 1);
 			c->fill = 0;
 		}
 	}

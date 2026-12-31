@@ -272,26 +272,35 @@ const char *stage_name(size_t i)
 	return n[k];
 }
 
-/* Record directories touched before journal/plan exists, so recovery can undo them. */
-static void note_staged_dir(char kind, const char *path, mode_t mode)
+/* Whether to give an existing directory the package's mode: only if this version sets a new, special one. */
+static bool wants_mode(const pkg *p, const entry *e)
 {
-	char line[4200];
-	int len = snprintf(line, sizeof line, "%c\t%s\t%04o\n", kind, path, (unsigned)mode);
-	if (len < 0 || (size_t)len >= sizeof line)
-		die("directory path is too long: %s", path);
-	int fd = openat(state_fd, "journal/dirs", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0644);
-	if (fd < 0)
-		die("cannot journal directory /%s: %s", path, strerror(errno));
-	for (size_t off = 0; off < (size_t)len;) {
-		ssize_t n = write(fd, line + off, (size_t)len - off);
-		if (n < 0 && errno == EINTR)
+	pkg *cur = db_find(p->name);
+	entry *o = cur ? map_get(&db_files(cur)->index, e->path) : NULL;
+	return o ? o->mode != e->mode : e->mode != 0755;
+}
+
+buf archive_dirs(const pkg *p)
+{
+	buf b = { 0 };
+	for (size_t i = 0; i < p->files->n; i++) {
+		const entry *e = &p->files->e[i];
+		const char *base;
+		struct stat st;
+		if (e->type != 'd')
 			continue;
-		if (n <= 0)
-			die("cannot journal directory /%s: %s", path, strerror(errno));
-		off += (size_t)n;
+		int dir = fs_parent(e->path, false, &base);
+		if (dir < 0 || fstatat(dir, base, &st, AT_SYMLINK_NOFOLLOW)) {
+			buf_printf(&b, "C\t%s\t%04o\n", e->path, (unsigned)e->mode);
+			continue;
+		}
+		int fd = wants_mode(p, e) ? fs_open(e->path, O_RDONLY | O_DIRECTORY, 0) : -1;
+		if (fd >= 0 && !fstat(fd, &st) && (st.st_mode & 07777) != e->mode)
+			buf_printf(&b, "M\t%s\t%04o\n", e->path, (unsigned)st.st_mode & 07777);
+		if (fd >= 0)
+			close(fd);
 	}
-	if (close(fd))
-		die("cannot journal directory /%s: %s", path, strerror(errno));
+	return b;
 }
 
 static void set_mode(int fd, const char *path, mode_t mode)
@@ -341,16 +350,13 @@ void archive_stage(pkg *p)
 	char *info, *files, *install;
 	const char *base;
 	pkg *q;
-	manifest *m = p->files, *old = NULL;
+	manifest *m = p->files;
 	bool *seen = xcalloc(m->n, sizeof *seen);
 	size_t count = 0;
 	ar *a = ar_open(p->archive);
 	bool more = ar_meta(a, &q, &info, &files, &install);
 	if (strcmp(files, p->files_text))
 		die("%s changed while it was being installed", p->archive);
-	pkg *cur = db_find(p->name);
-	if (cur)
-		old = db_files(cur);
 	for (; more; more = ar_next(a)) {
 		entry *e = map_get(&m->index, a->name);
 		if (!e)
@@ -367,22 +373,10 @@ void archive_stage(pkg *p)
 			bool fresh = !mkdirat(dir, base, 0700);
 			if (!fresh && errno != EEXIST)
 				die("cannot create /%s: %s", e->path, strerror(errno));
-			if (fresh)
-				note_staged_dir('C', e->path, e->mode);
-			entry *o = old ? map_get(&old->index, e->path) : NULL;
-			/* Leave the mode of existing directories alone unless this package sets a new, special one. */
-			if (fresh || (o ? o->mode != e->mode : e->mode != 0755)) {
+			if (fresh || wants_mode(p, e)) {
 				int fd = fs_open(e->path, O_RDONLY | O_DIRECTORY, 0);
 				if (fd < 0)
 					die("cannot open /%s: %s", e->path, strerror(errno));
-				if (!fresh) {
-					struct stat st;
-					if (fstat(fd, &st))
-						die("cannot stat /%s: %s", e->path, strerror(errno));
-					mode_t old_mode = st.st_mode & 07777;
-					if (old_mode != e->mode)
-						note_staged_dir('M', e->path, old_mode);
-				}
 				set_mode(fd, e->path, e->mode);
 				close(fd);
 			}
