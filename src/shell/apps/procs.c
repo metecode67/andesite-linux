@@ -1,4 +1,6 @@
 #include "procs.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,14 +20,39 @@ static char *slurp(const char *path, gsize *len)
   return g_file_get_contents(path, &text, len, NULL) ? text : NULL;
 }
 
+/* Read a small /proc file into a stack buffer without allocating. */
+static ssize_t read_small(const char *path, char *buf, size_t cap)
+{
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return -1;
+  size_t got = 0;
+  while (got < cap - 1) {
+    ssize_t n = read(fd, buf + got, cap - 1 - got);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n < 0) {
+      close(fd);
+      return -1;
+    }
+    if (n == 0)
+      break;
+    got += (size_t)n;
+  }
+  close(fd);
+  buf[got] = 0;
+  return (ssize_t)got;
+}
+
 Proc *proc_read(int pid)
 {
-  char path[64];
+  char path[64], stat_text[2048], comm[64];
   g_snprintf(path, sizeof path, "/proc/%d/stat", pid);
-  g_autofree char *stat_text = slurp(path, NULL);
+  if (read_small(path, stat_text, sizeof stat_text) < 0)
+    return NULL;
   struct stat st;
   /* The name may contain spaces and ")": the last ")" ends it. */
-  char *open = stat_text ? strchr(stat_text, '(') : NULL, *close = stat_text ? strrchr(stat_text, ')') : NULL;
+  char *open = strchr(stat_text, '('), *close = strrchr(stat_text, ')');
   if (!open || !close || close < open)
     return NULL;
   guint64 utime, stime, start;
@@ -44,28 +71,38 @@ Proc *proc_read(int pid)
   p->uid = st.st_uid;
   p->ticks = utime + stime;
   p->start = start;
-  g_autofree char *comm = g_strndup(open + 1, close - open - 1);
+  size_t clen = MIN((size_t)(close - open - 1), sizeof comm - 1);
+  memcpy(comm, open + 1, clen);
+  comm[clen] = 0;
+  gboolean comm_valid = g_utf8_validate(comm, -1, NULL);
+  p->name = comm_valid ? g_strdup(comm) : g_utf8_make_valid(comm, -1);
 
   g_snprintf(path, sizeof path, "/proc/%d/statm", pid);
-  g_autofree char *statm = slurp(path, NULL);
+  char statm[256];
   guint64 rss = 0, shared = 0;
-  if (statm && sscanf(statm, "%*u %" G_GUINT64_FORMAT " %" G_GUINT64_FORMAT, &rss, &shared) == 2)
+  if (read_small(path, statm, sizeof statm) >= 0 &&
+      sscanf(statm, "%*u %" G_GUINT64_FORMAT " %" G_GUINT64_FORMAT, &rss, &shared) == 2)
     p->memory = (rss > shared ? rss - shared : 0) * sysconf(_SC_PAGESIZE);
 
   g_snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
-  gsize len = 0;
-  g_autofree char *cmd = slurp(path, &len);
-  if (cmd && len) {
+  char cmd[4096];
+  ssize_t len = read_small(path, cmd, sizeof cmd);
+  if (len > 0) {
     /* comm is cut after 15 bytes; the first argument has the rest */
-    g_autofree char *base = g_path_get_basename(cmd);
-    p->name = strlen(comm) == 15 && g_str_has_prefix(base, comm) ? g_utf8_make_valid(base, -1) : g_utf8_make_valid(comm, -1);
-    for (gsize i = 0; i + 1 < len; i++)
+    if (strlen(comm) == 15) {
+      const char *base = strrchr(cmd, '/');
+      base = base ? base + 1 : cmd;
+      if (g_str_has_prefix(base, comm)) {
+        g_free(p->name);
+        p->name = g_utf8_make_valid(base, -1);
+      }
+    }
+    for (ssize_t i = 0; i + 1 < len; i++)
       if (!cmd[i] || cmd[i] == '\n')
         cmd[i] = ' ';
-    p->command = g_utf8_make_valid(cmd, -1);
+    p->command = g_utf8_validate(cmd, -1, NULL) ? g_strdup(cmd) : g_utf8_make_valid(cmd, -1);
     g_strchomp(p->command);
   } else {
-    p->name = g_utf8_make_valid(comm, -1);
     p->command = g_strdup_printf("[%s]", p->name);
     p->kernel = pid == 2 || ppid == 2;
   }

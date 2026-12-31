@@ -186,10 +186,56 @@ static void test_recycled_process_and_exit(void)
   monitor_free_for_test(m);
 }
 
+static void count_signal(Item *it, gpointer data)
+{
+  (void)it;
+  (*(int *)data)++;
+}
+
+static void test_only_changed_values_notify(void)
+{
+  Monitor *m = monitor_new_for_test();
+  Machine now = { .all_total = 1000 };
+  queue_proc(42, 1, "work", "work --one", 1000, 100, 4096, 'R');
+  refresh_processes(m, TRUE, &now);
+  g_autoptr(Item) it = one_item(m);
+  int changed = 0, info = 0;
+  gulong h1 = g_signal_connect(it, "changed", G_CALLBACK(count_signal), &changed);
+  gulong h2 = g_signal_connect(it, "info-changed", G_CALLBACK(count_signal), &info);
+
+  /* Identical values must not notify every visible column again. */
+  queue_proc(42, 1, "work", "work --one", 1000, 100, 4096, 'R');
+  Machine same = { .all_total = 1000 };
+  refresh_processes(m, TRUE, &same);
+  g_assert_cmpint(changed, ==, 0);
+  g_assert_cmpint(info, ==, 0);
+
+  /* A changed command only redraws the name/tooltip row. */
+  queue_proc(42, 1, "work", "work --two", 1000, 100, 4096, 'R');
+  refresh_processes(m, TRUE, &same);
+  g_assert_cmpint(changed, ==, 0);
+  g_assert_cmpint(info, ==, 1);
+  g_assert_cmpstr(it->command, ==, "work --two");
+
+  /* Changed CPU or memory updates the numeric columns. */
+  queue_proc(42, 1, "work", "work --two", 1000, 200, 4096, 'R');
+  Machine later = { .all_total = 3000 };
+  refresh_processes(m, TRUE, &later);
+  g_assert_cmpint(changed, ==, 1);
+  g_assert_cmpint(info, ==, 1);
+  g_assert_cmpfloat_with_epsilon(it->cpu, 5.0, 1e-9);
+
+  g_signal_handler_disconnect(it, h1);
+  g_signal_handler_disconnect(it, h2);
+  g_clear_object(&it);
+  monitor_free_for_test(m);
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/monitor/hidden-interval", test_hidden_interval);
   g_test_add_func("/monitor/recycled-process", test_recycled_process_and_exit);
+  g_test_add_func("/monitor/only-changed-notify", test_only_changed_values_notify);
   return g_test_run();
 }

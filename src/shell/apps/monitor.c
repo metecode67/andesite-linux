@@ -24,9 +24,10 @@ struct _Item {
   char state;
   double cpu;
   guint64 memory;
+  guint seen;
 };
 G_DEFINE_FINAL_TYPE(Item, item, G_TYPE_OBJECT)
-static guint item_changed;
+static guint item_changed, item_info_changed;
 static void item_finalize(GObject *o)
 {
   Item *i = MONITOR_ITEM(o);
@@ -41,6 +42,8 @@ static void item_class_init(ItemClass *c)
 {
   G_OBJECT_CLASS(c)->finalize = item_finalize;
   item_changed = g_signal_new("changed", TYPE_ITEM, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+  /* The name and tooltip only depend on the command, not CPU or memory. */
+  item_info_changed = g_signal_new("info-changed", TYPE_ITEM, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 static void item_init(Item *i) {}
 static const char *item_title(Item *i) { return i->title ? i->title : i->name; }
@@ -71,6 +74,8 @@ typedef struct {
   double cores[256];
   guint timer;
   gboolean all_users, at_top;
+  guint gen;
+  GtkColumnViewColumn *columns[5];
 } Monitor;
 
 static void accent(GtkWidget *w, GdkRGBA *c)
@@ -205,11 +210,17 @@ static void load_apps(Monitor *m)
   g_list_free_full(all, g_object_unref);
 }
 
+static int compare(gconstpointer a, gconstpointer b, gpointer column);
+static gboolean order_is_sorted(Monitor *m);
+
 static void refresh_list(Monitor *m, guint64 ticks)
 {
   g_autoptr(GPtrArray) now = procs_read();
   procs_diff(now, m->old, ticks);
-  g_autoptr(GHashTable) seen = g_hash_table_new(NULL, NULL);
+  g_autoptr(GPtrArray) added = g_ptr_array_new_with_free_func(g_object_unref);
+  guint gen = ++m->gen;
+  if (!gen)
+    gen = ++m->gen;
   for (guint i = 0; i < now->len; i++) {
     Proc *p = now->pdata[i];
     Item *it = g_hash_table_lookup(m->items, GINT_TO_POINTER(p->pid));
@@ -222,11 +233,11 @@ static void refresh_list(Monitor *m, guint64 ticks)
       g_hash_table_remove(m->items, GINT_TO_POINTER(p->pid));
       it = NULL;
     }
-    g_hash_table_add(seen, GINT_TO_POINTER(p->pid));
     if (!it) {
       it = g_object_new(TYPE_ITEM, NULL);
       it->pid = p->pid;
       it->start = p->start;
+      it->seen = gen;
       it->name = g_strdup(p->name);
       it->command = g_strdup(p->command);
       it->user = g_strdup(user_name(m, p->uid));
@@ -241,26 +252,39 @@ static void refresh_list(Monitor *m, guint64 ticks)
       it->memory = p->memory;
       it->state = p->state;
       g_hash_table_insert(m->items, GINT_TO_POINTER(p->pid), it);
-      g_list_store_append(m->store, it);
-      g_object_unref(it);
+      g_ptr_array_add(added, it);
     } else {
-      if (g_strcmp0(it->command, p->command)) {
+      it->seen = gen;
+      gboolean command_changed = g_strcmp0(it->command, p->command) != 0;
+      if (command_changed) {
         g_free(it->command);
         it->command = g_strdup(p->command);
       }
+      gboolean changed = it->cpu != p->cpu || it->memory != p->memory;
       it->cpu = p->cpu;
       it->memory = p->memory;
       it->state = p->state;
-      g_signal_emit(it, item_changed, 0);
+      if (changed)
+        g_signal_emit(it, item_changed, 0);
+      if (command_changed)
+        g_signal_emit(it, item_info_changed, 0);
     }
   }
-  for (guint i = g_list_model_get_n_items(G_LIST_MODEL(m->store)); i-- > 0;) {
-    g_autoptr(Item) it = g_list_model_get_item(G_LIST_MODEL(m->store), i);
-    if (!g_hash_table_contains(seen, GINT_TO_POINTER(it->pid))) {
-      g_hash_table_remove(m->items, GINT_TO_POINTER(it->pid));
-      g_list_store_remove(m->store, i);
-    }
+  GHashTableIter it;
+  gpointer key, value;
+  g_hash_table_iter_init(&it, m->items);
+  while (g_hash_table_iter_next(&it, &key, &value)) {
+    Item *item = value;
+    if (item->seen == gen)
+      continue;
+    guint pos;
+    gboolean found = g_list_store_find(m->store, item, &pos);
+    g_hash_table_iter_remove(&it);
+    if (found)
+      g_list_store_remove(m->store, pos);
   }
+  if (added->len)
+    g_list_store_splice(m->store, g_list_model_get_n_items(G_LIST_MODEL(m->store)), 0, added->pdata, added->len);
   g_hash_table_remove_all(m->old);
   g_ptr_array_set_free_func(now, NULL);
   for (guint i = 0; i < now->len; i++)
@@ -271,7 +295,8 @@ static void refresh_list(Monitor *m, guint64 ticks)
     return;
   GtkAdjustment *a = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(m->list));
   gboolean top = !a || gtk_adjustment_get_value(a) < 1 || !m->last_time || m->at_top;
-  gtk_sorter_changed(m->sorter, GTK_SORTER_CHANGE_DIFFERENT);
+  if (!order_is_sorted(m))
+    gtk_sorter_changed(m->sorter, GTK_SORTER_CHANGE_DIFFERENT);
   m->at_top = FALSE;
   if (top && g_list_model_get_n_items(G_LIST_MODEL(m->selection))) {
     gtk_column_view_scroll_to(GTK_COLUMN_VIEW(m->list), 0, NULL, GTK_LIST_SCROLL_NONE, NULL);
@@ -499,13 +524,15 @@ static void on_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer colum
 {
   Item *it = gtk_list_item_get_item(li);
   GtkWidget *w = gtk_list_item_get_child(li);
-  gulong handler;
-  if (GPOINTER_TO_INT(column)) {
-    cell_text(w, GPOINTER_TO_INT(column), it);
-    handler = g_signal_connect(it, "changed", G_CALLBACK(on_item_changed), w);
+  int c = GPOINTER_TO_INT(column);
+  gulong handler = 0;
+  if (c) {
+    cell_text(w, c, it);
+    if (c == 2 || c == 3)
+      handler = g_signal_connect(it, "changed", G_CALLBACK(on_item_changed), w);
   } else {
     show_item_row(w, it);
-    handler = g_signal_connect(it, "changed", G_CALLBACK(on_item_row_changed), w);
+    handler = g_signal_connect(it, "info-changed", G_CALLBACK(on_item_row_changed), w);
   }
   g_object_set_data(G_OBJECT(w), "handler", GSIZE_TO_POINTER(handler));
 }
@@ -529,6 +556,39 @@ static int compare(gconstpointer a, gconstpointer b, gpointer column)
   case 3: return x->memory < y->memory ? -1 : x->memory > y->memory;
   default: return x->pid - y->pid;
   }
+}
+
+/* Values can change without changing the order. Sorting 500 items through the
+ * GTK model chain every second is much more expensive than checking that the
+ * existing order is still sorted under the new values. */
+static gboolean order_is_sorted(Monitor *m)
+{
+  if (!m->sorter || !m->selection)
+    return TRUE;
+  GtkColumnViewColumn *col = gtk_column_view_sorter_get_primary_sort_column(GTK_COLUMN_VIEW_SORTER(m->sorter));
+  int index = -1;
+  for (int i = 0; i < 5; i++)
+    if (m->columns[i] == col) {
+      index = i;
+      break;
+    }
+  if (index < 0)
+    return FALSE;
+  gboolean desc = gtk_column_view_sorter_get_primary_sort_order(GTK_COLUMN_VIEW_SORTER(m->sorter)) == GTK_SORT_DESCENDING;
+  GListModel *model = G_LIST_MODEL(m->selection);
+  guint n = g_list_model_get_n_items(model);
+  if (n < 2)
+    return TRUE;
+  g_autoptr(Item) prev = g_list_model_get_item(model, 0);
+  for (guint i = 1; i < n; i++) {
+    g_autoptr(Item) cur = g_list_model_get_item(model, i);
+    int c = compare(prev, cur, GINT_TO_POINTER(index));
+    if (desc ? c < 0 : c > 0)
+      return FALSE;
+    g_clear_object(&prev);
+    prev = g_steal_pointer(&cur);
+  }
+  return TRUE;
 }
 
 static gboolean show_item(gpointer item, gpointer data)
@@ -580,6 +640,7 @@ static GtkWidget *process_page(Monitor *m)
     else
       gtk_column_view_column_set_expand(c, TRUE);
     gtk_column_view_append_column(GTK_COLUMN_VIEW(view), c);
+    m->columns[i] = c;
     if (i == 2)
       cpu = c;
   }
@@ -678,6 +739,12 @@ static void act_find(GSimpleAction *a, GVariant *p, gpointer data)
   gtk_widget_grab_focus(m->search);
 }
 
+static gboolean initial_refresh(gpointer data)
+{
+  refresh(data);
+  return G_SOURCE_REMOVE;
+}
+
 static void on_activate(GApplication *app, gpointer data)
 {
   static const char css[] = ".monitor-card { padding: 14px; }";
@@ -719,11 +786,12 @@ static void on_activate(GApplication *app, gpointer data)
   adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(overlay), view);
   adw_application_window_set_content(ADW_APPLICATION_WINDOW(m->window), overlay);
   on_selected(m);
-  refresh(m);
   /* the first real values soon, then once a second */
   m->timer = g_timeout_add(1000, refresh, m);
   gtk_window_present(GTK_WINDOW(m->window));
   gtk_widget_grab_focus(m->list);
+  /* Fill the empty window after it is on screen. */
+  g_idle_add(initial_refresh, m);
 }
 
 int main(int argc, char **argv)
