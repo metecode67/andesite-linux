@@ -513,6 +513,24 @@ class Users(Base):
         self.anna.call("Users.SetAdmin", "sb", "anna", False)
         self.assertFalse(self.user("anna")["admin"])
 
+    def test_last_administrators_at_once(self):
+        """Two administrators, and both are taken away before the first change is done."""
+        self.unlock(self.anna)
+        self.anna.call("Users.SetAdmin", "sb", "ben", True)
+        real = shutil.which("gpasswd", path="/usr/bin:/usr/sbin")
+        (self.bin / "gpasswd").unlink()
+        self.fake("gpasswd", f'sleep 0.5; exec {real} "$@"')
+        self.unlock(self.ben, "ben", "hunter2")
+        t = threading.Thread(target=lambda: self.anna.call("Users.SetAdmin", "sb", "ben", False))
+        t.start()
+        self.wait(lambda: any(x.startswith("gpasswd") for x in self.ran()))
+        self.assertIn("only administrator", self.denied("NotAllowed", self.ben, "Users.SetAdmin", "sb", "anna", False))
+        self.assertIn("only administrator", self.denied("NotAllowed", self.ben, "Users.DeleteUser", "sb", "anna", False))
+        t.join()
+        self.assertEqual([u["name"] for u in self.ben.call("Users.ListUsers") if u["admin"]], ["anna"])
+        self.anna.call("Users.SetAdmin", "sb", "ben", True)
+        self.anna.call("Users.SetAdmin", "sb", "anna", False)  # not counted any more
+
     def test_icon(self):
         self.ben.call("Users.SetIcon", "say", "ben", png().hex())
         icon = Path(self.user("ben")["icon"])

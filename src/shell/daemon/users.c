@@ -118,13 +118,22 @@ static gboolean own_or_admin(Call *c, const User *u)
 	return u->uid == c->uid || call_admin(c);
 }
 
-static guint count_admins(void)
+static guint leaving; /* administrators that a running program is taking away */
+
+/* Would there be no administrator left without one more of them? */
+static gboolean last_admin(void)
 {
 	g_autoptr(GPtrArray) a = people();
 	guint n = 0;
 	for (guint i = 0; i < a->len; i++)
 		n += user_in_group(((User *)g_ptr_array_index(a, i))->name, "wheel");
-	return n;
+	return n <= 1 + leaving;
+}
+
+static void admin_left(gboolean ok, const char *out, const char *err, gpointer call)
+{
+	leaving--;
+	done(ok, out, err, call);
 }
 
 /* The same lock as shadow's own tools: a hard link to /etc/shadow.lock holding our PID. */
@@ -333,7 +342,8 @@ static void delete_user(Call *c)
 	g_autoptr(User) u = person_arg(c, name);
 	if (!u)
 		return;
-	if (user_in_group(name, "wheel") && count_admins() <= 1) {
+	gboolean admin = user_in_group(name, "wheel");
+	if (admin && last_admin()) {
 		call_fail(c, ERR_NOT_ALLOWED, "This is the only administrator");
 		return;
 	}
@@ -358,7 +368,8 @@ static void delete_user(Call *c)
 	g_ptr_array_add(av, (gpointer) "--");
 	g_ptr_array_add(av, (gpointer)name);
 	g_ptr_array_add(av, NULL);
-	run((const char *const *)av->pdata, NULL, done, c);
+	leaving += admin;
+	run((const char *const *)av->pdata, NULL, admin ? admin_left : done, c);
 }
 
 static void password_stored(GObject *o, GAsyncResult *res, gpointer user)
@@ -437,14 +448,16 @@ static void set_admin(Call *c)
 		call_return(c, NULL);
 		return;
 	}
-	if (!admin && count_admins() <= 1) {
+	if (!admin && last_admin()) {
 		call_fail(c, ERR_NOT_ALLOWED, "This is the only administrator");
 		return;
 	}
+	RunDone then = admin ? done : admin_left;
+	leaving += !admin;
 	if (opt_root)
-		RUN(NULL, done, c, "gpasswd", "-Q", opt_root, admin ? "-a" : "-d", name, "wheel");
+		RUN(NULL, then, c, "gpasswd", "-Q", opt_root, admin ? "-a" : "-d", name, "wheel");
 	else
-		RUN(NULL, done, c, "gpasswd", admin ? "-a" : "-d", name, "wheel");
+		RUN(NULL, then, c, "gpasswd", admin ? "-a" : "-d", name, "wheel");
 }
 
 static void set_icon(Call *c)
