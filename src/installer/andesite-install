@@ -106,8 +106,11 @@ read_answers() { # KEY=value lines from stdin, never executed. $1 is the source 
 
 # --- checks -------------------------------------------------------------------
 valid_hostname() { [[ $1 =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$ && ${#1} -le 64 ]]; }
-valid_user() { # a name that no system account has
-	[[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] && ! awk -F: -v u="$1" '$1 == u && ($3 < 1000 || $3 >= 65534) {f = 1} END {exit !f}' /etc/passwd
+valid_user() { # a name that no system account or group has
+	[[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || return 1
+	# A lookup error must also reject the name, rather than being mistaken for no match.
+	awk -F: -v u="$1" '$1 == u && ($3 < 1000 || $3 >= 65534) {f = 1} END {if (f) exit 1}' /etc/passwd || return 1
+	awk -F: -v u="$1" '$1 == u {f = 1} END {if (f) exit 1}' /etc/group
 }
 disk_bytes() { blockdev --getsize64 "$1" 2>/dev/null || echo 0; }
 live_disk() { # the disk the live system runs from
@@ -905,7 +908,7 @@ ask_users() {
 	while :; do
 		ui_input "Your account" "A short name to log in with:" "$guess" || return 1
 		valid_user "$REPLY" && { USER_NAME=$REPLY; break; }
-		ui_msg "Your account" "Use small letters, digits, - and _, starting with a letter. Names of system accounts are taken."
+		ui_msg "Your account" "Use small letters, digits, - and _, starting with a letter. Names of system accounts and groups are taken."
 	done
 	ui_password "Your account" "Password for $USER_NAME:" || return 1
 	USER_PASSWORD=$REPLY USER_ADMIN=yes
