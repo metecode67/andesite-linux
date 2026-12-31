@@ -1,0 +1,121 @@
+"""Exercise desktop-keys with stubbed fuzzel and pkill, without a session."""
+import os
+import re
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+TILING = Path(__file__).resolve().parents[2] / "packages/desktop-tiling"
+KEYS = TILING / "bin/desktop-keys"
+BASE_CONFIG = TILING / "etc/sway/config"
+
+
+class TilingKeys(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="andesite-tiling-keys.")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.output = self.root / "out"
+        self.stub("pkill", "exit 1")
+        self.stub("fuzzel", 'cat > "$OUT"')
+
+    def stub(self, name, body):
+        path = self.bin / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+
+    def write(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def run_keys(self, *, xdg=None, home=None):
+        env = os.environ.copy()
+        env.update(HOME=str(home or self.home), PATH=f"{self.bin}:{env['PATH']}", OUT=str(self.output))
+        if xdg is None:
+            env.pop("XDG_CONFIG_HOME", None)
+        else:
+            env["XDG_CONFIG_HOME"] = str(xdg)
+        result = subprocess.run(["sh", KEYS], env=env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.output.read_text() if self.output.exists() else ""
+
+    def assert_row(self, out, group, action, key):
+        self.assertRegex(out, rf"(?m)^{re.escape(group)}\s+{re.escape(action)}\s+{re.escape(key)}$")
+
+    def test_user_config_reads_config_d_in_order_and_overrides(self):
+        xdg = self.root / "xdg"
+        config = xdg / "sway/config"
+        config.parent.mkdir(parents=True)
+        config.write_text(BASE_CONFIG.read_text())
+        self.write(xdg / "sway/config.d/10-user.conf",
+                   "#: Applications | Custom terminal\n"
+                   "bindsym $mod+Return exec foot --custom\n"
+                   "#: Custom | F12 middle\n"
+                   "bindsym $mod+F12 exec middle\n")
+        self.write(xdg / "sway/config.d/20-later.conf",
+                   "#: Custom | F12 last\n"
+                   "bindsym $mod+F12 exec last\n"
+                   "#: Custom | F11\n"
+                   "bindsym $mod+F11 exec new\n")
+        out = self.run_keys(xdg=xdg)
+        lines = out.splitlines()
+        self.assert_row(out, "Applications", "Custom terminal", "Super + Enter")
+        self.assertEqual(sum("Super + Enter" in line for line in lines), 1)
+        self.assertNotIn("Applications  Terminal", out)
+        self.assertNotIn("F12 middle", out)
+        self.assert_row(out, "Custom", "F12 last", "Super + F12")
+        self.assert_row(out, "Custom", "F11", "Super + F11")
+        self.assert_row(out, "Windows", "Close window", "Super + Q")
+        self.assertLess(out.index("F12 last"), out.index("Super + F11"))
+
+    def test_empty_or_unset_xdg_config_home_uses_home_config(self):
+        config_dir = self.home / ".config/sway"
+        self.write(config_dir / "config",
+                   "#: Applications | Terminal\n"
+                   "bindsym $mod+Return exec old\n"
+                   "#: Base | F1\n"
+                   "bindsym $mod+F1 exec old-f1\n"
+                   "include ~/.config/sway/config.d/*.conf\n"
+                   "include config.d/20-relative.conf\n")
+        self.write(config_dir / "config.d/10-user.conf",
+                   "#: Applications | Home terminal\n"
+                   "bindsym $mod+Return exec new\n"
+                   "#: Home | F12\n"
+                   "bindsym $mod+F12 exec home-f12\n")
+        self.write(config_dir / "config.d/20-relative.conf",
+                   "#: Home | F11\n"
+                   "bindsym $mod+F11 exec home-f11\n")
+        for xdg in (None, ""):
+            with self.subTest(xdg=xdg):
+                out = self.run_keys(xdg=xdg)
+                lines = out.splitlines()
+                self.assert_row(out, "Applications", "Home terminal", "Super + Enter")
+                self.assertNotIn("Applications  Terminal", out)
+                self.assert_row(out, "Home", "F12", "Super + F12")
+                self.assert_row(out, "Home", "F11", "Super + F11")
+                self.assert_row(out, "Base", "F1", "Super + F1")
+
+    def test_unannotated_override_removes_previous_binding(self):
+        xdg = self.root / "xdg"
+        self.write(xdg / "sway/config",
+                   "#: Windows | Close window\n"
+                   "bindsym $mod+q kill\n"
+                   "#: Apps | F12\n"
+                   "bindsym $mod+F12 exec foo\n"
+                   "include config.d/*.conf\n")
+        self.write(xdg / "sway/config.d/10-user.conf",
+                   "bindsym $mod+q exec replaced\n")
+        out = self.run_keys(xdg=xdg)
+        self.assertNotIn("Close window", out)
+        self.assertNotIn("Super + Q", out)
+        self.assert_row(out, "Apps", "F12", "Super + F12")
+
+
+if __name__ == "__main__":
+    unittest.main()
