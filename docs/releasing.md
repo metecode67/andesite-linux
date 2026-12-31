@@ -28,10 +28,10 @@ Andesite system, and without it there can be no more updates for them.
    instead. A published test version **also updates the live package repository**.
 4. Press **Run workflow**.
 
-A trial works without the signing key. In that case the image job makes a
-temporary key and rebuilds the package that carries the public key. Those
-images are for testing, not official updates, since an installed system that
-trusts the official key will not trust indexes signed by the temporary one.
+A nonpublishing trial never uses the release signing key, even when it is
+configured. The image job makes a temporary key and rebuilds the package
+that carries its public key. An installed system that trusts the official
+key will not accept indexes signed by the temporary one.
 
 | Job | What it does |
 |---|---|
