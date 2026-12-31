@@ -128,12 +128,27 @@ static void network(void)
 	if (getifaddrs(&list))
 		return;
 	for (i = list; i; i = i->ifa_next) {
-		if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || (i->ifa_flags & IFF_LOOPBACK) ||
-		    !(i->ifa_flags & IFF_RUNNING))
+		if (!i->ifa_addr || (i->ifa_flags & IFF_LOOPBACK) || !(i->ifa_flags & IFF_RUNNING))
+			continue;
+		int family = i->ifa_addr->sa_family;
+		const void *ip;
+		if (family == AF_INET) {
+			ip = &((struct sockaddr_in *)i->ifa_addr)->sin_addr;
+		} else if (family == AF_INET6 && !*dev) {
+			const struct in6_addr *v6 = &((struct sockaddr_in6 *)i->ifa_addr)->sin6_addr;
+			if (IN6_IS_ADDR_LINKLOCAL(v6) || IN6_IS_ADDR_LOOPBACK(v6) ||
+			    IN6_IS_ADDR_MULTICAST(v6) || IN6_IS_ADDR_UNSPECIFIED(v6))
+				continue;
+			ip = v6;
+		} else {
+			continue;
+		}
+		if (!inet_ntop(family, ip, addr, sizeof addr))
 			continue;
 		snprintf(dev, sizeof dev, "%s", i->ifa_name);
-		inet_ntop(AF_INET, &((struct sockaddr_in *)i->ifa_addr)->sin_addr, addr, sizeof addr);
-		break;
+		/* Keep the first usable IPv6 address unless a later link has IPv4. */
+		if (family == AF_INET)
+			break;
 	}
 	freeifaddrs(list);
 	if (!*dev) {
