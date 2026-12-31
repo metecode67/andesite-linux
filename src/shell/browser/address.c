@@ -114,7 +114,17 @@ char *address_for_display(const char *uri)
     g_autoptr(GString) out = g_string_new(NULL);
     const char *start = g_str_has_prefix(uri, "https://") ? uri + 8 : uri;
     g_autofree char *decoded = g_uri_unescape_string(start, "%/?#[]@!$&'()*+,;=: \"<>");
-    const char *source = decoded && g_utf8_validate(decoded, -1, NULL) ? decoded : start;
+    g_autofree char *valid = NULL;
+    const char *source;
+    if (decoded && g_utf8_validate(decoded, -1, NULL))
+        source = decoded;
+    else if (g_utf8_validate(start, -1, NULL))
+        source = start;
+    else {
+        /* g_utf8_next_char() assumes valid UTF-8; a truncated sequence at the end would read past the NUL. */
+        valid = g_utf8_make_valid(start, -1);
+        source = valid;
+    }
     for (const char *p = source; *p; p = g_utf8_next_char(p)) {
         gunichar c = g_utf8_get_char(p);
         if (!g_unichar_isprint(c) || g_unichar_isspace(c) || g_unichar_type(c) == G_UNICODE_FORMAT || g_unichar_iszerowidth(c)) {
