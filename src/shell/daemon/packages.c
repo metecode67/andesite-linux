@@ -756,11 +756,25 @@ static char *take_upload(uid_t uid, const char *path, guint number, GError **err
 		ssize_t n = -1;
 		gint64 total = 0;
 		char *buf = g_malloc(1 << 20);
-		while (out >= 0 && (n = read(in, buf, 1 << 20)) > 0 && (total += n) <= 2ll << 30)
-			if (write(out, buf, (size_t)n) != n) {
-				n = -1;
+		while (out >= 0) {
+			do
+				n = read(in, buf, 1 << 20);
+			while (n < 0 && errno == EINTR);
+			if (n <= 0 || (total += n) > 2ll << 30)
 				break;
+			for (ssize_t off = 0; off < n;) {
+				ssize_t w = write(out, buf + off, (size_t)(n - off));
+				if (w < 0 && errno == EINTR)
+					continue;
+				if (w < 0) {
+					n = -1;
+					break;
+				}
+				off += w;
 			}
+			if (n < 0)
+				break;
+		}
 		g_free(buf);
 		if (n != 0) {
 			g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot copy the package file: %s", g_strerror(errno));
