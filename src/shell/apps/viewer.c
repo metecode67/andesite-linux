@@ -234,13 +234,21 @@ static void update(gpointer data)
   gtk_window_set_title(GTK_WINDOW(v->window), shown);
 }
 
-/* A frame needs an immutable snapshot. The iterator may reuse its pixels. */
-static GdkTexture *frame_texture(GdkPixbuf *p)
+/* A frame needs an immutable snapshot when the animation iterator may reuse its pixels.
+ * A static pixbuf is never changed, so its texture can share the pixels instead of copying them. */
+static GdkTexture *frame_texture(GdkPixbuf *p, gboolean copy)
 {
-  g_autoptr(GBytes) pixels = gdk_pixbuf_read_pixel_bytes(p);
   GdkMemoryFormat format = gdk_pixbuf_get_has_alpha(p) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8;
+  GBytes *pixels;
+  if (copy) {
+    pixels = gdk_pixbuf_read_pixel_bytes(p);
+  } else {
+    pixels = g_bytes_new_with_free_func(gdk_pixbuf_read_pixels(p), gdk_pixbuf_get_byte_length(p),
+                                        (GDestroyNotify)g_object_unref, g_object_ref(p));
+  }
+  g_autoptr(GBytes) hold = pixels;
   return gdk_memory_texture_new(gdk_pixbuf_get_width(p), gdk_pixbuf_get_height(p),
-                                format, pixels, gdk_pixbuf_get_rowstride(p));
+                                format, hold, gdk_pixbuf_get_rowstride(p));
 }
 
 static gboolean next_frame(gpointer data);
@@ -253,26 +261,12 @@ static void show_frame(Viewer *v, GdkPixbufAnimation *first)
   if (first)
     v->animation = gdk_pixbuf_animation_get_iter(first, NULL);
   if (first || gdk_pixbuf_animation_iter_advance(v->animation, NULL)) {
-    g_autoptr(GdkTexture) t = frame_texture(gdk_pixbuf_animation_iter_get_pixbuf(v->animation));
+    g_autoptr(GdkTexture) t = frame_texture(gdk_pixbuf_animation_iter_get_pixbuf(v->animation), TRUE);
     canvas_set_texture(v->canvas, t, first != NULL);
   }
   int delay = gdk_pixbuf_animation_iter_get_delay_time(v->animation);
   if (delay >= 0)
     v->frame = g_timeout_add(MAX(delay, 20), next_frame, v);
-}
-
-static gboolean load_pixbuf(Loaded *l, const char *path, GError **error)
-{
-  g_autoptr(GdkPixbufAnimation) a = gdk_pixbuf_animation_new_from_file(path, error);
-  if (!a)
-    return FALSE;
-  if (gdk_pixbuf_animation_is_static_image(a)) {
-    g_autoptr(GdkPixbuf) p = gdk_pixbuf_apply_embedded_orientation(gdk_pixbuf_animation_get_static_image(a));
-    l->texture = frame_texture(p);
-  } else {
-    l->animation = g_steal_pointer(&a);
-  }
-  return TRUE;
 }
 G_GNUC_END_IGNORE_DEPRECATIONS
 
@@ -293,29 +287,208 @@ static void stop(Viewer *v)
   g_clear_object(&v->animation);
 }
 
+/* Keep the peak near a few hundred megabytes even for RGBA pictures and a 2 GiB desktop. */
+#define MAX_IMAGE_PIXELS (128 * 1000 * 1000LL)
+/* The desktop renderer needs another RGBA surface for what it draws; keep that surface modest too. */
+#define MAX_DISPLAY_PIXELS (10 * 1000 * 1000LL)
+
+static gboolean display_size(int w, int h, int *out_w, int *out_h)
+{
+  if ((gint64)w * h <= MAX_DISPLAY_PIXELS) {
+    *out_w = w;
+    *out_h = h;
+    return FALSE;
+  }
+  double scale = sqrt((double)MAX_DISPLAY_PIXELS / ((double)w * (double)h));
+  *out_w = MAX(1, (int)(w * scale));
+  *out_h = MAX(1, (int)(h * scale));
+  return TRUE;
+}
+
+typedef struct {
+  const guint8 *src;
+  guint8 *dst;
+  int sw, sh, sstride, n, dw, dh, dstride, y0, y1;
+  const guint16 *x0, *x1, *xf;
+} ScalePart;
+
+/* Bilinear downsampling, split across two worker threads. */
+static gpointer scale_rows(gpointer data)
+{
+  ScalePart *p = data;
+  const guint8 *src = p->src;
+  guint8 *dst = p->dst;
+  const guint16 *x0 = p->x0, *x1 = p->x1, *xf = p->xf;
+  int sh = p->sh, sstride = p->sstride, n = p->n, dw = p->dw, dh = p->dh, dstride = p->dstride;
+  double yscale = (double)sh / dh;
+  for (int y = p->y0; y < p->y1; y++) {
+    double sy = (y + 0.5) * yscale - 0.5;
+    int ya = sy <= 0 ? 0 : (int)sy, yb = MIN(ya + 1, sh - 1);
+    double fy = sy <= 0 ? 0 : sy - floor(sy);
+    if (sy >= sh - 1) { ya = yb = sh - 1; fy = 0; }
+    guint32 wy = (guint32)(fy * 256.0 + 0.5), wy0 = 256 - wy;
+    const guint8 *r0 = src + (gsize)ya * sstride, *r1 = src + (gsize)yb * sstride;
+    guint8 *out = dst + (gsize)y * dstride;
+    for (int x = 0; x < dw; x++, out += n) {
+      guint32 wx = xf[x], wx0 = 256 - wx;
+      const guint8 *a0 = r0 + x0[x] * n, *a1 = r0 + x1[x] * n;
+      const guint8 *b0 = r1 + x0[x] * n, *b1 = r1 + x1[x] * n;
+      if (n == 4) {
+        for (int c = 0; c < 4; c++) {
+          guint32 top = (guint32)a0[c] * wx0 + (guint32)a1[c] * wx;
+          guint32 bot = (guint32)b0[c] * wx0 + (guint32)b1[c] * wx;
+          out[c] = (guint8)((top * wy0 + bot * wy + 32768) >> 16);
+        }
+      } else {
+        for (int c = 0; c < 3; c++) {
+          guint32 top = (guint32)a0[c] * wx0 + (guint32)a1[c] * wx;
+          guint32 bot = (guint32)b0[c] * wx0 + (guint32)b1[c] * wx;
+          out[c] = (guint8)((top * wy0 + bot * wy + 32768) >> 16);
+        }
+      }
+    }
+  }
+  return NULL;
+}
+
+static GdkPixbuf *scale_for_display(GdkPixbuf *src, int dw, int dh)
+{
+  int sw = gdk_pixbuf_get_width(src), sh = gdk_pixbuf_get_height(src), n = gdk_pixbuf_get_n_channels(src);
+  GdkPixbuf *dst = gdk_pixbuf_new(GDK_COLORSPACE_RGB, gdk_pixbuf_get_has_alpha(src), 8, dw, dh);
+  if (!dst)
+    return NULL;
+  guint16 *x0 = g_new(guint16, dw), *x1 = g_new(guint16, dw), *xf = g_new(guint16, dw);
+  double xscale = (double)sw / dw;
+  for (int x = 0; x < dw; x++) {
+    double sx = (x + 0.5) * xscale - 0.5;
+    int a = sx <= 0 ? 0 : (int)sx, b = MIN(a + 1, sw - 1);
+    double f = sx <= 0 ? 0 : sx - floor(sx);
+    if (sx >= sw - 1) { a = b = sw - 1; f = 0; }
+    x0[x] = a; x1[x] = b; xf[x] = (guint16)(f * 256.0 + 0.5);
+  }
+  int mid = dh / 2;
+  ScalePart parts[2] = {
+    { gdk_pixbuf_read_pixels(src), gdk_pixbuf_get_pixels(dst), sw, sh, gdk_pixbuf_get_rowstride(src), n, dw, dh,
+      gdk_pixbuf_get_rowstride(dst), 0, mid, x0, x1, xf },
+    { gdk_pixbuf_read_pixels(src), gdk_pixbuf_get_pixels(dst), sw, sh, gdk_pixbuf_get_rowstride(src), n, dw, dh,
+      gdk_pixbuf_get_rowstride(dst), mid, dh, x0, x1, xf },
+  };
+  if (dh < 64) {
+    scale_rows(&parts[0]);
+    parts[1].y0 = mid;
+    scale_rows(&parts[1]);
+  } else {
+    GThread *threads[2] = { g_thread_new("picture-scale", scale_rows, &parts[0]),
+                            g_thread_new("picture-scale", scale_rows, &parts[1]) };
+    for (int i = 0; i < 2; i++)
+      g_thread_join(threads[i]);
+  }
+  g_free(x0); g_free(x1); g_free(xf);
+  return dst;
+}
+
+/* Decode incrementally so cancelling a superseded picture stops its work and frees its buffers. */
+static gboolean load_with_loader(GFile *file, const char *path, Loaded *l, GError **error, GCancellable *cancel)
+{
+  int w = 0, h = 0;
+  if (g_cancellable_set_error_if_cancelled(cancel, error))
+    return FALSE;
+  if (gdk_pixbuf_get_file_info(path, &w, &h) && (gint64)w * h > MAX_IMAGE_PIXELS) {
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "This picture is too large (%d × %d)", w, h);
+    return FALSE;
+  }
+  g_autoptr(GInputStream) in = G_INPUT_STREAM(g_file_read(file, cancel, error));
+  if (!in)
+    return FALSE;
+  g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
+  guchar buf[32768];
+  for (;;) {
+    gssize n = g_input_stream_read(in, buf, sizeof buf, cancel, error);
+    if (n < 0) {
+      gdk_pixbuf_loader_close(loader, NULL);
+      return FALSE;
+    }
+    if (n == 0)
+      break;
+    if (g_cancellable_set_error_if_cancelled(cancel, error)) {
+      gdk_pixbuf_loader_close(loader, NULL);
+      return FALSE;
+    }
+    if (!gdk_pixbuf_loader_write(loader, buf, n, error)) {
+      gdk_pixbuf_loader_close(loader, NULL);
+      return FALSE;
+    }
+  }
+  if (!gdk_pixbuf_loader_close(loader, error))
+    return FALSE;
+  if (g_cancellable_set_error_if_cancelled(cancel, error))
+    return FALSE;
+  GdkPixbufAnimation *a = gdk_pixbuf_loader_get_animation(loader);
+  if (a && !gdk_pixbuf_animation_is_static_image(a)) {
+    l->animation = g_object_ref(a);
+    return TRUE;
+  }
+  GdkPixbuf *p = a ? gdk_pixbuf_animation_get_static_image(a) : gdk_pixbuf_loader_get_pixbuf(loader);
+  if (!p) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "This picture cannot be shown");
+    return FALSE;
+  }
+  g_autoptr(GdkPixbuf) oriented = gdk_pixbuf_apply_embedded_orientation(p);
+  if (!oriented) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "This picture cannot be shown");
+    return FALSE;
+  }
+  int shown_w, shown_h;
+  g_autoptr(GdkPixbuf) reduced = NULL;
+  if (display_size(gdk_pixbuf_get_width(oriented), gdk_pixbuf_get_height(oriented), &shown_w, &shown_h))
+    reduced = scale_for_display(oriented, shown_w, shown_h);
+  l->texture = frame_texture(reduced ? reduced : oriented, FALSE);
+  return TRUE;
+}
+
 static void load_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
   g_autofree char *path = g_file_get_path(data);
   Loaded *l = g_new0(Loaded, 1);
   GError *e = NULL;
-  int w = 0, h = 0;
   if (!path) {
     loaded_free(l);
     g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "Only pictures on this computer can be shown");
     return;
   }
-  /* A small file can claim any size: refuse what would eat the memory. */
-  if (gdk_pixbuf_get_file_info(path, &w, &h) && (gint64)w * h > 400 * 1000 * 1000LL) {
+  if (!load_with_loader(data, path, l, &e, cancel)) {
+    gboolean cancelled = g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    gboolean too_large = g_error_matches(e, G_IO_ERROR, G_IO_ERROR_NO_SPACE);
     loaded_free(l);
-    g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "This picture is too large (%d × %d)", w, h);
-    return;
-  }
-  if (!load_pixbuf(l, path, &e)) {
-    GError *second = NULL; /* formats that only GTK knows */
+    if (cancelled || g_cancellable_is_cancelled(cancel)) {
+      g_task_return_error_if_cancelled(task);
+      g_clear_error(&e);
+      return;
+    }
+    if (too_large) {
+      g_task_return_error(task, e);
+      return;
+    }
+    /* Formats that only GTK knows. */
+    l = g_new0(Loaded, 1);
+    GError *second = NULL;
+    if (g_cancellable_set_error_if_cancelled(cancel, &second)) {
+      loaded_free(l);
+      g_clear_error(&e);
+      g_task_return_error(task, second);
+      return;
+    }
     l->texture = gdk_texture_new_from_file(data, &second);
     g_clear_error(&second);
-    if (l->texture)
+    if (l->texture) {
       g_clear_error(&e);
+      if (g_cancellable_set_error_if_cancelled(cancel, &second)) {
+        loaded_free(l);
+        g_clear_error(&e);
+        g_task_return_error(task, second);
+        return;
+      }
+    }
   }
   if (e) {
     loaded_free(l);
