@@ -60,7 +60,8 @@ int main(void)
     static const char *const shown[][2] = {
         { "https://example.org/", "example.org" }, { "https://example.org/a/", "example.org/a/" }, { "http://example.org/", "http://example.org/" },
         { "https://e.org/%C3%BC", "e.org/ü" }, { "https://e.org/a%20b", "e.org/a%20b" }, { "https://e.org/%E2%80%AE", "e.org/%E2%80%AE" },
-        { "https://e.org/%2Fx", "e.org/%2Fx" }, { "about:blank", "" } };
+        { "https://e.org/%2Fx", "e.org/%2Fx" }, { "https://e.org/\xC3", "e.org/\xEF\xBF\xBD" }, { "https://e.org/%FF", "e.org/%FF" },
+        { "http://e.org/\xFF", "http://e.org/\xEF\xBF\xBD" }, { "about:blank", "" } };
     for (gsize i = 0; i < G_N_ELEMENTS(shown); i++) {
         g_autofree char *r = address_for_display(shown[i][0]);
         g_assert_cmpstr(r, ==, shown[i][1]);

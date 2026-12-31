@@ -185,7 +185,8 @@ class Base(unittest.TestCase):
         self.put("etc/os-release", 'NAME="Andesite Linux"\nVERSION_ID=1.0\n')
         self.put("etc/hostname", "rock\n")
         self.put("etc/vconsole.conf", "# keep me\nKEYMAP=\nFONT=ter\n")
-        self.put("usr/share/andesite/keyboards", "# comment\nGerman\tde\t\tde-latin1\nGerman, no dead keys\tde\tnodeadkeys\tde-latin1-nodeadkeys\n")
+        self.put("usr/share/andesite/keyboards", "# comment\nGerman\tde\t\tde-latin1\nGerman, no dead keys\tde\tnodeadkeys\tde-latin1-nodeadkeys\n"
+                 "English (US, Colemak)\tus\tcolemak\tcolemak/en-latin9\nUnsafe\tzz\t\t/etc/passwd\n")
         self.put("etc/login.defs", "UID_MIN 1000\nUID_MAX 60000\nGID_MIN 1000\nGID_MAX 60000\nUSERGROUPS_ENAB yes\nCREATE_HOME yes\n")
         self.put("etc/default/useradd", "SHELL=/bin/bash\nHOME=/home\n")
         self.put("usr/share/zoneinfo/Europe/Berlin", "TZif2...")
@@ -427,7 +428,8 @@ class HostTimeLocale(Base):
         for x in ("# keep me", "KEYMAP=de-latin1-nodeadkeys", "FONT=ter", "XKBLAYOUT=de,us", "XKBVARIANT=nodeadkeys,"):
             self.assertIn(x + "\n", conf)
         self.assertEqual(self.anna.get("Locale.KeyboardLayout"), "de,us")
-        for layout, variant, console in (("de", "bone", "de-latin1"), ("xx", "", "us")):
+        for layout, variant, console in (("de", "bone", "de-latin1"), ("xx", "", "us"),
+                                         ("us", "colemak", "colemak/en-latin9"), ("zz", "", "us")):
             self.anna.call("Locale.SetKeyboard", "ss", layout, variant)
             self.assertIn(f"KEYMAP={console}\n", self.read("etc/vconsole.conf"))
         for bad in ("de_DE.UTF-8\nX=1", "$(id)", "de DE", ""):
@@ -471,6 +473,18 @@ class Users(Base):
         self.denied("InvalidArgument", self.anna, "Users.DeleteUser", "sb", "root", True)
         self.denied("InvalidArgument", self.anna, "Users.DeleteUser", "sb", "www", True)
         self.denied("NotAllowed", self.anna, "Users.DeleteUser", "sb", "anna", True)  # the last administrator
+
+    def test_delete_failure_keeps_settings(self):
+        self.unlock(self.anna)
+        self.anna.call("Users.SetAutologin", "s", "ben")
+        self.ben.call("Users.SetIcon", "say", "ben", png().hex())
+        icon = Path(self.user("ben")["icon"])
+        (self.bin / "userdel").unlink()
+        self.fake("userdel", "echo 'userdel: cannot remove user' >&2\nexit 1")
+        self.denied("Failed", self.anna, "Users.DeleteUser", "sb", "ben", True)
+        self.assertEqual(self.read("etc/andesite/autologin"), "ben\n")
+        self.assertTrue(icon.is_file())
+        self.assertIsNotNone(self.user("ben"))
 
     def test_password(self):
         self.denied("AuthFailed", self.ben, "Users.SetPassword", "sss", "ben", "wrong", "new")

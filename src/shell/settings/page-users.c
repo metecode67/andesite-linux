@@ -129,21 +129,42 @@ static void on_add(GtkButton *button, gpointer data)
 
 /* --- One account --- */
 
-static void on_delete_answer(AdwAlertDialog *dialog, const char *response, gpointer row)
+static void on_delete_done(GObject *source, GAsyncResult *result, gpointer data)
 {
-    if (!g_str_equal(response, "cancel"))
-        andesite_call("Users", "DeleteUser", g_variant_new("(sb)", g_object_get_data(row, "name"), g_str_equal(response, "files")), "Delete an account", NULL, on_done, g_object_ref(row));
+    g_autoptr(GtkWidget) page = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!reply) {
+        g_autofree char *text = andesite_error_text(error);
+        if (text)
+            andesite_toast(page, "%s", text);
+    }
+}
+
+static void on_delete_answer(AdwAlertDialog *dialog, const char *response, gpointer page)
+{
+    const char *name = g_object_get_data(G_OBJECT(dialog), "name");
+    if (g_str_equal(response, "cancel") || !name)
+        return;
+    andesite_call("Users", "DeleteUser", g_variant_new("(sb)", name, g_str_equal(response, "files")), "Delete an account", NULL, on_delete_done, g_object_ref(page));
 }
 
 static void on_delete(GtkWidget *row, gpointer data)
 {
-    g_autofree char *title = g_strdup_printf("Delete the account %s?", (char *)g_object_get_data(G_OBJECT(row), "name"));
+    const char *name = g_object_get_data(G_OBJECT(row), "name");
+    GtkWidget *page = gtk_widget_get_ancestor(row, ADW_TYPE_PREFERENCES_PAGE);
+    if (!name || !page)
+        return;
+    g_autofree char *title = g_strdup_printf("Delete the account %s?", name);
     AdwDialog *dialog = adw_alert_dialog_new(title, "Its files can stay in /home, or be deleted for good.");
     adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "keep", "Keep files", "files", "Delete files", NULL);
     adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "files", ADW_RESPONSE_DESTRUCTIVE);
     adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
     adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
-    g_signal_connect(dialog, "response", G_CALLBACK(on_delete_answer), row);
+    /* The account list can reload while the dialog is open; keep the name and
+     * the page it reports to independent of the row. */
+    g_object_set_data_full(G_OBJECT(dialog), "name", g_strdup(name), g_free);
+    g_signal_connect_object(dialog, "response", G_CALLBACK(on_delete_answer), page, 0);
     adw_dialog_present(dialog, row);
 }
 

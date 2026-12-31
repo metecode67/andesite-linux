@@ -15,6 +15,10 @@ GPtrArray *store_suggest(const char *text, int limit, gboolean include_history);
 void store_suggest_async(const char *text, int limit, gboolean include_history, GCancellable *cancellable,
                          GAsyncReadyCallback callback, gpointer data);
 GPtrArray *store_suggest_finish(GAsyncResult *result, GError **error);
+void store_history_async(const char *text, int limit, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data);
+GPtrArray *store_history_finish(GAsyncResult *result, GError **error);
+void store_bookmarks_async(const char *text, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data);
+GPtrArray *store_bookmarks_finish(GAsyncResult *result, GError **error);
 void store_forget(const char *uri);
 void store_forget_since(gint64 since);                     /* seconds; 0: everything */
 GPtrArray *store_bookmarks(const char *text);

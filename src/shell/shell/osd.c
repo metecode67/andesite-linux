@@ -3,13 +3,35 @@
 
 static GtkWindow *window;
 static GtkWidget *icon, *bar, *label;
-static guint hide_id;
+static guint hide_id, say_id;
+static char *say_text;
+
+static gboolean say(gpointer data)
+{
+    say_id = 0;
+    andesite_say(window, say_text);
+    g_clear_pointer(&say_text, g_free);
+    return G_SOURCE_REMOVE;
+}
 
 static gboolean hide(gpointer data)
 {
     hide_id = 0;
+    g_clear_handle_id(&say_id, g_source_remove);
+    g_clear_pointer(&say_text, g_free);
     gtk_widget_set_visible(GTK_WIDGET(window), FALSE);
     return G_SOURCE_REMOVE;
+}
+
+/* Wait until a run of repeated keys stops, so a screen reader hears only the final value. */
+static void queue_say(const char *text)
+{
+    g_clear_handle_id(&say_id, g_source_remove);
+    g_clear_pointer(&say_text, g_free);
+    if (!text)
+        return;
+    say_text = g_strdup(text);
+    say_id = g_timeout_add(300, say, NULL);
 }
 
 static void build(void)
@@ -60,7 +82,7 @@ void osd_show(const char *kind, double value, const char *text)
     gtk_window_set_default_size(window, 1, 1);
     gtk_window_present(window);
     g_autofree char *spoken = text ? g_strdup(text) : level ? g_strdup_printf("%c%s %s", g_ascii_toupper(*kind), kind + 1, percent) : NULL;
-    andesite_say(window, spoken);
+    queue_say(spoken);
     g_clear_handle_id(&hide_id, g_source_remove);
     hide_id = g_timeout_add(1500, hide, NULL);
 }

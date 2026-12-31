@@ -70,12 +70,16 @@ EMBED(img_background, "background.jpg");
 EMBED(img_logo, "logo.png");
 EMBED(font_data, "font.ttf");
 
+typedef struct { int x0, y0, x1, y1; } Rect;
+
 typedef struct {
 	uint32_t crtc, connector, fb, handle, w, h, pitch;
 	uint64_t size;
 	uint8_t *map;     /* what the screen shows */
 	uint32_t *base;   /* background and logo, w * h */
-	int dirty_y0, dirty_y1;
+	uint32_t *stage;  /* the part of the screen being redrawn */
+	size_t stage_cap;
+	Rect last;        /* where the last dynamic picture was drawn */
 	struct drm_mode_modeinfo mode;
 } Output;
 
@@ -110,6 +114,20 @@ static int xioctl(int fd, unsigned long req, void *arg)
 
 /* --- drawing ---------------------------------------------------------------- */
 
+static inline uint32_t rgb(const uint8_t *p)
+{
+	return (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+}
+
+/* mix(c, c, 0) twice, which is what the scaling loop does to a pixel that
+ * needs no interpolation. */
+static inline uint32_t flatten(unsigned c)
+{
+	if (c > 128)
+		c = c == 129 ? 128 : c - 2;
+	return c;
+}
+
 static inline uint32_t mix(uint32_t a, uint32_t b, unsigned t) /* t: 0 is a, 255 is b */
 {
 	uint32_t rb = ((a & 0xff00ff) * (255 - t) + (b & 0xff00ff) * t + 0x800080) >> 8 & 0xff00ff;
@@ -119,14 +137,16 @@ static inline uint32_t mix(uint32_t a, uint32_t b, unsigned t) /* t: 0 is a, 255
 
 typedef struct {
 	uint32_t *px;
-	int w, h, y0; /* the band of the screen that is redrawn, from row y0 */
+	int stride;
+	int left, top, right, bottom; /* clip bounds in screen coordinates */
 } Canvas;
 
 static void put(Canvas *c, int x, int y, uint32_t color, unsigned a)
 {
-	y -= c->y0;
-	if (a && x >= 0 && y >= 0 && x < c->w && y < c->h)
-		c->px[y * c->w + x] = mix(c->px[y * c->w + x], color, a > 255 ? 255 : a);
+	if (!a || x < c->left || y < c->top || x >= c->right || y >= c->bottom)
+		return;
+	uint32_t *p = &c->px[(size_t)(y - c->top) * c->stride + (x - c->left)];
+	*p = mix(*p, color, a > 255 ? 255 : a);
 }
 
 /* A hexagon with a flat left and right side, like the columns of the logo. */
@@ -143,16 +163,43 @@ static void hexagon(Canvas *c, double cx, double cy, double r, uint32_t color, d
 
 static void rounded(Canvas *c, double x0, double y0, double w, double h, double r, uint32_t fill, uint32_t border)
 {
-	for (int y = y0 - 1; y <= y0 + h + 1; y++)
-		for (int x = x0 - 1; x <= x0 + w + 1; x++) {
+	int xlo = (int)(x0 - 1), xhi = (int)floor(x0 + w + 1);
+	int ylo = (int)(y0 - 1), yhi = (int)floor(y0 + h + 1);
+	if (xlo < c->left)
+		xlo = c->left;
+	if (xhi >= c->right)
+		xhi = c->right - 1;
+	if (ylo < c->top)
+		ylo = c->top;
+	if (yhi >= c->bottom)
+		yhi = c->bottom - 1;
+	if (xlo > xhi || ylo > yhi)
+		return;
+	/* Away from the edge the border is covered completely by the opaque
+	 * fill, whose result no longer depends on the pixel underneath. */
+	double inside = r - 2.001, limit = inside * inside;
+	uint32_t solid = mix(0, fill, 255);
+	for (int y = ylo; y <= yhi; y++) {
+		double dy = fmax(fabs(y + .5 - y0 - h / 2) - h / 2 + r, 0);
+		uint32_t *row = c->px + (size_t)(y - c->top) * c->stride;
+		for (int x = xlo; x <= xhi; x++) {
 			double dx = fmax(fabs(x + .5 - x0 - w / 2) - w / 2 + r, 0);
-			double dy = fmax(fabs(y + .5 - y0 - h / 2) - h / 2 + r, 0);
-			double d = sqrt(dx * dx + dy * dy) - r;
+			double d2 = dx * dx + dy * dy;
+			uint32_t *p = &row[x - c->left];
+			if (inside > 0 && d2 < limit) {
+				*p = solid;
+				continue;
+			}
+			double d = sqrt(d2) - r;
 			double a = d < -.5 ? 1 : d > .5 ? 0 : .5 - d;
 			double in = d + 1.5 < -.5 ? 1 : d + 1.5 > .5 ? 0 : -1 - d;
-			put(c, x, y, border, a * 255);
-			put(c, x, y, fill, in * 255);
+			unsigned ua = a * 255, ui = in * 255;
+			if (ua)
+				*p = mix(*p, border, ua > 255 ? 255 : ua);
+			if (ui)
+				*p = mix(*p, fill, ui > 255 ? 255 : ui);
 		}
+	}
 }
 
 static int utf8(const char **s)
@@ -189,6 +236,39 @@ static double text_width(const char *s, double size)
 	return w;
 }
 
+#define GLYPH_CACHE 64
+typedef struct {
+	bool used;
+	int cp, w, h, ox, oy;
+	float scale, fx;
+	unsigned char *px;
+} Glyph;
+static Glyph glyphs[GLYPH_CACHE];
+static unsigned glyph_next;
+
+static unsigned char *glyph_bitmap(int cp, float scale, float fx, int *w, int *h, int *ox, int *oy)
+{
+	for (int i = 0; i < GLYPH_CACHE; i++) {
+		Glyph *g = &glyphs[i];
+		if (g->used && g->cp == cp && g->scale == scale && g->fx == fx) {
+			*w = g->w, *h = g->h, *ox = g->ox, *oy = g->oy;
+			return g->px;
+		}
+	}
+	int slot = -1;
+	for (int i = 0; i < GLYPH_CACHE && slot < 0; i++)
+		if (!glyphs[i].used)
+			slot = i;
+	if (slot < 0)
+		slot = (int)(glyph_next++ % GLYPH_CACHE);
+	Glyph *g = &glyphs[slot];
+	unsigned char *px = stbtt_GetCodepointBitmapSubpixel(&font, scale, scale, fx, 0, cp, w, h, ox, oy);
+	free(g->px);
+	g->used = true, g->cp = cp, g->scale = scale, g->fx = fx;
+	g->w = *w, g->h = *h, g->ox = *ox, g->oy = *oy, g->px = px;
+	return px;
+}
+
 /* Centred on x; y is the baseline. */
 static void text(Canvas *c, const char *s, double x, double y, double size, uint32_t color)
 {
@@ -197,11 +277,10 @@ static void text(Canvas *c, const char *s, double x, double y, double size, uint
 	while (*s) {
 		int cp = utf8(&s), gw = 0, gh = 0, ox = 0, oy = 0, adv;
 		float fx = x - floor(x);
-		unsigned char *g = stbtt_GetCodepointBitmapSubpixel(&font, scale, scale, fx, 0, cp, &gw, &gh, &ox, &oy);
+		unsigned char *g = glyph_bitmap(cp, scale, fx, &gw, &gh, &ox, &oy);
 		for (int j = 0; j < gh; j++)
 			for (int i = 0; i < gw; i++)
 				put(c, (int)floor(x) + ox + i, (int)y + oy + j, color, g[j * gw + i]);
-		free(g);
 		stbtt_GetCodepointHMetrics(&font, cp, &adv, NULL);
 		x += adv * scale;
 	}
@@ -229,98 +308,292 @@ static uint8_t *shrink(const uint8_t *in, int w, int h, int n, int nw, int nh)
 	return out;
 }
 
+static void fill_base(Output *o, uint32_t color)
+{
+	for (size_t i = 0; i < (size_t)o->w * o->h; i++)
+		o->base[i] = color;
+}
+
+static uint32_t scaled_pixel(const uint8_t *bg, int w, int h, int ow, int oh, int x, int y)
+{
+	double s = fmax((double)ow / w, (double)oh / h), ox = (w - ow / s) / 2, oy = (h - oh / s) / 2;
+	double fy = fmin(fmax(oy + (y + .5) / s - .5, 0), h - 1.001);
+	int iy = fy, ty = (fy - iy) * 255;
+	double fx = fmin(fmax(ox + (x + .5) / s - .5, 0), w - 1.001);
+	int ix = fx, tx = (fx - ix) * 255;
+	const uint8_t *p = bg + (iy * w + ix) * 3, *q = p + w * 3;
+	return mix(mix(rgb(p), rgb(p + 3), tx), mix(rgb(q), rgb(q + 3), tx), ty);
+}
+
+static bool scale_background(Output *o, const uint8_t *bg, int w, int h)
+{
+	int ow = o->w, oh = o->h;
+	if (ow == w && oh == h) { /* the common case: the picture already fits */
+		for (int y = 0; y < oh; y++) {
+			uint32_t *d = o->base + (size_t)y * ow;
+			if (y < oh - 1) {
+				const uint8_t *p = bg + (size_t)y * w * 3;
+				for (int x = 0; x < ow - 1; x++, p += 3)
+					d[x] = flatten(p[0]) << 16 | flatten(p[1]) << 8 | flatten(p[2]);
+				d[ow - 1] = scaled_pixel(bg, w, h, ow, oh, ow - 1, y);
+			} else /* the last row and column clamp at w - 1.001 and h - 1.001 */
+				for (int x = 0; x < ow; x++)
+					d[x] = scaled_pixel(bg, w, h, ow, oh, x, y);
+		}
+		return true;
+	}
+	int *xoff = malloc((size_t)ow * sizeof *xoff);
+	unsigned char *txs = malloc((size_t)ow);
+	uint32_t *r0 = malloc((size_t)ow * 4), *r1 = malloc((size_t)ow * 4);
+	if (!xoff || !txs || !r0 || !r1) {
+		free(xoff);
+		free(txs);
+		free(r0);
+		free(r1);
+		return false;
+	}
+	/* cover the screen, keep the proportions, crop the rest */
+	double s = fmax((double)ow / w, (double)oh / h), ox = (w - ow / s) / 2, oy = (h - oh / s) / 2;
+	for (int x = 0; x < ow; x++) {
+		double fx = fmin(fmax(ox + (x + .5) / s - .5, 0), w - 1.001);
+		int ix = fx;
+		xoff[x] = ix * 3;
+		txs[x] = (fx - ix) * 255;
+	}
+	int cached0 = -1, cached1 = -1;
+	for (int y = 0; y < oh; y++) {
+		double fy = fmin(fmax(oy + (y + .5) / s - .5, 0), h - 1.001);
+		int iy = fy, ty = (fy - iy) * 255;
+		/* Blend the two source rows horizontally once and reuse them: the
+		 * rounding step by step is the same as blending four pixels each time. */
+		if (iy == cached1) {
+			uint32_t *p = r0;
+			r0 = r1, r1 = p;
+			cached0 = cached1, cached1 = -1;
+		}
+		if (iy != cached0) {
+			const uint8_t *row = bg + (size_t)iy * w * 3;
+			for (int x = 0; x < ow; x++)
+				r0[x] = mix(rgb(row + xoff[x]), rgb(row + xoff[x] + 3), txs[x]);
+			cached0 = iy;
+		}
+		if (iy + 1 != cached1) {
+			const uint8_t *row = bg + (size_t)(iy + 1) * w * 3;
+			for (int x = 0; x < ow; x++)
+				r1[x] = mix(rgb(row + xoff[x]), rgb(row + xoff[x] + 3), txs[x]);
+			cached1 = iy + 1;
+		}
+		uint32_t *dst = o->base + (size_t)y * ow;
+		for (int x = 0; x < ow; x++)
+			dst[x] = mix(r0[x], r1[x], ty);
+	}
+	free(xoff);
+	free(txs);
+	free(r0);
+	free(r1);
+	return true;
+}
+
 static void make_base(Output *o)
 {
 	int w, h, n;
 	o->base = malloc((size_t)o->w * o->h * 4);
 	if (!o->base)
 		return;
-	for (size_t i = 0; i < (size_t)o->w * o->h; i++)
-		o->base[i] = BG;
 	uint8_t *bg = stbi_load_from_memory(img_background, img_background_end - img_background, &w, &h, &n, 3);
-	if (bg) { /* cover the screen, keep the proportions, crop the rest */
-		double s = fmax((double)o->w / w, (double)o->h / h), ox = (w - o->w / s) / 2, oy = (h - o->h / s) / 2;
-		for (unsigned y = 0; y < o->h; y++) {
-			double fy = fmin(fmax(oy + (y + .5) / s - .5, 0), h - 1.001);
-			int iy = fy, ty = (fy - iy) * 255;
-			for (unsigned x = 0; x < o->w; x++) {
-				double fx = fmin(fmax(ox + (x + .5) / s - .5, 0), w - 1.001);
-				int ix = fx, tx = (fx - ix) * 255;
-				const uint8_t *p = bg + (iy * w + ix) * 3, *q = p + w * 3;
-#define RGB(p) ((uint32_t)(p)[0] << 16 | (p)[1] << 8 | (p)[2])
-				o->base[y * o->w + x] = mix(mix(RGB(p), RGB(p + 3), tx), mix(RGB(q), RGB(q + 3), tx), ty);
-			}
-		}
+	if (!bg || !scale_background(o, bg, w, h))
+		fill_base(o, BG);
+	if (bg)
 		stbi_image_free(bg);
-	}
 	uint8_t *logo = stbi_load_from_memory(img_logo, img_logo_end - img_logo, &w, &h, &n, 4);
 	if (logo) {
 		int nh = o->h * 16 / 100, nw = nh * w / h;
 		if (nh > h)
 			nh = h, nw = w;
 		uint8_t *l = shrink(logo, w, h, 4, nw, nh);
-		Canvas c = { o->base, o->w, o->h, 0 };
+		Canvas c = { o->base, o->w, 0, 0, o->w, o->h };
 		int x0 = (o->w - nw) / 2, y0 = o->h * 40 / 100 - nh / 2;
 		for (int y = 0; l && y < nh; y++)
 			for (int x = 0; x < nw; x++)
-				put(&c, x0 + x, y0 + y, RGB(l + (y * nw + x) * 4), l[(y * nw + x) * 4 + 3]);
+				put(&c, x0 + x, y0 + y, rgb(l + (y * nw + x) * 4), l[(y * nw + x) * 4 + 3]);
 		free(l);
 		stbi_image_free(logo);
 	}
-	o->dirty_y0 = o->h * 54 / 100;
-	o->dirty_y1 = o->h * 80 / 100;
+	o->last = (Rect){ 0 };
 }
 
-static void flush(Output *o, int y0, int y1, const uint32_t *px)
+static bool rect_empty(Rect r)
 {
+	return r.x1 <= r.x0 || r.y1 <= r.y0;
+}
+
+static void rect_add(Rect *r, double x0, double y0, double x1, double y1)
+{
+	int a = (int)floor(x0), b = (int)floor(y0), c = (int)ceil(x1), d = (int)ceil(y1);
+	if (c <= a || d <= b)
+		return;
+	if (rect_empty(*r)) {
+		*r = (Rect){ a, b, c, d };
+		return;
+	}
+	if (a < r->x0)
+		r->x0 = a;
+	if (b < r->y0)
+		r->y0 = b;
+	if (c > r->x1)
+		r->x1 = c;
+	if (d > r->y1)
+		r->y1 = d;
+}
+
+static Rect rect_union(Rect a, Rect b)
+{
+	if (rect_empty(a))
+		return b;
+	if (rect_empty(b))
+		return a;
+	return (Rect){ a.x0 < b.x0 ? a.x0 : b.x0, a.y0 < b.y0 ? a.y0 : b.y0,
+		       a.x1 > b.x1 ? a.x1 : b.x1, a.y1 > b.y1 ? a.y1 : b.y1 };
+}
+
+/* The exact glyph pixels text() can touch at the given position. */
+static void text_rect(Rect *r, const char *s, double cx, double y, double size)
+{
+	if (!*s)
+		return;
+	float scale = stbtt_ScaleForPixelHeight(&font, size);
+	double x = cx - text_width(s, size) / 2;
+	while (*s) {
+		int cp = utf8(&s), adv, gx0, gy0, gx1, gy1;
+		float fx = x - floor(x);
+		stbtt_GetCodepointBitmapBoxSubpixel(&font, cp, scale, scale, fx, 0, &gx0, &gy0, &gx1, &gy1);
+		if (gx1 > gx0 && gy1 > gy0) {
+			int bx = (int)floor(x), by = (int)y;
+			rect_add(r, bx + gx0, by + gy0, bx + gx1, by + gy1);
+		}
+		stbtt_GetCodepointHMetrics(&font, cp, &adv, NULL);
+		x += adv * scale;
+	}
+}
+
+static void flush(Output *o, int x0, int y0, int x1, int y1, const uint32_t *px, int stride)
+{
+	int rw = x1 - x0;
 	for (int y = y0; y < y1; y++)
-		memcpy(o->map + (size_t)y * o->pitch, px + (size_t)(y - y0) * o->w, o->w * 4);
-	struct drm_clip_rect r = { 0, y0, o->w, y1 };
+		memcpy(o->map + (size_t)y * o->pitch + (size_t)x0 * 4, px + (size_t)(y - y0) * stride,
+		       (size_t)rw * 4);
+	struct drm_clip_rect r = { x0, y0, x1, y1 };
 	struct drm_mode_fb_dirty_cmd d = { .fb_id = o->fb, .num_clips = 1, .clips_ptr = (uintptr_t)&r };
 	xioctl(card, DRM_IOCTL_MODE_DIRTYFB, &d);
 }
 
-static void draw(Output *o)
+/* Where the part of the picture that changes is drawn, in screen pixels. */
+static Rect paint_rect(const Output *o)
 {
-	int y0 = o->dirty_y0, h = o->dirty_y1 - y0;
-	uint32_t *px = malloc((size_t)o->w * h * 4);
-	if (!px || !o->base)
-		return free(px);
-	memcpy(px, o->base + (size_t)y0 * o->w, (size_t)o->w * h * 4);
-	Canvas c = { px, o->w, h, y0 };
+	Rect r = { 0 };
 	double cx = o->w / 2.0, u = fmax(o->h / 1080.0, .72), size = 26 * u;
-	double t = now();
+	if (asker >= 0) {
+		double fw = 420 * u, fh = 52 * u, fy = o->h * .635, radius = 6 * u, gap = 20 * u;
+		text_rect(&r, prompt, cx, o->h * .61, size);
+		rect_add(&r, cx - fw / 2 - 2, fy - 2, cx + fw / 2 + 2, fy + fh + 2);
+		size_t n = 0, max = (fw - 40 * u) / gap;
+		for (size_t i = 0; i < secret_len; i++)
+			n += (secret[i] & 0xc0) != 0x80;
+		n = n > max ? max : n;
+		if (n) {
+			double half = (n - 1) / 2.0 * gap;
+			rect_add(&r, cx - half - radius - 2, fy + fh / 2 - radius - 2, cx + half + radius + 2,
+				 fy + fh / 2 + radius + 2);
+		} else
+			rect_add(&r, cx - u - 2, fy + fh * .28 - 2, cx + u + 2, fy + fh * .28 + fh * .44 + 2);
+		text_rect(&r, wrong_answer ? "That was not right. Please try again." : "Press Enter when you are done", cx,
+			  fy + fh + 40 * u, 20 * u);
+	} else {
+		double y = o->h * .60, radius = 7 * u;
+		if (progress >= 0) {
+			double bw = 320 * u, bh = 6 * u;
+			rect_add(&r, cx - bw / 2 - 2, y - bh / 2 - 2, cx + bw / 2 + 2, y + bh / 2 + 2);
+		} else
+			for (int i = 0; i < 3; i++) {
+				double x = cx + (i - 1) * 28 * u, reach = radius * 1.1 + 2;
+				rect_add(&r, x - reach, y - reach, x + reach, y + reach);
+			}
+		if (*message)
+			text_rect(&r, message, cx, y + 52 * u, 22 * u);
+	}
+	if (r.x0 < 0)
+		r.x0 = 0;
+	if (r.y0 < 0)
+		r.y0 = 0;
+	if (r.x1 > (int)o->w)
+		r.x1 = o->w;
+	if (r.y1 > (int)o->h)
+		r.y1 = o->h;
+	return r;
+}
+
+static void paint(Output *o, Canvas *c, double t)
+{
+	double cx = o->w / 2.0, u = fmax(o->h / 1080.0, .72), size = 26 * u;
 	if (asker >= 0) {
 		double fw = 420 * u, fh = 52 * u, fy = o->h * .635, r = 6 * u, gap = 20 * u;
-		text(&c, prompt, cx, o->h * .61, size, TEXT);
-		rounded(&c, cx - fw / 2, fy, fw, fh, 10 * u, SURFACE, EMBER);
+		text(c, prompt, cx, o->h * .61, size, TEXT);
+		rounded(c, cx - fw / 2, fy, fw, fh, 10 * u, SURFACE, EMBER);
 		size_t n = 0, max = (fw - 40 * u) / gap;
 		for (size_t i = 0; i < secret_len; i++)
 			n += (secret[i] & 0xc0) != 0x80;
 		n = n > max ? max : n;
 		for (size_t i = 0; i < n; i++)
-			hexagon(&c, cx + (i - (n - 1) / 2.0) * gap, fy + fh / 2, r, TEXT, 1);
+			hexagon(c, cx + (i - (n - 1) / 2.0) * gap, fy + fh / 2, r, TEXT, 1);
 		if (!n && fmod(t, 1.2) < .7)
-			rounded(&c, cx - u, fy + fh * .28, 2 * u, fh * .44, 0, TEXT, TEXT);
-		text(&c, wrong_answer ? "That was not right. Please try again." : "Press Enter when you are done", cx,
+			rounded(c, cx - u, fy + fh * .28, 2 * u, fh * .44, 0, TEXT, TEXT);
+		text(c, wrong_answer ? "That was not right. Please try again." : "Press Enter when you are done", cx,
 		     fy + fh + 40 * u, 20 * u, wrong_answer ? EMBER : MUTED);
 	} else {
 		double y = o->h * .60, r = 7 * u;
 		if (progress >= 0) {
 			double bw = 320 * u, bh = 6 * u;
-			rounded(&c, cx - bw / 2, y - bh / 2, bw, bh, bh / 2, LINE, LINE);
+			rounded(c, cx - bw / 2, y - bh / 2, bw, bh, bh / 2, LINE, LINE);
 			if (progress > 1)
-				rounded(&c, cx - bw / 2, y - bh / 2, bw * progress / 100, bh, bh / 2, EMBER, EMBER);
+				rounded(c, cx - bw / 2, y - bh / 2, bw * progress / 100, bh, bh / 2, EMBER, EMBER);
 		} else
 			for (int i = 0; i < 3; i++) {
 				double a = .5 + .5 * sin((t * 1.1 - i * .17) * 2 * M_PI);
-				hexagon(&c, cx + (i - 1) * 28 * u, y, r * (.85 + .25 * a), EMBER, .22 + .78 * a * a);
+				hexagon(c, cx + (i - 1) * 28 * u, y, r * (.85 + .25 * a), EMBER, .22 + .78 * a * a);
 			}
 		if (*message)
-			text(&c, message, cx, y + 52 * u, 22 * u, MUTED);
+			text(c, message, cx, y + 52 * u, 22 * u, MUTED);
 	}
-	flush(o, y0, o->dirty_y1, px);
-	free(px);
+}
+
+static void draw_at(Output *o, double t)
+{
+	if (!o->base || !o->map)
+		return;
+	Rect next = paint_rect(o), r = rect_union(o->last, next);
+	if (rect_empty(r))
+		return;
+	int rw = r.x1 - r.x0, rh = r.y1 - r.y0;
+	size_t need = (size_t)rw * rh * 4;
+	if (need > o->stage_cap) {
+		uint32_t *p = realloc(o->stage, need);
+		if (!p)
+			return;
+		o->stage = p;
+		o->stage_cap = need;
+	}
+	uint32_t *px = o->stage;
+	for (int y = r.y0; y < r.y1; y++)
+		memcpy(px + (size_t)(y - r.y0) * rw, o->base + (size_t)y * o->w + r.x0, (size_t)rw * 4);
+	Canvas c = { px, rw, r.x0, r.y0, r.x1, r.y1 };
+	paint(o, &c, t);
+	flush(o, r.x0, r.y0, r.x1, r.y1, px, rw);
+	o->last = next;
+}
+
+static void draw(Output *o)
+{
+	draw_at(o, now());
 }
 
 /* --- display ------------------------------------------------------------------ */
@@ -331,6 +604,7 @@ static void close_card(void)
 		if (outs[i].map)
 			munmap(outs[i].map, outs[i].size);
 		free(outs[i].base);
+		free(outs[i].stage);
 	}
 	memset(outs, 0, sizeof outs);
 	nouts = 0;
@@ -392,7 +666,7 @@ static bool set_output(int fd, struct drm_mode_card_res *res, uint32_t *crtcs, u
 	make_base(o);
 	if (!o->base)
 		return false;
-	flush(o, 0, o->h, o->base);
+	flush(o, 0, 0, o->w, o->h, o->base, o->w);
 	draw(o);
 	struct drm_mode_crtc s = { .crtc_id = o->crtc, .fb_id = o->fb, .set_connectors_ptr = (uintptr_t)&o->connector,
 				   .count_connectors = 1, .mode = o->mode, .mode_valid = 1 };
@@ -431,6 +705,7 @@ static bool open_card(void)
 						if (outs[nouts].map)
 							munmap(outs[nouts].map, outs[nouts].size);
 						free(outs[nouts].base);
+						free(outs[nouts].stage);
 						memset(&outs[nouts], 0, sizeof *outs);
 					}
 				}
@@ -519,11 +794,19 @@ static void tty_print(const char *fmt, ...)
 		return;
 }
 
-static void redraw(void)
+static double drawn_at; /* the time the picture on the screen was drawn for */
+
+static void redraw_at(double t)
 {
+	drawn_at = t;
 	if (!hidden && !retained)
 		for (int i = 0; i < nouts; i++)
-			draw(&outs[i]);
+			draw_at(&outs[i], t);
+}
+
+static void redraw(void)
+{
+	redraw_at(now());
 }
 
 static void show(bool on)
@@ -650,8 +933,12 @@ static void command(int fd)
 		} else {
 			/* Leave the picture until the greeter has drawn its own: the
 			 * console would return if the card were closed now. */
-			for (int i = 0; i < nouts; i++)
-				flush(&outs[i], outs[i].dirty_y0, outs[i].dirty_y1, outs[i].base + (size_t)outs[i].dirty_y0 * outs[i].w);
+			for (int i = 0; i < nouts; i++) {
+				Rect r = outs[i].last;
+				if (!rect_empty(r))
+					flush(&outs[i], r.x0, r.y0, r.x1, r.y1,
+					      outs[i].base + (size_t)r.y0 * outs[i].w + r.x0, outs[i].w);
+			}
 			tty_close();
 			xioctl(card, DRM_IOCTL_DROP_MASTER, NULL);
 			retained = true;
@@ -697,8 +984,10 @@ static int daemon_main(void)
 	signal(SIGINT, SIG_IGN);
 	signal(SIGPIPE, SIG_IGN);
 	tty_open();
-	if (!text_only && open_card())
+	if (!text_only && open_card()) {
 		tty_mode(true);
+		drawn_at = now();
+	}
 
 	pid_t p = fork();
 	if (p)
@@ -714,8 +1003,23 @@ static int daemon_main(void)
 	double start = now(), checked = start;
 	for (;;) {
 		struct pollfd f[3] = { { s, POLLIN, 0 }, { tty, POLLIN, 0 }, { asker, 0, 0 } };
-		bool animate = !hidden && nouts;
-		int r = poll(f, 3, animate ? 70 : 300);
+		/* The three hexagons move; a progress bar stands still; an empty
+		 * passphrase field only blinks, so wake at each change, not 14 times a second. */
+		bool animate = !hidden && nouts && asker < 0 && progress < 0;
+		bool blink = !hidden && nouts && asker >= 0 && secret_len == 0;
+		int timeout = 300;
+		if (animate)
+			timeout = 70;
+		else if (blink) {
+			double phase = fmod(now(), 1.2), wait = phase < .7 ? .7 - phase : 1.2 - phase;
+			int ms = (int)ceil(wait * 1000) + 1;
+			if (ms < 1)
+				ms = 1;
+			if (ms > 300)
+				ms = 300;
+			timeout = ms;
+		}
+		int r = poll(f, 3, timeout);
 		if (r > 0 && f[0].revents & POLLIN) {
 			int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
 			if (c >= 0)
@@ -730,11 +1034,18 @@ static int daemon_main(void)
 			tty_check();
 			if (nouts && !hidden && card_lost())
 				close_card();
-			if (!nouts && !hidden && !text_only && open_card())
+			if (!nouts && !hidden && !text_only && open_card()) {
 				tty_mode(true);
+				drawn_at = now();
+			}
 		}
-		if (animate)
-			redraw();
+		if (r == 0 && animate)
+			redraw_at(now());
+		else if (r == 0 && blink) {
+			double t = now();
+			if ((fmod(t, 1.2) < .7) != (fmod(drawn_at, 1.2) < .7))
+				redraw_at(t);
+		}
 	}
 }
 

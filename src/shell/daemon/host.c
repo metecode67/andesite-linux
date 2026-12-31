@@ -276,7 +276,8 @@ static char *console_keymap(const char *layout, const char *variant)
 		if (!strcmp(f[2], var))
 			break;
 	}
-	if (best && (!*best || strspn(best, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-") != strlen(best)))
+	if (best && (!*best || !g_regex_match_simple("^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$",
+						      best, G_REGEX_DOLLAR_ENDONLY, 0)))
 		g_clear_pointer(&best, g_free);
 	return best ? best : g_strdup("us");
 }

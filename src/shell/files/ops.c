@@ -27,6 +27,20 @@ typedef struct {
   gboolean dir;
 } Copied;
 
+/* A move that copies many items flushes the destination file system once with
+ * syncfs() before removing any source, instead of one fsync() per file. On a
+ * journaling file system each fsync() commits the journal, so thousands of
+ * small files take seconds; one syncfs() takes milliseconds. Small moves keep
+ * the per-file flush so that they do not wait for unrelated writes. */
+#define SYNC_BATCH_ITEMS 32
+#define SYNC_PENDING_FLUSH 256
+
+typedef struct {
+  char *from, *to, *first;
+  gboolean clean, existed;
+  GPtrArray *copied;     /* of Copied */
+} PendingCopy;
+
 struct _FileOp {
   OpKind kind;
   GPtrArray *todo;       /* OpResult; to may be NULL */
@@ -41,6 +55,8 @@ struct _FileOp {
   gboolean has_always_files, has_always_dirs, always_skip_trouble;
   GMutex lock;
   OpProgress progress;
+  gboolean batch_sync;   /* sync once for the whole move */
+  GPtrArray *pending;    /* PendingCopy, copied but source not removed yet */
 };
 
 static void op_result_free(OpResult *r)
@@ -102,12 +118,22 @@ FileOp *file_op_new_pairs(OpKind kind, GPtrArray *results, gboolean reverse)
   return op;
 }
 
+static void pending_free(PendingCopy *p)
+{
+  g_free(p->from);
+  g_free(p->to);
+  g_free(p->first);
+  g_ptr_array_unref(p->copied);
+  g_free(p);
+}
+
 void file_op_free(FileOp *op)
 {
   if (!op)
     return;
   g_ptr_array_unref(op->todo);
   g_ptr_array_unref(op->results);
+  g_clear_pointer(&op->pending, g_ptr_array_unref);
   g_mutex_clear(&op->lock);
   g_free(op->dest);
   g_free(op);
@@ -498,12 +524,15 @@ static gboolean copy_regular(FileOp *op, const char *from, const char *to, gbool
     ok = fail(error, EIO, from, "Could not read all of");
   if (ok)
     copy_metadata(in, out, st);
-  /* A move is about to delete the source: the data must have reached the disk. */
-  if (ok && op->kind != OP_COPY && fsync(out))
+  /* A move is about to delete the source: the data must have reached the disk.
+   * For many items commit_pending() flushes the whole destination once. */
+  if (ok && op->kind != OP_COPY && !op->batch_sync && fsync(out))
     ok = fail(error, errno, to, "Cannot write");
   close(in);
   if (close(out) && ok)
     ok = fail(error, errno, to, "Cannot write");
+  if (ok && g_cancellable_set_error_if_cancelled(op->cancellable, error))
+    ok = FALSE;
   if (!ok) {
     unlink(temp);
     /* forget the progress of the failed file */
@@ -770,12 +799,18 @@ retry_stat:
       int out = open(*to, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
       if (in >= 0 && out >= 0 && !merge)
         copy_metadata(in, out, &st);
-      gboolean synced = op->kind == OP_COPY || sync_folder(out, *to, error);
+      gboolean synced = TRUE;
+      if (op->kind != OP_COPY) {
+        if (op->batch_sync)
+          synced = out >= 0 || fail(error, errno, *to, "Original kept. Cannot open");
+        else
+          synced = sync_folder(out, *to, error);
+      }
       if (in >= 0)
         close(in);
       if (out >= 0)
         close(out);
-      if (!synced)
+      if (!synced || g_cancellable_set_error_if_cancelled(op->cancellable, error))
         return FALSE;
     }
   }
@@ -803,6 +838,90 @@ static gboolean remove_copied(GPtrArray *copied, GError **error)
         continue; /* something was skipped or is new: it stays */
       return fail(error, errno, c->path, "Copied, but cannot remove");
     }
+  }
+  return TRUE;
+}
+
+/* Flush the destination file systems of completed copies once, then remove the
+ * sources they came from and record the results for undo. */
+static gboolean commit_pending(FileOp *op, GError **error)
+{
+  if (!op->pending || !op->pending->len)
+    return TRUE;
+  gboolean ok = TRUE;
+  GArray *devs = g_array_new(FALSE, FALSE, sizeof(dev_t));
+  GArray *fds = g_array_new(FALSE, FALSE, sizeof(int));
+  GArray *paths = g_array_new(FALSE, FALSE, sizeof(char *));
+  for (guint i = 0; i < op->pending->len && ok; i++) {
+    PendingCopy *p = op->pending->pdata[i];
+    g_autofree char *parent = g_path_get_dirname(p->to);
+    int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+      ok = fail(error, errno, parent, "Original kept. Cannot open");
+      break;
+    }
+    struct stat st;
+    if (fstat(fd, &st)) {
+      int e = errno;
+      close(fd);
+      ok = fail(error, e, parent, "Original kept. Cannot open");
+      break;
+    }
+    gboolean seen = FALSE;
+    for (guint j = 0; j < devs->len; j++)
+      if (g_array_index(devs, dev_t, j) == st.st_dev) {
+        seen = TRUE;
+        break;
+      }
+    if (seen) {
+      close(fd);
+    } else {
+      g_array_append_val(devs, st.st_dev);
+      g_array_append_val(fds, fd);
+      g_array_append_val(paths, parent);
+      g_steal_pointer(&parent);
+    }
+  }
+  if (ok) {
+    for (guint i = 0; i < fds->len; i++) {
+      int fd = g_array_index(fds, int, i);
+      const char *path = g_array_index(paths, char *, i);
+      while (syncfs(fd))
+        if (errno != EINTR) {
+          ok = fail(error, errno, path, "Original kept. Cannot save changes to");
+          break;
+        }
+      if (!ok)
+        break;
+    }
+  }
+  for (guint i = 0; i < fds->len; i++)
+    close(g_array_index(fds, int, i));
+  for (guint i = 0; i < paths->len; i++)
+    g_free(g_array_index(paths, char *, i));
+  g_array_unref(devs);
+  g_array_unref(fds);
+  g_array_unref(paths);
+  if (!ok) {
+    g_ptr_array_set_size(op->pending, 0);
+    return FALSE;
+  }
+  g_autoptr(GError) first_error = NULL;
+  for (guint i = 0; i < op->pending->len; i++) {
+    PendingCopy *p = op->pending->pdata[i];
+    g_autoptr(GError) local = NULL;
+    if (!remove_copied(p->copied, &local)) {
+      if (!first_error)
+        first_error = g_steal_pointer(&local);
+      continue;
+    }
+    if (p->clean && (!p->existed || strcmp(p->first, p->to)))
+      g_ptr_array_add(op->results, op_result_new(p->from, p->to));
+  }
+  g_ptr_array_set_size(op->pending, 0);
+  if (first_error) {
+    g_propagate_error(error, g_steal_pointer(&first_error));
+    return FALSE;
   }
   return TRUE;
 }
@@ -920,6 +1039,21 @@ static gboolean transfer(FileOp *op, const char *from, const char *wanted, GErro
   gboolean ok = copy_item(op, from, &to, copied, &clean, error);
   if (!ok)
     return *error == NULL;
+  if (op->kind != OP_COPY && op->batch_sync) {
+    PendingCopy *p = g_new0(PendingCopy, 1);
+    p->from = g_strdup(from);
+    p->to = g_strdup(to);
+    p->first = g_steal_pointer(&first);
+    p->existed = existed;
+    p->clean = clean;
+    p->copied = g_ptr_array_ref(copied);
+    if (!op->pending)
+      op->pending = g_ptr_array_new_with_free_func((GDestroyNotify)pending_free);
+    g_ptr_array_add(op->pending, p);
+    if (op->pending->len >= SYNC_PENDING_FLUSH && !commit_pending(op, error))
+      return FALSE;
+    return TRUE;
+  }
   if (op->kind != OP_COPY) {
     /* The names must be on the disk too before the sources go away. */
     g_autofree char *parent = g_path_get_dirname(to);
@@ -927,7 +1061,7 @@ static gboolean transfer(FileOp *op, const char *from, const char *wanted, GErro
     gboolean synced = sync_folder(fd, parent, error);
     if (fd >= 0)
       close(fd);
-    if (!synced || !remove_copied(copied, error))
+    if (!synced || g_cancellable_set_error_if_cancelled(op->cancellable, error) || !remove_copied(copied, error))
       return FALSE;
   }
   /* Only what is whole and new can be undone. */
@@ -1446,12 +1580,17 @@ gboolean file_op_run(FileOp *op, GCancellable *cancellable, GError **error)
     if (op->kind != OP_DELETE && !enough_space(op, error))
       return FALSE;
   }
+  op->batch_sync = op->kind != OP_COPY && op->kind != OP_DELETE && op->kind != OP_TRASH &&
+                   op->progress.items_total > SYNC_BATCH_ITEMS;
 
   for (guint i = 0; i < op->todo->len; i++) {
     OpResult *r = op->todo->pdata[i];
     for (;;) {
-      if (g_cancellable_set_error_if_cancelled(cancellable, error))
+      if (g_cancellable_set_error_if_cancelled(cancellable, error)) {
+        g_autoptr(GError) flush = NULL;
+        commit_pending(op, &flush);
         return FALSE;
+      }
       if (run_one(op, r, &local))
         break;
       /* A drive without trash is for the caller to handle, not something to retry. */
@@ -1463,9 +1602,11 @@ gboolean file_op_run(FileOp *op, GCancellable *cancellable, GError **error)
         continue;
       if (!local)
         break; /* skipped */
+      g_autoptr(GError) flush = NULL;
+      commit_pending(op, &flush);
       g_propagate_error(error, g_steal_pointer(&local));
       return FALSE;
     }
   }
-  return TRUE;
+  return commit_pending(op, error);
 }

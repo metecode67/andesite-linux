@@ -10,6 +10,7 @@
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -376,9 +377,16 @@ static void test_cancel(void) { on_both(cancel); }
 /* Failing a directory flush must keep the source, even after the regular
  * file itself was written and synced successfully. */
 static const char *fail_sync;
+static GCancellable *cancel_in_fsync;
+static int fsync_calls;
 int __real_fsync(int);
 int __wrap_fsync(int fd)
 {
+  fsync_calls++;
+  if (cancel_in_fsync) {
+    g_cancellable_cancel(cancel_in_fsync);
+    cancel_in_fsync = NULL;
+  }
   struct stat a, b;
   if (fail_sync && !stat(fail_sync, &a) && !fstat(fd, &b) &&
       a.st_dev == b.st_dev && a.st_ino == b.st_ino) {
@@ -386,6 +394,19 @@ int __wrap_fsync(int fd)
     return -1;
   }
   return __real_fsync(fd);
+}
+
+/* Interpose syncfs() so the batched move can be checked and made to fail. */
+static gboolean fail_syncfs;
+static int syncfs_calls;
+int syncfs(int fd)
+{
+  syncfs_calls++;
+  if (fail_syncfs) {
+    errno = EIO;
+    return -1;
+  }
+  return (int)syscall(SYS_syncfs, fd);
 }
 
 static void sync_error(const char *s, const char *d)
@@ -410,6 +431,111 @@ static void sync_error(const char *s, const char *d)
   }
 }
 static void test_sync_error(void) { on_both(sync_error); }
+
+/* Cancel arrives during the flush after copying: the copy must still be
+ * rolled back, the original kept, and no partial file left behind. */
+static void cancel_fsync(const char *s, const char *d)
+{
+  struct stat a, b;
+  if (!stat(s, &a) && !stat(d, &b) && a.st_dev == b.st_dev)
+    return;
+  g_autofree char *data = g_strnfill(1 << 20, 'x');
+  put(s, "big", data);
+  g_autofree char *big = at(s, "big");
+  const char *paths[] = { big, NULL };
+  g_autoptr(GCancellable) c = g_cancellable_new();
+  FileOp *op = file_op_new(OP_MOVE, paths, d);
+  cancel_in_fsync = c;
+  g_autoptr(GError) e = NULL;
+  g_assert_false(file_op_run(op, c, &e));
+  cancel_in_fsync = NULL;
+  g_assert_error(e, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  assert_text(s, "big", data);
+  g_assert_cmpuint(count(d), ==, 0);
+  OpProgress p;
+  file_op_get_progress(op, &p);
+  g_assert_cmpuint(p.bytes_done, ==, 0);
+  file_op_free(op);
+}
+static void test_cancel_fsync(void) { on_both(cancel_fsync); }
+
+/* Moving many items flushes the destination once, not once per file, and a
+ * failed flush keeps every source. */
+static void batch_sync(const char *s, const char *d)
+{
+  struct stat a, b;
+  if (!stat(s, &a) && !stat(d, &b) && a.st_dev == b.st_dev)
+    return;
+  for (int i = 0; i < 40; i++) {
+    g_autofree char *rel = g_strdup_printf("m/f%02d", i);
+    put(s, rel, "data");
+  }
+  g_autofree char *m = at(s, "m");
+  g_autoptr(GError) e = NULL;
+  fsync_calls = 0;
+  syncfs_calls = 0;
+  FileOp *op = run(OP_MOVE, m, d, NULL, NULL, &e);
+  g_assert_no_error(e);
+  g_assert_cmpint(fsync_calls, ==, 0);
+  g_assert_cmpint(syncfs_calls, ==, 1);
+  g_assert_false(have(s, "m"));
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 1);
+  for (int i = 0; i < 40; i++) {
+    g_autofree char *rel = g_strdup_printf("m/f%02d", i);
+    assert_text(d, rel, "data");
+  }
+  file_op_free(op);
+
+  /* Several selected items are still one flush and one source cleanup. */
+  GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+  for (int i = 0; i < 40; i++) {
+    g_autofree char *rel = g_strdup_printf("top%02d", i);
+    put(s, rel, "top");
+    g_ptr_array_add(paths, at(s, rel));
+  }
+  g_ptr_array_add(paths, NULL);
+  fsync_calls = 0;
+  syncfs_calls = 0;
+  op = file_op_new(OP_MOVE, (const char *const *)paths->pdata, d);
+  g_assert_true(file_op_run(op, NULL, &e));
+  g_assert_no_error(e);
+  g_assert_cmpint(fsync_calls, ==, 0);
+  g_assert_cmpint(syncfs_calls, ==, 1);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 40);
+  for (int i = 0; i < 40; i++) {
+    g_autofree char *rel = g_strdup_printf("top%02d", i);
+    assert_text(d, rel, "top");
+    g_assert_false(have(s, rel));
+  }
+  file_op_free(op);
+  g_ptr_array_unref(paths);
+
+  /* A failed flush leaves the sources where they were. */
+  for (int i = 0; i < 40; i++) {
+    g_autofree char *rel = g_strdup_printf("n/f%02d", i);
+    put(s, rel, "keep");
+  }
+  g_autofree char *n = at(s, "n");
+  const char *npaths[] = { n, NULL };
+  op = file_op_new(OP_MOVE, npaths, d);
+  fsync_calls = 0;
+  syncfs_calls = 0;
+  fail_syncfs = TRUE;
+  g_assert_false(file_op_run(op, NULL, &e));
+  fail_syncfs = FALSE;
+  g_assert_error(e, G_IO_ERROR, (int)g_io_error_from_errno(EIO));
+  g_assert_cmpint(fsync_calls, ==, 0);
+  g_assert_cmpint(syncfs_calls, ==, 1);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 0);
+  for (int i = 0; i < 40; i++) {
+    g_autofree char *rel = g_strdup_printf("n/f%02d", i);
+    assert_text(s, rel, "keep");
+  }
+  file_op_free(op);
+  g_clear_error(&e);
+  wipe(n);
+}
+static void test_batch_sync(void) { on_both(batch_sync); }
 
 /* The target runs full: the move fails and keeps everything. */
 static void test_full(void)
@@ -929,6 +1055,8 @@ int main(int argc, char **argv)
   g_test_add_func("/ops/into-itself", test_into_itself);
   g_test_add_func("/ops/cancel", test_cancel);
   g_test_add_func("/ops/sync-error", test_sync_error);
+  g_test_add_func("/ops/cancel-fsync", test_cancel_fsync);
+  g_test_add_func("/ops/batch-sync", test_batch_sync);
   g_test_add_func("/ops/full", test_full);
   g_test_add_func("/ops/trouble", test_trouble);
   g_test_add_func("/ops/delete-links", test_delete_links);

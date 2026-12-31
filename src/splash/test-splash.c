@@ -242,6 +242,102 @@ static void test_hide_show(void)
 	close(tin[1]);
 }
 
+static uint32_t slow_bg_pixel(const uint8_t *bg, int w, int h, int ow, int oh, int x, int y)
+{
+	double s = fmax((double)ow / w, (double)oh / h), ox = (w - ow / s) / 2, oy = (h - oh / s) / 2;
+	double fy = fmin(fmax(oy + (y + .5) / s - .5, 0), h - 1.001);
+	int iy = fy, ty = (fy - iy) * 255;
+	double fx = fmin(fmax(ox + (x + .5) / s - .5, 0), w - 1.001);
+	int ix = fx, tx = (fx - ix) * 255;
+	const uint8_t *p = bg + (iy * w + ix) * 3, *q = p + w * 3;
+	return mix(mix(rgb(p), rgb(p + 3), tx), mix(rgb(q), rgb(q + 3), tx), ty);
+}
+
+static void test_scale_background(void)
+{
+	const int sw = 17, sh = 11;
+	uint8_t *bg = malloc((size_t)sw * sh * 3);
+	assert(bg);
+	for (int i = 0; i < sw * sh * 3; i++)
+		bg[i] = (unsigned)(i * 73 + i / 7 * 19) & 0xff;
+	static const int sizes[][2] = { { 17, 11 }, { 23, 15 }, { 13, 9 }, { 40, 10 }, { 10, 30 }, { 1, 1 } };
+	for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
+		int ow = sizes[k][0], oh = sizes[k][1];
+		Output o;
+		memset(&o, 0, sizeof o);
+		o.w = ow, o.h = oh;
+		o.base = malloc((size_t)ow * oh * 4);
+		assert(o.base);
+		assert(scale_background(&o, bg, sw, sh));
+		for (int y = 0; y < oh; y++)
+			for (int x = 0; x < ow; x++)
+				assert(o.base[y * ow + x] == slow_bg_pixel(bg, sw, sh, ow, oh, x, y));
+		free(o.base);
+	}
+	free(bg);
+}
+
+static void check_full_paint(Output *o, double t)
+{
+	uint32_t *ref = malloc(o->size);
+	assert(ref);
+	memcpy(ref, o->base, o->size);
+	Canvas full = { ref, o->w, 0, 0, o->w, o->h };
+	paint(o, &full, t);
+	draw_at(o, t);
+	assert(memcmp(ref, o->map, o->size) == 0);
+	/* Nothing outside the dynamic rectangle may differ from the base picture. */
+	Rect r = o->last;
+	assert(!rect_empty(r));
+	for (int y = 0; y < (int)o->h; y++)
+		for (int x = 0; x < (int)o->w; x++)
+			if (x < r.x0 || x >= r.x1 || y < r.y0 || y >= r.y1)
+				assert(((const uint32_t *)o->map)[(size_t)y * o->w + x] ==
+				       o->base[(size_t)y * o->w + x]);
+	free(ref);
+}
+
+static void test_draw_damage(void)
+{
+	assert(stbtt_InitFont(&font, font_data, 0));
+	static const int sizes[][2] = { { 640, 480 }, { 800, 600 }, { 333, 211 }, { 300, 200 } };
+	for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
+		int w = sizes[k][0], h = sizes[k][1];
+		reset_globals();
+		Output o;
+		memset(&o, 0, sizeof o);
+		o.w = w, o.h = h, o.pitch = w * 4, o.size = (uint64_t)w * h * 4;
+		o.base = malloc(o.size);
+		o.map = malloc(o.size);
+		assert(o.base && o.map);
+		for (size_t i = 0; i < (size_t)w * h; i++)
+			o.base[i] = 0x10000000u + (uint32_t)(i * 2654435761u >> 8);
+		memcpy(o.map, o.base, o.size);
+
+		progress = -1, asker = -1;
+		check_full_paint(&o, .1);
+		snprintf(message, sizeof message, "Checking disk, step 2 of 5");
+		check_full_paint(&o, .33);
+		progress = 42;
+		check_full_paint(&o, .4);
+		message[0] = 0, progress = 100;
+		check_full_paint(&o, .5);
+		progress = -1, asker = 0;
+		snprintf(prompt, sizeof prompt, "Passphrase for the encrypted root filesystem");
+		snprintf(secret, sizeof secret, "abc");
+		secret_len = 3;
+		check_full_paint(&o, .2);
+		wrong_answer = true;
+		check_full_paint(&o, .6);
+		wipe(), wrong_answer = false, asker = -1;
+		snprintf(message, sizeof message, "Done");
+		check_full_paint(&o, .9);
+		free(o.base);
+		free(o.map);
+		free(o.stage);
+	}
+}
+
 static void test_quit_command(const char *line)
 {
 	int c[2];
@@ -275,6 +371,8 @@ int main(void)
 	test_keys_without_asker();
 	test_commands();
 	test_hide_show();
+	test_scale_background();
+	test_draw_damage();
 	test_quit_command("quit\n");
 	test_quit_command("retain\n");
 	reset_globals();

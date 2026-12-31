@@ -1128,6 +1128,9 @@ static void do_rename(FilesView *v, const char *name, const char *path)
   if (strcmp(path, to))
     files_undo_push_rename(path, to);
   files_view_select(v, to);
+  /* Search results are not watched: list them again so the old name is gone. */
+  if (v->search)
+    load(v);
 }
 
 static void act_rename(GSimpleAction *a, GVariant *p, gpointer v)
