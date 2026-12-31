@@ -33,6 +33,50 @@ class Harness(unittest.TestCase):
             with self.assertRaisesRegex(Failure, "bad image"):
                 boot["Context"]("broken.iso", 1234)
 
+    @patch("time.sleep")
+    def test_only_a_temporary_chrony_client_can_delay_the_port_check(self, sleep):
+        vm = Mock()
+        vm.name = "installed"
+        normal = ("udp UNCONN 0 0 127.0.0.1:323 0.0.0.0:*\n"
+                  "udp UNCONN 0 0 [::1]:323 [::]:*\n"
+                  "udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:*\n"
+                  "udp UNCONN 0 0 *:546 *:*\n")
+        client = 'udp UNCONN 0 0 0.0.0.0:58148 0.0.0.0:* users:(("chronyd",pid=341,fd=9))'
+        vm.run.side_effect = [normal + client, normal]
+        boot["check_ports"](vm)
+        sleep.assert_called_once()
+        vm.run.side_effect = [client] * 4
+        with self.assertRaisesRegex(Failure, "58148"):
+            boot["check_ports"](vm)
+        for line in (client.replace("58148", "123"), client.replace("chronyd", "other"),
+                     client.split(" users:")[0], "tcp LISTEN 0 5 0.0.0.0:68 0.0.0.0:*"):
+            sleep.reset_mock()
+            vm.run.side_effect = [normal + client + "\n" + line]
+            with self.subTest(line=line), self.assertRaisesRegex(Failure, "open port"):
+                boot["check_ports"](vm)
+            sleep.assert_not_called()
+
+    def test_boot_defaults_require_a_successful_package_check(self):
+        vm = Mock()
+        vm.name = "live"
+        modes = "\n".join(f"{mode} root file" for mode in ("600", "600", "600", "750", "640", "640"))
+
+        def run(cmd, *args, **kwargs):
+            if cmd.startswith("doas stat"):
+                return modes
+            if cmd == "man -k reboot":
+                return "reboot(8)"
+            if cmd.startswith("doas quarry verify"):
+                return summary
+            return ""
+
+        vm.run.side_effect = run
+        for summary in (":: 101 packages checked, 10 problems", ":: 0 packages checked, 0 problems", ""):
+            with self.subTest(summary=summary), self.assertRaises(Failure):
+                boot["check_defaults"](vm)
+        summary = "base: /etc/hosts: contents differ (configuration file)\n:: 101 packages checked, 0 problems"
+        boot["check_defaults"](vm)
+
     def test_network_package(self):
         ctx = SimpleNamespace(package="bc", port=1234)
         vm = Mock()
