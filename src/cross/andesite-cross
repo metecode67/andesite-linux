@@ -12,6 +12,9 @@ def main(action, *args):
     from launch import DISTROS, directory, launch
     if os.getuid() == 0 or os.geteuid() == 0:
         raise PermissionError("Run as the desktop user")
+    if action == "software":
+        from software import show
+        return show(args == ("enable",))
     if action == "image":
         from images import prompt
         return prompt(Path(args[0]).absolute())
@@ -34,6 +37,6 @@ def main(action, *args):
 
 if __name__ == "__main__":
     try:
-        sys.exit(main(*sys.argv[1:]))
-    except (OSError, ValueError) as error:
+        sys.exit(main(*(sys.argv[1:] or ["software"])))
+    except (OSError, ValueError, IndexError) as error:
         sys.exit(f"andesite-cross: {error}")
