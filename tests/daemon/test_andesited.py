@@ -95,6 +95,7 @@ def png(w=64, h=64):
 @unittest.skipUnless(os.geteuid() == 0, "needs root")
 class Base(unittest.TestCase):
     live = first_start = False
+    wrapper = ()  # goes before the daemon's command
 
     def setUp(self):
         self.t = Path(tempfile.mkdtemp(prefix="andesited-test."))
@@ -111,7 +112,7 @@ class Base(unittest.TestCase):
         self.log = open(self.t / "log", "w+")
         self.addCleanup(self.log.close)
         self.before_daemon()
-        self.d = self.spawn(ANDESITED, "--session", "--root", self.root, "--bin", self.bin, stderr=self.log, env=dict(
+        self.d = self.spawn(*self.wrapper, ANDESITED, "--session", "--root", self.root, "--bin", self.bin, stderr=self.log, env=dict(
             os.environ, DBUS_SESSION_BUS_ADDRESS=self.address, G_MESSAGES_DEBUG="", ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1"))
         self.addCleanup(self.check_daemon)
         self.anna, self.ben = self.client(ANNA), self.client(BEN)
@@ -733,6 +734,35 @@ class NetworkTest(Base):
             self.denied("InvalidArgument", self.anna, "Network.SetAddressing", "sa{sv}", dev, good)
         self.anna.call("Network.SetAddressing", "sa{sv}", "eth0", {"dhcp": ["b", True]})
         self.assertEqual(self.read("etc/dhcpcd.conf"), "hostname\n")
+
+
+class NetworkEvents(NetworkTest):
+    wrapper = ("unshare", "--net")
+
+    def event(self, up):
+        """The kernel reports something about the loopback device, which is not in the list."""
+        subprocess.run(["nsenter", f"--net=/proc/{self.d.pid}/ns/net", sys.executable, "-Ic", "import fcntl, socket, struct\n"
+                        f"fcntl.ioctl(socket.socket(), 0x8914, struct.pack('16sH22x', b'lo', {int(up)}))"], check=True)  # SIOCSIFFLAGS
+
+    def announced(self, seconds):
+        return [s[2] for s in self.ben.signals(seconds)].count("DevicesChanged")
+
+    def test_changes(self):
+        self.event(True)
+        self.announced(0.7)
+        self.event(False)
+        self.assertEqual(self.announced(0.7), 0)
+        self.put("sys/class/net/wlan0/carrier", "0\n")
+        self.event(True)
+        self.assertEqual(self.announced(0.7), 1)
+        self.put("etc/resolv.conf", "nameserver 192.168.1.2\n")
+        self.assertEqual(self.announced(1), 1)
+        self.assertEqual(self.ben.call("Network.ListDevices")[0]["dns"], ["192.168.1.2"])
+
+
+for name in dir(NetworkTest):  # they need no events
+    if name.startswith("test_"):
+        setattr(NetworkEvents, name, None)
 
 
 class PackagesTest(Base):
