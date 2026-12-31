@@ -15,22 +15,37 @@ esac
 # Logo colour slots: ember, light, mid, dark
 c=(208 252 248 242)
 if [[ -n ${NO_COLOR-} || ! -t 1 && -z ${FORCE_COLOR-} ]]; then
-	colour() { :; }
+	colour() { reply=; }
 elif [[ $TERM == linux ]]; then # the console has 16 colours
 	declare -A map=([208]=33 [252]=37 [248]=37 [242]="1;30")
-	colour() { [[ $1 == 0 ]] && printf '\e[0m' || printf '\e[0;%sm' "${map[$1]}"; }
+	colour() {
+		if [[ $1 == 0 ]]; then reply=$'\e[0m'
+		else printf -v reply '\e[0;%sm' "${map[$1]}"; fi
+	}
 else
-	colour() { [[ $1 == 0 ]] && printf '\e[0m' || printf '\e[38;5;%sm' "$1"; }
+	colour() {
+		if [[ $1 == 0 ]]; then reply=$'\e[0m'
+		else printf -v reply '\e[38;5;%sm' "$1"; fi
+	}
 fi
-reset=$(colour 0) key=$(colour 208) dim=$(colour 242)
+colour 0; reset=$reply
+colour 208; key=$reply
+colour 242; dim=$reply
+colours=()
+for j in 0 1 2 3; do colour "${c[j]}"; colours+=("$reply"); done
 
 info=()
-add() { [[ -n $2 ]] && info+=("$key$(printf '%-9s' "$1")$reset$2"); }
-gib() { printf '%d.%d GiB' $(($1 / 1048576)) $(($1 % 1048576 * 10 / 1048576)); } # from KiB
+add() {
+	[[ -n $2 ]] || return
+	printf -v pad '%-9s' "$1"
+	info+=("$key$pad$reset$2")
+}
+gib() { printf -v gibbed '%d.%d GiB' $(($1 / 1048576)) $(($1 % 1048576 * 10 / 1048576)); } # from KiB
 
 [[ -r /etc/os-release ]] && . /etc/os-release
-host=$(</proc/sys/kernel/hostname)
-user=${USER:-$(id -un 2>/dev/null)}
+read -r host < /proc/sys/kernel/hostname
+user=${USER-}
+[[ -n $user ]] || user=$(id -un 2>/dev/null)
 title="$user@$host"
 info+=("$key$user$reset@$key$host$reset" "$dim${title//?/-}$reset")
 
@@ -40,7 +55,8 @@ for f in /sys/class/dmi/id/{sys_vendor,product_name}; do
 	[[ -r $f ]] && read -r x <"$f" && [[ $x != *"filled by"* && $x != "Default string" ]] && model+=" $x"
 done
 add Machine "${model# }"
-add Kernel "$(</proc/sys/kernel/osrelease)"
+read -r kernel < /proc/sys/kernel/osrelease
+add Kernel "$kernel"
 
 read -r up _ </proc/uptime
 up=${up%.*}
@@ -58,23 +74,29 @@ add Desktop "${XDG_CURRENT_DESKTOP:+$XDG_CURRENT_DESKTOP (${XDG_SESSION_TYPE:-tt
 [[ $TERM != dumb ]] && add Terminal "$TERM"
 
 cpu='' n=0
-while IFS=: read -r k v; do
-	case $k in
-	"model name"*) cpu=${v# } n=$((n + 1)) ;;
+mapfile -t cpulines < /proc/cpuinfo
+for line in "${cpulines[@]}"; do
+	case $line in
+	"model name"*) cpu=${line#*:}; cpu=${cpu# }; n=$((n + 1)) ;;
 	esac
-done </proc/cpuinfo
+done
 cpu=${cpu//(R)/} cpu=${cpu//(TM)/} cpu=${cpu%% @*}
 add CPU "$cpu${cpu:+ ($n)}"
 
+total=0 avail=0
 while read -r k v _; do
 	case $k in
 	MemTotal:) total=$v ;;
 	MemAvailable:) avail=$v ;;
 	esac
 done </proc/meminfo
-add Memory "$(gib $((total - avail))) of $(gib "$total")"
+gib $((total - avail)); used=$gibbed
+gib "$total"; totalg=$gibbed
+add Memory "$used of $totalg"
 if command -v df >/dev/null && { read -r _; read -r _ size used _; } < <(df -kP / 2>/dev/null) && [[ $size =~ ^[0-9]+$ ]]; then
-	add "Disk /" "$(gib "$used") of $(gib "$size")"
+	gib "$used"; used=$gibbed
+	gib "$size"; sizeg=$gibbed
+	add "Disk /" "$used of $sizeg"
 fi
 
 if [[ -n $reset ]]; then
@@ -96,7 +118,10 @@ echo
 for ((i = 0; i < rows; i++)); do
 	l=${lines[i]-}
 	plain=${l//'${'[1-4]'}'/}
-	for j in 1 2 3 4; do l=${l//"\${$j}"/$(colour "${c[j - 1]}")}; done
+	l=${l//'${1}'/${colours[0]}}
+	l=${l//'${2}'/${colours[1]}}
+	l=${l//'${3}'/${colours[2]}}
+	l=${l//'${4}'/${colours[3]}}
 	((width)) && printf '  %s%s%*s' "$l" "$reset" $((width - ${#plain} + 3)) ''
 	printf '%s\n' "${info[i]-}"
 done

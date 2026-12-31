@@ -1,6 +1,6 @@
 name=andesite-fetch
 version=1.0
-release=1
+release=2
 summary="Show the Andesite logo and facts about the system"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
