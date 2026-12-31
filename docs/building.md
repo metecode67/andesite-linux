@@ -73,9 +73,10 @@ public key, and the image builder checks the repository against it.
 ### Build the seed, packages and image
 
 ```sh
-sudo make bootstrap
-sudo make packages PKGS="--self-host"
-sudo make repo
+sudo make bootstrap &&
+sudo make packages PKGS="--self-host" &&
+sudo make repo &&
+[ "$(bash .github/scripts/package-slice-ready.sh)" = ready=true ] &&
 sudo make iso
 ```
 
@@ -86,8 +87,12 @@ sudo make iso
   `check` stamps in `build/stage1.stamps/` and rerun bootstrap to refresh the
   shell.
 - `--self-host` rebuilds the packages compiled with the stage1 seed using
-  Andesite's own packages. Check that `build/repo/.seed-built` is empty
-  (`[ ! -s build/repo/.seed-built ]`) before assembling the image.
+  Andesite's own packages. The last check before `make iso` compares the package
+  plan with the cache and requires an existing, empty, regular `.seed-built`
+  file in the package repository. Run `bash .github/scripts/package-slice-ready.sh`
+  to see the result: `ready=false` means stop, even though the probe exits
+  successfully. If you restored a cache without the marker, restore the complete
+  matching cache or rebuild from scratch; do not create an empty marker by hand.
 - Package logs are in `build/logs/<name>.log`. To work on one package and its
   dependencies, use `sudo make packages PKGS="quarry"`. Rerun the full
   package build before assembling the image.
