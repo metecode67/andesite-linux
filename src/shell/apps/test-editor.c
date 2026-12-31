@@ -19,6 +19,16 @@ static void check_text(Doc *d, const char *want)
   g_assert_cmpstr(text, ==, want);
 }
 
+static void check_file_error(AdwDialog *dialog, const char *heading, const char *name)
+{
+  g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
+  g_assert_cmpstr(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(dialog)), ==, heading);
+  const char *body = adw_alert_dialog_get_body(ADW_ALERT_DIALOG(dialog));
+  const char *match = strstr(body, name);
+  g_assert_nonnull(match);
+  g_assert_null(strstr(match + strlen(name), name));
+}
+
 static void test_reload(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditor", G_APPLICATION_NON_UNIQUE);
@@ -92,7 +102,8 @@ static void test_reload(void)
   g_autoptr(GFile) target = g_file_new_for_path(dest);
   gtk_text_buffer_set_text(GTK_TEXT_BUFFER(copy->buffer), "copy", -1);
   gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(copy->buffer), TRUE);
-  g_autoptr(GFile) invalid = g_file_get_child(file, "not-a-directory");
+  g_autofree char *long_name = g_strnfill(120, 'a');
+  g_autoptr(GFile) invalid = g_file_get_child(file, long_name);
   write_file(copy, invalid, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
   adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), copy->page);
   wait_for_io(copy);
@@ -102,7 +113,8 @@ static void test_reload(void)
   check_text(copy, "copy");
   g_assert_true(gtk_text_view_get_editable(GTK_TEXT_VIEW(copy->view)));
   error = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
-  g_assert_true(ADW_IS_ALERT_DIALOG(error));
+  /* A failed Save As must name the attempted target, even on an untitled tab. */
+  check_file_error(error, "Cannot save the file", long_name);
   adw_dialog_force_close(error);
 
   write_file(copy, target, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
@@ -128,7 +140,8 @@ static void test_save_as(void)
   gtk_window_present(GTK_WINDOW(e->window));
   g_autofree char *dir = g_dir_make_tmp("andesite-editor-saveas-XXXXXX", NULL);
   g_assert_nonnull(dir);
-  g_autofree char *path = g_build_filename(dir, "new-name.txt", NULL);
+  g_autofree char *long_name = g_strnfill(120, 'b');
+  g_autofree char *path = g_build_filename(dir, long_name, NULL);
   g_autoptr(GFile) target = g_file_new_for_path(path);
   gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "saved elsewhere", -1);
   gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), TRUE);
@@ -138,10 +151,22 @@ static void test_save_as(void)
   GFile *location = gtk_source_file_get_location(d->file);
   g_assert_nonnull(location);
   g_assert_true(g_file_equal(location, target));
-  g_assert_cmpstr(doc_name(d), ==, "new-name.txt");
+  g_autofree char *name = doc_name(d);
+  g_assert_cmpstr(name, ==, long_name);
   g_autofree char *contents = NULL;
   g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
   g_assert_cmpstr(contents, ==, "saved elsewhere\n");
+
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), TRUE);
+  adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), d->page);
+  AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
+  g_assert_nonnull(strstr(adw_alert_dialog_get_body(ADW_ALERT_DIALOG(dialog)), long_name));
+  g_assert_cmpstr(adw_alert_dialog_get_close_response(ADW_ALERT_DIALOG(dialog)), ==, "cancel");
+  adw_dialog_force_close(dialog);
+  g_assert_true(current(e) == d);
+  g_assert_true(modified(d));
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
   g_assert_cmpint(g_unlink(path), ==, 0);
   g_assert_cmpint(g_rmdir(dir), ==, 0);
   gtk_window_close(GTK_WINDOW(e->window));
@@ -228,7 +253,10 @@ static void test_open_failure(void)
   gtk_window_present(GTK_WINDOW(e->window));
   g_autofree char *dir = g_dir_make_tmp("andesite-editor-openfail-XXXXXX", NULL);
   g_assert_nonnull(dir);
-  g_autoptr(GFile) file = g_file_new_for_path(dir);
+  g_autofree char *long_name = g_strnfill(120, 'c');
+  g_autoptr(GFile) parent = g_file_new_for_path(dir);
+  g_autoptr(GFile) file = g_file_get_child(parent, long_name);
+  g_assert_true(g_file_make_directory(file, NULL, NULL));
   load(d, file);
   /* A failed load closes the old tab; do not touch its Doc after that. */
   gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
@@ -246,10 +274,18 @@ static void test_open_failure(void)
   g_autofree char *fresh_name = doc_name(fresh);
   g_assert_true(g_str_has_prefix(fresh_name, "Untitled"));
   AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
-  g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
+  check_file_error(dialog, "Cannot open the file", long_name);
   adw_dialog_force_close(dialog);
   while (g_main_context_iteration(NULL, FALSE))
     ;
+
+  /* Some backends return a reason without a path. Keep both pieces. */
+  show_file_error(fresh, "Cannot open the file", file, "Permission denied");
+  dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  check_file_error(dialog, "Cannot open the file", long_name);
+  g_assert_nonnull(strstr(adw_alert_dialog_get_body(ADW_ALERT_DIALOG(dialog)), "Permission denied"));
+  adw_dialog_force_close(dialog);
+  g_assert_true(g_file_delete(file, NULL, NULL));
   gtk_window_close(GTK_WINDOW(e->window));
   while (g_main_context_iteration(NULL, FALSE))
     ;

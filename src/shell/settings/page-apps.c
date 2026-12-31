@@ -16,12 +16,26 @@ static const Kind kinds[] = {
     { "Documents", { "application/pdf", NULL } },
 };
 
+static gboolean supports_type(GAppInfo *info, const char *type)
+{
+    const char **supported = g_app_info_get_supported_types(info);
+    if (supported)
+        return g_strv_contains(supported, type);
+    GList *all = g_app_info_get_all_for_type(type);
+    gboolean found = FALSE;
+    for (GList *l = all; l && !found; l = l->next)
+        found = g_app_info_equal(info, l->data);
+    g_list_free_full(all, g_object_unref);
+    return found;
+}
+
 static void on_default(AdwComboRow *row, GParamSpec *pspec, const Kind *kind)
 {
     GAppInfo *info = adw_combo_row_get_selected_item(row);
     g_autoptr(GError) error = NULL;
     for (int i = 0; info && kind->types[i]; i++)
-        if (!g_app_info_set_as_default_for_type(info, kind->types[i], &error)) {
+        if (supports_type(info, kind->types[i]) &&
+            !g_app_info_set_as_default_for_type(info, kind->types[i], &error)) {
             andesite_toast(GTK_WIDGET(row), "%s", error->message);
             return;
         }
@@ -34,15 +48,29 @@ static void add_defaults(AdwPreferencesPage *page)
     AdwPreferencesGroup *group = group_new(page, "Default apps", "What opens links and files.");
     for (guint i = 0; i < G_N_ELEMENTS(kinds); i++) {
         g_autoptr(GListStore) store = g_list_store_new(G_TYPE_APP_INFO);
-        g_autoptr(GAppInfo) now = g_app_info_get_default_for_type(kinds[i].types[0], FALSE);
-        GList *all = g_app_info_get_all_for_type(kinds[i].types[0]);
+        g_autoptr(GAppInfo) now = NULL;
+        for (int t = 0; kinds[i].types[t] && !now; t++)
+            now = g_app_info_get_default_for_type(kinds[i].types[t], FALSE);
         guint selected = GTK_INVALID_LIST_POSITION;
-        for (GList *l = all; l; l = l->next) {
-            if (now && g_app_info_equal(now, l->data))
-                selected = g_list_model_get_n_items(G_LIST_MODEL(store));
-            g_list_store_append(store, l->data);
+        for (int t = 0; kinds[i].types[t]; t++) {
+            GList *all = g_app_info_get_all_for_type(kinds[i].types[t]);
+            for (GList *l = all; l; l = l->next) {
+                gboolean known = FALSE;
+                for (guint j = 0; j < g_list_model_get_n_items(G_LIST_MODEL(store)); j++) {
+                    g_autoptr(GAppInfo) app = g_list_model_get_item(G_LIST_MODEL(store), j);
+                    if (g_app_info_equal(app, l->data)) {
+                        known = TRUE;
+                        break;
+                    }
+                }
+                if (known)
+                    continue;
+                if (now && g_app_info_equal(now, l->data))
+                    selected = g_list_model_get_n_items(G_LIST_MODEL(store));
+                g_list_store_append(store, l->data);
+            }
+            g_list_free_full(all, g_object_unref);
         }
-        g_list_free_full(all, g_object_unref);
         GtkWidget *row = adw_combo_row_new();
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), kinds[i].title);
         adw_combo_row_set_expression(ADW_COMBO_ROW(row), gtk_cclosure_expression_new(G_TYPE_STRING, NULL, 0, NULL, G_CALLBACK(app_name), NULL, NULL));

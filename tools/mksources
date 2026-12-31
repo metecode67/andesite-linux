@@ -2,8 +2,10 @@
 """Pack the source archives of every package for a release: tar files below GitHub's 2 GiB limit and a list."""
 import argparse
 import os
+import re
 import sys
 import tarfile
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 sys.dont_write_bytecode = True
@@ -29,7 +31,10 @@ def main():
         for path, sha in got:
             if sha:  # the others are files of the recipe itself
                 files[path.name] = path
-                lines.append(f"{andesite.sha256_file(path)}  {path.name}  {r.name} {r.version}\n")
+                # fetch() already verified an ordinary archive and returned its
+                # file digest; only content-pinned archives need the file hash too.
+                digest = andesite.sha256_file(path) if sha.startswith(andesite.CONTENT) else sha
+                lines.append(f"{digest}  {path.name}  {r.name} {r.version}\n")
     prefix = f"andesite-{andesite.distro_conf()['DISTRO_VERSION']}"
     parts, size = [[]], 0
     for n in sorted(files):
@@ -39,22 +44,38 @@ def main():
             size = files[n].stat().st_size
         parts[-1].append(n)
 
-    def pack(i):
-        out = a.dir / f"{prefix}-sources-{i + 1}.tar"
-        with tarfile.open(out, "w") as t:
-            for n in parts[i]:
-                info = t.gettarinfo(files[n], f"sources/{n}")
-                info.uid = info.gid = 0
-                info.uname = info.gname = "root"
-                with open(files[n], "rb") as f:
-                    t.addfile(info, f)
-        return f"{out.name}: {len(parts[i])} archives, {out.stat().st_size >> 20} MiB"
-    with ThreadPoolExecutor(2) as pool:
-        for text in pool.map(pack, range(len(parts))):
-            andesite.say(text)
-    (a.dir / f"{prefix}-sources.txt").write_text(
-        "# SHA-256, file, and the package it is for. The recipes and patches are in packages/ of the\n"
-        "# Andesite repository, at the tag of this release.\n" + "".join(sorted(lines, key=lambda x: x.split()[2])))
+    # Build complete archives beside the old ones. Publishing replaces them only
+    # after every part is packed, so an interrupted run leaves the old release intact.
+    with tempfile.TemporaryDirectory(dir=a.dir, prefix=".mksources.") as work:
+        work = Path(work)
+
+        def pack(i):
+            out = work / f"{prefix}-sources-{i + 1}.tar"
+            with tarfile.open(out, "w") as t:
+                for n in parts[i]:
+                    info = t.gettarinfo(files[n], f"sources/{n}")
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = "root"
+                    with open(files[n], "rb") as f:
+                        t.addfile(info, f)
+            return out
+        with ThreadPoolExecutor(2) as pool:
+            built = list(pool.map(pack, range(len(parts))))
+        listing = work / f"{prefix}-sources.txt"
+        listing.write_text(
+            "# SHA-256, file, and the package it is for. The recipes and patches are in packages/ of the\n"
+            "# Andesite repository, at the tag of this release.\n" + "".join(sorted(lines, key=lambda x: x.split()[2])))
+        keep = set()
+        for i, tmp in enumerate(built):
+            final = a.dir / f"{prefix}-sources-{i + 1}.tar"
+            os.replace(tmp, final)
+            keep.add(final.name)
+            andesite.say(f"{final.name}: {len(parts[i])} archives, {final.stat().st_size >> 20} MiB")
+        for old in a.dir.glob(f"{prefix}-sources-*.tar"):
+            if old.name not in keep and re.fullmatch(re.escape(prefix) + r"-sources-\d+\.tar", old.name):
+                old.unlink()
+        os.replace(listing, a.dir / f"{prefix}-sources.txt")
 
 
-andesite.main(main)
+if __name__ == "__main__":
+    andesite.main(main)
