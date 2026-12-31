@@ -392,9 +392,13 @@ static void on_view_changed(FilesView *v, gpointer data)
     show_path(w, v);
     mark_current(w);
     gtk_stack_set_visible_child_name(GTK_STACK(w->path_stack), "crumbs");
-    if (!g_str_has_prefix(title, "Search: "))
-      gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(w->search_bar), FALSE);
   }
+  /* Each tab owns its query; the search bar is shared by all of them. */
+  const char *query = files_view_get_search(v);
+  if (g_strcmp0(gtk_editable_get_text(GTK_EDITABLE(w->search)), query ? query : ""))
+    gtk_editable_set_text(GTK_EDITABLE(w->search), query ? query : "");
+  if (gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(w->search_bar)) != (query != NULL))
+    gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(w->search_bar), query != NULL);
   update(w);
 }
 
@@ -462,8 +466,11 @@ static void on_search_mode(GObject *o, GParamSpec *ps, gpointer data)
 {
   FilesWindow *w = data;
   FilesView *v = current(w);
-  if (v && !gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(o)))
+  if (v && !gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(o))) {
     files_view_search(v, NULL);
+    if (*gtk_editable_get_text(GTK_EDITABLE(w->search)))
+      gtk_editable_set_text(GTK_EDITABLE(w->search), "");
+  }
 }
 
 static void on_entry(GtkEntry *e, gpointer data)
