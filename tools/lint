@@ -153,8 +153,9 @@ def license_error(value):
 
     def valid_id(token):
         if token.startswith("LicenseRef-"):
-            return len(token) > len("LicenseRef-")
-        return token.removesuffix("+") in SPDX_LICENSES
+            return len(token) > len("LicenseRef-") and "+" not in token
+        base, plus, rest = token.partition("+")
+        return not rest and base in SPDX_LICENSES and (not plus or not base.endswith("+"))
 
     def term():
         nonlocal i, reason
