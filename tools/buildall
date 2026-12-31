@@ -168,7 +168,9 @@ def main():
                 if any(changed(n, h) for n, h in broken_recipe.items()):
                     recipes, graph, bad, seq, edges, built = survey(a.name)
                     if a.check:
-                        built = done | running.keys()
+                        # Retain only packages checked in this invocation that
+                        # still match the current recipe and repository.
+                        built = (done & built) | running.keys()
                     broken_recipe = {n: h for n, h in broken_recipe.items() if n in recipes and recipes[n].hash == h}
                     failed = {**bad, **{n: failed[n] for n in broken_recipe}}
                     skipped, done = {}, built - running.keys()
