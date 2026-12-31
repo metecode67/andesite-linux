@@ -309,7 +309,8 @@ typedef struct {
   const guint8 *src;
   guint8 *dst;
   int sw, sh, sstride, n, dw, dh, dstride, y0, y1;
-  const guint16 *x0, *x1, *xf;
+  const guint32 *xbyte;
+  const guint16 *xf;
 } ScalePart;
 
 /* Bilinear downsampling, split across two worker threads. */
@@ -318,8 +319,10 @@ static gpointer scale_rows(gpointer data)
   ScalePart *p = data;
   const guint8 *src = p->src;
   guint8 *dst = p->dst;
-  const guint16 *x0 = p->x0, *x1 = p->x1, *xf = p->xf;
+  const guint32 *xbyte = p->xbyte;
+  const guint16 *xf = p->xf;
   int sh = p->sh, sstride = p->sstride, n = p->n, dw = p->dw, dh = p->dh, dstride = p->dstride;
+  guint32 last = (guint32)(p->sw - 1) * n;
   double yscale = (double)sh / dh;
   for (int y = p->y0; y < p->y1; y++) {
     double sy = (y + 0.5) * yscale - 0.5;
@@ -331,8 +334,9 @@ static gpointer scale_rows(gpointer data)
     guint8 *out = dst + (gsize)y * dstride;
     for (int x = 0; x < dw; x++, out += n) {
       guint32 wx = xf[x], wx0 = 256 - wx;
-      const guint8 *a0 = r0 + x0[x] * n, *a1 = r0 + x1[x] * n;
-      const guint8 *b0 = r1 + x0[x] * n, *b1 = r1 + x1[x] * n;
+      guint32 left = xbyte[x], right = MIN(left + n, last);
+      const guint8 *a0 = r0 + left, *a1 = r0 + right;
+      const guint8 *b0 = r1 + left, *b1 = r1 + right;
       if (n == 4) {
         for (int c = 0; c < 4; c++) {
           guint32 top = (guint32)a0[c] * wx0 + (guint32)a1[c] * wx;
@@ -357,21 +361,25 @@ static GdkPixbuf *scale_for_display(GdkPixbuf *src, int dw, int dh)
   GdkPixbuf *dst = gdk_pixbuf_new(GDK_COLORSPACE_RGB, gdk_pixbuf_get_has_alpha(src), 8, dw, dh);
   if (!dst)
     return NULL;
-  guint16 *x0 = g_new(guint16, dw), *x1 = g_new(guint16, dw), *xf = g_new(guint16, dw);
+  /* A wide panorama can exceed 65535 source columns. Store one full row
+   * offset and derive its neighbour, still using six table bytes per column. */
+  guint32 *xbyte = g_new(guint32, dw);
+  guint16 *xf = g_new(guint16, dw);
   double xscale = (double)sw / dw;
   for (int x = 0; x < dw; x++) {
     double sx = (x + 0.5) * xscale - 0.5;
-    int a = sx <= 0 ? 0 : (int)sx, b = MIN(a + 1, sw - 1);
+    int a = sx <= 0 ? 0 : (int)sx;
     double f = sx <= 0 ? 0 : sx - floor(sx);
-    if (sx >= sw - 1) { a = b = sw - 1; f = 0; }
-    x0[x] = a; x1[x] = b; xf[x] = (guint16)(f * 256.0 + 0.5);
+    if (sx >= sw - 1) { a = sw - 1; f = 0; }
+    xbyte[x] = (guint32)a * n;
+    xf[x] = (guint16)(f * 256.0 + 0.5);
   }
   int mid = dh / 2;
   ScalePart parts[2] = {
     { gdk_pixbuf_read_pixels(src), gdk_pixbuf_get_pixels(dst), sw, sh, gdk_pixbuf_get_rowstride(src), n, dw, dh,
-      gdk_pixbuf_get_rowstride(dst), 0, mid, x0, x1, xf },
+      gdk_pixbuf_get_rowstride(dst), 0, mid, xbyte, xf },
     { gdk_pixbuf_read_pixels(src), gdk_pixbuf_get_pixels(dst), sw, sh, gdk_pixbuf_get_rowstride(src), n, dw, dh,
-      gdk_pixbuf_get_rowstride(dst), mid, dh, x0, x1, xf },
+      gdk_pixbuf_get_rowstride(dst), mid, dh, xbyte, xf },
   };
   if (dh < 64) {
     scale_rows(&parts[0]);
@@ -383,7 +391,8 @@ static GdkPixbuf *scale_for_display(GdkPixbuf *src, int dw, int dh)
     for (int i = 0; i < 2; i++)
       g_thread_join(threads[i]);
   }
-  g_free(x0); g_free(x1); g_free(xf);
+  g_free(xbyte);
+  g_free(xf);
   return dst;
 }
 
