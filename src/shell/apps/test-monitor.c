@@ -113,7 +113,7 @@ static void test_hidden_interval(void)
   m->last_time = 12345;
   read_called = FALSE;
   seen_ticks = G_MAXUINT64;
-  queue_proc(42, 1, "work", "work --first", 1000, 150, 8192, 'S');
+  queue_proc(42, 1, "work", "work --hidden", 1000, 150, 8192, 'S');
   Machine hidden = { .all_total = 2000 };
   refresh_processes(m, FALSE, &hidden);
   g_assert_false(read_called);
@@ -137,14 +137,14 @@ static void test_hidden_interval(void)
   g_assert_cmpfloat_with_epsilon(it->cpu, 2.5, 1e-9);
   g_assert_cmpuint(it->memory, ==, 8192);
   g_assert_cmpint(it->state, ==, 'S');
-  g_assert_cmpstr(it->command, ==, "work --first");
+  g_assert_cmpstr(it->command, ==, "work --hidden");
   g_clear_object(&it);
   old = g_hash_table_lookup(m->old, GINT_TO_POINTER(42));
   g_assert_nonnull(old);
   g_assert_cmpuint(old->ticks, ==, 150);
 
   /* Consecutive visible refreshes measure only the new interval. */
-  queue_proc(42, 1, "work", "work --first", 1000, 150, 8192, 'S');
+  queue_proc(42, 1, "work", "work --hidden", 1000, 150, 8192, 'S');
   Machine next = { .all_total = 3500 };
   refresh_processes(m, TRUE, &next);
   g_assert_cmpuint(seen_ticks, ==, 500);

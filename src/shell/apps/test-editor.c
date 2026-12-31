@@ -147,6 +147,58 @@ static void test_save_as(void)
   gtk_window_close(GTK_WINDOW(e->window));
 }
 
+static void test_language(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorLanguage", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-language-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *cpath = g_build_filename(dir, "sample.c", NULL);
+  g_assert_true(g_file_set_contents(cpath, "int main(void) { return 0; }\n", -1, NULL));
+  g_autoptr(GFile) cfile = g_file_new_for_path(cpath);
+  load(d, cfile);
+  wait_for_io(d);
+  GtkSourceLanguage *language = gtk_source_buffer_get_language(d->buffer);
+  g_assert_nonnull(language);
+  g_assert_cmpstr(gtk_source_language_get_id(language), ==, "c");
+
+  /* Saving under a new name chooses the language of the new name. */
+  g_autofree char *pypath = g_build_filename(dir, "sample.py", NULL);
+  g_autoptr(GFile) pyfile = g_file_new_for_path(pypath);
+  write_file(d, pyfile, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
+  wait_for_io(d);
+  language = gtk_source_buffer_get_language(d->buffer);
+  g_assert_nonnull(language);
+  g_assert_true(g_str_has_prefix(gtk_source_language_get_id(language), "python"));
+
+  /* An explicit language choice, including Plain Text, survives saving and reloading. */
+  g_autoptr(GVariant) plain = g_variant_ref_sink(g_variant_new_string(""));
+  act_language(NULL, plain, e);
+  g_assert_null(gtk_source_buffer_get_language(d->buffer));
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "# plain\n", -1);
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), TRUE);
+  write_file(d, pyfile, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
+  wait_for_io(d);
+  g_assert_null(gtk_source_buffer_get_language(d->buffer));
+
+  g_autoptr(GVariant) c = g_variant_ref_sink(g_variant_new_string("c"));
+  act_language(NULL, c, e);
+  g_assert_cmpstr(gtk_source_language_get_id(gtk_source_buffer_get_language(d->buffer)), ==, "c");
+  g_assert_true(g_file_set_contents(pypath, "/* updated */\n", -1, NULL));
+  on_reload_answer(NULL, "reload", d->root);
+  wait_for_io(d);
+  g_assert_cmpstr(gtk_source_language_get_id(gtk_source_buffer_get_language(d->buffer)), ==, "c");
+  check_text(d, "/* updated */");
+
+  gtk_window_close(GTK_WINDOW(e->window));
+  g_assert_cmpint(g_unlink(cpath), ==, 0);
+  g_assert_cmpint(g_unlink(pypath), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void test_home_directory(void)
 {
   const char *home = g_get_home_dir();
@@ -171,6 +223,7 @@ int main(int argc, char **argv)
   gtk_source_init();
   g_test_add_func("/editor/reload", test_reload);
   g_test_add_func("/editor/home-directory", test_home_directory);
+  g_test_add_func("/editor/language", test_language);
   g_test_add_func("/editor/save-as", test_save_as);
   return g_test_run();
 }
