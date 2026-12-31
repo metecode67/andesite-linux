@@ -24,6 +24,8 @@ static void reset_globals(void)
 	hidden = retained = text_only = false;
 	progress = -1;
 	wrong_answer = false;
+	key_state = KEY_NONE;
+	key_esc_at = 0;
 	message[0] = prompt[0] = 0;
 	wipe();
 }
@@ -148,6 +150,81 @@ static void test_keys_without_asker(void)
 	assert(write(tin[1], "ignored\n", 8) == 8);
 	keys();
 	assert(asker == -1);
+	assert(secret_len == 0);
+	close(tin[1]);
+}
+
+static void test_keys_escape_sequences(void)
+{
+	int tin[2], tout[2];
+	char got[1024];
+
+	/* An arrow sequence followed by the passphrase in one read: only the
+	 * sequence is consumed, the rest answers the pending asker. */
+	reset_globals();
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tin) == 0);
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tout) == 0);
+	tty = tin[0];
+	asker = tout[0];
+	const char *source = "\x1b[Aok\n";
+	assert(write(tin[1], source, strlen(source)) == (ssize_t)strlen(source));
+	keys();
+	assert(asker == -1);
+	assert(read_all(tout[1], got, sizeof got) == 3);
+	assert(strcmp(got, "ok\n") == 0);
+	assert(secret_len == 0);
+	close(tin[1]);
+	close(tout[1]);
+
+	/* ESC and the rest of the arrow sequence split across reads. */
+	reset_globals();
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tin) == 0);
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tout) == 0);
+	tty = tin[0];
+	asker = tout[0];
+	assert(write(tin[1], "\x1b", 1) == 1);
+	keys();
+	assert(!hidden);
+	assert(asker >= 0);
+	assert(secret_len == 0);
+	assert(write(tin[1], "[Aok\n", 5) == 5);
+	keys();
+	assert(asker == -1);
+	assert(read_all(tout[1], got, sizeof got) == 3);
+	assert(strcmp(got, "ok\n") == 0);
+	assert(secret_len == 0);
+	close(tin[1]);
+	close(tout[1]);
+
+	/* A split in the middle of the sequence is also consumed. */
+	reset_globals();
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tin) == 0);
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tout) == 0);
+	tty = tin[0];
+	asker = tout[0];
+	assert(write(tin[1], "\x1b[", 2) == 2);
+	keys();
+	assert(!hidden);
+	assert(asker >= 0);
+	assert(secret_len == 0);
+	assert(write(tin[1], "Aok\n", 4) == 4);
+	keys();
+	assert(asker == -1);
+	assert(read_all(tout[1], got, sizeof got) == 3);
+	assert(strcmp(got, "ok\n") == 0);
+	assert(secret_len == 0);
+	close(tin[1]);
+	close(tout[1]);
+
+	/* A lone ESC still toggles the view after the sequence timeout. */
+	reset_globals();
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tin) == 0);
+	tty = tin[0];
+	assert(write(tin[1], "\x1b", 1) == 1);
+	keys();
+	assert(!hidden);
+	keys_timeout();
+	assert(hidden);
 	assert(secret_len == 0);
 	close(tin[1]);
 }
@@ -369,6 +446,7 @@ int main(void)
 	test_utf8();
 	test_keys_passphrase();
 	test_keys_without_asker();
+	test_keys_escape_sequences();
 	test_commands();
 	test_hide_show();
 	test_scale_background();
