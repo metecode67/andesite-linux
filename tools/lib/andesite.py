@@ -386,6 +386,101 @@ def check_zip_link(root, member, target):
     raise Error(f"unsafe path in archive: {member.relative_to(root)}")
 
 
+def check_tar(archive, dest):
+    """Check tar members before extraction; return its symbolic links."""
+    root = Path(dest).resolve()
+    entries, links, hardlinks = [], [], []
+    try:
+        members = _tar_members(archive)
+        for m in members:
+            name = m.name
+            check_member(name)
+            raw = name.split("/")
+            parts = [p for p in raw if p not in ("", ".")]
+            if ".." in raw:
+                raise Error(f"unsafe path in archive: {name}")
+            if not parts:
+                if m.isdir():
+                    continue
+                raise Error(f"unsafe path in archive: {name}")
+            rel = "/".join(parts)
+            for i in range(1, len(parts) + 1):
+                # Other archives may already have populated the source tree.
+                if root.joinpath(*parts[:i]).is_symlink():
+                    raise Error(f"unsafe path in archive: {name}")
+            if m.issym():
+                target = m.linkname
+                if not target:
+                    raise Error(f"unsafe path in archive: {rel}")
+                if not target.startswith("/"):
+                    try:
+                        check_member(posixpath.normpath(posixpath.join(posixpath.dirname(rel), target)))
+                        if not (root / rel).parent.joinpath(target).resolve().is_relative_to(root):
+                            raise Error
+                    except (Error, OSError, RuntimeError, ValueError):
+                        raise Error(f"unsafe path in archive: {rel}") from None
+                # Absolute links are left alone: kmod's archive links to
+                # /usr/share/automake, which is inside the build root.
+                links.append((rel, target))
+                entries.append((rel, "l"))
+            elif m.islnk():
+                target = m.linkname
+                tparts = [p for p in target.split("/") if p not in ("", ".")]
+                try:
+                    if ".." in target.split("/") or not tparts:
+                        raise Error
+                    check_member(target)
+                    if not root.joinpath(*tparts).resolve().is_relative_to(root):
+                        raise Error
+                except (Error, OSError, RuntimeError, ValueError):
+                    raise Error(f"unsafe path in archive: {rel}") from None
+                hardlinks.append((rel, "/".join(tparts)))
+                entries.append((rel, "h"))
+            elif m.isfile() or m.isdir():
+                entries.append((rel, "d" if m.isdir() else "f"))
+            else:
+                raise Error(f"unsupported member type in archive: {name}")
+    except Error:
+        raise
+    except (tarfile.TarError, EOFError, OSError, ValueError, zlib.error, lzma.LZMAError) as e:
+        raise Error(f"cannot unpack {archive.name}: {e}") from None
+    symlinks = {rel for rel, kind in entries if kind == "l"}
+    counts = collections.Counter(rel for rel, kind in entries if kind == "l")
+    for rel, count in counts.items():
+        if count > 1:
+            raise Error(f"unsafe path in archive: {rel}")
+    for rel, kind in entries:
+        parts = rel.split("/")
+        end = len(parts) if kind == "l" else len(parts) + 1
+        if any("/".join(parts[:i]) in symlinks for i in range(1, end)):
+            raise Error(f"unsafe path in archive: {rel}")
+    for rel, target in hardlinks:
+        tparts = target.split("/")
+        if any("/".join(tparts[:i]) in symlinks for i in range(1, len(tparts) + 1)):
+            raise Error(f"unsafe path in archive: {rel}")
+    return links
+
+
+def _tar_members(archive):
+    with open(archive, "rb") as f:
+        magic = f.read(4)
+    if magic == b"\x28\xb5\x2f\xfd":  # Zstandard, not supported by Python 3.12 tarfile
+        p = subprocess.Popen(["zstd", "-dcq", "--", str(archive)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=p.stdout, mode="r|") as t:
+                yield from t
+        finally:
+            p.stdout.close()
+            err = p.stderr.read().decode(errors="replace").strip()
+            p.stderr.close()
+            rc = p.wait()
+        if rc:
+            raise Error(f"cannot unpack {archive.name}: {err or 'zstd failed'}")
+    else:
+        with tarfile.open(archive, "r:*") as t:
+            yield from t
+
+
 def extract(archive, dest):
     """Unpack an upstream archive; True if it was one."""
     n = archive.name
@@ -424,12 +519,26 @@ def extract(archive, dest):
         return True
     if not re.search(r"\.(tar(\.[a-z0-9]+)?|tgz|tbz2?|txz|tzst|crate)$", n):
         return False
+    links = check_tar(archive, dest)
     cmd = ["tar", "-x", "--no-same-owner", "--no-same-permissions", "-C", str(dest), "-f", str(archive)]
     if n.endswith(".crate"):
         cmd.insert(1, "-z")
     r = subprocess.run(cmd, capture_output=True, text=True, umask=0o022)
     if r.returncode:
         raise Error(f"cannot unpack {n}: {r.stderr.strip()}")
+    # An earlier link can change what a later relative link points to.
+    root = Path(dest).resolve()
+    for rel, target in links:
+        if target.startswith("/"):
+            continue
+        p = root / rel
+        try:
+            safe = p.is_symlink() and p.resolve().is_relative_to(root)
+        except (OSError, RuntimeError, ValueError):
+            safe = False
+        if not safe:
+            p.unlink(missing_ok=True)
+            raise Error(f"unsafe path in archive: {rel}")
     return True
 
 

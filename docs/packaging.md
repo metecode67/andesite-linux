@@ -55,6 +55,11 @@ installed systems do not see an upgrade.
 `*.patch` files beside the recipe are applied in order with `-p1`. Start each
 with a line on what it does and where it comes from.
 
+Source archives are treated as hostile input before unpacking: members with an
+absolute path or `..`, members that would be written through a symbolic link,
+special files (devices and FIFOs) and hard links outside the source tree are
+refused.
+
 ## Dependencies and providers
 
 Quote version constraints in Bash, for example `depends=('runtime>=2.0')`.
