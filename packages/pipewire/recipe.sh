@@ -1,9 +1,9 @@
 name=pipewire
 version=1.6.12
-release=1
+release=2
 summary="Audio and video server"
 url="https://pipewire.org/"
-license="MIT"
+license="MIT AND LGPL-2.1-or-later AND GPL-2.0-only"
 sources=("https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/$version/pipewire-$version.tar.gz")
 sha256=("content:dc7488abe12fb55b36f9e9cbba482cb2b4891ee7e23f0a2bfa2f1c31e378f00e")
 depends=(alsa-lib dbus eudev ncurses readline glib sbc)
