@@ -23,8 +23,9 @@ switches between them at any time, with everything open:
   round window buttons on the left. It has greys and a wallpaper of its own.
 
 Dark mode, the accent and everything else in Settings work the same in both.
-**Settings > Taskbar and dock** has the size of the dock, whether its icons grow
-under the pointer, and hiding.
+**Settings > Taskbar and dock** has icon alignment in the taskbar style, hiding
+in both styles, size and magnification for the dock, the battery percentage, the
+clock format and the number of workspaces.
 
 An app keeps its own menus in its window: the menu bar has what can be done with
 any app, such as hiding or quitting it. `gsettings set org.andesite.desktop
@@ -39,19 +40,21 @@ Super is the key with the Windows or Command logo.
 | Super | Start: type to find apps, settings, files, software, or to calculate |
 | Super+A, Super+N | Quick settings, notifications and calendar |
 | Super+E, Super+I, Super+B, Super+T | Files, Settings, browser, terminal |
-| Super+R | Run a command |
-| Alt+Tab | Switch windows |
+| Super+Return, Ctrl+Alt+T | Terminal |
+| Super+R, Alt+F2 | Run a command |
+| Alt+F1 | Start |
+| Alt+Tab, Super+Tab | Switch windows |
 | Super+Left, Right | Snap to half the screen; with Shift, move to the next display |
 | Super+Shift+Up, Down | Snap to the top or bottom half |
 | Super+Up, Down | Maximize, minimize |
 | Super+D | Show the desktop |
 | Super+Ctrl+Left, Right | Previous or next workspace; with Shift, take the window along |
 | Super+1 ... 9 | Workspace; with Shift, move the window there |
-| Super+F, Alt+F4 | Full screen, close |
+| Super+F, Alt+F4, Super+Q | Full screen, close |
 | Super+left button, right button | Move or resize a window with the mouse |
-| Print, Super+Shift+S, Alt+Print | Screenshot of the screen, an area, the window |
+| Print, Super+Shift+S (or Shift+Print), Alt+Print | Screenshot of the screen, an area, the window |
 | Ctrl+Shift+Esc | System monitor |
-| Super+L, Ctrl+Alt+Delete | Lock, power menu |
+| Super+L, Ctrl+Alt+Delete, Super+Shift+E | Lock, power menu |
 | Super+Alt+S | Turn the [screen reader](accessibility.md) on or off, also on the login and lock screens |
 
 With the dock there are also:
