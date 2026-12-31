@@ -38,6 +38,36 @@ def pump(seconds=0.0):
         GLib.usleep(2000)
 
 
+def error_reply(e):
+    name = Gio.DBusError.get_remote_error(e) or "local"
+    Gio.DBusError.strip_remote_error(e)
+    return ["error", name.split(".")[-1], e.message]
+
+
+def batch(iface, method, sig, rows):
+    """Send a group in order on this connection; record replies by request, not arrival."""
+    loop = GLib.MainLoop()
+    left = len(rows)
+    answers = [None] * left
+
+    def done(conn, result, i):
+        nonlocal left
+        try:
+            answers[i] = ["ok", conn.call_finish(result).unpack()]
+        except GLib.Error as e:
+            answers[i] = error_reply(e)
+        left -= 1
+        if not left:
+            loop.quit()
+
+    for i, args in enumerate(rows):
+        bus.call(NAME, PATH, NAME + "." + iface, method, GLib.Variant(sig, tuple(args)),
+                 None, 0, 60000, None, done, i)
+    if rows:
+        loop.run()
+    return answers
+
+
 reply(bus.get_unique_name())
 for line in sys.stdin:
     op, *a = json.loads(line)
@@ -54,6 +84,8 @@ for line in sys.stdin:
                 params = GLib.Variant.new_tuple(*(conv(t, x) for t, x in zip(types, args, strict=True)))
             v = bus.call_sync(NAME, path or PATH, NAME + "." + iface, method, params, None, 0, 60000, None)
             reply(["ok", v.unpack()])
+        elif op == "batch":
+            reply(["ok", batch(*a)])
         elif op == "get":
             path, iface, prop = a
             v = bus.call_sync(NAME, path or PATH, "org.freedesktop.DBus.Properties", "Get",
@@ -64,6 +96,4 @@ for line in sys.stdin:
             reply(["ok", signals[:]])
             signals.clear()
     except GLib.Error as e:
-        name = Gio.DBusError.get_remote_error(e) or "local"
-        Gio.DBusError.strip_remote_error(e)
-        reply(["error", name.split(".")[-1], e.message])
+        reply(error_reply(e))
