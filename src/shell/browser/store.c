@@ -242,25 +242,47 @@ char *origin_of(const char *uri)
     g_autoptr(GUri) u = uri ? g_uri_parse(uri, G_URI_FLAGS_NON_DNS, NULL) : NULL;
     if (!u || !g_uri_get_host(u) || !*g_uri_get_host(u))
         return NULL;
-    return g_uri_join(G_URI_FLAGS_NONE, g_uri_get_scheme(u), NULL, g_uri_get_host(u),
-                      g_uri_get_port(u), "", NULL, NULL);
+    const char *raw_scheme = g_uri_get_scheme(u);
+    /* Schemes and hosts are case-insensitive, and http:80/https:443 are the same as no port. */
+    g_autofree char *scheme = raw_scheme ? g_ascii_strdown(raw_scheme, -1) : NULL;
+    g_autofree char *host = g_ascii_strdown(g_uri_get_host(u), -1);
+    int port = g_uri_get_port(u);
+    if ((g_str_equal(scheme ? scheme : "", "http") && port == 80) ||
+        (g_str_equal(scheme ? scheme : "", "https") && port == 443))
+        port = -1;
+    return g_uri_join(G_URI_FLAGS_NONE, scheme, NULL, host, port, "", NULL, NULL);
 }
 
-/* "[" and "]" cannot be in a group name; IPv6 addresses go without a memory. */
-static gboolean usable(const char *origin) { return origin && !strpbrk(origin, "[]\n"); }
+/* "[" and "]" cannot be in a group name; escaping "%" as well keeps the
+ * round trip unambiguous. Ordinary origins keep their old names. */
+static char *site_group(const char *origin)
+{
+    if (!origin || !*origin || !g_utf8_validate(origin, -1, NULL))
+        return NULL;
+    g_autoptr(GString) out = g_string_new(NULL);
+    for (const unsigned char *p = (const unsigned char *)origin; *p; p++) {
+        if (*p == '%' || *p == '[' || *p == ']' || *p < 0x20 || *p == 0x7f)
+            g_string_append_printf(out, "%%%02X", *p);
+        else
+            g_string_append_c(out, (char)*p);
+    }
+    return g_string_free(g_steal_pointer(&out), FALSE);
+}
 
 char *store_site(const char *origin, const char *key)
 {
-    char *v = usable(origin) ? g_key_file_get_string(config, origin, key, NULL) : NULL;
+    g_autofree char *group = site_group(origin);
+    char *v = group ? g_key_file_get_string(config, group, key, NULL) : NULL;
     return v ? v : g_strdup("");
 }
 
 void store_set_site(const char *origin, const char *key, const char *value)
 {
-    if (!usable(origin))
+    g_autofree char *group = site_group(origin);
+    if (!group)
         return;
-    if (value) g_key_file_set_string(config, origin, key, value);
-    else g_key_file_remove_key(config, origin, key, NULL);
+    if (value) g_key_file_set_string(config, group, key, value);
+    else g_key_file_remove_key(config, group, key, NULL);
     save();
 }
 

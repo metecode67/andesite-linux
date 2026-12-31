@@ -283,8 +283,12 @@ static void answer(BrowserTab *self, gboolean allow, gboolean remember)
         return;
     if (allow) webkit_permission_request_allow(a->request);
     else webkit_permission_request_deny(a->request);
-    if (remember && !self->private)
-        store_set_site(a->origin, a->key, allow ? "allow" : "block");
+    if (remember && !self->private) {
+        if (a->key && g_str_equal(a->key, "screen"))
+            store_set_site(a->origin, a->key, allow ? NULL : "block");
+        else
+            store_set_site(a->origin, a->key, allow ? "allow" : "block");
+    }
     ask_free(a);
     show_ask(self);
 }
