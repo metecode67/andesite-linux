@@ -107,6 +107,11 @@ static void extract_thread(GTask *task, gpointer src, gpointer data, GCancellabl
     g_task_return_error(task, e);
     return;
   }
+  if (g_cancellable_set_error_if_cancelled(c, &e)) {
+    remove_tree(temp);
+    g_task_return_error(task, e);
+    return;
+  }
   g_autofree char *only = NULL;
   guint n = 0;
   GDir *d = g_dir_open(temp, 0, NULL);
@@ -129,14 +134,27 @@ static void extract_thread(GTask *task, gpointer src, gpointer data, GCancellabl
     OpResult r = { from, to };
     g_ptr_array_add(pair, &r);
     FileOp *op = file_op_new_pairs(OP_MOVE, pair, FALSE);
-    ok = file_op_run(op, NULL, &e);
+    ok = file_op_run(op, c, &e);
     file_op_free(op);
     g_ptr_array_unref(pair);
     if (ok) {
+      if (g_cancellable_set_error_if_cancelled(c, &e)) {
+        /* Cancelled after the move: remove what it created as well. */
+        remove_tree(to);
+        if (n == 1)
+          g_rmdir(temp);
+        g_task_return_error(task, e);
+        return;
+      }
       if (n == 1)
         g_rmdir(temp);
       g_task_return_pointer(task, g_steal_pointer(&to), g_free);
       return;
+    }
+    if (g_cancellable_is_cancelled(c)) {
+      if (!e)
+        g_cancellable_set_error_if_cancelled(c, &e);
+      break;
     }
     if (tries > 5 || !g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED))
       break;
@@ -174,11 +192,23 @@ static void create_thread(GTask *task, gpointer src, gpointer data, GCancellable
     g_task_return_error(task, e);
     return;
   }
+  if (g_cancellable_set_error_if_cancelled(c, &e)) {
+    g_unlink(temp);
+    g_task_return_error(task, e);
+    return;
+  }
   g_autofree char *to = ops_free_name(j->dir, j->name);
   g_autofree char *base = g_path_get_basename(to);
   char *result = ops_rename(temp, base, &e);
   if (!result) {
     g_unlink(temp);
+    g_task_return_error(task, e);
+    return;
+  }
+  if (g_cancellable_set_error_if_cancelled(c, &e)) {
+    /* Cancelled after the rename: the archive must not stay behind. */
+    g_unlink(result);
+    g_free(result);
     g_task_return_error(task, e);
     return;
   }
@@ -188,6 +218,7 @@ static void create_thread(GTask *task, gpointer src, gpointer data, GCancellable
 void archive_extract_async(const char *archive, const char *dir, GCancellable *c, GAsyncReadyCallback cb, gpointer data)
 {
   g_autoptr(GTask) t = g_task_new(NULL, c, cb, data);
+  g_task_set_check_cancellable(t, FALSE);
   Job *j = g_new0(Job, 1);
   j->archive = g_strdup(archive);
   j->dir = dir ? g_strdup(dir) : g_path_get_dirname(archive);
@@ -199,6 +230,7 @@ void archive_create_async(const char *dir, const char *const *names, const char 
                           GCancellable *c, GAsyncReadyCallback cb, gpointer data)
 {
   g_autoptr(GTask) t = g_task_new(NULL, c, cb, data);
+  g_task_set_check_cancellable(t, FALSE);
   Job *j = g_new0(Job, 1);
   j->dir = g_strdup(dir);
   j->names = g_strdupv((char **)names);
