@@ -79,14 +79,21 @@ static void put_scale(const char *output, double value)
 }
 
 /* A mode the screen cannot show must not lock anybody out: go back unless confirmed. */
-typedef struct { AdwDialog *dialog; char *output, *old; int left; guint timer; } Confirm;
+typedef struct { AdwDialog *dialog; AdwComboRow *row; char *output, *old; guint previous; int left; guint timer; } Confirm;
 
 static void on_confirm(AdwAlertDialog *dialog, const char *response, Confirm *c)
 {
     if (c->timer)
         g_source_remove(c->timer);
-    if (!g_str_equal(response, "keep"))
+    if (!g_str_equal(response, "keep")) {
         put_string("display-mode", c->output, *c->old ? c->old : NULL);
+        /* The row kept the unconfirmed choice; show the setting again without asking twice. */
+        g_object_set_data(G_OBJECT(c->row), "updating", GINT_TO_POINTER(1));
+        adw_combo_row_set_selected(c->row, c->previous);
+        g_object_set_data(G_OBJECT(c->row), "updating", NULL);
+        g_object_set_data(G_OBJECT(c->row), "old", GUINT_TO_POINTER(c->previous));
+    }
+    g_clear_object(&c->row);
     g_free(c->output);
     g_free(c->old);
     g_free(c);
@@ -95,24 +102,27 @@ static void on_confirm(AdwAlertDialog *dialog, const char *response, Confirm *c)
 static gboolean confirm_tick(gpointer data)
 {
     Confirm *c = data;
-    g_autofree char *body = g_strdup_printf("The old resolution comes back in %d seconds.", c->left);
-    if (c->left-- > 0) {
-        adw_alert_dialog_set_body(ADW_ALERT_DIALOG(c->dialog), body);
-        return G_SOURCE_CONTINUE;
+    if (c->left <= 0) {
+        c->timer = 0;
+        adw_dialog_close(c->dialog); /* gives the close response, "back" */
+        return G_SOURCE_REMOVE;
     }
-    c->timer = 0;
-    adw_dialog_close(c->dialog); /* gives the close response, "back" */
-    return G_SOURCE_REMOVE;
+    g_autofree char *body = g_strdup_printf("The old resolution comes back in %d second%s.", c->left, c->left == 1 ? "" : "s");
+    adw_alert_dialog_set_body(ADW_ALERT_DIALOG(c->dialog), body);
+    c->left--;
+    return G_SOURCE_CONTINUE;
 }
 
 static void on_mode(AdwComboRow *row, GParamSpec *pspec, gpointer data)
 {
     GStrv values = g_object_get_data(G_OBJECT(row), "values");
     guint i = adw_combo_row_get_selected(row), old = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "old"));
-    if (i == old || i >= g_strv_length(values))
+    if (g_object_get_data(G_OBJECT(row), "updating") || i == old || i >= g_strv_length(values))
         return;
     const char *output = g_object_get_data(G_OBJECT(row), "output");
     Confirm *c = g_new0(Confirm, 1);
+    c->row = g_object_ref(row);
+    c->previous = old;
     c->output = g_strdup(output);
     c->old = g_strdup(values[old]);
     c->left = 15;

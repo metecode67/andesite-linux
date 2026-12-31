@@ -136,6 +136,10 @@ static void on_set_time(GtkButton *ok, gpointer data)
     g_autoptr(GTimeZone) tz = g_time_zone_new_identifier(zone);
     g_autoptr(GDateTime) time = g_date_time_new(tz ? tz : g_date_time_get_timezone(day), g_date_time_get_year(day), g_date_time_get_month(day), g_date_time_get_day_of_month(day),
         (int)adw_spin_row_get_value(g_object_get_data(G_OBJECT(dialog), "hour")), (int)adw_spin_row_get_value(g_object_get_data(G_OBJECT(dialog), "minute")), 0);
+    if (!time) { /* an hour skipped when the clocks go forward */
+        andesite_toast(GTK_WIDGET(ok), "That time does not exist on this day");
+        return;
+    }
     andesite_run(from, "Time", "SetTime", g_variant_new("(x)", g_date_time_to_unix(time)), "Set the clock");
     adw_dialog_close(dialog);
 }

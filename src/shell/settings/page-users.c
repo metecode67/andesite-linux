@@ -96,8 +96,8 @@ static void on_create_ok(GtkButton *ok, gpointer data)
 {
     AdwDialog *dialog = g_object_get_data(G_OBJECT(ok), "dialog");
     const char *name = text_of(dialog, "name-row"), *problem = password_problem(text_of(dialog, "new"), text_of(dialog, "again"));
-    if (!g_regex_match_simple("^[a-z_][a-z0-9_-]{0,31}$", name, 0, 0))
-        problem = "The account name needs small letters and digits, starting with a letter";
+    if (!g_regex_match_simple("^[a-z_][a-z0-9_-]{0,30}$", name, 0, 0))
+        problem = "The account name needs small letters and digits, starting with a letter or _ (at most 31 characters)";
     if (problem) {
         andesite_toast(GTK_WIDGET(ok), "%s", problem);
         return;
