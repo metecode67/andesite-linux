@@ -40,9 +40,11 @@ static void update_packages(gpointer data)
 {
     static gint64 told;
     static gboolean told_reboot;
+    if (andesite_get_bool("Packages", "Busy", FALSE))
+        return; /* what changes during a job is reported when the job ends */
     gint64 updates = andesite_get_int("Packages", "Updates", 0);
     gboolean reboot = andesite_get_bool("Packages", "RebootNeeded", FALSE);
-    if (updates > told && !andesite_get_bool("Packages", "Busy", FALSE)) {
+    if (updates > told) {
         static const char *const actions[] = { "show", "Show", "later", "Later", NULL };
         g_autofree char *title = updates == 1 ? g_strdup("One update is available") : g_strdup_printf("%d updates are available", (int)updates);
         notify_send("updates", "org.andesite.Software", title, "Software can install them now.", actions, FALSE, on_update_action, NULL, NULL);
