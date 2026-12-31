@@ -94,7 +94,7 @@ void center_init(void);                          /* calendar and notification hi
 void center_toggle(GdkMonitor *monitor);
 gboolean center_is_open(void);
 void desktop_init(void);                         /* wallpaper */
-char *desktop_wallpaper(gboolean dim);           /* path; free it */
+void desktop_show_dimmed(GtkPicture *picture);   /* for the lock screen, which does not wait for it */
 void osd_show(const char *kind, double value, const char *text);
 void power_menu(void);
 /* Each asks first when windows are open. */

@@ -156,8 +156,8 @@ static void on_monitor(GtkSessionLockInstance *instance, GdkMonitor *monitor, gp
     gtk_window_set_title(window, "Locked");
     gtk_widget_add_css_class(GTK_WIDGET(window), "lock");
     GtkWidget *overlay = gtk_overlay_new();
-    g_autofree char *path = desktop_wallpaper(TRUE);
-    GtkWidget *picture = gtk_picture_new_for_filename(path);
+    GtkWidget *picture = gtk_picture_new();
+    desktop_show_dimmed(GTK_PICTURE(picture));
     gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
     gtk_overlay_set_child(GTK_OVERLAY(overlay), picture);
     GtkWidget *shade = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
