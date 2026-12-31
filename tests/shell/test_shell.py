@@ -37,6 +37,15 @@ int gettimeofday(struct timeval *t, void *zone)
 """
 
 
+# Keys that plug a second monitor in and out.
+LABWC = """<?xml version="1.0"?>
+<labwc_config><keyboard>
+<keybind key="F9"><action name="VirtualOutputAdd" output_name="SECOND"/></keybind>
+<keybind key="F10"><action name="VirtualOutputRemove" output_name="SECOND"/></keybind>
+</keyboard></labwc_config>
+"""
+
+
 class Shell:
     def __init__(self, program, env):
         from gi.repository import Gio
@@ -119,6 +128,21 @@ def test_picture(shell, tmp):
     shell.call("ToggleStart")
 
 
+def test_monitor(shell, tmp):
+    """Start opens at once after the monitor on which it was open is gone."""
+    def key(name):
+        subprocess.run(["wtype", "-k", name], check=True)
+    search = "Search apps, settings, files"
+    key("F9")
+    shell.wait("a second taskbar", lambda: len(shell.all("Start")) == 2)
+    shell.bus.press(shell.all("Start")[1])
+    shell.wait("Start", lambda: shell.shown(search))
+    key("F10")
+    shell.wait("the end of the second monitor", lambda: len(shell.all("Start")) == 1 and not shell.shown(search))
+    shell.call("ToggleStart")
+    shell.wait("Start on the other monitor", lambda: shell.shown(search), 3)
+
+
 def driver(program, tmp, names):
     sys.path.insert(0, str(TOP / "tests/accessibility"))
     tmp = Path(tmp)
@@ -143,5 +167,7 @@ build = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as t:
     (Path(t) / "clock.c").write_text(CLOCK)
     subprocess.run([os.environ.get("CC", "cc"), "-w", "-shared", "-fPIC", "-o", f"{t}/clock.so", f"{t}/clock.c"], check=True)
+    (Path(t) / "labwc").mkdir()
+    (Path(t) / "labwc/rc.xml").write_text(LABWC)
     sys.exit(subprocess.run([TOP / "tests/mock/run", build, sys.executable, "-B", __file__, "--driver", build / "shell/andesite-shell", t, *sys.argv[2:]],
-                            timeout=120).returncode)
+                            env={**os.environ, "LABWC_CONFIG": f"{t}/labwc"}, timeout=120).returncode)
