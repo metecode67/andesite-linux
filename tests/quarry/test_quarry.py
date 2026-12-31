@@ -10,6 +10,7 @@ import hashlib
 import http.server
 import io
 import os
+import random
 import shutil
 import stat
 import subprocess
@@ -586,6 +587,19 @@ class Basics(Base):
         self.q("verify", ok=False)
         self.assertIn("missing", self.out)
         self.assertIn("points elsewhere", self.out)
+
+    def test_checksums(self):
+        # Every length around the block size, and one that is read in several pieces.
+        # With and without the processor's own SHA-256; make_qpk has Python's.
+        sizes = [*range(200), 65535, 65536, 300001]
+        data = random.Random(1).randbytes(max(sizes))
+        self.pkg("a", files={f"usr/a/{n}": F(data[:n]) for n in sizes})
+        self.index()
+        for i, env in enumerate(({}, {"QUARRY_PORTABLE_SHA": "1"})):
+            self.r("--reinstall", "install", "a", env=env)
+            self.assertIn("0 problems", self.q("verify", env=env))
+            (self.root / "usr/a/300001").write_bytes(data[1:300002 - i])
+            self.assertIn("contents differ", self.q("verify", env=env, ok=False))
 
     def test_installed_database_must_be_readable(self):
         # An uninitialised root is empty, but an invalid inventory is not.
