@@ -3,6 +3,9 @@ greeter_res = gnome.compile_resources('greeter-resources', 'greeter.gresource.xm
 executable('andesite-greeter', 'main.c', 'client.c', greeter_res,
   dependencies: [andesite_dep], install: true)
 
+client_test = executable('test-client', 'test-client.c', 'client.c', dependencies: gio)
+test('greeter client', client_test, timeout: 60)
+
 if desktop_tests
   greeter_test = executable('test-greeter', 'test-greeter.c', dependencies: [andesite_dep])
   test('greeter', test_session, args: [greeter_test], timeout: 45)
