@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -488,22 +489,23 @@ READER_CARD = ("-audiodev", "none,id=reader", "-device", "intel-hda", "-device",
 def audio_peak(stream):
     """Peak of newly written QEMU signed 16-bit little-endian samples, in bounded reads."""
     peak = 0
-    while data := stream.read(64 * 1024):
-        if len(data) % 2:  # Leave a half-written sample for the next poll.
-            stream.seek(-1, os.SEEK_CUR)
-            data = data[:-1]
+    start = stream.tell()
+    end = stream.seek(0, os.SEEK_END)
+    stream.seek(start)
+    left = (end - start) & ~1  # leave any half-written sample for the next poll
+    while left > 0:
+        data = stream.read(min(left, 64 * 1024))
         if not data:
             break
         samples = array.array("h", data)
         if sys.byteorder == "big":
             samples.byteswap()
         peak = max(peak, max(map(abs, samples)))
-        if peak > 1000 or len(data) < 64 * 1024:
-            break
+        left -= len(data)
     return peak
 
 
-def check_reader_output(vm, wav, start, prompt):
+def check_reader_output(vm, wav, start, prompt, *, discard=False):
     """Look for sound only during the reader action, not a boot chime or login."""
     def monitor(command):
         reply = vm.command("human-monitor-command", **{"command-line": command})
@@ -514,9 +516,22 @@ def check_reader_output(vm, wav, start, prompt):
     monitor(f"wavcapture {json.dumps(str(wav), ensure_ascii=False)} reader 44100 16 2")
     try:
         with wav.open("rb") as stream:
+            if discard:
+                wav.unlink()  # Only our and QEMU's open descriptors can access it.
             stream.seek(44)
+            quiet = time.monotonic()
+            end = quiet + 60 * SLOW
+            # Ignore queued output already in the audio pipeline. A peak in
+            # this baseline can never satisfy the cue below.
+            while True:
+                time.sleep(0.5)
+                now = time.monotonic()
+                if audio_peak(stream) > 1000:
+                    quiet = now
+                check(now < end, f"{vm.name}: audio did not settle before the reader action")
+                if now - quiet >= 2 * SLOW:
+                    break
             start()
-            end = time.monotonic() + 60 * SLOW
             while True:
                 peak = audio_peak(stream)
                 if peak > 1000:
@@ -541,7 +556,7 @@ def screen_reader(ctx, work):
         vm.screenshot("spoken-to")
         vm.key("meta_l", "ret")
         time.sleep(4 * SLOW)
-        vm.type("(pgrep -u $(id -u) -f '/usr/bin/[o]rca([[:space:]]|$)' >/dev/null && echo reader-runs) "
+        vm.type("(echo; pgrep -u $(id -u) -f '/usr/bin/[o]rca([[:space:]]|$)' >/dev/null && echo reader-runs) "
                 ">/tmp/o; doas cp /tmp/o /dev/ttyS0\n")
         vm.expect(r"(?m)^reader-runs$", 30)
         power_off_seen(vm)
@@ -724,11 +739,12 @@ def first_start(ctx, work):
         time.sleep(20 * SLOW)
         vm.screenshot("desktop")
         check_first_start_desktop(vm)
-        # Both login and the doas check above are over. Only record this harmless
-        # request for the time; this tests sound output, not what was spoken.
+        # Both login and doas are over; don't retain even a buffered utterance.
+        # A quiet baseline and new sound test output, not the words spoken.
         def tell_time():
             vm.key("insert", "t")
-        check_reader_output(vm, Path(work) / "installed-reader.wav", tell_time, tell_time)
+        with tempfile.TemporaryDirectory(prefix="andesite-reader-") as tmp:
+            check_reader_output(vm, Path(tmp) / "probe.wav", tell_time, tell_time, discard=True)
         vm.key("ctrl", "u")  # clear terminal input if a key reached it
         power_off_seen(vm)
 

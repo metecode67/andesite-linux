@@ -35,10 +35,15 @@ class Guest:
         if cmd[0] == "wavcapture":
             assert cmd[2:] == ["reader", "44100", "16", "2"] and self.capture is None
             self.capture = Path(cmd[1])
-            self.capture.write_bytes(b"\0" * 44)
+            self.out = self.capture.open("wb")
+            # Emulate a buffered loud sample arriving before the reader action.
+            self.out.write(b"\0" * 44 + struct.pack("<h", 24000))
+            self.out.flush()
             self.events.append(("start", self.name))
         else:
             assert cmd == ["stopcapture", "0"] and self.capture is not None
+            self.events.append(("retained", self.name, self.capture.exists()))
+            self.out.close()
             self.capture = None
             self.events.append(("stop", self.name))
         return ""
@@ -46,8 +51,8 @@ class Guest:
     def key(self, *keys):
         self.events.append(("key", self.name, keys, self.capture is not None))
         if self.capture and self.audible and keys in (("tab",), ("insert", "t")):
-            with self.capture.open("ab") as out:
-                out.write(struct.pack("<h", -4096))
+            self.out.write(struct.pack("<h", -4096))
+            self.out.flush()
 
     def type(self, *_):
         self.events.append(("type", self.name, self.capture is not None))
@@ -104,6 +109,7 @@ class ReaderOutput(unittest.TestCase):
                 self.assertIn(("key", "first-start-reboot", ("insert", "t"), True), events)
                 self.assertFalse(any(v[2] for v in events if v[0] == "type"), "typed into a recording")
                 self.assertIn(("stop", "first-start-reboot"), events)
+                self.assertIn(("retained", "first-start-reboot", False), events)
 
     def test_new_pcm_is_scanned_in_bounded_reads(self):
         class Bounded(io.BytesIO):
