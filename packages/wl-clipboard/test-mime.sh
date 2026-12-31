@@ -43,5 +43,13 @@ printf '%s\n' '#!/bin/sh' 'echo application/x-preferred' > "$tmp/bin/xdg-mime"
 chmod +x "$tmp/bin/xdg-mime"
 expect application/x-preferred
 
+# A present helper can fail when its desktop-specific backend is unavailable.
+printf '%s\n' '#!/bin/sh' 'exit 1' > "$tmp/bin/xdg-mime"
+expect image/gif
+printf '%s\n' '#!/bin/sh' 'echo' > "$tmp/bin/xdg-mime"
+expect image/gif
+printf '%s\n' '#!/bin/sh' 'printf application/x-preferred' > "$tmp/bin/xdg-mime"
+expect application/x-preferred
+
 rm "$tmp/bin/file" "$tmp/bin/xdg-mime"
 expect '(none)'
