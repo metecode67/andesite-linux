@@ -13,6 +13,7 @@ import os
 import random
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1369,6 +1370,20 @@ class Interruptions(Base):
         self.assertFalse((self.root / "usr/lib").exists())
         self.assert_clean()
 
+    def test_output_reader_gone(self):
+        # "quarry upgrade | head", or a daemon that restarts: the operation goes on.
+        for n in "abc":
+            self.pkg(n)
+        self.index()
+        p = subprocess.Popen([QUARRY, "--root", self.root, "-y", "--no-sync", "--repo", self.repo, "--key", self.t / "k.pub", "install", "a", "b", "c"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
+        while b"(1/3)" not in p.stdout.readline():
+            pass
+        p.stdout.close()
+        p.wait()
+        self.assertEqual(sorted(self.installed()), ["a", "b", "c"])
+        self.assert_clean()
+
     def test_interrupted_removal(self):
         self.pkg("a")
         self.install("a")
@@ -1600,6 +1615,24 @@ class Scripts(Base):
         for text in ("full path", "there is no /usr/bin/gone", "fails: trigger failed (status 1)"):
             self.assertIn(text, out)
         self.assertFalse((self.root / "var/lib/quarry/changed").exists())
+
+    def test_script_interrupted_with_quarry(self):
+        # Ctrl+C reaches the whole process group, a shutdown every process.
+        self.pkg("a", install='post_install() { [ -e /go ] || { echo started; sleep 60; }; echo a >>/log; }')
+        self.pkg("b", install=self.script("b"))
+        self.index()
+        p = subprocess.Popen([QUARRY, "--root", self.root, "-y", "--no-sync", "--repo", self.repo, "--key", self.t / "k.pub", "install", "a", "b", "sh"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"),
+                             start_new_session=True)
+        while (line := p.stdout.readline()) and b"started" not in line:
+            pass
+        os.killpg(p.pid, signal.SIGTERM)
+        p.communicate()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(self.log.exists())
+        (self.root / "go").touch()
+        self.q("clean")
+        self.assertEqual(self.log.read_text().splitlines(), ["a", "b post_install "])
 
     def test_script_survives_crash(self):
         self.pkg("a", install=self.script("a"))

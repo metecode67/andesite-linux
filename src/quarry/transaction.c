@@ -58,6 +58,7 @@ static bool run_in_root(char *const *argv, const char *name, const char *what)
 		signal(SIGINT, SIG_DFL);
 		signal(SIGTERM, SIG_DFL);
 		signal(SIGHUP, SIG_DFL);
+		signal(SIGPIPE, SIG_DFL);
 		if (fchdir(root_fd))
 			_exit(126);
 		if (chrooted) {
@@ -235,11 +236,14 @@ static int triggers_run(void)
 		for (size_t i = 0; i < names.n; i++) {
 			failed += run_trigger(fd, names.v[i], &changed);
 			crash_point("trigger");
+			if (interrupted)
+				break;
 		}
 	}
 	if (d)
 		closedir(d);
-	unlinkat(state_fd, "changed", 0);
+	if (!interrupted)
+		unlinkat(state_fd, "changed", 0);
 	return failed;
 }
 
@@ -280,11 +284,21 @@ static int pending_run(void)
 		if (!name_ok(line))
 			continue;
 		char *script = read_at(state_fd, xasprintf("installed/%s/install", line), NULL);
+		bool ok = true;
 		if (script && strstr(script, fn)) {
 			note("configuring %s", line);
-			failed += !run_script(line, script, fn, arg);
+			ok = run_script(line, script, fn, arg);
+			failed += !ok;
 		}
 		crash_point("script");
+		if (interrupted) { /* the signal ended the script too: it and the others are for the next run */
+			buf left = { 0 };
+			if (!ok)
+				buf_printf(&left, "%s %s %s\n", line, fn, arg);
+			buf_add(&left, next, strlen(next));
+			write_at(state_fd, "pending", left.p, left.n, true);
+			return failed;
+		}
 	}
 	unlinkat(state_fd, "pending", 0);
 	return failed + triggers_run();
@@ -944,6 +958,7 @@ int transaction_run(plan *t)
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGHUP, &sa, NULL);
+	signal(SIGPIPE, SIG_IGN); /* nobody reads the output any more: no reason to stop in the middle */
 	size_t total = t->nadd + t->ndel, k = 0;
 	double all = (double)new_size + (double)total * 100000, sofar = 0; /* small packages take time too */
 	for (size_t i = 0; i < t->nadd && !interrupted; i++) {
@@ -962,10 +977,14 @@ int transaction_run(plan *t)
 	if (!interrupted)
 		promote_requested(t);
 	progress(99, false, "Finishing");
+	bool stopped = interrupted;
+	interrupted = 0; /* the scripts of the packages handled so far still run, unless there is a second signal */
 	int failed = pending_run();
 	fs_sync();
 	moving_done();
 	if (interrupted)
+		die("interrupted; the next quarry command that changes something runs the remaining install scripts");
+	if (stopped)
 		die("interrupted after %zu of %zu packages; the packages handled so far are complete", k, total);
 	if (failed)
 		warn("%d install script(s) or trigger(s) failed; the packages themselves are installed", failed);
