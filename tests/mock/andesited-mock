@@ -177,6 +177,9 @@ def handle(iface, method, a, sender):
             raise Error("AuthFailed", "That password is not right")
         unlocked[a[0]] = time.monotonic() + 300
         return ("u", 300)
+    elif method == "Suspend":
+        emit("Power", "AboutToSleep")
+        emit("Power", "Resumed")
     elif method == "CheckPassword":
         return ("b", LIVE or a[0] == "test")
     elif method == "IsUnlocked":

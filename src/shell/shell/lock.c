@@ -90,6 +90,15 @@ static gboolean tick(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+/* The timer stood still while the computer slept, and this screen is the first to be seen afterwards. */
+static void on_resumed(GVariant *params, gpointer data)
+{
+    if (!clock_id)
+        return;
+    g_clear_handle_id(&clock_id, g_source_remove);
+    tick(NULL);
+}
+
 static void update_summary(gpointer data)
 {
     Face *f = data;
@@ -255,6 +264,7 @@ void lock_screen(void)
 void lock_init(void)
 {
     g_autofree char *path = marker();
+    andesite_on_signal("Power", "Resumed", shell_app(), on_resumed, NULL);
     if (g_file_test(path, G_FILE_TEST_EXISTS))
         lock_screen();
 }

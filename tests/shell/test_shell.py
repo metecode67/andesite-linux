@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""The shell's clocks, notifications and panels, in a headless compositor with a mock andesited.
+
+usage: test_shell.py BUILD [NAME...]    (BUILD is a src/shell build directory)
+
+Needs labwc, wtype, dbus-daemon, at-spi2-core, a C compiler and Python with GObject bindings, like tests/accessibility.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+TOP = Path(__file__).resolve().parents[2]
+# GLib reads the time of day here: it runs ahead by the seconds in a file, as after a sleep of that length.
+CLOCK = """
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/time.h>
+#include <time.h>
+int gettimeofday(struct timeval *t, void *zone)
+{
+    struct timespec now;
+    long ahead = 0;
+    FILE *f = fopen(getenv("CLOCK_AHEAD"), "re");
+    if (f) {
+        if (fscanf(f, "%ld", &ahead) != 1)
+            ahead = 0;
+        fclose(f);
+    }
+    clock_gettime(CLOCK_REALTIME, &now);
+    t->tv_sec = now.tv_sec + ahead;
+    t->tv_usec = now.tv_nsec / 1000;
+    return 0;
+}
+"""
+
+
+class Shell:
+    def __init__(self, program, env):
+        from gi.repository import Gio
+        import atspi
+        self.atspi = atspi
+        self.p = subprocess.Popen([program], env={**os.environ, **env})
+        self.bus = atspi.Bus(os.environ["DBUS_SESSION_BUS_ADDRESS"])
+        self.session = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.system = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.wait("the shell", lambda: any(pid == self.p.pid for _, pid in self.bus.programs()))
+        self.wait("the taskbar", lambda: self.shown("Start"))
+
+    def wait(self, what, find, seconds=8):
+        from gi.repository import GLib
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                if found := find():
+                    return found
+            except (GLib.Error, TimeoutError):
+                pass
+            time.sleep(0.1)
+        sys.exit(f"not seen: {what}")
+
+    def all(self, name):
+        return [n for n in self.bus.tree(self.p.pid, seconds=3).walk() if name in n.name and n.has(self.atspi.SHOWING)]
+
+    def shown(self, name):
+        return next(iter(self.all(name)), None)
+
+    def call(self, method):
+        self.session.call_sync("org.andesite.Shell1", "/org/andesite/Shell1", "org.andesite.Shell1", method, None, None, 0, 5000, None)
+
+    def daemon(self, method):
+        self.system.call_sync("org.andesite.System1", "/org/andesite/System1", "org.andesite.System1.Power", method, None, None, 0, 5000, None)
+
+
+def test_clock(shell, tmp):
+    """After sleep, the clock of the lock screen and of the taskbar are right at once."""
+    if time.localtime().tm_sec > 45:
+        time.sleep(61 - time.localtime().tm_sec)  # the minute must not end by itself meanwhile
+    def clock(ahead=0):
+        return time.strftime("%H:%M", time.localtime(time.time() + ahead))
+    shell.wait("the time on the taskbar", lambda: shell.shown(clock()))
+    shell.call("Lock")
+    shell.wait("the lock screen", lambda: shell.shown("Password"))
+    (tmp / "ahead").write_text("7200")
+    shell.daemon("Suspend")
+    shell.wait("the time on the lock screen and the taskbar after sleep", lambda: [n.role for n in shell.all(clock(7200))].count("label") == 2, 3)
+
+
+def driver(program, tmp, names):
+    sys.path.insert(0, str(TOP / "tests/accessibility"))
+    tmp = Path(tmp)
+    tests = {n[5:]: f for n, f in globals().items() if n.startswith("test_")}
+    for name in names or tests:
+        (tmp / "ahead").write_text("0")
+        shell = Shell(program, {"LD_PRELOAD": str(tmp / "clock.so"), "CLOCK_AHEAD": str(tmp / "ahead")})
+        try:
+            tests[name](shell, tmp)
+            print(f"shell: {tests[name].__doc__}", flush=True)
+        finally:
+            shell.p.terminate()
+            shell.p.wait(10)
+    return 0
+
+
+if len(sys.argv) > 3 and sys.argv[1] == "--driver":
+    sys.exit(driver(sys.argv[2], sys.argv[3], sys.argv[4:]))
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
+build = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory() as t:
+    (Path(t) / "clock.c").write_text(CLOCK)
+    subprocess.run([os.environ.get("CC", "cc"), "-w", "-shared", "-fPIC", "-o", f"{t}/clock.so", f"{t}/clock.c"], check=True)
+    sys.exit(subprocess.run([TOP / "tests/mock/run", build, sys.executable, "-B", __file__, "--driver", build / "shell/andesite-shell", t, *sys.argv[2:]],
+                            timeout=120).returncode)
