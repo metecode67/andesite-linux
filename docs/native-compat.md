@@ -22,7 +22,36 @@ entries. [Bedrock userland](https://github.com/bedrocklinux/bedrocklinux-userlan
 uses GPL-2.0. Andesite's own code is MIT. Use the ideas only and write
 the implementation independently.
 
-Compare private distribution trees, a shared library prefix, and local
-trees with a common launch and desktop interface. Test actual packages
-before recommending a default. A process must run directly under the
-host kernel, with no guest init, namespaces or separate OS installation.
+## Launch experiment and choice
+
+Use a mix. Keep one private dependency tree per distribution per user.
+Launch with that tree's interpreter and explicit library paths, and export
+selected names to Start and the terminal. Use the host kernel and session
+directly. No mount, guest init, namespace, or second operating system.
+
+I checked the 1.0-test1 ISO against the release SHA-256 and extracted its
+SquashFS. I verified Debian trixie's InRelease, the amd64 main Packages.xz
+digest and each package digest. Extract git, htop, jq, libc6, libgcc-s1,
+libpcre2-8-0, zlib1g, libncursesw6, libtinfo6, libjq1 and libonig5 into
+one sample directory without scripts. Run
+`python3 tests/cross/compare.py ISO_ROOT SAMPLE`. It starts the ISO's
+musl loader and env on the host, rejects libraries outside the sample,
+then times 20 warm --version calls after one warmup. Medians in ms on
+this x86-64 worker follow.
+
+| Lookup prototype | git | htop | jq | Executables and loaded libraries |
+| --- | ---: | ---: | ---: | ---: |
+| Local tree | 2.898 | 2.099 | 2.037 | 9,984,472 bytes |
+| Common libraries and binaries in a flat staging directory | 2.588 | 2.019 | 1.997 | 9,984,472 bytes |
+| Local tree with shared command links and session paths | 1.500 | 2.124 | 1.540 | 9,984,472 bytes |
+
+All three managed 3/3. These are lookup prototypes on one distribution,
+without a full path translator or the production dispatcher. The small
+timing differences do not establish a speed advantage. The byte count
+excludes data, directory entries, links and package metadata. A second
+tree duplicates libraries. A flat install already collides with the ISO's
+libz.so.1, libgcc_s.so.1, libncursesw.so.6 and libpcre2-8.so.0. Resolving
+those globally on every upgrade risks breaking native apps. Complete local
+path views could fix hard-coded /usr paths but need privileged setup or
+filesystem interposition. Accept that some programs with fixed paths fail
+in exchange for unprivileged installation and no work at login.
