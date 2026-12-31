@@ -68,6 +68,8 @@ static void adw_combo_row_set_model(AdwComboRow *row, GListModel *model)
         g_object_unref(row->model);
     row->model = model ? g_object_ref(model) : NULL;
 }
+#define adw_combo_row_get_model(row) ((row)->model)
+#define adw_combo_row_get_selected(row) ((row)->selected)
 static void adw_combo_row_set_selected(AdwComboRow *row, guint selected) { row->selected = selected; }
 static GAppInfo *adw_combo_row_get_selected_item(AdwComboRow *row)
 {
@@ -239,6 +241,38 @@ class DefaultApps(unittest.TestCase):
         pictures = self.rows()["Pictures"]
         self.assertEqual(pictures[0], "png-only.desktop")
         self.assertEqual(set(pictures[1]), {"png-only.desktop", "jpeg-only.desktop"})
+
+    def test_selecting_inherited_handler_updates_only_its_listed_type(self):
+        # Supply a tiny shared-mime-info inheritance tree, not the host's.
+        data = self.root / "data"
+        mime = data / "mime"
+        mime.mkdir()
+        (mime / "subclasses").write_text("image/svg+xml application/xml\n")
+        apps = data / "applications"
+        (apps / "xml-only.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=XML Viewer\nExec=true %f\nMimeType=application/xml;\n")
+        (apps / "svg-only.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=SVG Viewer\nExec=true %f\nMimeType=image/svg+xml;\n")
+        with (apps / "mimeinfo.cache").open("a") as cache:
+            cache.write("application/xml=xml-only.desktop;\nimage/svg+xml=svg-only.desktop;\n")
+        self.assertIn("xml-only.desktop", self.rows()["Pictures"][1])
+        self.assertEqual(self.run_harness("query", "image/svg+xml").strip(), "image/svg+xml\tsvg-only.desktop")
+        self.run_harness("select", "Pictures", "xml-only.desktop")
+        output = self.run_harness("query", "image/svg+xml", "image/png", "image/jpeg")
+        self.assertEqual(dict(line.split("\t") for line in output.splitlines()),
+                         {"image/svg+xml": "xml-only.desktop", "image/png": "png-only.desktop",
+                          "image/jpeg": "jpeg-only.desktop"})
+
+    def test_multiple_associations_for_the_same_app(self):
+        # A user may also associate an app with a type absent from its desktop file.
+        mimeapps = self.root / "config/mimeapps.list"
+        mimeapps.write_text("[Added Associations]\nimage/jpeg=png-only.desktop;\n"
+                            "[Default Applications]\nimage/jpeg=jpeg-only.desktop;\n")
+        self.assertEqual(self.rows()["Pictures"][1].count("png-only.desktop"), 1)
+        self.run_harness("select", "Pictures", "png-only.desktop")
+        output = self.run_harness("query", "image/png", "image/jpeg")
+        self.assertEqual(dict(line.split("\t") for line in output.splitlines()),
+                         {"image/png": "png-only.desktop", "image/jpeg": "png-only.desktop"})
 
     def test_selecting_png_only_leaves_jpeg_default_alone(self):
         self.run_harness("select", "Pictures", "png-only.desktop")
