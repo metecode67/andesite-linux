@@ -136,7 +136,13 @@ check_profile() { # Print why this profile cannot be installed. "verify" also ch
 	done
 	return 0
 }
-min_mib() { case $PROFILE in minimal) echo 2048 ;; standard) echo 3072 ;; *) echo 8192 ;; esac; }
+min_mib() {
+	local mib
+	case $PROFILE in minimal) mib=2048 ;; standard) mib=3072 ;; *) mib=8192 ;; esac
+	# The encrypted disk layout in partition_disk has a separate 1 GiB /boot.
+	[[ $ENCRYPT != yes ]] || mib=$((mib + 1024))
+	echo "$mib"
+}
 
 device_info() {
 	[[ -b $1 ]] && lsblk -dnrpo NAME,RO,TYPE -- "$1" 2>/dev/null
@@ -236,7 +242,7 @@ validate_layout() { # Check the whole plan before formatting any device.
 	disk)
 		if [[ -z $DISK ]]; then echo "DISK is empty"
 		elif check_device "$DISK" disk "$live" && (($(disk_bytes "$DISK") < $(min_mib) * 1048576)); then
-			echo "$DISK is too small: the $PROFILE profile needs $(($(min_mib) / 1024)) GiB"
+			echo "$DISK is too small: the $PROFILE profile$([[ $ENCRYPT == yes ]] && echo " with encryption") needs $(($(min_mib) / 1024)) GiB"
 		fi ;;
 	manual)
 		read -ra entries <<<"$MOUNTS"

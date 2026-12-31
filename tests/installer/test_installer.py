@@ -338,6 +338,34 @@ mount_manual() { echo "prepare: $BOOT_DISK"; exit 0; }
         self.assertIn("live system", self.shell(cmd + "DISK=/dev/live; validate_layout"))
         self.assertEqual(self.shell("part /dev/nvme0n1 4; part /dev/sda 3"), "/dev/nvme0n1p4\n/dev/sda3")
 
+    def test_encrypted_disk_minimum_includes_separate_boot_partition(self):
+        for profile, gib in (("minimal", 2), ("standard", 3), ("desktop", 8)):
+            with self.subTest(profile=profile):
+                plain_min = gib << 30
+                encrypted_min = (gib + 1) << 30
+                setup = f"MODE=disk; PROFILE={profile}; DISK=/dev/data; "
+                def plan(encrypt, size):
+                    return self.shell(setup + f"ENCRYPT={encrypt}; "
+                                      f"disk_bytes() {{ echo {size}; }}; validate_layout")
+                self.assertEqual(plan("no", plain_min), "")
+                self.assertIn(f"{gib} GiB", plan("no", plain_min - 1))
+                self.assertIn(f"{gib + 1} GiB", plan("yes", plain_min))
+                self.assertIn(f"{gib + 1} GiB", plan("yes", encrypted_min - 1))
+                self.assertEqual(plan("yes", encrypted_min), "")
+
+    def test_encryption_space_is_checked_before_any_disk_preparation(self):
+        out = self.shell(r"""
+MODE=disk PROFILE=minimal DISK=/dev/data ENCRYPT=yes
+disk_bytes() { echo 2147483648; }
+prepare_packages() { :; }
+progress() { :; }
+partition_disk() { echo prepare; exit 0; }
+fail() { echo "$*"; exit 1; }
+do_install
+""", success=False)
+        self.assertIn("3 GiB", out)
+        self.assertNotIn("prepare", out)
+
     def test_keep_never_formats_swap(self):
         mounts = "/dev/data1:/:keep /dev/data2:swap:keep"
         self.assertIn("not swap", self.plan(mounts, "SWAP_TYPE=ext4"))
