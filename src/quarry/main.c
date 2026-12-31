@@ -290,7 +290,11 @@ static int verify_one(pkg *p)
 			what = errno == EACCES ? "cannot be read" : "missing";
 		else if (e->type == 'd') {
 			if (S_ISDIR(st.st_mode)) {
-				if ((st.st_mode & 07777) != e->mode)
+				/* Only what lets others do more than the package allows is a problem. A directory can be stricter:
+				 * another package that shares it asked for that, or it is /proc. What is mounted on it has its own mode. */
+				struct stat up;
+				bool mounted = !fstat(dir, &up) && up.st_dev != st.st_dev;
+				if (!mounted && ((st.st_mode & ~e->mode & 077) || (e->mode & ~st.st_mode & S_ISVTX)))
 					what = "mode differs";
 			} else {
 				/* An administrator may point a directory at another one. */
