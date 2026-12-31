@@ -50,6 +50,18 @@ static char status_text[512], last_user[64], last_session[64];
 static struct { bool set; char user[64], session[64]; } next;
 static unsigned failures;
 
+/* Wrong passwords queue a short delayed reply so the event loop keeps
+ * serving other requests and signals while the backoff runs. */
+#define MAX_PENDING_REPLIES 8
+typedef struct {
+  int fd;
+  struct timespec deadline;
+  char *data;
+  size_t n;
+} PendingReply;
+static PendingReply pending_replies[MAX_PENDING_REPLIES];
+static unsigned npending;
+
 __attribute__((format(printf, 2, 3))) static void note(int level, const char *fmt, ...)
 {
 	va_list ap, aq;
@@ -153,7 +165,7 @@ static const char *check_password(const char *name, const char *password)
 
 /* --- requests ------------------------------------------------------------------ */
 
-typedef struct { char data[SESSIOND_MAX]; size_t n; } Reply;
+typedef struct { char data[SESSIOND_MAX]; size_t n; unsigned delay_ms; } Reply;
 
 static void add(Reply *r, const char *s)
 {
@@ -169,6 +181,99 @@ static void fail(Reply *r, const char *text)
 	r->n = 0;
 	add(r, "error");
 	add(r, text);
+}
+
+/* Keep the original brute-force slowdown: 1 s for the first failures, then
+ * the failure count, capped at 10 s. Authentication requests have a longer
+ * client deadline (see client.c), so throttled errors stay errors rather than
+ * turning into timeouts. */
+static unsigned wrong_password_delay_ms(unsigned count)
+{
+	unsigned seconds = count < 3 ? 1 : count < 10 ? count : 10;
+	return seconds * 1000;
+}
+
+static bool pending_add(int fd, const char *data, size_t n, unsigned delay_ms)
+{
+	char *copy = malloc(n ? n : 1);
+	if (!copy)
+		return false;
+	memcpy(copy, data, n);
+	if (npending == MAX_PENDING_REPLIES) {
+		close(pending_replies[0].fd);
+		free(pending_replies[0].data);
+		memmove(&pending_replies[0], &pending_replies[1], (npending - 1) * sizeof pending_replies[0]);
+		npending--;
+	}
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	PendingReply *p = &pending_replies[npending++];
+	p->fd = fd;
+	p->data = copy;
+	p->n = n;
+	p->deadline = now;
+	long long ns = p->deadline.tv_nsec + (long long)(delay_ms % 1000) * 1000000;
+	p->deadline.tv_sec += (time_t)(delay_ms / 1000 + (unsigned)(ns / 1000000000));
+	p->deadline.tv_nsec = (long)(ns % 1000000000);
+	return true;
+}
+
+static void pending_send_due(void)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	for (unsigned i = 0; i < npending;) {
+		PendingReply *p = &pending_replies[i];
+		bool due = p->deadline.tv_sec < now.tv_sec ||
+		           (p->deadline.tv_sec == now.tv_sec && p->deadline.tv_nsec <= now.tv_nsec);
+		if (!due) {
+			i++;
+			continue;
+		}
+		ssize_t sent = send(p->fd, p->data, p->n, MSG_NOSIGNAL);
+		if (sent != (ssize_t)p->n)
+			close(p->fd);
+		else if (client < 0)
+			client = p->fd; /* keep the single greeter connection for its next request */
+		else
+			close(p->fd); /* a newer connection took its place */
+		free(p->data);
+		if (i + 1 < npending)
+			memmove(&pending_replies[i], &pending_replies[i + 1],
+			        (npending - i - 1) * sizeof pending_replies[0]);
+		npending--;
+	}
+}
+
+static int pending_timeout_ms(int max_ms)
+{
+	if (!npending)
+		return max_ms;
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	int timeout = max_ms;
+	for (unsigned i = 0; i < npending; i++) {
+		PendingReply *p = &pending_replies[i];
+		long long diff = (long long)(p->deadline.tv_sec - now.tv_sec) * 1000000000LL +
+		                 (p->deadline.tv_nsec - now.tv_nsec);
+		int ms = 0;
+		if (diff > 0) {
+			long long wait = (diff + 999999) / 1000000;
+			ms = wait > max_ms ? max_ms : (int)wait;
+		}
+		if (ms < timeout)
+			timeout = ms;
+	}
+	return timeout;
+}
+
+static void pending_clear(void)
+{
+	for (unsigned i = 0; i < npending; i++) {
+		close(pending_replies[i].fd);
+		free(pending_replies[i].data);
+	}
+	npending = 0;
 }
 
 static void user_list(Reply *r)
@@ -246,9 +351,9 @@ static void handle(char **arg, int n, Reply *r)
 		if (problem) {
 			failures++;
 			note(LOG_NOTICE, "failed login for %.60s on tty%d", arg[1], vt);
-			/* Slower and slower, up to 10 s. */
-			sleep(failures < 3 ? 1 : failures < 10 ? failures : 10);
-			return fail(r, problem);
+			fail(r, problem);
+			r->delay_ms = wrong_password_delay_ms(failures);
+			return;
 		}
 		if (!session_exists(session))
 			return fail(r, "This session is not installed.");
@@ -293,9 +398,13 @@ static void serve(void)
 	for (char *p = buf; p < buf + len && n < 16; p += strlen(p) + 1)
 		arg[n++] = p;
 	r.n = 0;
+	r.delay_ms = 0;
 	handle(arg, n, &r);
 	explicit_bzero(buf, sizeof buf);
-	send(client, r.data, r.n, MSG_NOSIGNAL);
+	if (r.delay_ms && pending_add(client, r.data, r.n, r.delay_ms))
+		client = -1; /* the pending reply owns the connection for now */
+	else
+		send(client, r.data, r.n, MSG_NOSIGNAL);
 }
 
 static void welcome(void)
@@ -480,6 +589,48 @@ static void end_leftovers(void)
 	rmdir(path);
 }
 
+/* Wait for signals, connections and due replies until pid ends. */
+static int service_loop(pid_t pid, bool greeter)
+{
+	int status = -1;
+	while (pid > 0) {
+		int st;
+		pid_t r;
+		bool ended = false;
+		/* Orphans of the session come to us as well. */
+		while ((r = waitpid(-1, &st, WNOHANG)) > 0)
+			if (r == pid) {
+				status = st;
+				ended = true;
+			}
+		if (ended || (r < 0 && errno == ECHILD))
+			break;
+		pending_send_due();
+		struct pollfd f[3] = {
+			{ sigfd, POLLIN, 0 },
+			{ greeter ? listener : -1, POLLIN, 0 },
+			{ client, POLLIN, 0 },
+		};
+		if (poll(f, 3, pending_timeout_ms(1000)) < 0)
+			continue;
+		if (f[0].revents & POLLIN) {
+			struct signalfd_siginfo si;
+			if (read(sigfd, &si, sizeof si) == sizeof si && si.ssi_signo != SIGCHLD && !stopping) {
+				stopping = true;
+				kill(-pid, SIGTERM);
+				kill(pid, SIGTERM);
+			}
+		}
+		/* Serve the current request before replacing its connection with a new one. */
+		if (f[2].fd >= 0 && f[2].fd == client && f[2].revents)
+			serve();
+		if (greeter && (f[1].revents & POLLIN) != 0)
+			welcome();
+	}
+	pending_clear();
+	return status;
+}
+
 /* Start a command as the user and wait. Returns the wait status; `seconds` is how long it ran. */
 static int run(const struct passwd *user, char *const argv[], const char *desktop, bool greeter, double *seconds)
 {
@@ -503,34 +654,7 @@ static int run(const struct passwd *user, char *const argv[], const char *deskto
 	if (pid == 0)
 		become(&p, argv, desktop, greeter, logfd);
 	close(logfd);
-	while (pid > 0) {
-		struct pollfd f[3] = { { sigfd, POLLIN, 0 }, { greeter ? listener : -1, POLLIN, 0 }, { client, POLLIN, 0 } };
-		int st;
-		pid_t r;
-		bool ended = false;
-		/* Orphans of the session come to us as well. */
-		while ((r = waitpid(-1, &st, WNOHANG)) > 0)
-			if (r == pid) {
-				status = st;
-				ended = true;
-			}
-		if (ended || (r < 0 && errno == ECHILD))
-			break;
-		if (poll(f, 3, 1000) < 0)
-			continue;
-		if (f[0].revents & POLLIN) {
-			struct signalfd_siginfo si;
-			if (read(sigfd, &si, sizeof si) == sizeof si && si.ssi_signo != SIGCHLD && !stopping) {
-				stopping = true;
-				kill(-pid, SIGTERM);
-				kill(pid, SIGTERM);
-			}
-		}
-		if (f[1].revents & POLLIN)
-			welcome();
-		if (f[2].fd >= 0 && f[2].fd == client && f[2].revents)
-			serve();
-	}
+	status = service_loop(pid, greeter);
 	clock_gettime(CLOCK_MONOTONIC, &b);
 	*seconds = b.tv_sec - a.tv_sec + (b.tv_nsec - a.tv_nsec) / 1e9;
 	end_leftovers();
