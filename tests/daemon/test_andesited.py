@@ -830,6 +830,21 @@ class PackagesTest(Base):
         state, text = self.finish(self.anna, self.anna.call("Packages.Install", "as", [str(self.root / "junk")]))
         self.assertEqual(state, "failed")
 
+    def test_copying_a_file_keeps_nobody_waiting(self):
+        self.unlock(self.anna)
+        f = self.t / "big.qpk"
+        with open(f, "wb") as o:
+            o.truncate(256 << 20)
+        os.chown(f, ANNA, ANNA)
+        jobs = []
+
+        def fine():
+            took, waited = self.meanwhile(lambda: jobs.append(self.anna.call("Packages.Install", "as", [str(f)])), self.ben)
+            self.assertEqual(self.finish(self.anna, jobs[-1])[0], "failed")
+            return waited < took / 2
+        self.assertTrue(any(fine() for _ in range(3)))
+        self.assertEqual(list((self.root / "var/cache/andesite/uploads").iterdir()), [])
+
     def test_cancel(self):
         self.wait(lambda: self.names("Packages.ListInstalled"))
         (self.bin / "quarry").unlink()

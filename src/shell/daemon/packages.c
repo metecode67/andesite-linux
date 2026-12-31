@@ -706,7 +706,7 @@ static void refresh(Call *c)
 
 /* A .qpk belongs to the caller, who could swap it at any time. So take a private copy,
  * from a descriptor of a file the caller is allowed to read. */
-static char *take_upload(Call *c, const char *path, GError **error)
+static char *take_upload(uid_t uid, const char *path, guint number, GError **error)
 {
 	g_autofree char *dir = root_path(UPLOADS);
 	struct stat st;
@@ -714,13 +714,13 @@ static char *take_upload(Call *c, const char *path, GError **error)
 	char *copy = NULL;
 	if (in < 0 || fstat(in, &st)) {
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot open the package file: %s", g_strerror(errno));
-	} else if (!S_ISREG(st.st_mode) || (st.st_uid != c->uid && !(st.st_mode & S_IROTH) && c->uid)) {
+	} else if (!S_ISREG(st.st_mode) || (st.st_uid != uid && !(st.st_mode & S_IROTH) && uid)) {
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "This is not a package file of yours");
 	} else if (st.st_size > 2ll << 30) {
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The package file is too large");
 	} else {
 		g_mkdir_with_parents(dir, 0700);
-		copy = g_strdup_printf("%s/%u.qpk", dir, next_id);
+		copy = g_strdup_printf("%s/%u.qpk", dir, number);
 		unlink(copy);
 		out = open(copy, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 		ssize_t n = -1;
@@ -745,6 +745,43 @@ static char *take_upload(Call *c, const char *path, GError **error)
 	return copy;
 }
 
+typedef struct { uid_t uid; char *path; guint number; } Upload;
+
+static void upload_free(gpointer p)
+{
+	g_free(((Upload *)p)->path);
+	g_free(p);
+}
+
+static void upload_thread(GTask *t, gpointer src, gpointer data, GCancellable *cancel)
+{
+	Upload *u = data;
+	g_autoptr(GError) error = NULL;
+	char *copy = take_upload(u->uid, u->path, u->number, &error);
+	if (copy)
+		g_task_return_pointer(t, copy, g_free);
+	else
+		g_task_return_error(t, g_steal_pointer(&error));
+}
+
+static void uploaded(GObject *o, GAsyncResult *res, gpointer user)
+{
+	Call *c = user;
+	g_autofree const char **names = NULL;
+	g_autoptr(GError) error = NULL;
+	char *copy = g_task_propagate_pointer(G_TASK(res), &error);
+	if (!copy) {
+		call_fail(c, ERR_FAILED, "%s", error->message);
+		return;
+	}
+	g_variant_get(c->args, "(^a&s)", &names);
+	g_autofree char *base = g_path_get_basename(names[0]);
+	const char *args[] = { copy, NULL }, *shown[] = { base, NULL };
+	Job *j = job_new("install", "install", args, shown);
+	j->upload = copy;
+	return_job(c, j);
+}
+
 static gboolean names_ok(Call *c, const char *const *names, gboolean may_be_empty)
 {
 	guint n = g_strv_length((char **)names);
@@ -762,19 +799,17 @@ static gboolean names_ok(Call *c, const char *const *names, gboolean may_be_empt
 
 static void install(Call *c)
 {
+	static guint uploads;
 	g_autofree const char **names = NULL;
-	g_autoptr(GError) error = NULL;
 	g_variant_get(c->args, "(^a&s)", &names);
 	if (names[0] && !names[1] && names[0][0] == '/') {
-		g_autofree char *copy = take_upload(c, names[0], &error), *base = g_path_get_basename(names[0]);
-		if (!copy) {
-			call_fail(c, ERR_FAILED, "%s", error->message);
-			return;
-		}
-		const char *args[] = { copy, NULL }, *shown[] = { base, NULL };
-		Job *j = job_new("install", "install", args, shown);
-		j->upload = g_steal_pointer(&copy);
-		return_job(c, j);
+		Upload *u = g_new0(Upload, 1);
+		u->uid = c->uid;
+		u->path = g_strdup(names[0]);
+		u->number = ++uploads;
+		g_autoptr(GTask) t = g_task_new(NULL, NULL, uploaded, c); /* up to 2 GiB, perhaps from a slow stick */
+		g_task_set_task_data(t, u, upload_free);
+		g_task_run_in_thread(t, upload_thread);
 		return;
 	}
 	if (!names_ok(c, names, FALSE))
