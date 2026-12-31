@@ -7,23 +7,36 @@ and restarts them if they fail. You talk to it with `service`, or with
 
 ## Everyday use
 
-```
-service list                 what runs, and what starts at boot
-service status sshd          one service in detail
-service start sshd           now
-service enable sshd          at every boot
-service enable --now sshd    both
-service disable --now sshd   neither
-service restart sshd
-service reload sshd          read the configuration again (SIGHUP)
-service logs sshd            its messages; -f follows them
-service logs                 the system log, /var/log/messages
+```sh
+doas service list         # Show running state and boot settings
+doas service list -a      # Also show the parts of the boot sequence
+doas service status sshd  # Inspect one service
+service logs sshd         # Show messages for sshd
+service logs              # Read the system log, /var/log/messages
 ```
 
-`service sshd restart` works as well. Changing something, and seeing which services
-run, needs root (`doas`). The logs can be read by root and the group `adm`, in which
-the installer puts administrators.
-`service list -a` also shows the parts of the boot sequence.
+Without access to the running service manager, `service list` still shows the
+boot settings, but reports `?` for the running state. Root and members of
+`adm` can read the system logs; the installer adds administrators to `adm`.
+Use `service logs -f sshd` to follow matching entries in
+`/var/log/auth.log` and `/var/log/messages`. It does not follow a service's
+own logfile or dinit log buffer.
+
+Choose the command for the change you want:
+
+| To change sshd | Command |
+| --- | --- |
+| Start or stop it now, without changing the boot setting | `doas service start sshd` or `doas service stop sshd` |
+| Start it at boot, without starting it now | `doas service enable sshd` |
+| Remove it from startup, without stopping it now | `doas service disable sshd` |
+| Enable it at boot and start it now | `doas service enable --now sshd` |
+| Disable it at boot and stop it now | `doas service disable --now sshd` |
+| Restart it, or start it if stopped | `doas service restart sshd` |
+| Send SIGHUP to reload its configuration | `doas service reload sshd` |
+
+With `--now`, the boot setting changes *before* the start or stop is tried.
+If that step fails, use `service list` to check the **AT BOOT** column before
+retrying. The name-first form also works, for example `doas service sshd restart`.
 
 ## How the system starts
 
