@@ -10,6 +10,7 @@ static GtkWidget *sections[RESULT_COMMAND + 1];
 static GtkWidget *run_entry, *run_error, *body, *footer, *results_scroll;
 static enum { START, LAUNCHER, SEARCH } form;
 static GCancellable *search;
+static guint search_gen;
 
 gboolean start_is_open(void) { return panel && panel_is_open(panel); }
 gboolean start_covers_screen(void) { return start_is_open() && form == LAUNCHER; }
@@ -271,6 +272,8 @@ static void mark_first(void)
 
 static void on_results(ResultKind source, GPtrArray *list, gpointer data)
 {
+    if (GPOINTER_TO_UINT(data) != search_gen)
+        return; /* answer to an earlier query, which finished late */
     GtkWidget *box = sections[source];
     clear(box);
     gtk_widget_set_visible(box, list->len > 0);
@@ -296,18 +299,19 @@ static void on_search(GtkEditable *e, gpointer data)
     if (form == SEARCH && !*text)
         gtk_widget_set_visible(stack, FALSE); /* else on_results() decides */
     if (!*text) {
+        ++search_gen; /* drop answers to the text that was just cleared */
         gtk_stack_set_visible_child_name(GTK_STACK(stack), form == LAUNCHER ? "all" : "home");
         gtk_widget_set_visible(all_button, TRUE);
         return;
     }
     search = g_cancellable_new();
+    ++search_gen;
     gtk_stack_set_visible_child_name(GTK_STACK(stack), "results");
     gtk_widget_set_visible(all_button, FALSE);
-    if (g_utf8_strlen(text, -1) < 2) {
-        clear(sections[RESULT_FILE]);
-        clear(sections[RESULT_PACKAGE]);
-    }
-    search_run(text, search, on_results, NULL);
+    /* An answer for the old text must not stay clickable while the new one is found. */
+    clear(sections[RESULT_FILE]);
+    clear(sections[RESULT_PACKAGE]);
+    search_run(text, search, on_results, GUINT_TO_POINTER(search_gen));
 }
 
 static void on_search_enter(GtkSearchEntry *e, gpointer data)
@@ -533,6 +537,7 @@ static void on_closed(gpointer p)
     if (search)
         g_cancellable_cancel(search);
     g_clear_object(&search);
+    ++search_gen;
 }
 
 static GtkWidget *heading(const char *text)
