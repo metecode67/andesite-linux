@@ -300,12 +300,37 @@ static void update_backlight(gpointer data)
 
 static void load_networks(void);
 
-typedef struct { char *ssid; GtkWidget *entry; } Connect;
+/* A page owns its list requests and its passwords. The panel keeps its widgets
+ * across closes, so neither returning to the main page nor closing the panel
+ * destroys a password entry by itself. */
+static gboolean wifi_page_open(void)
+{
+    return quick_is_open() && g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(stack)), "wifi") == 0;
+}
+
+static void leave_wifi(void)
+{
+    if (!cancel)
+        return;
+    g_cancellable_cancel(cancel);
+    g_clear_object(&cancel);
+    gtk_spinner_stop(GTK_SPINNER(wifi_spinner));
+    for (GtkWidget *r = gtk_widget_get_first_child(wifi_list); r; r = gtk_widget_get_next_sibling(r)) {
+        GtkWidget *entry = g_object_get_data(G_OBJECT(r), "entry");
+        if (entry) {
+            gtk_editable_set_text(GTK_EDITABLE(entry), "");
+            gtk_widget_set_sensitive(entry, FALSE);
+        }
+    }
+    clear(wifi_list);
+}
+
+typedef struct { char *ssid; GWeakRef entry; } Connect;
 
 static void connect_free(Connect *c)
 {
     g_free(c->ssid);
-    g_clear_object(&c->entry);
+    g_weak_ref_clear(&c->entry);
     g_free(c);
 }
 
@@ -314,13 +339,15 @@ static void on_connected(GObject *source, GAsyncResult *result, gpointer data)
     Connect *c = data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
-    if (reply && c->entry) {
-        gtk_editable_set_text(GTK_EDITABLE(c->entry), ""); /* nothing keeps the list from changing any more */
-        if (quick_is_open())
+    g_autoptr(GtkWidget) entry = g_weak_ref_get(&c->entry);
+    if (entry && wifi_page_open() && gtk_widget_is_ancestor(entry, wifi_list)) {
+        if (reply) {
+            gtk_editable_set_text(GTK_EDITABLE(entry), "");
             load_networks();
-    } else if (c->entry) {
-        gtk_widget_set_sensitive(c->entry, TRUE);
-        gtk_widget_grab_focus(c->entry);
+        } else {
+            gtk_widget_set_sensitive(entry, TRUE);
+            gtk_widget_grab_focus(entry);
+        }
     }
     g_autofree char *text = reply ? NULL : andesite_error_text(error);
     if (text) {
@@ -334,7 +361,7 @@ static void connect_to(const char *ssid, const char *passphrase, GtkWidget *entr
 {
     Connect *c = g_new0(Connect, 1);
     c->ssid = g_strdup(ssid);
-    c->entry = entry ? g_object_ref(entry) : NULL;
+    g_weak_ref_init(&c->entry, entry);
     andesite_call("Network", "ConnectWifi", g_variant_new("(ss)", ssid, passphrase), NULL, NULL, on_connected, c);
 }
 
@@ -370,7 +397,7 @@ static void on_network(GtkListBox *box, GtkListBoxRow *row, gpointer data)
         g_object_set(entry, "placeholder-text", "Password, then Enter", NULL);
         g_autofree char *whose = g_strdup_printf("Password for %s", ssid);
         andesite_label(entry, whose);
-        g_signal_connect(entry, "activate", G_CALLBACK(on_passphrase), row);
+        g_signal_connect_object(entry, "activate", G_CALLBACK(on_passphrase), row, 0);
         gtk_box_append(GTK_BOX(all), entry);
         gtk_list_box_row_set_child(row, all);
         g_object_set_data(G_OBJECT(row), "entry", entry);
@@ -380,7 +407,11 @@ static void on_network(GtkListBox *box, GtkListBoxRow *row, gpointer data)
 
 static void on_networks(GObject *source, GAsyncResult *result, gpointer data)
 {
+    g_autoptr(GCancellable) page = data;
     g_autoptr(GVariant) reply = andesite_call_finish(result, NULL);
+    /* A late reply belongs to the old page, not the next visit's spinner or rows. */
+    if (page != cancel || !wifi_page_open())
+        return;
     gtk_spinner_stop(GTK_SPINNER(wifi_spinner));
     if (!reply)
         return;
@@ -408,13 +439,22 @@ static void on_networks(GObject *source, GAsyncResult *result, gpointer data)
     }
 }
 
-static void load_networks(void) { andesite_call("Network", "ListWifi", NULL, NULL, cancel, on_networks, NULL); }
-static void on_wifi_changed(GVariant *params, gpointer data) { if (quick_is_open()) load_networks(); }
+static void load_networks(void)
+{
+    if (cancel && wifi_page_open())
+        andesite_call("Network", "ListWifi", NULL, NULL, cancel, on_networks, g_object_ref(cancel));
+}
+
+static void on_wifi_changed(GVariant *params, gpointer data) { load_networks(); }
 
 static void on_visible_page(GObject *o, GParamSpec *spec, gpointer data)
 {
-    if (g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(stack)), "wifi") != 0)
+    if (!wifi_page_open()) {
+        leave_wifi();
         return;
+    }
+    if (!cancel)
+        cancel = g_cancellable_new();
     gtk_spinner_start(GTK_SPINNER(wifi_spinner));
     andesite_call("Network", "ScanWifi", NULL, NULL, NULL, NULL, NULL);
     load_networks();
@@ -484,15 +524,21 @@ static GtkWidget *scrolled(GtkWidget *child)
 
 static void on_opened(gpointer p)
 {
+    /* Reopening during the close animation may skip on_closed. */
+    leave_wifi();
     gtk_stack_set_visible_child_name(GTK_STACK(stack), "main");
-    g_clear_object(&cancel);
-    cancel = g_cancellable_new();
     GtkWidget *first = gtk_grid_get_child_at(GTK_GRID(grid), 0, 0);
     if (first)
         gtk_widget_grab_focus(tile_of(first)->toggle);
 }
 
-static void on_closed(gpointer p) { if (cancel) g_cancellable_cancel(cancel); }
+static void on_closed(gpointer p) { leave_wifi(); }
+
+static void on_panels_changed(gpointer data)
+{
+    if (!quick_is_open())
+        leave_wifi();
+}
 
 void quick_init(void)
 {
@@ -571,6 +617,7 @@ void quick_init(void)
     gtk_box_append(GTK_BOX(root), footer);
 
     panel = panel_new("quick", "Quick settings", root, GTK_ALIGN_END, GTK_ALIGN_END, on_opened, on_closed);
+    panels_watch(root, on_panels_changed, NULL);
     g_signal_connect(andesite_settings(), "changed", G_CALLBACK(update_settings), NULL);
     g_signal_connect(adw_style_manager_get_default(), "notify::dark", G_CALLBACK(update_settings), NULL);
     g_signal_connect(andesite_audio_get(), "changed", G_CALLBACK(update_audio), NULL);
