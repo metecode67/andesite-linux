@@ -36,21 +36,23 @@ def load_graph(targets, *, strict=False):
     # map above, and keep all read errors for whole-tree or self-hosted builds.
     bad = dict(unreadable) if strict or not targets else {}
 
-    def find(dep):
+    def find_with_read_errors(dep):
         m = andesite.DEP_RE.fullmatch(dep)
         if m and m[1] in unreadable:
             # Do not silently substitute a virtual provider for an unreadable
             # recipe of the explicitly requested name.
             bad[m[1]] = unreadable[m[1]]
-            return None, True
-        return names.find(dep), False
+            return None
+        return names.find(dep)
 
+    # The usual healthy tree needs no additional matching per dependency.
+    find = find_with_read_errors if unreadable else names.find
     graph, todo, unknown = {}, [], []
     for target in targets or recipes:
-        owner, broken = find(target)
+        owner = find(target)
         if owner:
             todo.append(owner)
-        elif not broken:
+        elif andesite.DEP_RE.fullmatch(target)[1] not in bad:
             unknown.append(target)
     if unknown:
         raise andesite.Error("no recipe for: " + " ".join(unknown))
@@ -63,7 +65,7 @@ def load_graph(targets, *, strict=False):
         def resolve(deps):
             out = set()
             for d in deps:
-                owner, _ = find(d)
+                owner = find(d)
                 if owner is None:
                     bad.setdefault(n, f"{n}: no recipe satisfies dependency {d}")
                 elif owner != n:
