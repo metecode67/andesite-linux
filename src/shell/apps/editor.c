@@ -51,13 +51,16 @@ static void pref_set(const char *key, gboolean v)
 static Doc *page_doc(AdwTabPage *p) { return p ? g_object_get_data(G_OBJECT(adw_tab_page_get_child(p)), "doc") : NULL; }
 static Doc *current(Editor *e) { return page_doc(adw_tab_view_get_selected_page(ADW_TAB_VIEW(e->tabs))); }
 
+static char *file_name(GFile *f)
+{
+  g_autofree char *base = g_file_get_basename(f);
+  return g_filename_display_name(base);
+}
+
 static char *doc_name(Doc *d)
 {
   GFile *f = gtk_source_file_get_location(d->file);
-  if (!f)
-    return g_strdup(d->untitled);
-  g_autofree char *base = g_file_get_basename(f);
-  return g_filename_display_name(base);
+  return f ? file_name(f) : g_strdup(d->untitled);
 }
 
 static gboolean modified(Doc *d) { return gtk_text_buffer_get_modified(GTK_TEXT_BUFFER(d->buffer)); }
@@ -157,6 +160,20 @@ static void show_error(Doc *d, const char *heading, const char *text)
   adw_dialog_present(a, d->editor->window);
 }
 
+/* A long filename can be wider than the alert heading. The body wraps it. */
+static void show_file_error(Doc *d, const char *heading, GFile *file, const char *text)
+{
+  /* GIO often includes the full path. Other errors give only the reason. */
+  g_autofree char *path = g_file_get_parse_name(file);
+  if (strstr(text, path)) {
+    show_error(d, heading, text);
+    return;
+  }
+  g_autofree char *name = file_name(file);
+  g_autofree char *body = g_strdup_printf("“%s”\n%s", name, text);
+  show_error(d, heading, body);
+}
+
 /* --- Watching the file --------------------------------------------------- */
 
 static void on_monitor(GFileMonitor *m, GFile *a, GFile *b, GFileMonitorEvent ev, gpointer data)
@@ -236,8 +253,7 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
     adw_banner_set_title(ADW_BANNER(d->banner), "This is not a text file. It is shown, but cannot be changed here");
     adw_banner_set_button_label(ADW_BANNER(d->banner), NULL);
   } else if (!ok) {
-    g_autofree char *name = doc_name(d), *heading = g_strdup_printf("Cannot open “%s”", name);
-    show_error(d, heading, e->message);
+    show_file_error(d, "Cannot open the file", gtk_source_file_get_location(d->file), e->message);
     gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
     /* Keep the editor open behind the error if this was its only tab. */
     if (adw_tab_view_get_n_pages(ADW_TAB_VIEW(d->editor->tabs)) == 1)
@@ -338,9 +354,9 @@ static void on_saved(GObject *source, GAsyncResult *res, gpointer root)
     return;
   }
   if (!ok) {
-    g_autofree char *name = doc_name(d), *heading = g_strdup_printf("Cannot save “%s”", name);
+    GFile *target = gtk_source_file_saver_get_location(GTK_SOURCE_FILE_SAVER(source));
     d->close_after = ed->quitting = FALSE;
-    show_error(d, heading, e->message);
+    show_file_error(d, "Cannot save the file", target, e->message);
     return;
   }
   gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
@@ -449,8 +465,8 @@ static gboolean on_close_page(AdwTabView *t, AdwTabPage *p, gpointer data)
     return GDK_EVENT_STOP;
   g_autofree char *name = doc_name(d);
   adw_tab_view_set_selected_page(t, p);
-  AdwDialog *a = adw_alert_dialog_new(NULL, "Changes that are not saved are lost.");
-  adw_alert_dialog_format_heading(ADW_ALERT_DIALOG(a), "Save “%s” before closing?", name);
+  g_autofree char *body = g_strdup_printf("If you close “%s” without saving, your changes will be lost.", name);
+  AdwDialog *a = adw_alert_dialog_new("Save changes before closing?", body);
   adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(a), "cancel", "_Cancel", "discard", "_Discard", "save", "_Save", NULL);
   adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(a), "discard", ADW_RESPONSE_DESTRUCTIVE);
   adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(a), "save", ADW_RESPONSE_SUGGESTED);
