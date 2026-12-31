@@ -600,7 +600,22 @@ install_boot() {
 		sed -i 's/^CRYPTSETUP=.*/CRYPTSETUP=yes/' "$T/etc/mkinitramfs.conf"
 	fi
 	cmd=${cmd% }
-	sed -i "s|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX=\"${cmd//|/\\|}\"|" "$T/etc/default/grub"
+	# Write the value as a single-quoted shell string so quotes, backslashes
+	# and metacharacters in KERNEL_OPTIONS cannot change /etc/default/grub.
+	local quoted="'" rest=$cmd piece
+	while [[ $rest == *"'"* ]]; do
+		piece=${rest%%"'"*}
+		quoted+="$piece'\\''"
+		rest=${rest#*"'"}
+	done
+	quoted+="$rest'"
+	GRUB_LINE="GRUB_CMDLINE_LINUX=$quoted" awk '
+		BEGIN { line = ENVIRON["GRUB_LINE"] }
+		/^GRUB_CMDLINE_LINUX=/ { print line; next }
+		{ print }
+	' "$T/etc/default/grub" >"$T/etc/default/grub.new" &&
+		mv "$T/etc/default/grub.new" "$T/etc/default/grub" ||
+		fail "The kernel command line could not be saved."
 	if [[ $cmd == *console=ttyS* ]]; then
 		sed -i -e 's/^#GRUB_TERMINAL=.*/GRUB_TERMINAL="console serial"/' -e 's/^#GRUB_SERIAL_COMMAND/GRUB_SERIAL_COMMAND/' "$T/etc/default/grub"
 	fi

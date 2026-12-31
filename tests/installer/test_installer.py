@@ -346,6 +346,38 @@ mount_manual() { echo "prepare: $BOOT_DISK"; exit 0; }
         log = self.shell(f"MOUNTS='{mounts}'; SWAP_TYPE=ext4; mount_manual", success=False)
         self.assertNotIn("mkswap", log)
 
+    def test_kernel_options_are_written_literally(self):
+        """Quotes, backslashes, shell characters and & must not corrupt /etc/default/grub."""
+        value = 'acpi_osi="Windows 2020" x&y \\ \'q | keep $HOME console=ttyS0,115200'
+        with tempfile.TemporaryDirectory() as target:
+            t = Path(target)
+            (t / "etc/default").mkdir(parents=True)
+            (t / "etc/andesite").mkdir(parents=True)
+            (t / "etc/default/grub").write_text(
+                'GRUB_TIMEOUT=4\nGRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n'
+                '#GRUB_TERMINAL="console serial"\n#GRUB_SERIAL_COMMAND="serial --unit=0 --speed=115200"\n')
+            cmd = STUBS + r'''
+T=$ANDESITE_TARGET
+KERNEL_OPTIONS=$KERNEL_OPTIONS_VALUE
+CRYPT_DEV=
+BOOT_DISK=none
+in_target() { :; }
+mountpoint() { return 1; }
+install_boot
+'''
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), ANDESITE_TARGET=target, KERNEL_OPTIONS_VALUE=value)
+            r = subprocess.run(["bash", "-c", cmd], env=env, text=True, capture_output=True, timeout=5)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            grub = t / "etc/default/grub"
+            text = grub.read_text()
+            self.assertIn('GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"', text)
+            self.assertIn('GRUB_TERMINAL="console serial"', text)
+            self.assertIn('GRUB_SERIAL_COMMAND="serial --unit=0 --speed=115200"', text)
+            read = subprocess.run(["bash", "-c", '. "$1"; printf "%s" "$GRUB_CMDLINE_LINUX"', "test", str(grub)],
+                                  text=True, capture_output=True, timeout=5)
+            self.assertEqual(read.returncode, 0, read.stderr)
+            self.assertEqual(read.stdout, value)
+
     def test_new_swap_requires_explicit_format(self):
         mounts = "/dev/data2:swap:mkswap /dev/data3:/home:keep /dev/data1:/:keep"
         self.assertEqual(self.plan(mounts, "SWAP_TYPE=ext4"), "")
