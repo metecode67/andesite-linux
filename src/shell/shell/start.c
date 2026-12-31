@@ -278,6 +278,8 @@ static void on_results(ResultKind source, GPtrArray *list, gpointer data)
     mark_first();
     if (form == SEARCH)
         gtk_widget_set_visible(stack, start_query_first(&query) != NULL);
+    if (source == RESULT_FILE || source == RESULT_PACKAGE)
+        start_query_found(&query); /* the others come at once, before on_search() ends */
 }
 
 static void on_search(GtkEditable *e, gpointer data)
@@ -286,16 +288,19 @@ static void on_search(GtkEditable *e, gpointer data)
     if (form == SEARCH && !*text)
         gtk_widget_set_visible(stack, FALSE); /* else on_results() decides */
     if (!*text) {
+        start_query_clear(&query);
         gtk_stack_set_visible_child_name(GTK_STACK(stack), form == LAUNCHER ? "all" : "home");
         gtk_widget_set_visible(all_button, TRUE);
         return;
     }
     if (!start_is_open())
         return; /* a pending search-changed timeout after the panel closed */
-    query.pending = g_cancellable_new();
+    GCancellable *pending = start_query_begin(&query);
+    if (!pending)
+        return; /* Enter was faster than the delay of search-changed */
     gtk_stack_set_visible_child_name(GTK_STACK(stack), "results");
     gtk_widget_set_visible(all_button, FALSE);
-    search_run(text, query.pending, on_results, GUINT_TO_POINTER(query.generation));
+    search_run(text, pending, on_results, GUINT_TO_POINTER(query.generation));
 }
 
 static void on_search_escape(GtkSearchEntry *e, gpointer data)
