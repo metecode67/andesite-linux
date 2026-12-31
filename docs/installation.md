@@ -55,11 +55,25 @@ The user of the live system is `live`, without a password; `doas` runs a command
 as root.
 
 The live system finds a wired network by itself. Wireless networks are in the
-quick settings of the desktop; in text mode:
+quick settings of the desktop; in text mode, start the wireless utility:
+
+```sh
+iwctl
+```
+
+At its prompt, list the wireless devices, then scan for nearby networks. Replace
+`wlan0` with the device name from the list and `Network name` with the network
+you want to join. Wait for the scan to finish; repeat `get-networks` if necessary.
 
 ```
-iwctl station wlan0 connect "Network name"
+device list
+station wlan0 scan
+station wlan0 get-networks
+station wlan0 connect "Network name"
 ```
+
+Enter the Wi-Fi password when prompted, not on the command line. Type `exit`
+to return to the shell.
 
 ## Install
 
