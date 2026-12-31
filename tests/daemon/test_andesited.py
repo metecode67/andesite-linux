@@ -648,6 +648,31 @@ class NetworkTest(Base):
                            capture_output=True, text=True)
         self.assertIn("Not for you", r.stderr)
 
+    def test_dhcp_dns_round_trip(self):
+        self.unlock(self.anna)
+
+        def apply(device, servers):
+            self.anna.call("Network.SetAddressing", "sa{sv}", device, {"dhcp": ["b", True], "dns": ["as", servers]})
+
+        # Both use DHCP. Only Wi-Fi has an explicit override; the global
+        # resolver may come from a different connection (including a VPN).
+        override = ["9.9.9.9", "2620:fe::fe"]
+        apply("wlan0", override)
+        saved = self.read("etc/dhcpcd.conf")
+        devices = {d["name"]: d for d in self.ben.call("Network.ListDevices")}
+        for name, expected in (("eth0", []), ("wlan0", override)):
+            d = devices[name]
+            self.assertTrue(d["dhcp"])
+            self.assertEqual(d["dns"], ["192.168.1.1"])
+            self.assertEqual(d["configured_dns"], expected)
+            apply(name, d["configured_dns"])
+            self.assertEqual(self.read("etc/dhcpcd.conf"), saved)
+
+        # Clearing the override restores automatic DNS without touching resolv.conf.
+        apply("wlan0", [])
+        self.assertEqual(self.read("etc/dhcpcd.conf"), "hostname\n")
+        self.assertEqual(self.read("etc/resolv.conf"), "nameserver 192.168.1.1\nnameserver junk\n")
+
     def test_addressing(self):
         self.unlock(self.anna)
         good = {"dhcp": ["b", False], "address": ["s", "10.0.0.2/24"], "gateway": ["s", "10.0.0.1"], "dns": ["as", ["9.9.9.9", "2620:fe::fe"]]}

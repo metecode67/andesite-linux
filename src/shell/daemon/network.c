@@ -390,8 +390,10 @@ static char *conf_without(const char *dev, char **address, char **gateway, char 
 			*address = g_strdup(*l + strlen("static ip_address="));
 		else if (g_str_has_prefix(*l, "static routers=") && gateway)
 			*gateway = g_strdup(*l + strlen("static routers="));
-		else if (g_str_has_prefix(*l, "static domain_name_servers=") && dns)
+		else if (g_str_has_prefix(*l, "static domain_name_servers=") && dns) {
+			g_free(*dns);
 			*dns = g_strdup(*l + strlen("static domain_name_servers="));
+		}
 	}
 	return g_string_free(s, FALSE);
 }
@@ -498,7 +500,14 @@ static void list_devices(Call *c)
 	g_variant_builder_init(&b, G_VARIANT_TYPE("aa{sv}"));
 	for (guint i = 0; i < a->len; i++) {
 		const Link *l = g_ptr_array_index(a, i);
-		g_autofree char *address = NULL, *rest = conf_without(l->name, &address, NULL, NULL), *speed = net_attr(l->name, "speed");
+		g_autofree char *address = NULL, *override = NULL, *rest = conf_without(l->name, &address, NULL, &override);
+		g_autofree char *speed = net_attr(l->name, "speed");
+		g_auto(GStrv) servers = g_strsplit_set(override ? override : "", " \t", -1);
+		GVariantBuilder configured;
+		g_variant_builder_init(&configured, G_VARIANT_TYPE_STRING_ARRAY);
+		for (char **s = servers; *s; s++)
+			if (is_ip(*s))
+				g_variant_builder_add(&configured, "s", *s);
 		gint64 mbit = speed ? g_ascii_strtoll(speed, NULL, 10) : 0;
 		GVariantBuilder as;
 		g_variant_builder_init(&as, G_VARIANT_TYPE_STRING_ARRAY);
@@ -511,7 +520,8 @@ static void list_devices(Call *c)
 		dict_add(&b, "mac", g_variant_new_string(l->mac ? l->mac : ""));
 		dict_add(&b, "addresses", g_variant_builder_end(&as));
 		dict_add(&b, "gateway", g_variant_new_string(l->gateway ? l->gateway : ""));
-		dict_add(&b, "dns", dns);
+		dict_add(&b, "dns", dns); /* effective system resolver, not a device override */
+		dict_add(&b, "configured_dns", g_variant_builder_end(&configured));
 		dict_add(&b, "dhcp", g_variant_new_boolean(!address));
 		dict_add(&b, "speed", g_variant_new_uint32(mbit > 0 ? (guint32)mbit : 0));
 		g_variant_builder_close(&b);

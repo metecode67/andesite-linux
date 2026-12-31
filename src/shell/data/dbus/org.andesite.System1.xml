@@ -112,7 +112,8 @@
     <property name="WifiEnabled" type="b" access="read"/>
     <property name="Ssid" type="s" access="read"/>
     <property name="Strength" type="u" access="read"/> <!-- 0 to 100 -->
-    <!-- [free] name s, type s, state s, mac s, addresses as, gateway s, dns as, dhcp b, speed u -->
+    <!-- [free] name s, type s, state s, mac s, addresses as, gateway s, dns as (effective system resolver),
+         configured_dns as (explicit DNS for this device; empty uses the network), dhcp b, speed u -->
     <method name="ListDevices">
       <arg name="devices" type="aa{sv}" direction="out"/>
     </method>
