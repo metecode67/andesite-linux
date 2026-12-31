@@ -2,6 +2,8 @@
 #include "setup.h"
 #include <glib/gi18n.h>
 #include <glib/gstdio.h>
+#include <grp.h>
+#include <pwd.h>
 
 static void set(char **p, const char *v)
 {
@@ -335,8 +337,9 @@ static char *ascii_name(const char *s)
 
 static gboolean good_user(const char *s)
 {
-	return g_regex_match_simple("^[a-z_][a-z0-9_-]{0,30}$", s, 0, 0) && !g_str_equal(s, "root") && !g_str_equal(s, "live") &&
-	       !g_str_equal(s, "greeter") && !g_str_equal(s, "nobody") && !g_str_equal(s, "daemon") && !g_str_equal(s, "bin");
+	return g_regex_match_simple("^[a-z_][a-z0-9_-]{0,30}$", s, 0, 0) && !getpwnam(s) && !getgrnam(s) &&
+	       !g_str_equal(s, "root") && !g_str_equal(s, "live") && !g_str_equal(s, "greeter") &&
+	       !g_str_equal(s, "nobody") && !g_str_equal(s, "daemon") && !g_str_equal(s, "bin");
 }
 
 static gboolean good_host(const char *s) { return g_regex_match_simple("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$", s, 0, 0); }

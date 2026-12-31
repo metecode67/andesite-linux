@@ -2,6 +2,8 @@
  * main loop so the page opens at once and stays responsive. */
 #include "setup.h"
 #include <glib/gstdio.h>
+#include <grp.h>
+#include <pwd.h>
 
 static GtkWidget *find_widget(GtkWidget *widget, GType type)
 {
@@ -33,9 +35,70 @@ static gboolean loaded(Flow *f, GtkWidget *box, guint expected)
 	return g_list_model_get_n_items(G_LIST_MODEL(model)) == expected && f->a.timezone && g_str_equal(f->a.timezone, "America/New_York");
 }
 
+static gboolean reserved_name(const char *s)
+{
+	return g_str_equal(s, "root") || g_str_equal(s, "live") || g_str_equal(s, "greeter") || g_str_equal(s, "nobody") ||
+	       g_str_equal(s, "daemon") || g_str_equal(s, "bin");
+}
+
+static void collect_entry_rows(GtkWidget *widget, GPtrArray *rows)
+{
+	if (G_TYPE_CHECK_INSTANCE_TYPE(widget, ADW_TYPE_ENTRY_ROW))
+		g_ptr_array_add(rows, widget);
+	for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child))
+		collect_entry_rows(child, rows);
+}
+
+static void test_account_names(void)
+{
+	g_autoptr(GtkWidget) next = g_object_ref_sink(gtk_button_new());
+	Flow f = { .next = next };
+	g_autoptr(GtkWidget) window = g_object_ref_sink(gtk_window_new());
+	GtkWidget *page = page_account(&f);
+	gtk_window_set_child(GTK_WINDOW(window), page);
+
+	g_autoptr(GPtrArray) rows = g_ptr_array_new();
+	collect_entry_rows(page, rows);
+	g_assert_cmpuint(rows->len, ==, 5);
+	GtkEditable *full = rows->pdata[0], *user = rows->pdata[1], *pass = rows->pdata[2], *again = rows->pdata[3];
+	gtk_editable_set_text(full, "Ada Lovelace");
+	gtk_editable_set_text(pass, "secret1");
+	gtk_editable_set_text(again, "secret1");
+
+	g_autofree char *existing_account = NULL;
+	for (struct passwd *p = getpwent(); p; p = getpwent())
+		if ((p->pw_uid < 1000 || p->pw_uid >= 65534) && !reserved_name(p->pw_name) &&
+		    g_regex_match_simple("^[a-z_][a-z0-9_-]{0,30}$", p->pw_name, 0, 0)) {
+			existing_account = g_strdup(p->pw_name);
+			break;
+		}
+	endpwent();
+	g_assert_nonnull(existing_account);
+	gtk_editable_set_text(user, existing_account);
+	g_assert_false(gtk_widget_get_sensitive(next));
+
+	g_autofree char *existing_group = NULL;
+	for (struct group *g = getgrent(); g; g = getgrent())
+		if (g_regex_match_simple("^[a-z_][a-z0-9_-]{0,30}$", g->gr_name, 0, 0) && !reserved_name(g->gr_name) &&
+		    !getpwnam(g->gr_name)) {
+			existing_group = g_strdup(g->gr_name);
+			break;
+		}
+	endgrent();
+	g_assert_nonnull(existing_group);
+	gtk_editable_set_text(user, existing_group);
+	g_assert_false(gtk_widget_get_sensitive(next));
+
+	const char *fresh = "andesite-new-user";
+	g_assert_null(getpwnam(fresh));
+	g_assert_null(getgrnam(fresh));
+	gtk_editable_set_text(user, fresh);
+	g_assert_true(gtk_widget_get_sensitive(next));
+}
+
 int main(int argc, char **argv)
 {
-	gtk_init();
+	adw_init();
 
 	g_autofree char *dir = g_dir_make_tmp("andesite-zones-XXXXXX", NULL);
 	g_assert_nonnull(dir);
@@ -76,6 +139,9 @@ int main(int argc, char **argv)
 	g_unlink(path);
 	g_rmdir(dir);
 	g_free(f.a.language);
+
+	test_account_names();
+
 	g_print("ok\n");
 	return 0;
 }
