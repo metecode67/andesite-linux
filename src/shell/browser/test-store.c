@@ -1,6 +1,35 @@
 /* Each test has its own data, configuration and state directories. */
 #include "store.h"
 #include <glib/gstdio.h>
+#include <string.h>
+
+static gboolean file_contains(const char *path, const char *needle)
+{
+    g_autofree char *data = NULL;
+    gsize len = 0, n = strlen(needle);
+    if (!g_file_get_contents(path, &data, &len, NULL) || len < n)
+        return FALSE;
+    for (gsize i = 0; i + n <= len; i++)
+        if (!memcmp(data + i, needle, n))
+            return TRUE;
+    return FALSE;
+}
+
+static void test_forgetting(void)
+{
+    store_init();
+    const char *uri = "https://secret.example/private-page";
+    store_visit(uri, "Secret");
+    store_forget(uri);
+    g_autoptr(GPtrArray) left = store_history("secret", 10);
+    g_assert_cmpuint(left->len, ==, 0);
+    g_autofree char *dir = g_build_filename(g_get_user_data_dir(), "andesite-browser", NULL);
+    g_autofree char *db = g_build_filename(dir, "history.db", NULL);
+    g_autofree char *wal = g_build_filename(dir, "history.db-wal", NULL);
+    g_assert_false(file_contains(db, "secret.example"));
+    g_assert_false(file_contains(wal, "secret.example"));
+    store_close();
+}
 
 static void test_restore(void)
 {
@@ -111,5 +140,6 @@ int main(int argc, char **argv)
     g_test_add_func("/browser/suggestions", test_suggestions);
     g_test_add_func("/browser/origins", test_origins);
     g_test_add_func("/browser/site-settings", test_site_settings);
+    g_test_add_func("/browser/forgetting", test_forgetting);
     return g_test_run();
 }
