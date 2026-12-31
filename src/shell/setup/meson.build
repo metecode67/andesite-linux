@@ -4,6 +4,8 @@ setup_common = static_library('setup-common', 'flow.c', 'choice.c', 'pages.c', s
 if desktop_tests
   page_test = executable('test-setup-pages', 'test-setup-pages.c', link_with: setup_common, dependencies: [andesite_dep])
   test('setup pages', test_session, args: [page_test], env: ['G_DEBUG=fatal-criticals'], timeout: 60)
+  choice_test = executable('test-choice', 'test-choice.c', link_with: setup_common, dependencies: [andesite_dep])
+  test('setup choice', test_session, args: [choice_test], env: ['G_DEBUG=fatal-criticals'], timeout: 60)
 endif
 
 executable('andesite-setup', 'assistant.c', '../greeter/client.c',
