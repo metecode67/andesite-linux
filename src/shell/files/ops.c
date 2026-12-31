@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glib/gstdio.h>
 #include <mntent.h>
 #include <stdio.h>
 #include <string.h>
@@ -530,15 +531,80 @@ static gboolean copy_link(const char *from, const char *to, gboolean replace, co
   return commit(temp, to, replace, error);
 }
 
-static gboolean copy_fifo(const char *to, gboolean replace, const struct stat *st, GError **error)
+/* POSIX access ACLs apply to pipes, but Linux user.* attributes and default
+ * ACLs do not. A newly created pipe may inherit its directory's access ACL. */
+static int copy_fifo_acl(const char *in, const char *out)
+{
+  const char acl[] = "system.posix_acl_access";
+  ssize_t len = getxattr(in, acl, NULL, 0);
+  if (len < 0) {
+    if (errno != ENODATA && errno != EOPNOTSUPP)
+      return -1;
+    if (!removexattr(out, acl) || errno == ENODATA || errno == EOPNOTSUPP)
+      return 0;
+    return -1;
+  }
+  g_autofree char *value = g_malloc(MAX(len, 1));
+  ssize_t read_len = getxattr(in, acl, value, len);
+  if (read_len < 0)
+    return -1;
+  if (read_len != len) {
+    errno = EAGAIN;
+    return -1;
+  }
+  return setxattr(out, acl, value, len, 0);
+}
+
+static int finish_fifo(const char *from, const char *temp, const struct stat *original)
+{
+  /* A data fd on either end changes pipe semantics and can require permissions
+   * the user does not have. O_PATH pins the inode without opening the pipe. */
+  g_autofd int in = open(from, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (in < 0)
+    return -1;
+  g_autofd int out = open(temp, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (out < 0)
+    return -1;
+  struct stat src, dst;
+  if (fstat(in, &src) || fstat(out, &dst))
+    return -1;
+  if (!S_ISFIFO(src.st_mode) || !S_ISFIFO(dst.st_mode) || !same_state(original, &src)) {
+    errno = EBUSY;
+    return -1;
+  }
+  /* xattr and chmod cannot use an O_PATH descriptor directly. These proc
+   * paths name the pinned inodes, not the original directory entries. */
+  g_autofree char *src_ref = g_strdup_printf("/proc/self/fd/%d", in);
+  g_autofree char *dst_ref = g_strdup_printf("/proc/self/fd/%d", out);
+  mode_t mode = src.st_mode & 07777;
+  if (geteuid() == 0) {
+    if (fchownat(out, "", src.st_uid, src.st_gid, AT_EMPTY_PATH))
+      mode &= 0777;
+  } else if (src.st_uid != geteuid()) {
+    mode &= 0777;
+  }
+  struct timespec times[] = { src.st_atim, src.st_mtim };
+  if (copy_fifo_acl(src_ref, dst_ref) || chmod(dst_ref, mode) || utimensat(out, "", times, AT_EMPTY_PATH))
+    return -1;
+  struct stat after;
+  if (fstat(in, &after))
+    return -1;
+  if (src.st_ctim.tv_sec != after.st_ctim.tv_sec || src.st_ctim.tv_nsec != after.st_ctim.tv_nsec) {
+    errno = EBUSY;
+    return -1;
+  }
+  return 0;
+}
+
+static gboolean copy_fifo(const char *from, const char *to, gboolean replace, const struct stat *st, GError **error)
 {
   g_autofree char *temp = temp_name(to);
-  if (mkfifo(temp, st->st_mode & 0777))
+  if (mkfifo(temp, 0600))
     return fail(error, errno, to, "Cannot create");
-  int fd = open(temp, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-  if (fd >= 0) {
-    copy_metadata(fd, fd, st);
-    close(fd);
+  if (finish_fifo(from, temp, st)) {
+    int e = errno;
+    unlink(temp);
+    return fail(error, e, to, "Cannot copy named pipe to");
   }
   return commit(temp, to, replace, error);
 }
@@ -665,7 +731,7 @@ retry_stat:
     else if (S_ISDIR(st.st_mode))
       ok = merge || mkdir(*to, 0700) == 0 || fail(error, errno, *to, "Cannot create the folder");
     else if (S_ISFIFO(st.st_mode))
-      ok = copy_fifo(*to, replace, &st, error);
+      ok = copy_fifo(from, *to, replace, &st, error);
     else {
       g_autofree char *name = g_filename_display_name(from);
       g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "“%s” is a device or socket and cannot be copied", name);

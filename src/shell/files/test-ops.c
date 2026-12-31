@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glib/gstdio.h>
+#include <linux/posix_acl.h>
 #include <sched.h>
 #include <string.h>
 #include <sys/mount.h>
@@ -790,6 +791,104 @@ static void fifo_replace(const char *s, const char *d)
 }
 static void test_fifo_replace(void) { on_both(fifo_replace); }
 
+/* Metadata-only copies must not open either end of a pipe. */
+static void fifo_modes(const char *s, const char *d)
+{
+  g_autofree char *pipe = at(s, "pipe"), *target = at(d, "pipe");
+  const struct timespec times[] = { { 1000000000, 123000000 }, { 1000000001, 456000000 } };
+  Answer a = { CONFLICT_REPLACE };
+  for (int move = 0; move <= 1; move++) {
+    put(d, "pipe", "old");
+    g_assert_no_errno(mkfifo(pipe, 0600));
+    g_assert_no_errno(chmod(pipe, 0222));
+    g_assert_no_errno(utimensat(AT_FDCWD, pipe, times, 0));
+    mode_t mask = umask(0022);
+    run_ok(move ? OP_MOVE : OP_COPY, pipe, d, &a);
+    umask(mask);
+    struct stat st;
+    g_assert_no_errno(lstat(target, &st));
+    g_assert_true(S_ISFIFO(st.st_mode));
+    g_assert_cmpint(st.st_mode & 0777, ==, 0222);
+    g_assert_cmpint(st.st_atim.tv_sec, ==, times[0].tv_sec);
+    g_assert_cmpint(st.st_atim.tv_nsec, ==, times[0].tv_nsec);
+    g_assert_cmpint(st.st_mtim.tv_sec, ==, times[1].tv_sec);
+    g_assert_cmpint(st.st_mtim.tv_nsec, ==, times[1].tv_nsec);
+    g_assert_cmpint(have(s, "pipe"), ==, !move);
+    if (!move)
+      wipe(pipe);
+    wipe(target);
+  }
+}
+static void test_fifo_modes(void) { on_both(fifo_modes); }
+
+static gboolean fail_fifo_time;
+int __real_utimensat(int, const char *, const struct timespec [2], int);
+int __wrap_utimensat(int fd, const char *name, const struct timespec ts[2], int flags)
+{
+  if (fail_fifo_time && (flags & AT_EMPTY_PATH) && !*name) {
+    errno = EIO;
+    return -1;
+  }
+  return __real_utimensat(fd, name, ts, flags);
+}
+
+static void fifo_rollback(const char *s, const char *d)
+{
+  struct stat a, b;
+  g_assert_no_errno(stat(s, &a));
+  g_assert_no_errno(stat(d, &b));
+  g_autofree char *pipe = at(s, "pipe");
+  g_assert_no_errno(mkfifo(pipe, 0600));
+  put(d, "pipe", "keep this");
+  Answer ans = { CONFLICT_REPLACE };
+  g_autoptr(GError) e = NULL;
+  fail_fifo_time = TRUE;
+  file_op_free(run(a.st_dev == b.st_dev ? OP_COPY : OP_MOVE, pipe, d, &ans, NULL, &e));
+  fail_fifo_time = FALSE;
+  g_assert_error(e, G_IO_ERROR, (int)g_io_error_from_errno(EIO));
+  g_assert_true(have(s, "pipe"));
+  assert_text(d, "pipe", "keep this");
+  g_assert_cmpuint(count(d), ==, 1);  /* no staging file remains */
+}
+static void test_fifo_rollback(void) { on_both(fifo_rollback); }
+
+/* The ACL wire format is little-endian: version, then tag/perm and ID pairs.
+ * Use a mapped ID so this also works inside a single-ID user namespace. */
+static void test_fifo_acl(void)
+{
+  g_autofree char *s = fresh(disk), *d = fresh(disk), *pipe = at(s, "pipe"), *target = at(d, "pipe");
+  const char access[] = "system.posix_acl_access";
+  const guint32 acl[] = {
+    GUINT32_TO_LE(2),
+    GUINT32_TO_LE(ACL_USER_OBJ | (2u << 16)), G_MAXUINT32,
+    GUINT32_TO_LE(ACL_USER | (2u << 16)), GUINT32_TO_LE(geteuid()),
+    GUINT32_TO_LE(ACL_GROUP_OBJ | (2u << 16)), G_MAXUINT32,
+    GUINT32_TO_LE(ACL_MASK | (2u << 16)), G_MAXUINT32,
+    GUINT32_TO_LE(ACL_OTHER | (2u << 16)), G_MAXUINT32,
+  };
+  g_assert_no_errno(mkfifo(pipe, 0600));
+  if (setxattr(pipe, access, acl, sizeof acl, 0) && errno == EOPNOTSUPP) {
+    g_test_skip("this file system has no POSIX ACLs");
+  } else {
+    guint32 got[G_N_ELEMENTS(acl)];
+    /* No inherited ACL at the destination: the source ACL must supply it. */
+    g_assert_cmpint(getxattr(pipe, access, got, sizeof got), ==, sizeof got);
+    run_ok(OP_COPY, pipe, d, NULL);
+    g_assert_cmpint(getxattr(target, access, got, sizeof got), ==, sizeof got);
+    g_assert_cmpmem(got, sizeof got, acl, sizeof acl);
+    /* Conversely a default ACL on the destination folder must not grant
+     * access that the source did not have. */
+    g_assert_no_errno(removexattr(pipe, access));
+    g_assert_no_errno(setxattr(d, "system.posix_acl_default", acl, sizeof acl, 0));
+    Answer a = { CONFLICT_REPLACE };
+    run_ok(OP_COPY, pipe, d, &a);
+    g_assert_cmpint(getxattr(target, access, got, sizeof got), ==, -1);
+    g_assert_cmpint(errno, ==, ENODATA);
+  }
+  wipe(s);
+  wipe(d);
+}
+
 static void test_xattr(void)
 {
   g_autofree char *d = fresh(disk), *sub = at(d, "sub"), *f = at(d, "f"), *t = at(d, "sub/f");
@@ -836,6 +935,9 @@ int main(int argc, char **argv)
   g_test_add_func("/ops/delete-read-errors", test_delete_errors);
   g_test_add_func("/ops/trash", test_trash);
   g_test_add_func("/ops/fifo-replace", test_fifo_replace);
+  g_test_add_func("/ops/fifo-modes", test_fifo_modes);
+  g_test_add_func("/ops/fifo-acl", test_fifo_acl);
+  g_test_add_func("/ops/fifo-rollback", test_fifo_rollback);
   g_test_add_func("/ops/ordinary-files-folder", test_ordinary_files_folder);
   g_test_add_func("/ops/trash-like-folder", test_trash_like_folder);
   g_test_add_func("/ops/trash-info-paths", test_trash_info_paths);
