@@ -19,7 +19,7 @@ Andesite system, and without it there can be no more updates for them.
 
 1. Open **Actions, Build and publish, Run workflow** and select the intended
    branch.
-2. If publishing, fill in the release name, such as `1.0-test1`. It must start with a
+2. If publishing, fill in the release name, such as `1.0-test2`. It must start with a
    digit, contain only letters, digits, dots and dashes, and not be an existing
    tag. This names the GitHub release and tag; the version inside the images
    and in the asset filenames comes from `DISTRO_VERSION` in `distro.conf`.

@@ -19,7 +19,7 @@ on:
         default: true
       version:
         description: Name of the release
-        default: 1.0-test1
+        default: 1.0-test2
       test-version:
         description: Mark it as a test version
         type: boolean

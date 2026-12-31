@@ -6,7 +6,7 @@ recipes, init setup, installer and images are all in this repository.
 
 > **Status: in development.** The images build, start, install and run in a
 > virtual machine, on BIOS and UEFI. Nothing has been tested on a real computer
-> yet. Images to download will be under
+> yet. Images to download are under
 > [Releases](https://github.com/metecode67/andesite-linux/releases).
 
 ![The Andesite desktop with the Start menu open](docs/screenshots/start-menu.jpg)
