@@ -642,6 +642,23 @@ class ServicesTest(Base):
         for bad in ("../../etc/passwd", "--help", "nothing", "", "getty", "a/b"):
             self.denied("InvalidArgument", self.anna, "Services.Start", "s", bad)
 
+    def test_explicitly_started_services(self):
+        self.put("usr/lib/dinit.d/serial-getty-port", "description = Serial login on $1\ntype = process\n")
+        self.fake("dinitctl", """cat <<'LIST'
+[[+]     ] sshd (pid: 12)
+[[+]     ] getty@tty1 (pid: 341)
+[[+]     ] serial-getty-port@ttyS0-115200 (pid: 382)
+[[+]     ] missing@tty2 (pid: 383)
+[[+]     ] getty@bad/name
+[     {X}] dbus (exit status: 1)
+LIST""")
+        rows = self.ben.call("Services.ListServices")
+        self.assertEqual([r["name"] for r in rows], ["dbus", "getty@tty1", "serial-getty-port@ttyS0-115200", "sshd"])
+        self.assertEqual([r["state"] for r in rows], ["failed", "running", "running", "running"])
+        self.assertTrue(rows[1]["enabled"])
+        self.assertFalse(rows[2]["enabled"])
+        self.assertEqual(rows[2]["description"], "Serial login on ttyS0-115200")
+
     def watched(self):
         return [set(x.split("%n ")[1].split()) for x in (self.t / "ran").read_text().splitlines() if x.startswith("dinit-monitor")]
 
