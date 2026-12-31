@@ -219,6 +219,43 @@ static void test_language(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void test_open_failure(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorOpenFail", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-openfail-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autoptr(GFile) file = g_file_new_for_path(dir);
+  load(d, file);
+  /* A failed load closes the old tab; do not touch its Doc after that. */
+  gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+  while (!adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window)) &&
+         g_get_monotonic_time() < deadline) {
+    if (!g_main_context_iteration(NULL, FALSE))
+      g_usleep(1000);
+  }
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_cmpint(adw_tab_view_get_n_pages(ADW_TAB_VIEW(e->tabs)), ==, 1);
+  Doc *fresh = current(e);
+  g_assert_nonnull(fresh);
+  g_assert_false(modified(fresh));
+  g_autofree char *fresh_name = doc_name(fresh);
+  g_assert_true(g_str_has_prefix(fresh_name, "Untitled"));
+  AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
+  adw_dialog_force_close(dialog);
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  gtk_window_close(GTK_WINDOW(e->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void test_home_directory(void)
 {
   const char *home = g_get_home_dir();
@@ -243,6 +280,7 @@ int main(int argc, char **argv)
   gtk_source_init();
   g_test_add_func("/editor/reload", test_reload);
   g_test_add_func("/editor/home-directory", test_home_directory);
+  g_test_add_func("/editor/open-failure", test_open_failure);
   g_test_add_func("/editor/language", test_language);
   g_test_add_func("/editor/replace", test_replace);
   g_test_add_func("/editor/save-as", test_save_as);
