@@ -10,6 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import vm as vm_module
 from vm import Failure, VM
 
 HERE = Path(__file__).resolve().parent
@@ -74,6 +75,35 @@ class Harness(unittest.TestCase):
                               ("screen-reader=true", "screen-reader=false"), ("screen-reader=true", "")):
             with self.subTest(before=before), self.assertRaises(Failure):
                 check_session(output.replace(before, after))
+
+    def test_connect_waits_without_kvm_and_reports_qemu_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vm = VM.__new__(VM)
+            vm.name = "slow"
+            vm.dir = Path(tmp)
+            (vm.dir / "qemu.err").write_text("qemu: display could not start\n")
+            vm.proc = SimpleNamespace(poll=lambda: None)
+            elapsed = 0.0
+
+            class RefusingSocket:
+                def connect(self, path):
+                    raise OSError("not ready")
+
+                def close(self):
+                    pass
+
+            def sleep(seconds):
+                nonlocal elapsed
+                elapsed += seconds
+
+            with patch.object(vm_module, "SLOW", 6), \
+                    patch.object(vm_module.socket, "socket", return_value=RefusingSocket()), \
+                    patch.object(vm_module.time, "sleep", side_effect=sleep), \
+                    patch.object(vm_module.time, "time", side_effect=lambda: elapsed):
+                with self.assertRaisesRegex(Failure, "no connection to qemu") as caught:
+                    vm._connect(Path(tmp) / "monitor.sock")
+            self.assertGreaterEqual(elapsed, 60)
+            self.assertIn("display could not start", str(caught.exception))
 
     def test_failed_qemu_startup_releases_resources(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.Popen") as popen:
