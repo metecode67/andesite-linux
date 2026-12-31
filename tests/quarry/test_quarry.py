@@ -546,6 +546,13 @@ class Basics(Base):
         self.q("mark", "dependency", "app", "missing", ok=False)
         self.assertIn("app", self.q("list", "-e"))
 
+    def test_verify_directories(self):
+        self.pkg("a", files={"var/lib/private": D(0o700)})
+        self.install("a")
+        self.q("verify", "a")
+        (self.root / "var/lib/private").chmod(0o755)
+        self.assertIn("/var/lib/private: mode differs", self.q("verify", "a", ok=False))
+
     def test_verify(self):
         self.pkg("a", files={"usr/bin/a": F("a", 0o755), "usr/bin/b": L("a"), "etc/a": F("a")}, conffile="/etc/a")
         self.install("a")
