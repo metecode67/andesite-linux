@@ -64,6 +64,24 @@ class ServiceCommand(unittest.TestCase):
         r = self.run_service("disable", "test-daemon")
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_enable_refuses_directory_and_continues(self):
+        blocked = self.etc / "boot.d/test-daemon"
+        blocked.mkdir(parents=True)
+        r = self.run_service("enable", "test-daemon", "test-net")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(str(blocked), r.stderr)
+        self.assertEqual(list(blocked.iterdir()), [])
+        self.assertEqual((self.etc / "network.d/test-net").readlink(), self.etc / "test-net")
+
+    def test_enable_now_skips_start_if_boot_link_fails(self):
+        blocked = self.etc / "boot.d/test-daemon"
+        blocked.mkdir(parents=True)
+        r = self.run_service("enable", "--now", "test-daemon")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(str(blocked), r.stderr)
+        self.assertNotIn("the service manager is not running", r.stderr)
+        self.assertFalse(self.log.exists())
+
     def test_disable_reports_unlink_failure(self):
         self.assertEqual(self.run_service("enable", "test-daemon", "test-net").returncode, 0)
         fake = self.bin / "rm"
@@ -104,9 +122,10 @@ class ServiceCommand(unittest.TestCase):
                 self.assertTrue(link.is_symlink())
 
     def test_unknown_service_and_usage(self):
-        r = self.run_service("enable", "missing")
+        r = self.run_service("enable", "missing", "test-net")
         self.assertEqual(r.returncode, 1)
         self.assertIn("no such service: missing", r.stderr)
+        self.assertTrue((self.etc / "network.d/test-net").is_symlink())
         r = self.run_service()
         self.assertEqual(r.returncode, 2)
         self.assertIn("Usage: service", r.stdout)
