@@ -1,6 +1,6 @@
 name=elfutils
 version=0.197
-release=1
+release=2
 summary="Libraries to read ELF and DWARF: libelf and libdw"
 url="https://sourceware.org/elfutils/"
 license="GPL-3.0-or-later AND LGPL-3.0-or-later AND GPL-2.0-or-later"

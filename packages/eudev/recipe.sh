@@ -1,6 +1,6 @@
 name=eudev
 version=3.3.2
-release=1
+release=2
 summary="Device manager: udevd, udevadm and libudev"
 url="https://github.com/eudev-project/eudev"
 license="GPL-2.0-only AND LGPL-2.1-or-later"
