@@ -95,9 +95,11 @@ test-installer:
 test-boot-tools:
 	python3 -B tests/boot/test_harness.py
 	python3 -B tests/boot/test_serial_getty.py
+	python3 -B tests/boot/test_boot_scripts.py
 
 test-initramfs:
 	tests/initramfs/test_cmdline.sh
+	tests/initramfs/test_kernel_hook.sh
 
 test: lint test-installer test-boot-tools test-initramfs
 	tests/quarry/run.sh

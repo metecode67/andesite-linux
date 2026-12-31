@@ -1,5 +1,5 @@
 #!/bin/sh
-# shellcheck disable=SC1007,SC1010,SC1091,SC2034,SC2046,SC2054,SC3013
+# shellcheck disable=SC1007,SC1010,SC1091,SC2034,SC2046,SC2054,SC2174,SC3013
 # tmpfiles: create, empty and remove files as tmpfiles.d(5) of systemd describes.
 # Types: d D e v q Q (directory), f F f+ (file), w w+ (write), L L+ (symlink),
 # p p+ (fifo), c b (device node), C (copy), z Z (mode and owner), r R (remove), x X (ignored).
@@ -17,30 +17,36 @@ perm() { # path mode user group: "-" keeps what is there
 	case $2 in -) ;; *) [ -L "$1" ] || chmod "${2#\~}" "$1" || rc=1 ;; esac
 }
 expand() { # replace the specifiers that make sense here
-	case $1 in *%*) printf %s "$1" | sed "s/%v/$(uname -r)/g;s/%H/$(cat /proc/sys/kernel/hostname)/g;s/%m/$(cat /etc/machine-id 2>/dev/null)/g;s/%%/%/g" ;;
-	*) printf %s "$1" ;; esac
+	printf %s "$1" | sed "s/%v/$(uname -r)/g;s/%H/$(cat /proc/sys/kernel/hostname)/g;s/%m/$(cat /etc/machine-id 2>/dev/null)/g;s/%%/%/g"
 }
+# The login screen waits for this script: no process for what the shell can do itself.
 line() {
 	type=$1 path=$2 mode=${3:--} user=${4:--} group=${5:--}
 	arg=${7-}
 	case $path in /*) ;; *) return ;; esac
-	path=$(expand "$path")
+	case $path in *%*) path=$(expand "$path") ;; esac
 	case $path in /var/run/*) path=/run/${path#/var/run/} ;; esac
 	[ -z "$only" ] || case $path in /dev/*) ;; *) return ;; esac
-	case $type in *!*) type=$(printf %s "$type" | tr -d '!') ;; esac
-	type=$(printf %s "$type" | tr -d '=^~$-')
+	case $type in ?!) type=${type%!} ;; *[!a-zA-Z+?]*) type=$(printf %s "$type" | tr -d '!=^~$-') ;; esac
 	case $mode in :*) mode=${mode#:} ;; esac
 	case $user in :*) user=${user#:} ;; esac
 	case $group in :*) group=${group#:} ;; esac
 	new=; [ -e "$path" ] || [ -L "$path" ] || new=1
+	# What we create belongs to root, unless the group comes from a set-group-ID directory.
+	if [ -n "$new" ] && [ -d "${path%/*}" ] && [ ! -g "${path%/*}" ]; then
+		case $type:$user:$group in C*) ;; *:root:root|*:root:-|*:-:root) user=- group=- ;; esac
+	fi
 	case $type in
 	d|D|v|q|Q)
-		mkdir -p "$path" || rc=1
-		[ "$mode" = - ] && [ -n "$new" ] && mode=0755
+		if [ -n "$new" ]; then
+			[ "$mode" = - ] && mode=0755
+			mkdir -p -m "${mode#\~}" "$path" || rc=1
+			mode=-
+		elif [ ! -d "$path" ]; then mkdir -p "$path" || rc=1; fi
 		perm "$path" "$mode" "$user" "$group" ;;
 	e)	for p in $path; do [ -d "$p" ] && perm "$p" "$mode" "$user" "$group"; done ;;
 	f|F|f+)
-		mkdir -p "${path%/*}"
+		[ -d "${path%/*}" ] || mkdir -p "${path%/*}"
 		if [ -n "$new" ] || [ "$type" != f ]; then
 			printf %b "$arg" >"$path" || rc=1
 			[ "$mode" = - ] && [ -n "$new" ] && mode=0644
@@ -50,14 +56,19 @@ line() {
 	w+)	for p in $path; do [ -e "$p" ] && printf %b "$arg" >>"$p"; done ;;
 	L|L+|L?)
 		[ -n "$arg" ] || arg=/usr/share/factory$path
-		mkdir -p "${path%/*}"
+		[ -d "${path%/*}" ] || mkdir -p "${path%/*}"
 		if [ "$type" = L+ ]; then rm -rf "$path"; ln -s "$arg" "$path"
 		elif [ -n "$new" ]; then ln -s "$arg" "$path"; fi ;;
 	p|p+)	[ "$type" = p+ ] && rm -f "$path" && new=1
 		[ -n "$new" ] && mkfifo "$path"
 		perm "$path" "$mode" "$user" "$group" ;;
 	c|b|c+|b+)
-		if [ -n "$new" ]; then mkdir -p "${path%/*}"; mknod "$path" "${type%+}" "${arg%%:*}" "${arg#*:}" || rc=1; fi
+		if [ -n "$new" ]; then
+			[ -d "${path%/*}" ] || mkdir -p "${path%/*}"
+			[ "$mode" = - ] && mode=0644
+			mknod -m "${mode#\~}" "$path" "${type%+}" "${arg%%:*}" "${arg#*:}" || rc=1
+			mode=-
+		fi
 		perm "$path" "$mode" "$user" "$group" ;;
 	C|C+)	if [ -n "$new" ] && [ -e "${arg:-/usr/share/factory$path}" ]; then
 			mkdir -p "${path%/*}"; cp -a "${arg:-/usr/share/factory$path}" "$path"

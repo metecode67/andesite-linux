@@ -1,14 +1,7 @@
 #!/bin/sh
-# Load the modules named in modules-load.d, and create device nodes that load
-# their module on first use (fuse, tun, loop-control...).
+# Load the modules named in modules-load.d.
 . /usr/lib/andesite/boot/lib
 if cmdline_has nomodules; then exit 0; fi
-kver=$(uname -r)
-if [ -r "/usr/lib/modules/$kver/modules.devname" ]; then
-	mkdir -p /run/tmpfiles.d
-	kmod static-nodes --format=tmpfiles --output=/run/tmpfiles.d/static-nodes.conf &&
-		/usr/lib/andesite/tmpfiles --only-dev /run/tmpfiles.d/static-nodes.conf
-fi
 list=$(config_files modules-load.d | while read -r f; do sed 's/[#;].*//' "$f"; done)
 v=$(cmdline_get modules-load); [ -n "$v" ] && list="$list $(echo "$v" | tr , ' ')"
 rc=0

@@ -26,3 +26,12 @@ done
 for d in /proc /sys /dev /run; do
 	mountpoint -q $d || { echo "early-fs: $d is not mounted" >&2; exit 1; }
 done
+# Device nodes that load their module on first use (fuse, tun, loop-control...).
+# udevd sets their owners and modes, but only when it starts, so it has to find them.
+# Not in /run/tmpfiles.d: the tmpfiles service would set them back to 0600 later.
+if [ -r "/usr/lib/modules/$(uname -r)/modules.devname" ]; then
+	kmod static-nodes --format=tmpfiles --output=/run/static-nodes.conf &&
+		/usr/lib/andesite/tmpfiles --only-dev /run/static-nodes.conf
+	rm -f /run/static-nodes.conf
+fi
+exit 0
