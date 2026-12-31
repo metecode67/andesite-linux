@@ -591,6 +591,7 @@ class ServicesTest(Base):
         (self.root / "etc/dinit.d/boot.d/dbus").symlink_to("/usr/lib/dinit.d/dbus")
         self.fake("dinitctl", 'if [ "$1" = list ]; then echo "[{+}     ] dbus (pid: 12)"; echo "[     {X}] sshd (exit status: 1)"; fi')
         self.fake("service", '[ "$1" = logs ] && printf "line one\\nline two\\n"; true')
+        self.fake("dinit-monitor", "exec sleep 20")
 
     def test_all(self):
         s = {x["name"]: x for x in self.ben.call("Services.ListServices")}
@@ -608,6 +609,16 @@ class ServicesTest(Base):
         self.denied("NotAllowed", self.anna, "Services.SetEnabled", "sb", "dbus", False)
         for bad in ("../../etc/passwd", "--help", "nothing", "", "getty", "a/b"):
             self.denied("InvalidArgument", self.anna, "Services.Start", "s", bad)
+
+    def watched(self):
+        return [set(x.split("%n ")[1].split()) for x in (self.t / "ran").read_text().splitlines() if x.startswith("dinit-monitor")]
+
+    def test_watching(self):
+        """A service that is enabled later is watched as well, and a dangling link does not end the watching."""
+        self.wait(lambda: self.watched() == [{"dbus", "getty@tty1"}])
+        (self.root / "etc/dinit.d/boot.d/sshd").symlink_to("/usr/lib/dinit.d/sshd")
+        (self.root / "etc/dinit.d/boot.d/gone").symlink_to("/usr/lib/dinit.d/gone")
+        self.wait(lambda: self.watched()[1:] == [{"dbus", "getty@tty1", "sshd"}], 5)
 
     def test_logs_failure(self):
         self.fake("service", '[ "$1" = logs ] && { echo "service: cannot read the log" >&2; exit 1; }; true')
