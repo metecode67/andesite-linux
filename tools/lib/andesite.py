@@ -835,9 +835,32 @@ def parse_info(text):
     return info
 
 
-def read_meta(qpk, member):
+@contextlib.contextmanager
+def open_package_archive(qpk):
+    """Pin a regular archive before opening it, including a linked cache file."""
+    try:
+        fd = os.open(qpk, os.O_PATH)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Error(f"{qpk}: not a regular file")
+            # O_PATH never opens a device or waits on a FIFO. Reopen exactly
+            # the checked inode, not a path that may have been replaced.
+            archive = open(f"/proc/self/fd/{fd}", "rb")
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise Error(f"cannot read {qpk}: {e}") from None
+    with archive:
+        yield archive
+
+
+def read_meta(qpk, member, archive=None):
     """The text of .PKGINFO or .FILES, without unpacking the rest of the package."""
-    p = subprocess.Popen(["zstd", "-dcq", "--", str(qpk)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if archive is None:
+        with open_package_archive(qpk) as archive:
+            return read_meta(qpk, member, archive)
+    archive.seek(0)
+    p = subprocess.Popen(["zstd", "-dcq"], stdin=archive, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         with tarfile.open(fileobj=p.stdout, mode="r|") as t:
             for want in (".PKGINFO", ".FILES"):
@@ -1031,6 +1054,10 @@ def index_header(head, changed):
     return f"serial = {serial}"
 
 
+def archive_stamp(st):
+    return [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
+
+
 def update_index(repo=None, published=None):
     """Bring andesite.db up to date with the packages present, and sign it.
 
@@ -1051,28 +1078,41 @@ def update_index(repo=None, published=None):
     blocks, new_stamps = {}, {}
     for q in sorted(repo.glob("*.qpk")):
         st = q.stat()
+        # The repository lock is held here. Do not try hashing a pipe or
+        # device mistakenly named as an archive, which may block indefinitely.
+        if not stat.S_ISREG(st.st_mode):
+            raise Error(f"{q}: not a regular file")
         # Size and mtime are insufficient after an atomic replacement that
         # restores the old mtime. Inode and ctime make the metadata cache
         # invalidate on normal replacements without hashing every package.
-        stamp = [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
+        stamp = archive_stamp(st)
         was, text = stamps.get(q.name, [None, None]) if q.name in old else (None, None)
         if was != stamp:
-            checksum = sha256_file(q)
-            digest = f"sha256 = {checksum}\n"
-            # A damaged cached archive may also have a different size or mtime.
-            # Only the files just published by the builder are intentional
-            # replacements. Preserve the expected checksum of other known
-            # files, without trying to read metadata from the damaged archive.
-            if published is not None:
-                damaged = q.name not in published and q.name in old and old[q.name].get("sha256") != [checksum]
-            else:
-                damaged = was and was[:2] == stamp[:2] and digest not in text
+            with open_package_archive(q) as archive:
+                if archive_stamp(os.fstat(archive.fileno())) != stamp:
+                    raise Error(f"{q.name}: archive changed while indexing")
+                checksum = hashlib.file_digest(archive, "sha256").hexdigest()
+                digest = f"sha256 = {checksum}\n"
+                # A damaged cached archive may also have a different size or mtime.
+                # Only the files just published by the builder are intentional
+                # replacements. Preserve the expected checksum of other known
+                # files, without trying to read metadata from the damaged archive.
+                if published is not None:
+                    damaged = q.name not in published and q.name in old and old[q.name].get("sha256") != [checksum]
+                else:
+                    damaged = was and was[:2] == stamp[:2] and digest not in text
+                if damaged:
+                    warn(f"{q.name} is damaged: its content changed since it was built")
+                    text = "".join(f"{k} = {v}\n" for k, values in old[q.name].items() for v in values)
+                else:
+                    text = read_meta(q, ".PKGINFO", archive).strip() + f"\nfile = {q.name}\ncsize = {st.st_size}\n{digest}"
+                try:
+                    if archive_stamp(q.stat()) != stamp or archive_stamp(os.fstat(archive.fileno())) != stamp:
+                        raise Error(f"{q.name}: archive changed while indexing")
+                except OSError as e:
+                    raise Error(f"cannot read {q}: {e}") from None
             if damaged:
-                warn(f"{q.name} is damaged: its content changed since it was built")
-                text = "".join(f"{k} = {v}\n" for k, values in old[q.name].items() for v in values)
                 stamp = was
-            else:
-                text = read_pkginfo(q).strip() + f"\nfile = {q.name}\ncsize = {st.st_size}\n{digest}"
         name, ver = (parse_info(text)[k][0] for k in ("name", "version"))
         if name in blocks and vercmp(blocks[name][0], ver) >= 0:
             continue
