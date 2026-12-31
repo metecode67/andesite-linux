@@ -12,10 +12,16 @@ PATH="$tmp/bin:$PATH"
 
 stub() { printf '%s\n' '#!/bin/sh' "$2" >"$tmp/bin/$1"; chmod +x "$tmp/bin/$1"; }
 stub date 'exec "$real_date" -u -d @0 "$@"'
-printf '%s\n' '[{"id":1,"name":"DP-1","rect":{},"focused":true}]' >"$tmp/bin/swaymsg.json"
-stub swaymsg 'cat "$0.json"'
+# Same shape and key order as sway's get_outputs and get_tree replies, with
+# the fields that matter for the focused output separated by other fields.
+outputs='[{"id":1,"type":"output","focused":false,"rect":{"x":0,"y":0,"width":1920,"height":1080},"name":"HDMI-A-1","modes":[{"width":1920,"height":1080,"refresh":60000}],"features":{"adaptive_sync":false}},
+{"id":2,"type":"output","focused":true,"rect":{"x":0,"y":0,"width":1280,"height":800},"name":"DP-1","modes":[],"current_workspace":"1","features":{"adaptive_sync":false}}]'
+tree='{"id":1,"type":"root","focused":false,"rect":{"x":0,"y":0,"width":1280,"height":800},"nodes":[{"id":2,"type":"output","focused":false,"rect":{"x":0,"y":0,"width":1280,"height":800},"nodes":[{"id":3,"type":"workspace","focused":false,"rect":{"x":0,"y":0,"width":1280,"height":800},"nodes":[{"id":4,"type":"con","focused":true,"rect":{"x":10,"y":20,"width":300,"height":200}}],"floating_nodes":[]}],"floating_nodes":[]}],"floating_nodes":[]}'
+printf '%s\n' "$outputs" >"$tmp/bin/swaymsg.outputs"
+printf '%s\n' "$tree" >"$tmp/bin/swaymsg.tree"
+stub swaymsg 'case "$*" in *get_outputs*) cat "$0.outputs" ;; *get_tree*) cat "$0.tree" ;; *) exit 2 ;; esac'
 stub slurp '[ "${CANCEL:-0}" = 0 ] && echo "0,0 100x100"'
-stub desktop-focused 'cat >/dev/null; echo "0,0 100x100"'
+stub desktop-focused 'case "${1-}" in output) echo DP-1 ;; *) cat >/dev/null; echo "0,0 100x100" ;; esac'
 stub grim 'case "$FRAME" in
 	screen|partial) [ "$#" = 3 ] && [ "$1" = -o ] && [ "$2" = DP-1 ] || exit 2 ;;
 	region|window)  [ "$#" = 3 ] && [ "$1" = -g ] && [ "$2" = "0,0 100x100" ] || exit 2 ;;
@@ -32,6 +38,11 @@ check_captures() {
 		exit 1
 	fi
 }
+
+if [ -n "${FOCUSED-}" ]; then
+	[ "$(printf '%s\n' "$outputs" | "$FOCUSED" output)" = DP-1 ]
+	[ "$(printf '%s\n' "$tree" | "$FOCUSED")" = "10,20 300x200" ]
+fi
 
 for mode in screen region window; do
 	FRAME=$mode sh "$shot" "$mode"

@@ -3,8 +3,7 @@
 fail() { notify-send -u critical "Screenshot failed"; exit 1; }
 case ${1-screen} in
 screen)
-	output=$(swaymsg -t get_outputs -r | tr -d '\n' | sed 's/{ *"id"/\n&/g' |
-		sed -n '/"focused": *true/{s/.*"name": *"\([^"]*\)", *"rect".*/\1/p;q;}')
+	output=$(swaymsg -t get_outputs -r | desktop-focused output) || output=
 	if [ -n "$output" ]; then set -- -o "$output"; else set --; fi ;;
 region)
 	area=$(slurp -b 14171c99 -c f0883e -w 2) || exit 0
