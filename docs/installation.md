@@ -109,6 +109,13 @@ Give each file system a different mount point. Use absolute paths such as
 that the required formatting tools are available. It rechecks the entire
 plan immediately before it starts writing.
 
+When `BOOT_DISK` is not specified, the installer looks for a single whole disk
+behind the root partition, including through mapped devices. If it cannot
+infer one (for example, root spans two disks), UEFI uses just the EFI system
+partition. Under BIOS, specify the intended whole disk in the answer file, or
+`BOOT_DISK=none` if you will provide a boot loader yourself. Do not select
+a whole device used directly as a file system or swap as the BIOS boot disk.
+
 Use `swap:keep` for an **existing swap partition**. To erase a partition and
 initialize it as swap, select **Create swap** or specify `swap:mkswap` in the
 answer file. Either option disables automatic creation of a swap file.
