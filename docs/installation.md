@@ -147,8 +147,9 @@ in manual mode it formats or makes swap on every partition whose action is not
 `keep`. Use `--check` to check without installing or changing a disk. Lines are
 `KEY=value` (a space before `=` is not allowed; spaces after it are part of the
 value); values are not expanded by a shell. A value of at least two characters
-that starts with `'` or `"` loses its first and last characters (the graphical
-installer writes answer values in double quotes); everything else is literal.
+enclosed in matching single (`'`) or double (`"`) quotes loses only that
+surrounding pair (the graphical installer writes values in double quotes).
+Unmatched quotes and everything else are literal.
 `#` starts a comment only at the beginning of a line, after optional spaces.
 With `-` as the file, the answers are read from standard input. Each key can
 appear once. Keep the file under 64 KiB and restrict access to it because it
