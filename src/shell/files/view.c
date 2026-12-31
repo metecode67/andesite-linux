@@ -702,6 +702,7 @@ void files_view_select(FilesView *v, const char *path)
 }
 
 const char *files_view_get_location(FilesView *v) { return v->location; }
+const char *files_view_get_search(FilesView *v) { return v->search; }
 
 char *files_view_get_title(FilesView *v)
 {
