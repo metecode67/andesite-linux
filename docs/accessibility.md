@@ -45,7 +45,10 @@ change `src/shell`:
   under a password field, the next page of the installer, a notification.
 * A window needs a title even when none is shown.
 
-`tests/accessibility/run BUILD` checks this on a headless compositor. It starts
+`sudo tests/accessibility/run BUILD` checks this on a headless compositor.
+It runs a private system service and connects as two test users. If the host
+lacks either user, the test needs permission to create a mount namespace and
+uses a temporary copy of `/etc/passwd` inside it. It starts
 Calculator, Image Viewer, System Monitor, Text Editor, Files, Settings, Software,
 the Web Browser, the live welcome window, both setup flows, the login screen, and
 the shell in both desktop styles, then reads each screen as a screen reader does.
