@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 pkg **installed;
@@ -24,8 +25,27 @@ void db_reload(void)
 	ninstalled = 0;
 	by_name = (map){ 0 };
 	int fd = fs_dir(STATE_DIR "/installed", false);
-	DIR *d = fd < 0 ? NULL : fdopendir(fd);
-	for (struct dirent *e; d && (e = readdir(d));) {
+	if (fd < 0) {
+		int err = errno;
+		struct stat st;
+		/* Only a genuinely absent inventory means a new, empty root.
+		 * A dangling link to a relocated database is not an empty one. */
+		if (err == ENOENT && (state_fd < 0 ||
+		    (fstatat(state_fd, "installed", &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT)))
+			return;
+		die("cannot open /" STATE_DIR "/installed: %s", strerror(err));
+	}
+	DIR *d = fdopendir(fd);
+	if (!d)
+		die("cannot read /" STATE_DIR "/installed: %s", strerror(errno));
+	for (;;) {
+		errno = 0;
+		struct dirent *e = readdir(d);
+		if (!e) {
+			if (errno)
+				die("cannot read /" STATE_DIR "/installed: %s", strerror(errno));
+			break;
+		}
 		size_t n;
 		if (!name_ok(e->d_name))
 			continue;
@@ -41,8 +61,7 @@ void db_reload(void)
 		installed[ninstalled++] = p;
 		map_set(&by_name, p->name, p);
 	}
-	if (d)
-		closedir(d);
+	closedir(d);
 	if (ninstalled)
 		qsort(installed, ninstalled, sizeof *installed, by_pkg_name);
 }

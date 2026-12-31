@@ -637,6 +637,21 @@ def install_graphical(ctx, work):
         power_off_seen(vm)
 
 
+def check_first_start_desktop(vm):
+    """Check the account and the chosen style from the running user session."""
+    vm.key("meta_l", "ret")
+    time.sleep(4 * SLOW)
+    vm.type("(cat /etc/hostname; id; gsettings get org.andesite.desktop desktop-style; readlink /etc/localtime; "
+            "test ! -e /etc/andesite/first-start && pidof labwc >/dev/null && pidof andesite-shell >/dev/null && "
+            "echo setup-complete) >/tmp/o 2>&1\n")
+    vm.type("doas cp /tmp/o /dev/ttyS0\n")
+    time.sleep(1 * SLOW)
+    vm.type(PASSWORD + "\n")
+    m = vm.expect(r"(?ms)^grace-pc\n(.*?)^setup-complete$", 30)
+    check(re.search(r"\buid=\d+\(grace\)", m[1]) and "10(wheel)" in m[1]
+          and "'dock'" in m[1].splitlines() and "New_York" in m[1], f"wrong first-start session: {m[0]}")
+
+
 @test("desktop")
 def first_start(ctx, work):
     disk = ctx.disk("first-start", "24G")
@@ -655,15 +670,15 @@ def first_start(ctx, work):
         shoot(973, 684, "6-look")
         shoot(724, 521, "6-look-dock")  # "Menu bar and dock"
         shoot(973, 684, "desktop", 12)
-        vm.key("meta_l", "ret")
-        time.sleep(4 * SLOW)
-        vm.type("doas sh -c 'cat /etc/hostname; id grace; grep style /home/grace/.config/glib-2.0/settings/keyfile; readlink /etc/localtime; ls /etc/andesite' >/tmp/o 2>&1\n")
-        time.sleep(1 * SLOW)
+        check_first_start_desktop(vm)
+        power_off_seen(vm)
+    # The chosen non-default look must still be active after a disk-only boot.
+    with VM(work, "first-start-reboot", disks=[disk], memory=3072, log=say) as vm:
+        wait_desktop(vm, "login-screen", 120)
         vm.type(PASSWORD + "\n")
-        time.sleep(1 * SLOW)
-        vm.type("doas cp /tmp/o /dev/ttyS0\n")
-        m = vm.expect(r"(?s)grace-pc(.*New_York.*)", 30)
-        check("10(wheel)" in m[1] and "style='dock'" in m[1] and "first-start" not in m[1], f"the assistant left this: {m[0]}")
+        time.sleep(20 * SLOW)
+        vm.screenshot("desktop")
+        check_first_start_desktop(vm)
         power_off_seen(vm)
 
 

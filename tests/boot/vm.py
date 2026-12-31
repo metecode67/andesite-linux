@@ -4,6 +4,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import socket
 import subprocess
@@ -29,6 +30,11 @@ class Failure(Exception):
     pass
 
 
+def drive_path(path):
+    """QEMU separates -drive options with commas. A literal comma is doubled."""
+    return os.fspath(path).replace(",", ",,")
+
+
 class VM:
     def __init__(self, work, name, uefi=False, iso=None, usb=None, disks=(), memory=2048, vga="virtio", log=print,
                  extra=()):
@@ -48,17 +54,19 @@ class VM:
                 raise Failure("OVMF is not installed on this host")
             self.vars = self.dir / "vars.fd"
             shutil.copy(var, self.vars)
-            cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={code}", "-drive", f"if=pflash,format=raw,file={self.vars}"]
+            cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={drive_path(code)}",
+                    "-drive", f"if=pflash,format=raw,file={drive_path(self.vars)}"]
         order = 1
         if iso:
-            cmd += ["-drive", f"if=none,id=cd,media=cdrom,readonly=on,file={iso}", "-device", f"ide-cd,drive=cd,bootindex={order}"]
+            cmd += ["-drive", f"if=none,id=cd,media=cdrom,readonly=on,file={drive_path(iso)}",
+                    "-device", f"ide-cd,drive=cd,bootindex={order}"]
             order += 1
         if usb:
-            cmd += ["-drive", f"if=none,id=stick,format=raw,readonly=on,file={usb}",
+            cmd += ["-drive", f"if=none,id=stick,format=raw,readonly=on,file={drive_path(usb)}",
                     "-device", f"usb-storage,drive=stick,removable=on,bootindex={order}"]
             order += 1
         for i, d in enumerate(disks):
-            cmd += ["-drive", f"if=none,id=hd{i},format=qcow2,file={d},discard=unmap,cache=unsafe",
+            cmd += ["-drive", f"if=none,id=hd{i},format=qcow2,file={drive_path(d)},discard=unmap,cache=unsafe",
                     "-device", f"virtio-blk-pci,drive=hd{i},bootindex={order + i}"]
         # AF_UNIX has a short path limit. Logs and screenshots can be in a
         # deeply nested build directory, but control sockets must not be.
@@ -66,7 +74,7 @@ class VM:
             sockets = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="andesite-vm-", dir="/tmp")))
             ser, qmp = sockets / "serial.sock", sockets / "qmp.sock"
             cmd += ["-serial", f"unix:{ser},server=on,wait=off", "-qmp", f"unix:{qmp},server=on,wait=off", *extra]
-            (self.dir / "command").write_text(" ".join(map(str, cmd)) + "\n")
+            (self.dir / "command").write_text(shlex.join(map(str, cmd)) + "\n")
             self.serial_log = resources.enter_context(open(self.dir / "serial.log", "ab"))
             self.err = resources.enter_context(open(self.dir / "qemu.err", "wb"))
             self.proc = subprocess.Popen(list(map(str, cmd)), stdin=subprocess.DEVNULL, stdout=self.err, stderr=self.err)

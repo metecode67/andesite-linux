@@ -184,8 +184,43 @@ check_formatter() {
 	command -v "$tool" >/dev/null || echo "cannot format $2 without $tool"
 }
 
+# Print the BIOS install target for a manual layout. Only infer a disk when
+# the root's ancestry includes a partition and exactly one whole disk. The
+# immediate PKNAME of a mapper device may itself be a partition or mapper.
+manual_boot_disk() {
+	local m dev mp chain name type disk= partition= ambiguous=
+	local -a entries
+	if [[ -n $BOOT_DISK ]]; then printf '%s\n' "$BOOT_DISK"; return 0; fi
+	read -ra entries <<<"$MOUNTS"
+	for m in "${entries[@]}"; do
+		IFS=: read -r dev mp _ <<<"$m"
+		[[ $mp == / ]] || continue
+		if ! chain=$(lsblk -nsrpo NAME,TYPE -- "$dev") || [[ -z $chain ]]; then
+			echo "cannot inspect $dev to determine the BIOS boot disk" >&2
+			return 1
+		fi
+		while read -r name type; do
+			case $type in
+			part) partition=yes ;;
+			disk|loop)
+				[[ -z $disk || $disk == "$name" ]] || ambiguous=yes
+				disk=$name ;;
+			esac
+		done <<<"$chain"
+		if [[ -n $partition && -n $disk && -z $ambiguous ]]; then
+			printf '%s\n' "$disk"; return 0
+		fi
+		# A manual UEFI installation can use its EFI system partition alone.
+		if uefi; then echo none; return 0; fi
+		echo "cannot infer a BIOS boot disk for $dev; set BOOT_DISK to a whole disk or none" >&2
+		return 1
+	done
+	echo "cannot determine the BIOS boot disk without a root file system" >&2
+	return 1
+}
+
 validate_layout() { # Check the whole plan before formatting any device.
-	local m dev mp act live type parent
+	local m dev mp act live type parent boot
 	local -a entries
 	local -A devices=() points=() parents=()
 	live=$(live_disk)
@@ -251,7 +286,12 @@ validate_layout() { # Check the whole plan before formatting any device.
 		elif uefi && [[ ! ${points[/boot/efi]+yes} && ! ${points[/efi]+yes} ]]; then
 			echo "UEFI needs an EFI system partition at /boot/efi or /efi"
 		fi
-		if [[ -n $BOOT_DISK && $BOOT_DISK != none ]]; then check_device "$BOOT_DISK" boot "$live"; fi ;;
+		if [[ ${points[/]+yes} ]]; then
+			if ! boot=$(manual_boot_disk 2>&1); then echo "$boot"
+			elif [[ $boot != none ]] && check_device "$boot" boot "$live" && [[ ${devices[$REPLY]+yes} ]]; then
+				echo "$boot is assigned as a file system or swap; it cannot also be the BIOS boot disk"
+			fi
+		fi ;;
 	*) echo "MODE must be disk or manual" ;;
 	esac
 	return 0
@@ -395,7 +435,6 @@ mount_manual() {
 		FSTAB+="UUID=$uuid $mp $type $opts 0 $([[ $mp == / ]] && echo 1 || echo 2)"$'\n'
 		[[ $mp == / ]] && ROOT_DEV=$dev
 	done < <(for m in "${entries[@]}"; do IFS=: read -r dev mp act <<<"$m"; echo "$mp $dev $act"; done | sort)
-	if [[ -z $BOOT_DISK ]]; then BOOT_DISK=/dev/$(lsblk -ndo PKNAME "$ROOT_DEV"); fi
 }
 
 make_swap() {
@@ -607,6 +646,10 @@ do_install() {
 	prepare_packages >>"$LOG" 2>&1 || fail "Package verification failed. The disk has not been changed. See $LOG."
 	progress 1 4
 	local problems
+	# Freeze the inferred target before the final device checks and any writes.
+	if [[ $MODE == manual && -z $BOOT_DISK ]]; then
+		BOOT_DISK=$(manual_boot_disk 2>&1) || fail "$BOOT_DISK"
+	fi
 	problems=$(validate_layout)
 	[[ -z $problems ]] || fail "$problems"
 	mountpoint -q "$T" && fail "$T is already in use."

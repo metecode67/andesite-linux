@@ -84,6 +84,8 @@ jobs:
         run: tools/buildall --dry-run
       - name: Text installer dialogs
         run: make test-installer-ui
+      - name: Check signed installer repositories
+        run: make test-installer-repo
       - name: Test initramfs parsing with dash and BusyBox ash
         run: |
           make test-initramfs

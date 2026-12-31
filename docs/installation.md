@@ -109,6 +109,15 @@ Give each file system a different mount point. Use absolute paths such as
 that the required formatting tools are available. It rechecks the entire
 plan immediately before it starts writing.
 
+When `BOOT_DISK` is not specified, the installer looks for a single whole disk
+behind the root partition, including through mapped devices. If that inspection
+succeeds but there is no single partition-backed disk (for example, root spans
+two disks), UEFI uses just the EFI system partition. Under BIOS, specify the
+intended whole disk in the answer file, or `BOOT_DISK=none` if you will provide
+a boot loader yourself. If the device topology cannot be inspected, automatic
+selection fails on either firmware. Do not select a whole device used directly
+as a file system or swap as the BIOS boot disk.
+
 Use `swap:keep` for an **existing swap partition**. To erase a partition and
 initialize it as swap, select **Create swap** or specify `swap:mkswap` in the
 answer file. Either option disables automatic creation of a swap file.
@@ -134,7 +143,7 @@ doas andesite-install --answers ./answers --check
 | `DISK` | the disk, such as `/dev/sda` | |
 | `ENCRYPT`, `PASSPHRASE` | `yes` for LUKS2, and its passphrase | `no` |
 | `MOUNTS` | `DEVICE:MOUNTPOINT:ACTION`, separated by spaces. Use `swap:keep` or `swap:mkswap` for swap. File system actions are `keep`, `ext4`, `vfat`, `btrfs` or `xfs` | |
-| `BOOT_DISK` | with `manual`: disk for the BIOS loader, or `none` | disk of `/` |
+| `BOOT_DISK` | with `manual`: disk for the BIOS loader, or `none` | inferred if possible; see above |
 | `SWAP` | swap file in MiB, `0`, or `auto` | `auto` |
 | `HOSTNAME`, `TIMEZONE` | | `andesite`, `UTC` |
 | `KEYMAP` | keymap of the text console | US |

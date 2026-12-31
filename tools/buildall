@@ -128,6 +128,9 @@ def main():
     a = ap.parse_args()
     if a.parallel < 1:
         ap.error("--parallel must be at least 1")
+    # Checking recipe hashes and cached archives uses the same budget as building.
+    start = time.monotonic()
+    deadline = start + a.time_limit * 60 if a.time_limit else None
     andesite.make_dirs()
     recipes, graph, bad, seq, edges, built = survey(a.name)
     if a.dry_run:
@@ -138,8 +141,8 @@ def main():
         return bool(bad)
     pending = queue(a.name, recipes, edges, seq, built | bad.keys())
     andesite.say(f"{len(seq)} packages, {len(built)} up to date, {len(pending)} to build")
-    failed, skipped, running, start = dict(bad), {}, {}, time.time()
-    done, ok, late = set(built), [], False
+    failed, skipped, running = dict(bad), {}, {}
+    done, ok = set(built), []
     broken_recipe, hashes, looked = {}, {}, start       # hash of the recipe that failed
     try:
         while pending or running:
@@ -153,10 +156,11 @@ def main():
                     ok.append(n)
                 else:
                     failed[n] = f"see build/logs/{n}.log"
+                    andesite.say(f"FAILED  {n}")  # and again at the end
                     broken_recipe[n] = hashes[n]
             # A failed package whose recipe was changed meanwhile gets another try.
-            if broken_recipe and time.time() - looked > 5:
-                looked = time.time()
+            if broken_recipe and time.monotonic() - looked > 5:
+                looked = time.monotonic()
                 if any(changed(n, h) for n, h in broken_recipe.items()):
                     recipes, graph, bad, seq, edges, built = survey(a.name)
                     broken_recipe = {n: h for n, h in broken_recipe.items() if n in recipes and recipes[n].hash == h}
@@ -169,7 +173,7 @@ def main():
                 if broken:
                     skipped[n] = "needs " + " ".join(broken)
                     pending.remove(n)
-            late = bool(a.time_limit and time.time() - start > a.time_limit * 60)
+            late = deadline is not None and time.monotonic() >= deadline
             if late and not running:
                 break
             for n in pending:
@@ -191,7 +195,7 @@ def main():
             p.wait()
         raise
     andesite.say(f"built {len(ok)}, failed {len(failed)}, skipped {len(skipped)}, not started {len(pending)}, "
-               f"in {(time.time() - start) / 60:.1f} min")
+               f"in {(time.monotonic() - start) / 60:.1f} min")
     for n, why in failed.items():
         print(f"FAILED  {n}: {why}")
     for n, why in skipped.items():
@@ -200,13 +204,13 @@ def main():
         return 1
     if pending:
         return 3
-    return rebuild_seeded(a, start, recipes) if a.self_host else 0
+    return rebuild_seeded(deadline, recipes) if a.self_host else 0
 
 
-def rebuild_seeded(a, start, recipes):
+def rebuild_seeded(deadline, recipes):
     names = [n for n in andesite.seed_built() if n in recipes]
     for i, n in enumerate(names, 1):
-        if a.time_limit and time.time() - start > a.time_limit * 60:
+        if deadline is not None and time.monotonic() >= deadline:
             return 3
         andesite.say(f"[{i}/{len(names)}] building {n} again, without the seed")
         if subprocess.run([sys.executable, os.path.join(HERE, "mkpkg"), n]).returncode:

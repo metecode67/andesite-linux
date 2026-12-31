@@ -12,6 +12,7 @@ import io
 import json
 import lzma
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -374,21 +375,52 @@ def check_member(name):
         raise Error(f"unsafe path in archive: {name}")
 
 
+def check_zip_link(root, member, target):
+    # Check both the lexical target and its resolution through existing links.
+    check_member(posixpath.normpath(posixpath.join(str(member.relative_to(root).parent), target)))
+    try:
+        if target and (member.parent / target).resolve().is_relative_to(root):
+            return
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise Error(f"unsafe path in archive: {member.relative_to(root)}")
+
+
 def extract(archive, dest):
     """Unpack an upstream archive; True if it was one."""
     n = archive.name
     if n.endswith(".zip"):
+        root = Path(dest).resolve()
+        links = []
         with zipfile.ZipFile(archive) as z:
             for i in z.infolist():
                 check_member(i.filename)
-                out = z.extract(i, dest)
+                parts = Path(i.filename).parts
+                # ZipFile silently strips parent components, which changes
+                # where a checked member (and any relative link) is placed.
+                if not parts or ".." in parts:
+                    raise Error(f"unsafe path in archive: {i.filename}")
+                member = root
+                for part in parts:
+                    member /= part
+                    # Other archives may already have populated the source
+                    # tree. Never write through an existing symbolic link.
+                    if member.is_symlink():
+                        raise Error(f"unsafe path in archive: {i.filename}")
                 mode = i.external_attr >> 16
                 if stat.S_ISLNK(mode):
-                    target = Path(out).read_text()
+                    target = z.read(i).decode()
+                    check_zip_link(root, member, target)
+                    links.append((member, target))
+                out = z.extract(i, root)
+                if stat.S_ISLNK(mode):
                     os.unlink(out)
                     os.symlink(target, out)
                 elif mode & 0o777 and not i.is_dir():
                     os.chmod(out, mode & 0o777)
+        # A forward link can resolve differently after later entries exist.
+        for member, target in links:
+            check_zip_link(root, member, target)
         return True
     if not re.search(r"\.(tar(\.[a-z0-9]+)?|tgz|tbz2?|txz|tzst|crate)$", n):
         return False
@@ -591,8 +623,12 @@ def signing_key():
     return sec
 
 
-def update_index(repo=None):
-    """Bring andesite.db up to date with the packages present, and sign it."""
+def update_index(repo=None, published=None):
+    """Bring andesite.db up to date with the packages present, and sign it.
+
+    A builder supplies the filenames it just published. Other known archives
+    must retain their expected checksum even after cache restoration.
+    """
     repo = repo or REPO
     db = repo / DB
     old = {}
@@ -613,11 +649,19 @@ def update_index(repo=None):
         stamp = [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
         was, text = stamps.get(q.name, [None, None]) if q.name in old else (None, None)
         if was != stamp:
-            digest = f"sha256 = {sha256_file(q)}\n"
-            if was and was[:2] == stamp[:2] and digest not in text:
-                # A rebuilt package has a new mtime. This one was damaged, for example in a cache.
-                # Under its old checksum buildall builds it again, and quarry refuses it.
+            checksum = sha256_file(q)
+            digest = f"sha256 = {checksum}\n"
+            # A damaged cached archive may also have a different size or mtime.
+            # Only the files just published by the builder are intentional
+            # replacements. Preserve the expected checksum of other known
+            # files, without trying to read metadata from the damaged archive.
+            if published is not None:
+                damaged = q.name not in published and q.name in old and old[q.name].get("sha256") != [checksum]
+            else:
+                damaged = was and was[:2] == stamp[:2] and digest not in text
+            if damaged:
                 warn(f"{q.name} is damaged: its content changed since it was built")
+                text = "".join(f"{k} = {v}\n" for k, values in old[q.name].items() for v in values)
                 stamp = was
             else:
                 text = read_pkginfo(q).strip() + f"\nfile = {q.name}\ncsize = {st.st_size}\n{digest}"
@@ -1192,7 +1236,7 @@ class Builder:
                     (REPO / i["file"][0]).unlink(missing_ok=True)
             seeded = [n for n in seed_built() if n != r.name] + ([] if self.clean else [r.name])
             write_atomic(REPO / SEEDED, "".join(n + "\n" for n in seeded).encode())
-            update_index()
+            update_index(published={dest.name for dest in dests})
             collect_layers()
         return dests
 

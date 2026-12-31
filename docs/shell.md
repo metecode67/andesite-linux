@@ -36,11 +36,13 @@ top of it. Three rules make it so:
   "Install", and the installer is graphical.
 * Taskbar at the bottom: Start, pinned and running apps with window previews or
   lists, tray area (network, volume, battery), clock, notification count, show-desktop corner.
-* Or, chosen in Settings (`desktop-style`): a menu bar at the top, a dock, all apps on the whole
-  screen and window buttons on the left. `taskbar.c` draws both bars from the same
-  buttons, `status.c` the icons and the clock for either, `menubar.c` the rest. Panels ask
-  `andesite_is_dock_style()` where to open; `lib/style.c` and `data/style/dock.css`
-  change the apps, `session-config.c` the compositor.
+* Or, in Settings → Look → Desktop, choose **Menu bar and dock**: a menu bar at
+  the top, a dock, a full-screen app launcher and window buttons on the left.
+  Ordinary app windows can still float, snap or maximize. `taskbar.c` draws the
+  bottom bar in both styles, `status.c` the icons and the clock for either,
+  `menubar.c` the rest. Panels ask `andesite_is_dock_style()` where to open;
+  `lib/style.c` and `data/style/dock.css` change the apps, `session-config.c` the
+  compositor.
 * Start (Super): pinned apps, all apps, one search for apps, settings pages,
   files, a calculator, and software that is not installed yet, with an install button.
   Right click on an app: pin, app info, uninstall.
@@ -56,6 +58,37 @@ top of it. Three rules make it so:
 * Opening a `.qpk` file opens Software. An unknown command in the terminal names
   the package that has it. Links and files open in the default app, which is set in
   Settings.
+
+## Choose or recover the desktop layout
+
+Super+I opens Settings in either style. Under **Look → Desktop**, choose
+**Taskbar** or **Menu bar and dock**. The pinned apps on the bottom bar
+are shared between the styles. Under **Taskbar and dock**, you can change
+icon alignment in taskbar mode, or icon size and magnification in dock mode.
+
+In dock mode, Super or the **All apps** button on the dock opens the launcher
+across the screen. The magnifying glass on the menu bar opens search on its
+own. Super+Space does the same when there is only one keyboard layout; with
+multiple layouts it switches between them.
+
+If your bottom bar is hidden, move the pointer to the bottom edge. If the
+focused window is full-screen, Super+F leaves full-screen mode. If you still
+cannot reach the layout controls, try Super+T to open a terminal. From there,
+or from a text login as the same desktop user, run:
+
+```sh
+GSETTINGS_BACKEND=keyfile gsettings reset org.andesite.desktop desktop-style
+GSETTINGS_BACKEND=keyfile gsettings reset org.andesite.desktop taskbar-autohide
+```
+
+Do not use `doas`: these are per-user settings. This restores the default
+Taskbar and disables auto-hide without resetting your other preferences.
+If needed, save your work and log out and back in.
+
+If the desktop does not start, the `text` boot option gives you a text login
+(see [services.md](services.md#how-the-system-starts)). The session's log is
+`~/.local/state/andesite/session.log` (or `$XDG_STATE_HOME/andesite/session.log`
+when set); the previous session's log has an extra `.old` suffix.
 
 ## Permissions
 

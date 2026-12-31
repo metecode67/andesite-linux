@@ -270,10 +270,49 @@ done
     yield "screen reader: says so when it is not installed", missing == 1 and not on()
 
 
+def screenshots(d):
+    """Drive the same D-Bus entry used by Print, with predictable frames on the private desktop."""
+    tools = d.t / "screenshot-tools"
+    tools.mkdir()
+    grim = tools / "grim"
+    grim.write_text('#!/bin/sh\ncase "$1" in -) cat "$HOME/frame.png";; *) cat "$HOME/frame.png" > "$1";; esac\n'
+                    'test ! -e "$HOME/fail-grim"\n')
+    grim.chmod(0o755)
+    frame = d.home / "frame.png"
+    frame.write_bytes(test_andesited.png(16, 16))
+    p = d.start("shell/andesite-shell", PATH=f"{tools}:{d.env['PATH']}")
+    name, path = "org.andesite.Shell1", "/org/andesite/Shell1"
+    d.call(name, path, "org.freedesktop.DBus.Peer", "Ping")
+
+    def screen():
+        return d.call(name, path, name, "Screenshot", "(s)", "screen").unpack()[0]
+
+    a = screen()
+    frame.write_bytes(test_andesited.png(32, 32))
+    b = screen()
+    yield "screenshots: consecutive captures retain both frames", bool(
+        a and b and a != b and Path(a).read_bytes() == test_andesited.png(16, 16) and Path(b).read_bytes() == frame.read_bytes())
+
+    directory = d.home / "Pictures/Screenshots"
+
+    def outputs():
+        return {f.name: f.read_bytes() for f in directory.glob("*.png")}
+
+    before = outputs()
+    (d.home / "fail-grim").touch()  # simulate partial output followed by subprocess failure
+    yield "screenshots: a failed capture leaves earlier pictures alone", screen() == "" and outputs() == before
+    (d.home / "fail-grim").unlink()
+
+    d.spawn("gdbus", "call", "--session", "--dest", name, "--object-path", path, "--method",
+            name + ".Screenshot", "area", env=d.env, stdout=d.quiet, stderr=d.quiet)
+    d.wait(lambda: "Esc: cancel" in d.bus.tree(p.pid).text())
+    yield "screenshots: the area chooser explains its keys without saving the whole screen", outputs() == before
+
+
 GROUPS = [app("apps/andesite-calculator"), app("apps/andesite-image-viewer"), app("apps/andesite-monitor"), editor, files, settings,
           app("software/andesite-software"), app("browser/andesite-browser"), app("setup/andesite-welcome", ANDESITE_WELCOME="1"),
           flow("setup/andesite-setup", "src/shell/setup/assistant.c"), flow("setup/andesite-installer", "src/shell/setup/installer.c"),
-          greeter, shell, dock, reader]
+          greeter, shell, dock, screenshots, reader]
 
 
 def visit(number):

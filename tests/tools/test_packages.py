@@ -154,6 +154,27 @@ runpy.run_path("tools/buildall", run_name="__main__")
                 sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.update_index()"))
             self.assertEqual(self.tool("buildall", "-n"), "build app 1-1\n")
 
+    def test_truncated_cached_package_does_not_block_unrelated_builds(self):
+        def build(name):
+            return self.run_command(sys.executable, "-B", "-c",
+                                    f"from tools.lib import andesite as a; a.Builder(a.Recipe({name!r})).build()")
+
+        self.recipe("cached")
+        build("cached")
+        archive, = (self.build / "repo").glob("*.qpk")
+        archive.write_bytes(b"short")
+        for name in ("another", "unrelated"):
+            self.recipe(name)
+            self.assertIn("is damaged", build(name))
+            self.assertCountEqual(self.tool("buildall", "-n", name, "cached").splitlines(),
+                                  [f"ok    {name} 1-1", "build cached 1-1"])
+            # The original checksum is needed even if cache metadata is missing.
+            (self.build / "repo/.cache.json").unlink()
+        self.recipe("cached", "summary=Updated")
+        build("cached")
+        self.assertEqual(self.tool("buildall", "-n"),
+                         "ok    another 1-1\nok    cached 1-1\nok    unrelated 1-1\n")
+
     def test_ties_use_output_name_and_real_packages_win(self):
         self.recipe("bundle", "subpackages=(zzz)\nprovides_zzz=(api)\npackage_zzz() { :; }")
         self.recipe("lib", "provides=(api)")
