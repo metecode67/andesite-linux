@@ -205,6 +205,11 @@ static void set_enabled(Call *c)
 
 static void got_logs(gboolean ok, const char *out, const char *err, gpointer call)
 {
+	if (!ok) {
+		const char *nl = strrchr(err, '\n');
+		call_fail(call, ERR_FAILED, "%s", nl && nl[1] ? nl + 1 : *err ? err : "The operation failed");
+		return;
+	}
 	gsize n = strlen(out), max = 256 * 1024;
 	const char *from = n > max ? out + n - max : out;
 	while (n > max && *from && *from++ != '\n') /* whole lines only */
