@@ -7,7 +7,7 @@ typedef struct {
     GVariant *details;
     char *error;
     GCancellable *cancel;
-    gboolean shown, ask_remove;
+    gboolean shown, ask_remove, installing;
 } Page;
 
 static const char *title_of(Page *p, App *app)
@@ -345,11 +345,24 @@ static void on_inspected(GObject *source, GAsyncResult *result, gpointer data)
 static void on_file_job(gpointer data) /* after a successful installation show the real thing */
 {
     Page *p = data;
-    if (p->package && *p->package && store_job(p->package))
-        g_object_set_data(G_OBJECT(p->box), "started", p);
-    else if (g_object_steal_data(G_OBJECT(p->box), "started")) {
+    if (!p->file)
+        return;
+    if (p->package && *p->package && store_job(p->package)) {
+        p->installing = TRUE;
+        return;
+    }
+    if (!p->installing)
+        return;
+    p->installing = FALSE;
+    gboolean ok = FALSE;
+    if (store_take_result(p->package, &ok) && ok) {
         g_clear_pointer(&p->file, g_free);
+        g_clear_pointer(&p->details, g_variant_unref);
+        g_clear_pointer(&p->error, g_free);
         reload(p);
+    } else {
+        /* A failed or cancelled installation leaves the file page in place so it can be tried again. */
+        fill(p);
     }
 }
 
