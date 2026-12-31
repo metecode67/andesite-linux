@@ -44,5 +44,6 @@ gh release view "$VERSION" -R "$R" >/dev/null 2>&1 ||
 for f in build/release/SHA256SUMS build/images/*.iso build/release/andesite-*; do
 	retry gh release upload "$VERSION" -R "$R" --clobber "$f"
 done
-gh release edit "$VERSION" -R "$R" --draft=false "${kind[@]}"
+# A draft that was there already may be of an earlier commit; the tag has to be what the images were built from.
+gh release edit "$VERSION" -R "$R" --draft=false --target "$GITHUB_SHA" "${kind[@]}"
 echo "Published: https://github.com/$R/releases/tag/$VERSION" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
