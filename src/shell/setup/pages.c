@@ -149,52 +149,80 @@ void page_keyboard_enter(Flow *f)
 
 /* --- time zone ------------------------------------------------------------------ */
 
+/* A zone file is read for every city in zone.tab (about 400), which is slow enough
+ * to be noticed on the main loop. Build the list in a thread. */
+typedef struct {
+	GPtrArray *ids, *titles, *details;
+	GHashTable *first; /* country: its first zone in zone.tab, the largest or capital one */
+} ZoneList;
+
 static GPtrArray *tz_ids, *tz_titles, *tz_details;
-static GHashTable *tz_first; /* country: its first zone in zone.tab, the largest or capital one */
-static GtkWidget *tz_list;
+static GHashTable *tz_first;
+static GtkWidget *tz_page, *tz_list, *tz_loading, *tz_spinner;
+static gboolean tz_loaded, tz_starting;
 
 /* zone.tab goes by country; people look for the city. */
 static int by_city(gconstpointer a, gconstpointer b)
 {
-	const char *x = (*(char ***)a)[2], *y = (*(char ***)b)[2], *s = strrchr(x, '/'), *t = strrchr(y, '/');
+	const char *x = *(char *const *)a, *y = *(char *const *)b, *s = strrchr(x, '/'), *t = strrchr(y, '/');
 	return g_ascii_strcasecmp(s ? s + 1 : x, t ? t + 1 : y);
 }
 
-static void load_zones(void)
+static void zone_list_free(ZoneList *z)
 {
+	if (!z)
+		return;
+	g_ptr_array_free(z->ids, TRUE);
+	g_ptr_array_free(z->titles, TRUE);
+	g_ptr_array_free(z->details, TRUE);
+	g_hash_table_destroy(z->first);
+	g_free(z);
+}
+
+static ZoneList *load_zones(GCancellable *cancellable)
+{
+	ZoneList *z = g_new0(ZoneList, 1);
+	z->ids = g_ptr_array_new_with_free_func(g_free);
+	z->titles = g_ptr_array_new_with_free_func(g_free);
+	z->details = g_ptr_array_new_with_free_func(g_free);
+	z->first = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	const char *path = g_getenv("ANDESITE_ZONEINFO_TAB");
 	g_autofree char *text = NULL;
-	tz_ids = g_ptr_array_new(), tz_titles = g_ptr_array_new(), tz_details = g_ptr_array_new();
-	tz_first = g_hash_table_new(g_str_hash, g_str_equal);
-	g_file_get_contents("/usr/share/zoneinfo/zone.tab", &text, NULL, NULL);
+	g_file_get_contents(path ? path : "/usr/share/zoneinfo/zone.tab", &text, NULL, NULL);
 	g_auto(GStrv) lines = g_strsplit(text ? text : "", "\n", -1);
-	g_autoptr(GPtrArray) sorted = g_ptr_array_new();
+	g_autoptr(GPtrArray) sorted = g_ptr_array_new_with_free_func(g_free);
 	for (char **l = lines; *l; l++) {
-		char **v = g_strsplit(*l, "\t", 4);
-		if (**l != '#' && g_strv_length(v) >= 3) {
-			g_ptr_array_add(sorted, v);
-			if (!g_hash_table_contains(tz_first, v[0]))
-				g_hash_table_insert(tz_first, v[0], v[2]);
-		} else
-			g_strfreev(v);
+		if (g_cancellable_is_cancelled(cancellable))
+			goto cancelled;
+		g_auto(GStrv) v = g_strsplit(*l, "\t", 4);
+		if (**l == '#' || g_strv_length(v) < 3)
+			continue;
+		if (!g_hash_table_contains(z->first, v[0]))
+			g_hash_table_insert(z->first, g_strdup(v[0]), g_strdup(v[2]));
+		g_ptr_array_add(sorted, g_strdup(v[2]));
 	}
+	g_ptr_array_add(sorted, g_strdup("UTC"));
 	g_ptr_array_sort(sorted, by_city);
-	char **utc = g_strsplit("\t\tUTC", "\t", 4);
-	g_ptr_array_add(sorted, utc);
 	for (guint i = 0; i < sorted->len; i++) {
-		char **v = sorted->pdata[i];
-		const char *city = strrchr(v[2], '/');
-		char *title = g_strdelimit(g_strdup(city ? city + 1 : v[2]), "_", ' ');
-		g_autoptr(GTimeZone) z = g_time_zone_new_identifier(v[2]);
-		g_autoptr(GDateTime) now = z ? g_date_time_new_now(z) : NULL;
+		if (g_cancellable_is_cancelled(cancellable))
+			goto cancelled;
+		const char *id = sorted->pdata[i], *city = strrchr(id, '/');
+		char *title = g_strdelimit(g_strdup(city ? city + 1 : id), "_", ' ');
+		g_autoptr(GTimeZone) zone = g_time_zone_new_identifier(id);
+		g_autoptr(GDateTime) now = zone ? g_date_time_new_now(zone) : NULL;
 		g_autofree char *time = now ? g_date_time_format(now, "%H:%M") : g_strdup("");
-		g_autofree char *region = city ? g_strndup(v[2], city - v[2]) : g_strdup("");
+		g_autofree char *region = city ? g_strndup(id, city - id) : g_strdup("");
 		g_strdelimit(region, "_", ' ');
-		g_ptr_array_add(tz_ids, v[2]);
-		g_ptr_array_add(tz_titles, title);
-		g_ptr_array_add(tz_details, *region ? g_strdup_printf("%s   %s", region, time) : g_strdup(time));
+		g_ptr_array_add(z->ids, g_strdup(id));
+		g_ptr_array_add(z->titles, title);
+		g_ptr_array_add(z->details, *region ? g_strdup_printf("%s   %s", region, time) : g_strdup(time));
 	}
-	g_ptr_array_add(tz_titles, NULL);
-	g_ptr_array_add(tz_details, NULL);
+	g_ptr_array_add(z->titles, NULL);
+	g_ptr_array_add(z->details, NULL);
+	return z;
+cancelled:
+	zone_list_free(z);
+	return NULL;
 }
 
 static void zone_picked(Flow *f, guint i)
@@ -203,17 +231,76 @@ static void zone_picked(Flow *f, guint i)
 	set(&f->a.timezone, tz_ids->pdata[i]);
 }
 
+static void zones_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+	Flow *f = data;
+	ZoneList *z = g_task_propagate_pointer(G_TASK(result), NULL);
+	if (!z)
+		return;
+	if (g_cancellable_is_cancelled(f->cancel) || tz_loaded) {
+		zone_list_free(z);
+		return;
+	}
+	tz_ids = z->ids, tz_titles = z->titles, tz_details = z->details, tz_first = z->first;
+	g_free(z);
+	tz_loaded = TRUE;
+	if (tz_spinner)
+		gtk_spinner_stop(GTK_SPINNER(tz_spinner));
+	if (tz_loading && tz_page) {
+		gtk_box_remove(GTK_BOX(tz_page), tz_loading);
+		tz_loading = NULL, tz_spinner = NULL;
+	}
+	if (tz_page) {
+		tz_list = choice_list(f, (const char *const *)tz_titles->pdata, (const char *const *)tz_details->pdata, zone_picked);
+		gtk_box_append(GTK_BOX(tz_page), tz_list);
+	}
+	page_timezone_enter(f);
+}
+
+static void zones_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+	Flow *f = data;
+	g_task_return_pointer(task, load_zones(f->cancel), (GDestroyNotify)zone_list_free);
+}
+
 GtkWidget *page_timezone(Flow *f)
 {
-	load_zones();
-	tz_list = choice_list(f, (const char *const *)tz_titles->pdata, (const char *const *)tz_details->pdata, zone_picked);
-	return tz_list;
+	tz_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+	if (tz_loaded) {
+		tz_list = choice_list(f, (const char *const *)tz_titles->pdata, (const char *const *)tz_details->pdata, zone_picked);
+		gtk_box_append(GTK_BOX(tz_page), tz_list);
+		return tz_page;
+	}
+	GtkWidget *loading = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12), *label = gtk_label_new(_("Loading time zones…"));
+	gtk_widget_set_valign(loading, GTK_ALIGN_CENTER);
+	gtk_widget_set_vexpand(loading, TRUE);
+	gtk_widget_add_css_class(label, "dim-label");
+	tz_spinner = gtk_spinner_new();
+	gtk_widget_set_size_request(tz_spinner, 32, 32);
+	gtk_spinner_start(GTK_SPINNER(tz_spinner));
+	gtk_box_append(GTK_BOX(loading), tz_spinner);
+	gtk_box_append(GTK_BOX(loading), label);
+	tz_loading = loading;
+	gtk_box_append(GTK_BOX(tz_page), loading);
+	if (!tz_starting) {
+		tz_starting = TRUE;
+		GTask *task = g_task_new(NULL, NULL, zones_loaded, f);
+		g_task_set_task_data(task, f, NULL);
+		g_task_run_in_thread(task, zones_worker);
+		g_object_unref(task);
+	}
+	return tz_page;
 }
 
 void page_timezone_enter(Flow *f)
 {
 	if (timezone_chosen)
 		return;
+	if (!tz_loaded) {
+		/* A valid zone until the list arrives; replaced when it does. */
+		set(&f->a.timezone, "UTC");
+		return;
+	}
 	const char *country = strchr(f->a.language, '_');
 	g_autofree char *code = country ? g_strndup(country + 1, 2) : g_strdup("");
 	const char *zone = g_hash_table_lookup(tz_first, code);
@@ -224,7 +311,8 @@ void page_timezone_enter(Flow *f)
 			break;
 		}
 	set(&f->a.timezone, tz_ids->pdata[at]);
-	choice_list_select(tz_list, at);
+	if (tz_list)
+		choice_list_select(tz_list, at);
 }
 
 /* --- account -------------------------------------------------------------------- */
