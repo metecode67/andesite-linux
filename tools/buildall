@@ -25,6 +25,12 @@ def load_graph(targets, *, strict=False):
             unreadable[n] = str(e)
             continue
         names.add_recipe(recipes[n])
+    # A recipe's directory is its expected primary output name. A split
+    # package with that name is not unambiguously owned even if the other
+    # recipe cannot be read; keep the global namespace check strict.
+    for n, why in unreadable.items():
+        if n in names.packages:
+            raise andesite.Error(f"{why}\n{names.packages[n][1]}: package output {n} conflicts with unreadable recipe")
     # A named build needs its dependency closure, not a successful read of
     # every recipe under development. Still validate the global output/provider
     # map above, and keep all read errors for whole-tree or self-hosted builds.
@@ -33,8 +39,8 @@ def load_graph(targets, *, strict=False):
     def find(dep):
         m = andesite.DEP_RE.fullmatch(dep)
         if m and m[1] in unreadable:
-            # Do not silently substitute a provider or split package for an
-            # unreadable recipe of the explicitly requested name.
+            # Do not silently substitute a virtual provider for an unreadable
+            # recipe of the explicitly requested name.
             bad[m[1]] = unreadable[m[1]]
             return None, True
         return names.find(dep), False

@@ -71,15 +71,26 @@ class Recipes(unittest.TestCase):
                 self.assertIn("library: no recipe satisfies dependency broken", plan)
                 self.assertIn("skipped app: needs library",
                               self.tool("buildall", "app", status=1))
-        # A known provider or split package cannot conceal a broken recipe
-        # bearing the requested name, even for a versioned request.
-        for body in ("provides=(broken=2)", "subpackages=(broken)\npackage_broken() { :; }"):
-            with self.subTest(provider=body):
-                self.recipe("alternative", body, version="2")
-                for target in ("broken", "broken>=1", "app"):
-                    self.assertIn("broken: recipe says name=wrong",
-                                  self.tool("buildall", "-n", target, status=1))
+        # A virtual provider cannot conceal a broken recipe bearing the
+        # requested name, even for a versioned request.
+        self.recipe("alternative", "provides=(broken=2)", version="2")
+        for target in ("broken", "broken>=1", "app"):
+            plan = self.tool("buildall", "-n", target, status=1)
+            self.assertIn("broken: recipe says name=wrong", plan)
+            self.assertNotIn("build alternative", plan)
         self.assertIn("no recipe for: absent", self.tool("buildall", "-n", "absent", status=1))
+
+    def test_unreadable_recipe_name_cannot_overlap_split_package(self):
+        self.recipe("broken", "name=wrong")
+        self.recipe("suite", "subpackages=(broken)\npackage_broken() { :; }")
+        self.recipe("app")
+        # The recipe directory is itself a claimed output name, even when
+        # its metadata cannot be read. Do not allow ambiguous global names.
+        for targets in ((), ("suite",), ("broken",), ("broken>=1",), ("app",)):
+            with self.subTest(targets=targets):
+                plan = self.tool("buildall", "-n", *targets, status=1)
+                self.assertIn("broken: recipe says name=wrong", plan)
+                self.assertIn("suite: package output broken conflicts with unreadable recipe", plan)
 
     def test_unavailable_version(self):
         self.recipe("runtime", "provides=(api=1)")
