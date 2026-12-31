@@ -22,7 +22,7 @@ class DesktopLock(unittest.TestCase):
         for name, body in {
             "pgrep": 'printf "pgrep %s\\n" "$*" >>"$CALLS"; exit "${PGREP_STATUS:-1}"',
             "swaylock": 'printf "swaylock %s\\n" "$*" >>"$CALLS"; exit "${SWAYLOCK_STATUS:-0}"',
-            "notify-send": 'printf "notify-send %s\\n" "$*" >>"$CALLS"; exit 0',
+            "notify-send": 'printf "notify-send %s\\n" "$*" >>"$CALLS"; exit "${NOTIFY_STATUS:-0}"',
         }.items():
             path = self.bin / name
             path.write_text("#!/bin/sh\n" + body + "\n")
@@ -47,13 +47,29 @@ class DesktopLock(unittest.TestCase):
     def test_failed_lock_is_reported(self):
         result, calls = self.run_lock(SWAYLOCK_STATUS="17")
         self.assertEqual(result.returncode, 1)
-        self.assertTrue(any("Cannot lock the screen" in call for call in calls), calls)
+        self.assertTrue(any("-u critical" in call and "Cannot confirm the screen is locked" in call
+                            for call in calls), calls)
 
-    def test_running_locker_is_not_started_twice(self):
-        result, calls = self.run_lock(PGREP_STATUS="0")
+    def test_other_locker_does_not_suppress_requested_lock(self):
+        # A user-wide process match is not a lock on this Wayland display.
+        result, calls = self.run_lock(PGREP_STATUS="0", WAYLAND_DISPLAY="wayland-test")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(any(call.startswith("swaylock ") for call in calls), calls)
+        self.assertIn("swaylock -f", calls)
         self.assertFalse(any(call.startswith("notify-send ") for call in calls), calls)
+
+    def test_other_locker_does_not_mask_failed_lock(self):
+        result, calls = self.run_lock(PGREP_STATUS="0", SWAYLOCK_STATUS="2",
+                                      WAYLAND_DISPLAY="wayland-test")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("swaylock -f", calls)
+        self.assertTrue(any("-u critical" in call and "Cannot confirm the screen is locked" in call
+                            for call in calls), calls)
+
+    def test_notification_failure_still_reports_lock_failure(self):
+        result, calls = self.run_lock(SWAYLOCK_STATUS="1", NOTIFY_STATUS="5")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("swaylock -f", calls)
+        self.assertTrue(any(call.startswith("notify-send ") for call in calls), calls)
 
     def test_live_session_refuses_to_lock(self):
         self.live.write_text("")
