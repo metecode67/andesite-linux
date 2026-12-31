@@ -191,6 +191,33 @@ runpy.run_path("tools/buildall", run_name="__main__")
         self.assertEqual(self.tool("buildall", "-n"),
                          "ok    another 1-1\nok    cached 1-1\nok    unrelated 1-1\n")
 
+    def test_layer_cache_verifies_archive(self):
+        for name in ("alpha", "beta"):
+            self.recipe(name)
+            self.run_command(sys.executable, "-B", "-c",
+                             f"from tools.lib import andesite as a; a.Builder(a.Recipe({name!r})).build()")
+        script = """
+import sys
+sys.path.insert(0, "tools/lib")
+import andesite as a
+idx = a.Index()
+info, other = idx.pkgs["alpha"], idx.pkgs["beta"]
+archive = a.REPO / info["file"][0]
+archive.write_bytes((a.REPO / other["file"][0]).read_bytes())
+try:
+    a.layer_for(info)
+except a.Error as e:
+    print("refused:", e)
+else:
+    raise SystemExit("layer_for accepted a replaced archive")
+assert not (a.LAYERS / info["sha256"][0][:10]).exists(), "damaged archive was cached"
+print("uncached")
+"""
+        output = self.run_command(sys.executable, "-B", "-c", script)
+        self.assertIn("refused:", output)
+        self.assertIn("damaged", output)
+        self.assertIn("uncached", output)
+
     def test_check_plans_to_rebuild_built_package(self):
         self.recipe("app")
         self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
