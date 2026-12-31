@@ -269,6 +269,24 @@ static gboolean has_processes(uid_t uid)
 	return found;
 }
 
+typedef struct { Call *c; char *name; } DeleteJob;
+
+static void deleted(gboolean ok, const char *out, const char *err, gpointer user)
+{
+	DeleteJob *j = user;
+	if (ok) {
+		g_autofree char *autologin = read_text(AUTOLOGIN), *icon = g_strdup_printf(ICONS "/%s.png", j->name), *file = root_path(icon);
+		if (!g_strcmp0(autologin, j->name)) {
+			g_autofree char *a = root_path(AUTOLOGIN);
+			unlink(a);
+		}
+		unlink(file);
+	}
+	done(ok, out, err, j->c);
+	g_free(j->name);
+	g_free(j);
+}
+
 static void delete_user(Call *c)
 {
 	const char *name;
@@ -285,12 +303,9 @@ static void delete_user(Call *c)
 		call_fail(c, ERR_BUSY, "%s is logged in", name);
 		return;
 	}
-	g_autofree char *autologin = read_text(AUTOLOGIN), *icon = g_strdup_printf(ICONS "/%s.png", name), *file = root_path(icon);
-	if (!g_strcmp0(autologin, name)) {
-		g_autofree char *a = root_path(AUTOLOGIN);
-		unlink(a);
-	}
-	unlink(file);
+	DeleteJob *j = g_new0(DeleteJob, 1);
+	j->c = c;
+	j->name = g_strdup(name);
 	g_autoptr(GPtrArray) av = g_ptr_array_new();
 	g_ptr_array_add(av, (gpointer) "userdel");
 	if (opt_root) {
@@ -302,7 +317,7 @@ static void delete_user(Call *c)
 	g_ptr_array_add(av, (gpointer) "--");
 	g_ptr_array_add(av, (gpointer)name);
 	g_ptr_array_add(av, NULL);
-	run((const char *const *)av->pdata, NULL, done, c);
+	run((const char *const *)av->pdata, NULL, deleted, j);
 }
 
 static void set_password(Call *c)
