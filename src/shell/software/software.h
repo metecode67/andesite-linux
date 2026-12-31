@@ -19,6 +19,9 @@ void store_watch(gpointer lifetime, AndesiteFunc fn, gpointer data);
 
 /* A running operation on a package, or on everything with "*". NULL when there is none. */
 AndesiteJob *store_job(const char *package);
+/* If an operation for key has finished since it was last read, consume its
+ * result, store it in *ok when non-NULL, and return TRUE. */
+gboolean store_take_result(const char *key, gboolean *ok);
 /* Start one: method is Install, Remove, Upgrade, or Refresh with packages NULL. */
 void store_start(GtkWidget *widget, const char *method, const char *const *packages, const char *key, const char *reason);
 

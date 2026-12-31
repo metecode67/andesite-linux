@@ -11,6 +11,10 @@ void store_title(const char *uri, const char *title);
 GPtrArray *store_history(const char *text, int limit);     /* newest first */
 GPtrArray *store_top(int limit);                           /* most visited */
 GPtrArray *store_suggest(const char *text, int limit, gboolean include_history);
+/* Run a suggestion lookup off the main loop; cancel it when the typed text changes. */
+void store_suggest_async(const char *text, int limit, gboolean include_history, GCancellable *cancellable,
+                         GAsyncReadyCallback callback, gpointer data);
+GPtrArray *store_suggest_finish(GAsyncResult *result, GError **error);
 void store_forget(const char *uri);
 void store_forget_since(gint64 since);                     /* seconds; 0: everything */
 GPtrArray *store_bookmarks(const char *text);
@@ -20,6 +24,9 @@ void store_set_bookmark(const char *uri, const char *title, gboolean on);
 char *store_site(const char *origin, const char *key);
 void store_set_site(const char *origin, const char *key, const char *value);  /* NULL forgets */
 void store_forget_sites(void);
+/* How to answer a request that needs every key in a NULL-terminated list. */
+typedef enum { SITE_ASK, SITE_ALLOW, SITE_BLOCK } SiteDecision;
+SiteDecision store_site_decision(const char *origin, const char *keys[]);
 char *origin_of(const char *uri);                          /* NULL if none */
 /* Preferences: "search", "restore", "block", "https". */
 char *pref_get(const char *key, const char *fallback);

@@ -67,6 +67,16 @@ static void test_edit_after_result(void)
   press(c, GDK_KEY_4);
   g_assert_cmpstr(entry_text(c), ==, "4123");
 
+  /* Changing degrees/radians does not make the next digit append to the result. */
+  set_text(c, "5");
+  equals(c);
+  g_assert_true(c->fresh);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(c->deg), FALSE);
+  g_assert_true(c->fresh);
+  press(c, GDK_KEY_7);
+  g_assert_cmpstr(entry_text(c), ==, "7");
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(c->deg), TRUE);
+
   /* Selecting part of a result and typing replaces just that part. */
   set_text(c, "123");
   equals(c);

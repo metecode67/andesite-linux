@@ -90,6 +90,8 @@ static void fill(Installed *w)
         GtkWidget *more = adw_preferences_group_new(), *exp = adw_expander_row_new();
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(exp), "System and Command Line");
         adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(exp), text);
+        andesite_label(exp, "System and Command Line");
+        andesite_describe(exp, text);
         for (guint i = 0; i < other->len; i++)
             adw_expander_row_add_row(ADW_EXPANDER_ROW(exp), row_new(&g_array_index(other, Row, i)));
         adw_preferences_group_add(ADW_PREFERENCES_GROUP(more), exp);

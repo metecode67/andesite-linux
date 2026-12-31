@@ -98,12 +98,10 @@ static void on_choice(GtkButton *b, gpointer data)
         power_ask(POWER_LOG_OUT);
         break;
     case 3:
-        panel_close(menu);
-        power_do(POWER_RESTART);
+        power_ask(POWER_RESTART);
         break;
     default:
-        panel_close(menu);
-        power_do(POWER_OFF);
+        power_ask(POWER_OFF);
     }
 }
 

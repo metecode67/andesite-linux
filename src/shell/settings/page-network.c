@@ -163,7 +163,12 @@ static GtkWidget *entry_in(AdwPreferencesGroup *group, const char *title, const 
 static void on_edit(GtkButton *button, gpointer row)
 {
     GVariant *v = g_object_get_data(row, "info");
-    g_auto(GStrv) addresses = andesite_dict_strv(v, "addresses"), dns = andesite_dict_strv(v, "dns");
+    g_auto(GStrv) addresses = andesite_dict_strv(v, "addresses"), dns = NULL;
+    /* An older running daemon cannot distinguish an override from DHCP or VPN DNS. */
+    if (!g_variant_lookup(v, "configured_dns", "^as", &dns)) {
+        andesite_toast(GTK_WIDGET(button), "Restart after updating to change network addresses");
+        return;
+    }
     g_autofree char *servers = g_strjoinv(", ", dns);
     AdwPreferencesPage *page = page_new();
     AdwPreferencesGroup *top = group_new(page, NULL, NULL), *fixed = group_new(page, "Address", NULL), *names = group_new(page, "Name servers", "Leave empty to use what the network offers.");
@@ -213,10 +218,12 @@ static void fill_devices(GtkWidget *group, GVariant *list)
             g_str_equal(state, "online") ? "Connected" : g_str_equal(state, "connecting") ? "Connecting" : g_str_equal(state, "limited") ? "No internet" : "Not connected");
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), wifi ? "Wi-Fi adapter" : "Ethernet");
         adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(row), subtitle);
+        andesite_label(row, wifi ? "Wi-Fi adapter" : "Ethernet");
+        andesite_describe(row, subtitle);
         adw_expander_row_add_prefix(ADW_EXPANDER_ROW(row), gtk_image_new_from_icon_name(wifi ? "network-wireless-symbolic" : "network-wired-symbolic"));
         detail(row, "Addresses", all);
         detail(row, "Router", andesite_dict_string(v, "gateway"));
-        detail(row, "Name servers", servers);
+        detail(row, "System name servers", servers);
         detail(row, "Speed", speed);
         detail(row, "Hardware address", andesite_dict_string(v, "mac"));
         g_object_set_data_full(G_OBJECT(row), "device", g_strdup(andesite_dict_string(v, "name")), g_free);

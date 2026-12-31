@@ -16,6 +16,7 @@ TOP = Path(__file__).resolve().parents[2]
 NAME, PATH = "org.andesite.System1", "/org/andesite/System1"
 XML = TOP / "src/shell/data/dbus"
 LIVE = os.environ.get("MOCK_LIVE") == "1"
+FAIL = os.environ.get("MOCK_FAIL") == "1"
 BATTERY = os.environ.get("MOCK_NO_BATTERY") != "1"
 WIFI = os.environ.get("MOCK_NO_WIFI") != "1"
 GIB = 1 << 30
@@ -130,8 +131,11 @@ def job(kind, names, done):
             return False
         pct = st["Percent"] + 4
         if pct >= 100:
-            done()
-            end(True, "Finished")
+            if FAIL:
+                end(False, "Simulated failure")
+            else:
+                done()
+                end(True, "Finished")
             return False
         what = names[0] if names else "the package list"
         put(Percent=pct, Message=("Downloading " if pct < 60 else "Installing ") + what)
@@ -182,10 +186,11 @@ def handle(iface, method, a, sender):
     elif method == "SetKeyboard":
         change("Locale", KeyboardLayout=a[0], KeyboardVariant=a[1])
     elif method == "ListDevices":
+        effective_dns = ["192.168.1.1", "9.9.9.9"] if WIFI else ["192.168.1.1"]
         return ("aa{sv}", [d(name="enp1s0", type="ethernet", state="offline" if WIFI else "online", mac="52:54:00:12:34:56",
-                             addresses=[] if WIFI else ["192.168.1.40/24"], gateway="192.168.1.1", dns=["192.168.1.1"], dhcp=True, speed=1000)]
+                             addresses=[] if WIFI else ["192.168.1.40/24"], gateway="192.168.1.1", dns=effective_dns, configured_dns=[], dhcp=True, speed=1000)]
                 + ([d(name="wlan0", type="wifi", state="online", mac="3c:58:c2:aa:bb:cc", addresses=["192.168.1.23/24", "fe80::1/64"],
-                      gateway="192.168.1.1", dns=["192.168.1.1", "9.9.9.9"], dhcp=True, speed=866)] if WIFI else []))
+                      gateway="192.168.1.1", dns=effective_dns, configured_dns=["9.9.9.9"], dhcp=True, speed=866)] if WIFI else []))
     elif method == "ScanWifi":
         GLib.timeout_add(900, lambda: emit("Network", "WifiChanged") and False)
     elif method == "ListWifi":
@@ -291,6 +296,11 @@ def handle(iface, method, a, sender):
 
 
 def on_call(_c, sender, _path, iface, method, params, inv):
+    if method == "ConnectWifi" and params[1].startswith("wrong"):
+        # It looks as if it worked, and is refused in the end.
+        emit("Network", "WifiChanged")
+        GLib.timeout_add(2000, lambda: inv.return_dbus_error("org.andesite.Error.Failed", "That password is not right") and False)
+        return
     try:
         out = handle(iface.rsplit(".", 1)[1], method, params.unpack(), sender)
         inv.return_value(GLib.Variant(f"({out[0]})", (out[1],)) if out else None)

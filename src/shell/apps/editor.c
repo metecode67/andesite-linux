@@ -191,6 +191,7 @@ static void watch(Doc *d)
 /* --- Loading ------------------------------------------------------------- */
 
 static void connect_buffer(Doc *d);
+static Doc *doc_new(Editor *e);
 
 /* A document can be closed while its file is read or written; the root widget keeps it alive. */
 static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
@@ -238,6 +239,9 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
     g_autofree char *name = doc_name(d), *heading = g_strdup_printf("Cannot open “%s”", name);
     show_error(d, heading, e->message);
     gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
+    /* Keep the editor open behind the error if this was its only tab. */
+    if (adw_tab_view_get_n_pages(ADW_TAB_VIEW(d->editor->tabs)) == 1)
+      doc_new(d->editor);
     adw_tab_view_close_page(ADW_TAB_VIEW(d->editor->tabs), d->page);
     return;
   }

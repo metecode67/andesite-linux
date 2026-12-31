@@ -5,6 +5,7 @@ typedef struct { AndesiteFunc fn; gpointer data, lifetime; } Watch;
 static GPtrArray *apps;
 static GList *watches;
 static GHashTable *jobs; /* key -> AndesiteJob */
+static GHashTable *results; /* key -> GINT_TO_POINTER(ok ? 1 : -1) for a finished job */
 static gboolean ready;
 
 const Category categories[] = {
@@ -127,6 +128,7 @@ void store_watch(gpointer lifetime, AndesiteFunc fn, gpointer data)
     if (!apps) {
         apps = g_ptr_array_new_with_free_func(app_free);
         jobs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+        results = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
         andesite_on_signal("Packages", "Changed", g_application_get_default(), on_changed, NULL);
         andesite_watch("Packages", g_application_get_default(), on_presence, NULL);
     }
@@ -146,6 +148,17 @@ AndesiteJob *store_job(const char *package)
     return jobs ? g_hash_table_lookup(jobs, package) : NULL;
 }
 
+gboolean store_take_result(const char *key, gboolean *ok)
+{
+    gpointer value;
+    if (!results || !key || !g_hash_table_lookup_extended(results, key, NULL, &value))
+        return FALSE;
+    if (ok)
+        *ok = GPOINTER_TO_INT(value) > 0;
+    g_hash_table_remove(results, key);
+    return TRUE;
+}
+
 typedef struct { GWeakRef widget; char *key; } Start;
 
 static void on_finished(AndesiteJob *job, gboolean ok, const char *message, gpointer data)
@@ -154,6 +167,9 @@ static void on_finished(AndesiteJob *job, gboolean ok, const char *message, gpoi
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&s->widget);
     if (!ok && !g_str_equal(andesite_job_get_state(job), "cancelled") && widget)
         andesite_toast(widget, "%s", message);
+    /* A page that started this operation may need to know whether it worked. */
+    if (results)
+        g_hash_table_replace(results, g_strdup(s->key), GINT_TO_POINTER(ok ? 1 : -1));
     g_hash_table_remove(jobs, s->key);
     notify();
 }
@@ -176,6 +192,7 @@ static void on_started(GObject *source, GAsyncResult *result, gpointer data)
         const char *path;
         g_variant_get(reply, "(&o)", &path);
         AndesiteJob *job = andesite_job_new(path);
+        g_hash_table_remove(results, s->key); /* not the result of an older operation */
         g_hash_table_insert(jobs, g_strdup(s->key), job);
         g_signal_connect_data(job, "finished", G_CALLBACK(on_finished), s, start_free, 0);
     } else {

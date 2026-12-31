@@ -4,6 +4,7 @@
 #include <sqlite3.h>
 
 static sqlite3 *db;
+static char *history_path;
 static GKeyFile *config;
 static char *config_path, *session_path;
 
@@ -100,6 +101,8 @@ void store_init(void)
     g_autofree char *config_dir = g_build_filename(g_get_user_config_dir(), "andesite", NULL);
     g_mkdir_with_parents(dir, 0700);
     g_mkdir_with_parents(config_dir, 0700);
+    g_clear_pointer(&history_path, g_free);
+    history_path = g_strdup(path);
     config_path = g_build_filename(config_dir, "browser.ini", NULL);
     config = g_key_file_new();
     g_key_file_load_from_file(config, config_path, G_KEY_FILE_NONE, NULL);
@@ -128,6 +131,7 @@ void store_close(void)
     if (db)
         sqlite3_close(db);
     db = NULL;
+    g_clear_pointer(&history_path, g_free);
     g_clear_pointer(&config, g_key_file_unref);
     g_clear_pointer(&config_path, g_free);
     g_clear_pointer(&session_path, g_free);
@@ -166,20 +170,94 @@ GPtrArray *store_top(int limit)
     return collect(s);
 }
 
-GPtrArray *store_suggest(const char *t, int limit, gboolean include_history)
+static GPtrArray *suggest_on(sqlite3 *conn, const char *t, int limit, gboolean include_history)
 {
+    GPtrArray *empty = g_ptr_array_new_with_free_func((GDestroyNotify)entry_free);
+    if (!conn || !t)
+        return empty;
     g_autofree char *p = pattern(t);
-    sqlite3_stmt *s = query("SELECT uri, max(title), max(time) FROM ("
+    sqlite3_stmt *s = NULL;
+    if (sqlite3_prepare_v2(conn, "SELECT uri, max(title), max(time) FROM ("
         "SELECT uri, title, added AS time, 50 AS weight FROM bookmarks WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' UNION ALL "
         "SELECT uri, title, last, visits * 10.0 / (1 + (unixepoch() - last) / 86400.0 / 7) FROM history WHERE ?4 AND (uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\')) "
-        "GROUP BY uri ORDER BY sum(weight) + (instr(uri, '://' || ?3) > 0 OR instr(uri, '://www.' || ?3) > 0) * 100 - length(uri) / 50.0 DESC LIMIT ?2");
-    if (s) {
-        text(s, 1, p);
-        sqlite3_bind_int(s, 2, limit);
-        text(s, 3, t);
-        sqlite3_bind_int(s, 4, include_history);
+        "GROUP BY uri ORDER BY sum(weight) + (instr(uri, '://' || ?3) > 0 OR instr(uri, '://www.' || ?3) > 0) * 100 - length(uri) / 50.0 DESC LIMIT ?2",
+        -1, &s, NULL) != SQLITE_OK)
+        return empty;
+    text(s, 1, p);
+    sqlite3_bind_int(s, 2, limit);
+    text(s, 3, t);
+    sqlite3_bind_int(s, 4, include_history);
+    GPtrArray *out = collect(s);
+    g_ptr_array_unref(empty);
+    return out;
+}
+
+GPtrArray *store_suggest(const char *t, int limit, gboolean include_history)
+{
+    return suggest_on(db, t, limit, include_history);
+}
+
+typedef struct {
+    char *path, *text;
+    int limit;
+    gboolean include_history;
+} SuggestJob;
+
+static void suggest_job_free(SuggestJob *j)
+{
+    g_free(j->path);
+    g_free(j->text);
+    g_free(j);
+}
+
+static int suggest_cancelled(void *data)
+{
+    return data && g_cancellable_is_cancelled(data);
+}
+
+static void suggest_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+    SuggestJob *j = data;
+    if (g_task_return_error_if_cancelled(task))
+        return;
+    sqlite3 *conn = NULL;
+    int rc = j->path ? sqlite3_open_v2(j->path, &conn, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL) : SQLITE_CANTOPEN;
+    GPtrArray *out = NULL;
+    if (rc == SQLITE_OK) {
+        sqlite3_busy_timeout(conn, 2000);
+        if (cancellable)
+            sqlite3_progress_handler(conn, 1000, suggest_cancelled, cancellable);
+        out = suggest_on(conn, j->text, j->limit, j->include_history);
     }
-    return collect(s);
+    if (conn)
+        sqlite3_close(conn);
+    if (g_task_return_error_if_cancelled(task)) {
+        if (out)
+            g_ptr_array_unref(out);
+        return;
+    }
+    if (!out)
+        out = g_ptr_array_new_with_free_func((GDestroyNotify)entry_free);
+    g_task_return_pointer(task, out, (GDestroyNotify)g_ptr_array_unref);
+}
+
+void store_suggest_async(const char *text, int limit, gboolean include_history, GCancellable *cancellable,
+                         GAsyncReadyCallback callback, gpointer data)
+{
+    GTask *task = g_task_new(NULL, cancellable, callback, data);
+    SuggestJob *j = g_new0(SuggestJob, 1);
+    j->path = g_strdup(history_path);
+    j->text = g_strdup(text ? text : "");
+    j->limit = limit;
+    j->include_history = include_history;
+    g_task_set_task_data(task, j, (GDestroyNotify)suggest_job_free);
+    g_task_run_in_thread(task, suggest_thread);
+    g_object_unref(task);
+}
+
+GPtrArray *store_suggest_finish(GAsyncResult *result, GError **error)
+{
+    return g_task_propagate_pointer(G_TASK(result), error);
 }
 
 static void checkpoint(void)
@@ -300,6 +378,22 @@ void store_forget_sites(void)
         if (!g_str_equal(*g, "Preferences"))
             g_key_file_remove_group(config, *g, NULL);
     save();
+}
+
+SiteDecision store_site_decision(const char *origin, const char *keys[])
+{
+    if (!keys || !keys[0])
+        return SITE_ASK;
+    gboolean all_allowed = TRUE;
+    for (int i = 0; keys[i]; i++) {
+        g_autofree char *choice = store_site(origin, keys[i]);
+        if (g_str_equal(choice, "block"))
+            return SITE_BLOCK;
+        /* Screen sharing always asks; one stored "allow" must not answer for another permission either. */
+        if (g_str_equal(keys[i], "screen") || !g_str_equal(choice, "allow"))
+            all_allowed = FALSE;
+    }
+    return all_allowed ? SITE_ALLOW : SITE_ASK;
 }
 
 char *pref_get(const char *key, const char *fallback)

@@ -9,6 +9,8 @@ struct _BrowserWindow {
     GtkWidget *popover, *list;       /* suggestions */
     GtkWidget *info;                 /* site information popover */
     GSList *closed;                  /* addresses of closed tabs */
+    GCancellable *suggest_cancel;
+    guint suggest_generation;
 };
 G_DEFINE_FINAL_TYPE(BrowserWindow, browser_window, ADW_TYPE_APPLICATION_WINDOW)
 
@@ -197,7 +199,20 @@ static void on_detached(AdwTabView *v, AdwTabPage *page, int at, BrowserWindow *
 
 /* --- Address bar ----------------------------------------------------------- */
 
-static void hide_suggestions(BrowserWindow *self) { gtk_popover_popdown(GTK_POPOVER(self->popover)); }
+static void cancel_suggestions(BrowserWindow *self)
+{
+    self->suggest_generation++;
+    if (self->suggest_cancel)
+        g_cancellable_cancel(self->suggest_cancel);
+    g_clear_object(&self->suggest_cancel);
+}
+
+static void hide_suggestions(BrowserWindow *self)
+{
+    cancel_suggestions(self);
+    if (self->popover)
+        gtk_popover_popdown(GTK_POPOVER(self->popover));
+}
 
 static void go(BrowserWindow *self, const char *uri)
 {
@@ -243,18 +258,8 @@ static void add_suggestion(BrowserWindow *self, const char *icon, const char *ti
     gtk_list_box_append(GTK_LIST_BOX(self->list), row);
 }
 
-static void on_typed(GtkEditable *e, BrowserWindow *self)
+static void show_suggestions(BrowserWindow *self, const char *text, GPtrArray *found)
 {
-    if (self->quiet)
-        return;
-    const char *text = gtk_editable_get_text(e);
-    g_object_set_data(G_OBJECT(self->entry), "edited", GINT_TO_POINTER(1));
-    gtk_list_box_remove_all(GTK_LIST_BOX(self->list));
-    if (!*text || !(gtk_widget_get_state_flags(self->entry) & GTK_STATE_FLAG_FOCUS_WITHIN)) {
-        hide_suggestions(self);
-        return;
-    }
-    g_autoptr(GPtrArray) found = store_suggest(text, 7, !self->private);
     for (guint i = 0; i < found->len; i++) {
         Entry *s = found->pdata[i];
         g_autofree char *shown = address_for_display(s->uri);
@@ -264,12 +269,64 @@ static void on_typed(GtkEditable *e, BrowserWindow *self)
     if (search && found->len)
         add_suggestion(self, "system-search-symbolic", text, g_str_has_prefix(search, "http") && !strchr(text, ' ') && strchr(text, '.') ? "Open" : "Search", search);
     if (!found->len) {
-        hide_suggestions(self);
+        gtk_popover_popdown(GTK_POPOVER(self->popover));
         return;
     }
     gtk_list_box_unselect_all(GTK_LIST_BOX(self->list));
     gtk_widget_set_size_request(self->list, MAX(gtk_widget_get_width(self->entry) - 20, 320), -1);
     gtk_popover_popup(GTK_POPOVER(self->popover));
+}
+
+typedef struct {
+    GWeakRef window;
+    GCancellable *cancel;
+    char *text;
+    guint generation;
+} SuggestRequest;
+
+static void on_suggestions(GObject *source, GAsyncResult *result, gpointer data)
+{
+    SuggestRequest *req = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GPtrArray) found = store_suggest_finish(result, &error);
+    BrowserWindow *self = g_weak_ref_get(&req->window);
+    if (self) {
+        if (found && !self->closing && self->suggest_generation == req->generation &&
+            g_str_equal(gtk_editable_get_text(GTK_EDITABLE(self->entry)), req->text) &&
+            (gtk_widget_get_state_flags(self->entry) & GTK_STATE_FLAG_FOCUS_WITHIN) &&
+            !(gtk_widget_get_visible(self->popover) && gtk_list_box_get_selected_row(GTK_LIST_BOX(self->list)))) {
+            gtk_list_box_remove_all(GTK_LIST_BOX(self->list));
+            show_suggestions(self, req->text, found);
+        }
+        g_object_unref(self);
+    }
+    g_weak_ref_clear(&req->window);
+    g_clear_object(&req->cancel);
+    g_free(req->text);
+    g_free(req);
+}
+
+static void on_typed(GtkEditable *e, BrowserWindow *self)
+{
+    if (self->quiet)
+        return;
+    const char *text = gtk_editable_get_text(e);
+    g_object_set_data(G_OBJECT(self->entry), "edited", GINT_TO_POINTER(1));
+    if (!*text || !(gtk_widget_get_state_flags(self->entry) & GTK_STATE_FLAG_FOCUS_WITHIN)) {
+        hide_suggestions(self);
+        return;
+    }
+    cancel_suggestions(self);
+    /* What was found before stays in view until the new answer is there, or the list would flicker with
+     * every letter. Enter must not open a row chosen for the old text. */
+    gtk_list_box_unselect_all(GTK_LIST_BOX(self->list));
+    SuggestRequest *req = g_new0(SuggestRequest, 1);
+    g_weak_ref_init(&req->window, self);
+    req->cancel = g_cancellable_new();
+    req->text = g_strdup(text);
+    req->generation = self->suggest_generation;
+    self->suggest_cancel = g_object_ref(req->cancel);
+    store_suggest_async(text, 7, !self->private, req->cancel, on_suggestions, req);
 }
 
 static gboolean on_entry_key(GtkEventControllerKey *c, guint key, guint code, GdkModifierType mods, BrowserWindow *self)
@@ -523,6 +580,8 @@ static gboolean on_window_close(GtkWindow *w, gpointer data)
     BrowserWindow *self = BROWSER_WINDOW(w);
     session_flush();
     self->closing = TRUE;
+    if (self->suggest_cancel)
+        g_cancellable_cancel(self->suggest_cancel);
     return FALSE;
 }
 
@@ -532,6 +591,10 @@ static void browser_window_dispose(GObject *object)
 {
     BrowserWindow *self = BROWSER_WINDOW(object);
     self->closing = TRUE;
+    if (self->suggest_cancel) {
+        g_cancellable_cancel(self->suggest_cancel);
+        g_clear_object(&self->suggest_cancel);
+    }
     g_clear_pointer(&self->popover, gtk_widget_unparent);
     g_clear_pointer(&self->info, gtk_widget_unparent);
     g_slist_free_full(g_steal_pointer(&self->closed), g_free);

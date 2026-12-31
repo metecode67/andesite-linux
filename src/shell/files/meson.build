@@ -1,5 +1,5 @@
 files_exe = executable('andesite-files',
-  'main.c', 'window.c', 'view.c', 'jobs.c', 'ops.c', 'archive.c', 'thumbs.c', 'properties.c', 'prefs.c',
+  'main.c', 'window.c', 'view.c', 'jobs.c', 'ops.c', 'archive.c', 'thumbs.c', 'properties.c', 'prefs.c', 'name-sort.c',
   dependencies: [andesite_dep], install: true)
 
 install_data('org.andesite.Files.desktop', install_dir: get_option('datadir') / 'applications')
@@ -10,3 +10,4 @@ configure_file(input: 'org.freedesktop.FileManager1.service.in', output: 'org.fr
 test('file operations', executable('test-ops', 'test-ops.c', 'ops.c', dependencies: gio,
     link_args: ['-Wl,--wrap=g_cancellable_set_error_if_cancelled', '-Wl,--wrap=fsync', '-Wl,--wrap=dup', '-Wl,--wrap=utimensat']),
   protocol: 'tap', timeout: 300)
+test('name sorting', executable('test-name-sort', 'test-name-sort.c', 'name-sort.c', dependencies: gio), protocol: 'tap')

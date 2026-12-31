@@ -7,7 +7,7 @@ typedef struct {
     GVariant *details;
     char *error;
     GCancellable *cancel;
-    gboolean shown, ask_remove;
+    gboolean shown, ask_remove, installing;
 } Page;
 
 static const char *title_of(Page *p, App *app)
@@ -90,6 +90,7 @@ static void names_row(GtkWidget *group, const char *title, char **names)
     GtkWidget *row = adw_expander_row_new(), *label = gtk_label_new(NULL);
     g_autofree char *text = g_strjoinv(", ", names), *count = g_strdup_printf("%u", n);
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+    andesite_label(row, title);
     adw_expander_row_add_suffix(ADW_EXPANDER_ROW(row), gtk_label_new(count));
     gtk_label_set_text(GTK_LABEL(label), text);
     gtk_label_set_wrap(GTK_LABEL(label), TRUE);
@@ -345,11 +346,24 @@ static void on_inspected(GObject *source, GAsyncResult *result, gpointer data)
 static void on_file_job(gpointer data) /* after a successful installation show the real thing */
 {
     Page *p = data;
-    if (p->package && *p->package && store_job(p->package))
-        g_object_set_data(G_OBJECT(p->box), "started", p);
-    else if (g_object_steal_data(G_OBJECT(p->box), "started")) {
+    if (!p->file)
+        return;
+    if (p->package && *p->package && store_job(p->package)) {
+        p->installing = TRUE;
+        return;
+    }
+    if (!p->installing)
+        return;
+    p->installing = FALSE;
+    gboolean ok = FALSE;
+    if (store_take_result(p->package, &ok) && ok) {
         g_clear_pointer(&p->file, g_free);
+        g_clear_pointer(&p->details, g_variant_unref);
+        g_clear_pointer(&p->error, g_free);
         reload(p);
+    } else {
+        /* A failed or cancelled installation leaves the file page in place so it can be tried again. */
+        fill(p);
     }
 }
 
