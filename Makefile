@@ -115,8 +115,11 @@ test: test-ca-certificates
 test-ca-certificates:
 	tests/ca-certificates/run.sh
 
+# Keep the selected directory in the environment, not in the shell source.
+clean distclean: override export ANDESITE_CLEAN_DIR := $(B)
 clean:
-	rm -rf $(B)/work $(B)/images $(B)/test $(B)/host
+	rm -rf -- "$${ANDESITE_CLEAN_DIR:?}/work" "$$ANDESITE_CLEAN_DIR/images" \
+		"$$ANDESITE_CLEAN_DIR/test" "$$ANDESITE_CLEAN_DIR/host"
 
 distclean:
-	rm -rf $(B)
+	rm -rf -- "$${ANDESITE_CLEAN_DIR:?}"
