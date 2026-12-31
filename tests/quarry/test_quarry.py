@@ -1406,6 +1406,20 @@ class Interruptions(Base):
         self.assertEqual(sorted(self.installed()), ["a", "b", "c"])
         self.assert_clean()
 
+    def test_moved_conffile_is_kept_after_a_crash(self):
+        # Its new package does not mark it as configuration, and its old one no longer has it.
+        self.pkg("a", "1-1", files={"etc/x": F("one"), "usr/bin/a": F("")}, conffile="/etc/x")
+        self.pkg("b", "1-1")
+        self.install("a", "b")
+        (self.root / "etc/x").write_text("mine")
+        self.pkg("a", "2-1")
+        self.pkg("b", "2-1", files={"etc/x": F("two")})
+        self.index()
+        self.r("upgrade", ok=None, env={"QUARRY_CRASH": "recorded"})
+        self.r("upgrade")
+        self.assertEqual((self.read("etc/x"), self.read("etc/x.saved")), ("two", "mine"))
+        self.assertFalse((self.root / "var/lib/quarry/moving").exists())
+
     def test_interrupted_removal(self):
         self.pkg("a")
         self.install("a")

@@ -361,15 +361,15 @@ static bool owned_by_other(const manifest *mine, const char *path)
  * The old owner may be upgraded first. It leaves such a file in place, so that it is never
  * missing. /var/lib/quarry/moving lists them for as long as no package has them. */
 
-static map moving; /* where it is -> path in its new package */
+static map moving; /* where it is -> "c " (a configuration file of the old owner) or "f ", and its path in the new package */
 
 static void moving_load(void)
 {
-	char *path = read_at(state_fd, "moving", NULL);
-	for (char *next; path && (next = strchr(path, '\n')); path = next) {
+	char *line = read_at(state_fd, "moving", NULL);
+	for (char *next; line && (next = strchr(line, '\n')); line = next) {
 		*next++ = 0;
-		if (path_ok(path))
-			map_set(&moving, fs_real(path), path);
+		if (strlen(line) > 2 && path_ok(line + 2))
+			map_set(&moving, fs_real(line + 2), line);
 	}
 }
 
@@ -387,7 +387,7 @@ static void moving_done(void)
 {
 	map left = { 0 };
 	for (size_t i = 0; i < moving.cap; i++)
-		if (moving.e[i].key && !owned_by_other(NULL, moving.e[i].val) && !owned_by_other(NULL, moving.e[i].key))
+		if (moving.e[i].key && !owned_by_other(NULL, (char *)moving.e[i].val + 2) && !owned_by_other(NULL, moving.e[i].key))
 			map_set(&left, moving.e[i].key, moving.e[i].val);
 	if (!moving.n || left.n == moving.n)
 		return;
@@ -466,7 +466,7 @@ static size_t check_files(plan *t)
 				pkg *next = map_get(&leaving, own->name);
 				if (next && (next->installed || next == p || !map_get(&next->files->index, e->path))) {
 					if (next != p)
-						map_set(&moving, real, (void *)e->path);
+						map_set(&moving, real, xasprintf("%c %s", list_has(&own->conffile, real) ? 'c' : 'f', e->path));
 					continue;
 				}
 				if (!strcmp(own->name, p->name))
@@ -504,8 +504,9 @@ static char *decide(pkg *p, pkg *old)
 		/* The file may be moving here from another package. */
 		pkg *from = om && map_get(&om->index, e->path) ? old : owner_before(e->path);
 		entry *o = from ? map_get(&db_files(from)->index, e->path) : NULL;
+		const char *moved = from || !moving.n ? NULL : map_get(&moving, fs_real(e->path));
 		bool conf = list_has(&p->conffile, e->path);
-		if (!conf && !(o && list_has(&from->conffile, e->path)))
+		if (!conf && !(o && list_has(&from->conffile, e->path)) && !(moved && *moved == 'c'))
 			continue;
 		const char *base;
 		int dir = fs_parent(e->path, false, &base);
@@ -917,6 +918,7 @@ void transaction_recover(void)
 		note("running the install scripts of an interrupted operation");
 		pending_run();
 	}
+	moving_done();
 }
 
 /* --- the whole plan --- */
