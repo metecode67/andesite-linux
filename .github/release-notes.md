@@ -20,7 +20,7 @@ Starting from a disc and a USB stick, on BIOS and UEFI; both installers; an encr
 ## Not tested, or missing
 
 - Real Intel, AMD and NVIDIA graphics, Wi-Fi, Bluetooth, sound, sleep: the drivers are there, but nobody has tried them yet.
-- No screen reader, and Andesite's own programs are in English only.
+- The screen reader does not speak in the terminal, before the login screen or in braille; Andesite's own programs are in English only.
 - No video calls and no copy-protected video in the web browser.
 
 Reports of what works and what does not are welcome as [issues](https://github.com/metecode67/andesite-linux/issues), with the model of the computer.
