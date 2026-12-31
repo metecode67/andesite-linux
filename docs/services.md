@@ -58,8 +58,9 @@ words on the kernel command line help too (press `e` in the boot menu):
 | `single` | a root shell before the services start; leave it to go on |
 | `text` | no graphical login this time |
 | `fastboot` | no file system checks |
-| `forcefsck` | a full check of the root file system |
-| `nomodules` | ignore `modules-load.d` |
+| `forcefsck` | force an ext2, ext3 or ext4 root file system check (when a check would otherwise run) |
+| `nomodules` | skip boot-time loading from `modules-load.d` and `modules-load=` |
+| `modules-load=foo,bar` | also load the named, comma-separated modules at boot, unless `nomodules` is set |
 | `break` | a shell in the initramfs (`break=mount`, `break=init`: later) |
 
 ## Settings read during boot
@@ -72,11 +73,15 @@ words on the kernel command line help too (press `e` in the boot menu):
 | `/etc/locale.conf` | `LANG` for login shells |
 | `/etc/modules-load.d/*.conf` | modules to load, one per line |
 | `/etc/modprobe.d/*.conf` | module options and blacklists |
-| `/etc/sysctl.d/*.conf` | kernel settings, `key = value` |
+| `/etc/sysctl.d/*.conf`, `/etc/sysctl.conf` | kernel settings, `key = value` |
 | `/etc/tmpfiles.d/*.conf` | files to create at boot |
 | `/etc/syslog.conf`, `/etc/syslog.d` | where messages go |
 
-A file in `/etc` replaces the file of the same name in `/usr/lib`.
+For `modules-load.d`, `sysctl.d` and `tmpfiles.d`, boot reads one `.conf`
+file of each name. The search order is `/etc`, `/run`, then `/usr/lib`.
+The selected files are processed in filename order, regardless of their
+directory. If readable, `/etc/sysctl.conf` is applied last, so it can override
+settings from `sysctl.d`.
 
 ## Writing a service
 
