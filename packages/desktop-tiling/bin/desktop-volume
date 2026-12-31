@@ -1,21 +1,28 @@
 #!/bin/sh
 # desktop-volume up|down|mute|mic
-sink=@DEFAULT_AUDIO_SINK@
 case ${1-} in
-up) wpctl set-mute $sink 0 && wpctl set-volume -l 1.0 $sink 5%+ ;;
-down) wpctl set-volume $sink 5%- ;;
-mute) wpctl set-mute $sink toggle ;;
-mic)
-	sink=@DEFAULT_AUDIO_SOURCE@
-	wpctl set-mute $sink toggle ;;
+up|down|mute) sink=@DEFAULT_AUDIO_SINK@; name=Volume; error="Could not change volume" ;;
+mic) sink=@DEFAULT_AUDIO_SOURCE@; name=Microphone; error="Could not toggle microphone mute" ;;
 *) echo "usage: desktop-volume up|down|mute|mic" >&2; exit 2 ;;
+esac
+case $1 in
+up) wpctl set-mute "$sink" 0 && wpctl set-volume -l 1.0 "$sink" 5%+ ;;
+down) wpctl set-volume "$sink" 5%- ;;
+mute|mic) wpctl set-mute "$sink" toggle ;;
 esac 2>/dev/null
+status=$?
+# A partially completed volume-up can still have unmuted the output.
 pkill -USR1 -u "$(id -u)" -x desktop-status
-now=$(wpctl get-volume $sink 2>/dev/null)
-[ -n "$now" ] || exec notify-send -a desktop-level -r 9101 "No sound card"
-name=Volume; [ "$1" = mic ] && name=Microphone
-percent=$(echo "$now" | awk '{printf "%d", $2 * 100 + 0.5}')
+if [ "$status" -ne 0 ]; then
+	notify-send -a desktop-level -r 9101 "$error"
+	exit "$status"
+fi
+if ! now=$(wpctl get-volume "$sink" 2>/dev/null) || [ -z "$now" ]; then
+	notify-send -a desktop-level -r 9101 "$name status unavailable"
+	exit 1
+fi
 case $now in
 *MUTED*) exec notify-send -a desktop-level -r 9101 "$name muted" ;;
 esac
+percent=$(printf '%s\n' "$now" | awk '{printf "%d", $2 * 100 + 0.5}')
 exec notify-send -a desktop-level -r 9101 -h "int:value:$percent" "$name $percent%"
