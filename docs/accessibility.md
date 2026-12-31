@@ -65,11 +65,41 @@ The `reader` part checks when `andesite-session` starts and stops Orca, using
 stand-ins for Orca, PipeWire and WirePlumber. It checks that Orca waits for the
 compositor's key service, restarts after a crash, stays on when WirePlumber
 exits, turns the setting off after a clean exit, ends when it hangs, and that
-`andesite-session screen-reader` reports a missing `orca`. The boot test
-`screen_reader` presses Super+Alt+S in the live system and checks that Orca runs
-and that the recorded sound card output is not silent. The boot test
-`first_start` turns the reader on in the assistant and checks after a disk-only
-reboot that the new user has `screen-reader=true` and Orca running.
+`andesite-session screen-reader` reports a missing `orca`.
+
+### Speech in the live and installed systems
+
+To check the sound path in QEMU, use a particular **desktop** ISO. Substitute
+its actual filename and run these tests from the repository root:
+
+```sh
+tests/boot/run -k screen_reader /path/to/desktop.iso
+tests/boot/run -k first_start /path/to/desktop.iso
+```
+
+Check that both tests report `PASS`: a non-desktop image skips them and the
+runner can still exit successfully. Keep the ISO's filename and checksum with
+any results so it is clear which image was tested.
+
+* `screen_reader` turns the reader on with Super+Alt+S, then moves the focus if
+  needed. It checks that the live user's Orca process runs and that the sound
+  card plays something during the reader action.
+* `first_start` enables the reader in the assistant, completes setup and boots
+  the installed disk without the ISO. It checks the new user's setting
+  `screen-reader=true` and Orca process, then asks Orca for the time with
+  Insert+T and checks for new sound.
+
+Both tests wait for buffered audio to settle first, so sound from boot or
+login cannot satisfy the probe. The live test keeps its recording as
+`build/test/boot/screen_reader/speech.wav` (under `ANDESITE_BUILD` when set).
+The installed test starts recording only after login and the password entry
+for its account checks; it does not retain that recording. The tests measure
+sound reaching the emulated card, not intelligible words or the security of
+speech on the login and lock screens.
+
+`make test-boot-tools` also checks the recording logic with simulated audio,
+including silent responses. A pass there does not test native Orca or speech
+in an Andesite image.
 
 ## How speech works
 
