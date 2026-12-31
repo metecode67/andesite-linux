@@ -43,6 +43,69 @@ static void on_search_mode(GtkSearchBar *bar, GParamSpec *pspec, gpointer data)
 
 static void open_wanted(gpointer data);
 
+/* Only the button exists until the user asks for another distribution. */
+static void cross_start(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    char *argv[] = { "/usr/bin/andesite-cross", "software", data ? "enable" : NULL, NULL };
+    GError *error = NULL;
+    if (!g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, &error))
+        g_task_return_error(task, error);
+    else
+        g_task_return_boolean(task, TRUE);
+}
+
+static void cross_open(GtkButton *button, gpointer data);
+
+static void cross_finished(gpointer data)
+{
+    gboolean ok;
+    if (store_take_result("cross-enable", &ok) && ok)
+        cross_open(GTK_BUTTON(data), GINT_TO_POINTER(1));
+}
+
+static void cross_enable(AdwAlertDialog *dialog, const char *response, gpointer data)
+{
+    if (!g_str_equal(response, "enable"))
+        return;
+    const char *packages[] = { "andesite-cross", NULL };
+    store_start(GTK_WIDGET(data), "Install", packages, "cross-enable", "Enable other distributions");
+}
+
+static void cross_started(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GtkWidget *button = GTK_WIDGET(source);
+    g_autoptr(GError) error = NULL;
+    gtk_widget_set_sensitive(button, TRUE);
+    if (g_task_propagate_boolean(G_TASK(result), &error) || !gtk_widget_get_root(button))
+        return;
+    if (!g_error_matches(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT)) {
+        andesite_toast(button, "%s", error->message);
+        return;
+    }
+    AdwDialog *d = adw_alert_dialog_new("Enable Other Distributions?",
+        "Install the optional tools and download the Debian trixie runtime for your account. Foreign programs have access to your files and desktop session.");
+    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "Cancel", "enable", "Enable", NULL);
+    adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
+    g_signal_connect_object(d, "response", G_CALLBACK(cross_enable), button, 0);
+    adw_dialog_present(d, button);
+}
+
+static void cross_open(GtkButton *button, gpointer data)
+{
+    if (!g_object_get_data(G_OBJECT(button), "cross-watch")) {
+        g_object_set_data(G_OBJECT(button), "cross-watch", GINT_TO_POINTER(1));
+        store_watch(button, cross_finished, button);
+    }
+    if (store_job("cross-enable")) {
+        andesite_toast(GTK_WIDGET(button), "Enabling other distributions…");
+        return;
+    }
+    gtk_widget_set_sensitive(GTK_WIDGET(button), FALSE);
+    g_autoptr(GTask) task = g_task_new(button, NULL, cross_started, NULL);
+    g_task_set_task_data(task, data, NULL);
+    g_task_run_in_thread(task, cross_start);
+}
+
 static void create_window(GtkApplication *app)
 {
     ui.window = GTK_WINDOW(adw_application_window_new(app));
@@ -70,6 +133,11 @@ static void create_window(GtkApplication *app)
     gtk_button_set_icon_name(GTK_BUTTON(ui.button), "system-search-symbolic");
     gtk_widget_set_tooltip_text(ui.button, "Search");
     adw_header_bar_pack_start(ADW_HEADER_BAR(header), ui.button);
+    GtkWidget *other = gtk_button_new_from_icon_name("system-software-install-symbolic");
+    gtk_widget_set_tooltip_text(other, "Other Distributions");
+    andesite_label(other, "Other Distributions");
+    g_signal_connect(other, "clicked", G_CALLBACK(cross_open), NULL);
+    adw_header_bar_pack_end(ADW_HEADER_BAR(header), other);
     ui.entry = gtk_search_entry_new();
     gtk_search_entry_set_search_delay(GTK_SEARCH_ENTRY(ui.entry), 0); /* search_set_text debounces */
     gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(ui.entry), "Search apps and other software");
