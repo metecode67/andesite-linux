@@ -386,6 +386,15 @@ class Basics(Base):
         self.r("install", "y")
         self.assertIn("mta-a", self.installed())
 
+    def test_pkgconf_supplies_its_command_version(self):
+        # Use the real recipe metadata with a small payload, not an invented provider.
+        recipe = andesite.Recipe("pkgconf")
+        self.pkg(recipe.name, recipe.fullversion, provide=recipe.vars["provides"])
+        self.pkg("consumer", depend=f"pkg-config={recipe.version}")
+        self.install("consumer")
+        self.assertEqual(self.installed()["pkgconf"], recipe.fullversion)
+        self.r("install", f"pkg-config>{recipe.version}", ok=False)
+
     def test_repository_check_versioned_providers(self):
         self.pkg("a-bare", "9.0-1", provide="api")
         self.pkg("b-range", provide="api>=3")
