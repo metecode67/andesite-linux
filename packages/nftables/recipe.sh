@@ -1,6 +1,6 @@
 name=nftables
 version=1.1.7
-release=1
+release=2
 summary="Firewall: packet filtering and classification"
 url="https://netfilter.org/projects/nftables/"
 license="GPL-2.0-only"
