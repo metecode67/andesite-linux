@@ -302,6 +302,22 @@ void store_forget_sites(void)
     save();
 }
 
+SiteDecision store_site_decision(const char *origin, const char *keys[])
+{
+    if (!keys || !keys[0])
+        return SITE_ASK;
+    gboolean all_allowed = TRUE;
+    for (int i = 0; keys[i]; i++) {
+        g_autofree char *choice = store_site(origin, keys[i]);
+        if (g_str_equal(choice, "block"))
+            return SITE_BLOCK;
+        /* Screen sharing always asks; one stored "allow" must not answer for another permission either. */
+        if (g_str_equal(keys[i], "screen") || !g_str_equal(choice, "allow"))
+            all_allowed = FALSE;
+    }
+    return all_allowed ? SITE_ALLOW : SITE_ASK;
+}
+
 char *pref_get(const char *key, const char *fallback)
 {
     char *v = g_key_file_get_string(config, "Preferences", key, NULL);
