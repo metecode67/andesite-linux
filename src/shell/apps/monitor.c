@@ -244,6 +244,10 @@ static void refresh_list(Monitor *m, guint64 ticks)
       g_list_store_append(m->store, it);
       g_object_unref(it);
     } else {
+      if (g_strcmp0(it->command, p->command)) {
+        g_free(it->command);
+        it->command = g_strdup(p->command);
+      }
       it->cpu = p->cpu;
       it->memory = p->memory;
       it->state = p->state;
@@ -457,6 +461,20 @@ static void cell_text(GtkWidget *label, int column, Item *it)
 
 static void on_item_changed(Item *it, gpointer label) { cell_text(label, GPOINTER_TO_INT(g_object_get_data(label, "column")), it); }
 
+static void show_item_row(GtkWidget *w, Item *it)
+{
+  GtkWidget *image = gtk_widget_get_first_child(w);
+  if (it->icon)
+    gtk_image_set_from_gicon(GTK_IMAGE(image), it->icon);
+  else
+    gtk_image_set_from_icon_name(GTK_IMAGE(image), "application-x-executable-symbolic");
+  gtk_label_set_label(GTK_LABEL(gtk_widget_get_next_sibling(image)), item_title(it));
+  g_autofree char *tip = g_utf8_substring(it->command, 0, MIN(g_utf8_strlen(it->command, -1), 400));
+  gtk_widget_set_tooltip_text(w, tip);
+}
+
+static void on_item_row_changed(Item *it, gpointer w) { show_item_row(w, it); }
+
 static void on_setup(GtkSignalListItemFactory *f, GtkListItem *li, gpointer column)
 {
   int c = GPOINTER_TO_INT(column);
@@ -481,26 +499,22 @@ static void on_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer colum
 {
   Item *it = gtk_list_item_get_item(li);
   GtkWidget *w = gtk_list_item_get_child(li);
+  gulong handler;
   if (GPOINTER_TO_INT(column)) {
     cell_text(w, GPOINTER_TO_INT(column), it);
-    g_object_set_data(G_OBJECT(w), "handler", GSIZE_TO_POINTER(g_signal_connect(it, "changed", G_CALLBACK(on_item_changed), w)));
-    return;
+    handler = g_signal_connect(it, "changed", G_CALLBACK(on_item_changed), w);
+  } else {
+    show_item_row(w, it);
+    handler = g_signal_connect(it, "changed", G_CALLBACK(on_item_row_changed), w);
   }
-  GtkWidget *image = gtk_widget_get_first_child(w);
-  if (it->icon)
-    gtk_image_set_from_gicon(GTK_IMAGE(image), it->icon);
-  else
-    gtk_image_set_from_icon_name(GTK_IMAGE(image), "application-x-executable-symbolic");
-  gtk_label_set_label(GTK_LABEL(gtk_widget_get_next_sibling(image)), item_title(it));
-  g_autofree char *tip = g_utf8_substring(it->command, 0, MIN(g_utf8_strlen(it->command, -1), 400));
-  gtk_widget_set_tooltip_text(w, tip);
+  g_object_set_data(G_OBJECT(w), "handler", GSIZE_TO_POINTER(handler));
 }
 
 static void on_unbind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer column)
 {
   GtkWidget *w = gtk_list_item_get_child(li);
   gulong id = GPOINTER_TO_SIZE(g_object_get_data(G_OBJECT(w), "handler"));
-  if (GPOINTER_TO_INT(column) && id)
+  if (id)
     g_signal_handler_disconnect(gtk_list_item_get_item(li), id);
   g_object_set_data(G_OBJECT(w), "handler", NULL);
 }

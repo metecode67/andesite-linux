@@ -14,7 +14,7 @@ typedef struct {
   GtkSourceSearchContext *search;
   AdwTabPage *page;
   char *untitled;
-  gboolean loading, saving, close_after;
+  gboolean loading, saving, close_after, language_chosen;
   GFileMonitor *monitor;
 } Doc;
 
@@ -204,6 +204,7 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
   if (!d->page)
     return;
   adw_tab_page_set_loading(d->page, FALSE);
+  GtkSourceLanguage *chosen = NULL;
   if (incoming) {
     /* Reload into a separate buffer. A failed or partial read must leave
      * the text, undo history, selection and modified flag intact. */
@@ -212,6 +213,8 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
       show_error(d, "Cannot reload the file", e->message);
       return;
     }
+    if (d->language_chosen && gtk_source_buffer_get_language(d->buffer))
+      chosen = g_object_ref(gtk_source_buffer_get_language(d->buffer));
     g_signal_handlers_disconnect_by_data(d->buffer, d);
     g_signal_handlers_disconnect_by_data(d->search, d);
     g_clear_object(&d->search);
@@ -219,6 +222,8 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
     gtk_text_view_set_buffer(GTK_TEXT_VIEW(d->view), GTK_TEXT_BUFFER(d->buffer));
     connect_buffer(d);
     apply_scheme(d);
+    if (d->language_chosen)
+      gtk_source_buffer_set_language(d->buffer, chosen);
   }
   /* "conversion fallback" means that some bytes could not be decoded: saving would destroy them */
   gboolean lossy = g_error_matches(e, GTK_SOURCE_FILE_LOADER_ERROR, GTK_SOURCE_FILE_LOADER_ERROR_CONVERSION_FALLBACK);
@@ -237,10 +242,12 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
     return;
   }
   gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
+  g_clear_object(&chosen);
   GtkTextIter start;
   gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &start);
   gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &start);
-  guess_language(d);
+  if (!d->language_chosen)
+    guess_language(d);
   watch(d);
   if (lossy)
     adw_banner_set_revealed(ADW_BANNER(d->banner), TRUE);
@@ -333,7 +340,7 @@ static void on_saved(GObject *source, GAsyncResult *res, gpointer root)
     return;
   }
   gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
-  if (!gtk_source_buffer_get_language(d->buffer))
+  if (!d->language_chosen)
     guess_language(d);
   watch(d);
   update_title(d);
@@ -748,6 +755,7 @@ static void act_language(GSimpleAction *a, GVariant *p, gpointer e)
   const char *id = g_variant_get_string(p, NULL);
   if (!d)
     return;
+  d->language_chosen = TRUE;
   gtk_source_buffer_set_language(d->buffer, *id ? gtk_source_language_manager_get_language(gtk_source_language_manager_get_default(), id) : NULL);
   update_title(d);
 }
