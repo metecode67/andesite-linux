@@ -1,0 +1,36 @@
+#!/usr/bin/python3 -I
+"""Entry point shared by Software, exported commands and the ELF interpreter."""
+import os
+from pathlib import Path
+import re
+import sys
+
+sys.path.insert(0, "/usr/lib/andesite-cross")
+
+
+def main(action, *args):
+    from launch import DISTROS, directory, launch
+    if os.getuid() == 0 or os.geteuid() == 0:
+        raise PermissionError("Run as the desktop user")
+    if action == "direct":
+        path, *argv = args
+        distro = os.environ.get("ANDESITE_CROSS", "debian")
+        for candidate in DISTROS:
+            if Path(path).is_relative_to(directory(candidate)):
+                distro = candidate
+                break
+        return launch(distro, Path(path), argv)
+    if action in ("run", "run-x11"):
+        distro, program, *rest = args
+        if not re.fullmatch(r"[A-Za-z0-9_+][A-Za-z0-9._+-]*", program):
+            raise ValueError("Invalid command name")
+        binary = directory(distro) / "current/files/usr/bin" / program
+        return launch(distro, binary, [program, *rest], action == "run-x11")
+    raise ValueError("Use andesite-cross run DISTRIBUTION PROGRAM [ARGS...]")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except (OSError, ValueError) as error:
+        sys.exit(f"andesite-cross: {error}")
