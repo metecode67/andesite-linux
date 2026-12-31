@@ -1,0 +1,67 @@
+Andesite: stage nnn joins in the output directory and publish only a complete new file.
+
+--- a/plugins/splitjoin
++++ b/plugins/splitjoin
+@@ -5,3 +5,3 @@
+ # Note: Adds numeric suffix to split files
+-#       Adds '.out suffix to the first file to be joined and saves as output file for join
++#       Adds a .out suffix to the first file to be joined and never replaces an existing output
+ #
+@@ -19,20 +19,41 @@
+ if [ "$resp" = "j" ]; then
+     if [ -s "$selection" ]; then
+-        arr=$(tr '\0' '\n' < "$selection")
+-        if [ "$(echo "$arr" | wc -l)" -lt 2 ]; then
+-            echo "joining needs at least 2 files"
+-            exit
+-        fi
+-        for entry in $arr
+-        do
+-            if [ -d "$entry" ]; then
+-                echo "can't join directories"
+-                exit
+-            fi
+-        done
+-
+-        file="$(basename "$(echo "$arr" | sed -n '1p' | sed -e 's/[0-9][0-9]$//')")"
+-        sort -z < "$selection" | xargs -0 -I{} cat {} > "${file}.out"
+-
++        # Keep the first selected name for the output, but sort the pieces as
++        # before. nnn separates paths with NUL, without a final terminator.
++        work=$(mktemp -d ./.nnn-join.XXXXXXXX) || exit 1
++        trap 'rm -rf -- "$work"' 0
++        trap 'exit 1' HUP INT TERM
++        cp -- "$selection" "$work/selection" || exit 1
++        sort -z -- "$work/selection" > "$work/sorted" || exit 1
++        if [ "$(tr -cd '\0' < "$work/sorted" | wc -c)" -lt 2 ]; then
++            echo "joining needs at least 2 files" >&2
++            exit 1
++        fi
++        head -z -n 1 -- "$work/selection" > "$work/first" || exit 1
++        out=$(xargs -0 sh -c '
++            name=${1##*/}
++            printf "./%s.out" "${name%[0-9][0-9]}"
++        ' sh < "$work/first") || exit 1
++        if [ -e "$out" ] || [ -L "$out" ]; then
++            printf 'refusing to overwrite %s\n' "$out" >&2
++            exit 1
++        fi
++
++        xargs -0 -r sh -c '
++            for part do
++                if [ ! -f "$part" ]; then
++                    printf "not a regular file: %s\n" "$part" >&2
++                    exit 255
++                fi
++            done
++            exec cat -- "$@"
++        ' sh < "$work/sorted" > "$work/joined" || exit 1
++        # Same-filesystem rename, never following or clobbering a destination.
++        # Some mv versions return success for an ignored -n conflict.
++        if ! mv -nT -- "$work/joined" "$out" || [ -e "$work/joined" ]; then
++            printf 'could not create %s\n' "$out" >&2
++            exit 1
++        fi
++
+         # Clear selection
+         if [ -p "$NNN_PIPE" ]; then

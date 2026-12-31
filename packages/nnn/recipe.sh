@@ -1,6 +1,6 @@
 name=nnn
 version=5.3
-release=1
+release=2
 summary="Terminal file manager"
 url="https://github.com/jarun/nnn"
 license="BSD-2-Clause"
@@ -9,6 +9,8 @@ sha256=("79ee69f3ced7c0778d207df76b4d4d680636975ccda002eeb19d0917fcba3d36")
 depends=(ncurses readline musl-fts)
 
 build() { make -j"$JOBS" O_NERD=1 LDLIBS="-lreadline -lncursesw -lfts -lpthread" PREFIX=/usr; }
+
+check() { sh "$RECIPE/test-splitjoin.sh" "$PWD/plugins/splitjoin"; }
 
 package() {
 	make PREFIX=/usr DESTDIR="$PKG" install

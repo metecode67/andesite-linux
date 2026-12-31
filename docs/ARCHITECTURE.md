@@ -68,21 +68,23 @@ directory index.
 
 ## Recipe format
 
-`packages/<name>/recipe.sh` is bash.
+`packages/<name>/recipe.sh` is bash. Here is an annotated example; see also the
+[packaged zlib recipe](../packages/zlib/recipe.sh).
 
 ```sh
 name=zlib
-version=1.3.1
+version=1.4
 release=1
 summary="Compression library"
 url="https://zlib.net/"
 license="Zlib"
-sources=("https://zlib.net/zlib-$version.tar.xz")   # "URL", "name::URL", a file beside the recipe, or "tree::path" in this repository
-sha256=("38ef96b8dfe510d42707d9c781877914792541133e1870841463bfa73f883e32")  # one per URL source; none for local or tree:: sources
+# Sources: URL, name::URL, a file beside the recipe, or tree::path in this repository.
+sources=("zlib-$version.tar.gz::https://github.com/madler/zlib/archive/refs/tags/v$version.tar.gz")
+sha256=("4331355048e286908260fdbeaa0b8cf75ceaf2907c75855a093a6487c7032aaa")  # one per URL source; none for local or tree:: sources
 depends=(musl)            # needed at run time (and present when building)
 makedepends=()            # needed only to build; the base toolchain is implicit
 provides=() conflicts=() replaces=()
-conffiles=(/etc/foo.conf) # kept on upgrade if the administrator changed them
+conffiles=()              # installed /etc files whose local edits survive upgrades; zlib has none
 options=()                # nostrip, noparallel, nocheck, net (last resort)
 
 prepare() { :; }          # optional; *.patch files beside the recipe are already applied with -p1, in order
