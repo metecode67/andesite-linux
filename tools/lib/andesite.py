@@ -155,7 +155,9 @@ _FAST_SCALARS = ("name", "version", "release", "summary", "url", "license")
 _FAST_ARRAYS = ("sources", "sha256", "depends", "makedepends", "provides", "conflicts",
                 "replaces", "conffiles", "options", "subpackages")
 _FAST_SUBARRAYS = ("depends", "provides", "conflicts", "replaces", "conffiles")
-_FAST_FUNC = re.compile(r"[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)[ \t]*\{")
+# Only literal no-op recipe functions can be recognized without a Bash parser.
+_FAST_NOOP_FUNC = re.compile(
+    r"[ \t]*(prepare|build|check|package(?:_[A-Za-z0-9_]+)?)[ \t]*\(\)[ \t]*\{[ \t]+:[ \t]*;[ \t]+\}")
 _FAST_ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
 
 
@@ -263,10 +265,11 @@ def _fast_word(text, i, raw, env, in_array):
                 raise _Unsupported  # unquoted expansions can split or glob in an array assignment
             value, i = _fast_expansion(text, i, raw, env)
             parts.append(value)
-        elif c == "`" or c == "#" or c in "(){}":
+        elif c == "`" or c == "#" or c in "(){};|&<>":
+            # Shell operators delimit assignments/commands even without spaces.
             raise _Unsupported
         else:
-            if c == "~" and i == start or in_array and c in "*?[":
+            if c == "~" or in_array and c in "*?[":
                 raise _Unsupported
             parts.append(c)
             i += 1
@@ -303,109 +306,8 @@ def _fast_scalar(text, i, raw, env):
     return _fast_word(text, i, raw, env, False)
 
 
-def _fast_skip_param(text, i):
-    """Skip a ${...} expansion in a function body, including nested ones."""
-    depth, n = 1, len(text)
-    i += 2
-    while i < n:
-        c = text[i]
-        if c == "\\":
-            i += 2
-        elif c == "'":
-            j = text.find("'", i + 1)
-            if j < 0:
-                raise _Unsupported
-            i = j + 1
-        elif c == '"':
-            i += 1
-            while i < n:
-                c = text[i]
-                if c == "\\":
-                    i += 2
-                elif c == '"':
-                    i += 1
-                    break
-                elif c == "`" or c == "$" and text[i + 1:i + 2] in ("(", "'", '"', "`"):
-                    raise _Unsupported
-                elif c == "$" and text[i + 1:i + 2] == "{":
-                    i = _fast_skip_param(text, i)
-                else:
-                    i += 1
-            else:
-                raise _Unsupported
-        elif c == "`" or c == "$" and text[i + 1:i + 2] in ("(", "'", '"'):
-            raise _Unsupported
-        elif c == "$" and text[i + 1:i + 2] == "{":
-            depth += 1
-            i += 2
-        elif c == "}":
-            depth -= 1
-            i += 1
-            if depth == 0:
-                return i
-        else:
-            i += 1
-    raise _Unsupported
-
-
-def _fast_skip_body(text, i):
-    """Index after a function's closing brace; bail out on syntax we do not scan safely."""
-    depth, n = 1, len(text)
-    while i < n:
-        c = text[i]
-        if c == "\\":
-            if i + 1 >= n:
-                raise _Unsupported
-            i += 2
-        elif c == "'":
-            j = text.find("'", i + 1)
-            if j < 0:
-                raise _Unsupported
-            i = j + 1
-        elif c == '"':
-            i += 1
-            while i < n:
-                c = text[i]
-                if c == "\\":
-                    if i + 1 >= n:
-                        raise _Unsupported
-                    i += 2
-                elif c == '"':
-                    i += 1
-                    break
-                elif c == "`" or c == "$" and text[i + 1:i + 2] in ("(", "'", '"', "`"):
-                    raise _Unsupported
-                elif c == "$" and text[i + 1:i + 2] == "{":
-                    i = _fast_skip_param(text, i)
-                else:
-                    i += 1
-            else:
-                raise _Unsupported
-        elif c == "`" or c == "$" and text[i + 1:i + 2] in ("(", "'", '"', "`"):
-            raise _Unsupported
-        elif c == "$" and text[i + 1:i + 2] == "{":
-            i = _fast_skip_param(text, i)
-        elif c == "#" and (i == 0 or text[i - 1].isspace() or text[i - 1] in ";|&(){}<>"):
-            j = text.find("\n", i)
-            i = n if j < 0 else j + 1
-        elif c == "<" and (text[i:i + 2] == "<<" or text[i + 1:i + 2] == "(") or \
-                c == ">" and text[i + 1:i + 2] == "(":
-            raise _Unsupported
-        elif c == "{":
-            depth += 1
-            i += 1
-        elif c == "}":
-            depth -= 1
-            i += 1
-            if depth == 0:
-                return i
-        else:
-            i += 1
-    raise _Unsupported
-
-
 def _fast_distro(top):
-    text = (Path(top) / "distro.conf").read_text()
+    text = (Path(top) / "distro.conf").read_bytes().decode("utf-8")
     if "\r" in text or "\0" in text:
         raise _Unsupported
     env = {}
@@ -426,12 +328,12 @@ def _fast_distro(top):
 def _fast_recipe(directory, top):
     """Read the plain assignment/function recipes directly; None means use bash.
 
-    Recipes are bash, so anything outside this deliberately small subset (command
-    substitution, heredocs, control flow, unusual quoting or expansions) runs
-    through _DUMP exactly as before. That keeps every recipe result identical.
+    Recipes are Bash. Complex functions, command operators, unusual quoting and
+    expansions must go through _DUMP; balancing braces is not a syntax check.
+    Only plain metadata and literal no-op lifecycle functions are fast-pathed.
     """
     try:
-        text = (Path(directory) / "recipe.sh").read_text()
+        text = (Path(directory) / "recipe.sh").read_bytes().decode("utf-8")
         if "\r" in text or "\0" in text:
             return None
         env = _fast_distro(top)
@@ -456,14 +358,14 @@ def _fast_recipe(directory, top):
                     break
             if i >= n:
                 break
-            m = _FAST_FUNC.match(text, i)
+            m = _FAST_NOOP_FUNC.match(text, i)
             if m:
                 functions.add(m[1])
-                i = _fast_skip_body(text, m.end())
+                i = m.end()
                 j = i
                 while j < n and text[j] in " \t\r":
                     j += 1
-                if j < n and text[j] not in "\n#":
+                if j < n and (text[j] not in "\n#" or text[j] == "#" and j == i):
                     return None
                 i = j
                 continue
@@ -1112,6 +1014,23 @@ def signing_key():
     return sec
 
 
+def index_header(head, changed):
+    """Keep unchanged indexes stable and advance even within one clock tick."""
+    previous = 0
+    if head.startswith("serial = "):
+        match = re.fullmatch(r"serial = 0*([0-9]{1,20})", head)
+        if not match or int(match[1]) >= 1 << 64:
+            raise Error("invalid repository index serial")
+        if not changed:
+            return head
+        previous = int(match[1])
+    # Quarry stores an unsigned 64-bit serial and rejects older indexes.
+    serial = max(int(time.time()), previous + 1)
+    if serial >= 1 << 64:
+        raise Error("repository index serial exhausted")
+    return f"serial = {serial}"
+
+
 def update_index(repo=None, published=None):
     """Bring andesite.db up to date with the packages present, and sign it.
 
@@ -1160,9 +1079,8 @@ def update_index(repo=None, published=None):
         blocks[name] = (ver, text)
         new_stamps[q.name] = [stamp, text]
     body = "\n".join(blocks[n][1] for n in sorted(blocks))
-    # quarry refuses an index with a lower serial than the one it has.
     head, _, was = db.read_text().partition("\n\n") if db.exists() else ("", "", "")
-    serial = head if was == body and head.startswith("serial = ") else f"serial = {int(time.time())}"
+    serial = index_header(head, was != body)
     data = f"{serial}\n\n{body}".encode()
     sig = repo / (DB + ".sig")
     # ANDESITE_UNSIGNED: machines that only build packages need not have the secret key.

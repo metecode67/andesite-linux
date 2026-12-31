@@ -320,6 +320,62 @@ print("bash", len(calls))
                          "https://example.org/2.3/x-2.3.4.tar.gz\n"
                          "bash 0\n")
 
+    def test_recipe_shell_operators_and_complex_functions_use_bash(self):
+        self.recipe("semicolon", "version=2; summary=correct\n")
+        self.recipe("and", "version=3&&summary=correct\n")
+        self.recipe("or", "version=4||version=5\n")
+        self.recipe("pipe", "summary=ignored|:\n")
+        self.recipe("redirect", "summary=redirected>/dev/null\n")
+        self.recipe("quoted", 'summary=";|&<>"\n')
+        self.recipe("escaped", r"summary=\;\|\&\<\>" + "\n")
+        self.recipe("function", 'package() { if :; then :; fi; }\n')
+        self.recipe("bad-function", "package() { if :; then :; }\n")
+        self.recipe("joined-comment", "package() { :; }#not-a-comment\n")
+        self.recipe("reserved-function", "if() { :; }\n")
+        # Tilde expansion after a colon in an assignment belongs to Bash.
+        # Don't rely on the test runner's actual home directory.
+        self.recipe("tilde", "HOME=/example-home\nsummary=prefix:~\n")
+        self.recipe("crlf")
+        crlf = self.packages / "crlf/recipe.sh"
+        crlf.write_bytes(crlf.read_bytes().replace(b"\n", b"\r\n"))
+        script = """
+import subprocess, sys
+sys.path.insert(0, "tools/lib")
+import andesite as a
+calls = []
+real = subprocess.Popen
+def counting(*args, **kwargs):
+    calls.append(args[0])
+    return real(*args, **kwargs)
+subprocess.Popen = counting
+for name, version, summary, package, fallback in (
+    ("semicolon", "2", "correct", False, True),
+    ("and", "3", "correct", False, True),
+    ("or", "4", "Example", False, True),
+    ("pipe", "1", "Example", False, True),
+    ("redirect", "1", "redirected", False, True),
+    ("quoted", "1", ";|&<>", False, False),
+    ("escaped", "1", ";|&<>", False, False),
+    ("function", "1", "Example", True, True),
+    ("tilde", "1", "prefix:/example-home", False, True),
+):
+    before = len(calls)
+    r = a.Recipe(name)
+    assert (r.version, r.summary, r.has("package")) == (version, summary, package), name
+    assert len(calls) - before == int(fallback), name
+for name in ("bad-function", "joined-comment", "reserved-function", "crlf"):
+    before = len(calls)
+    try:
+        a.Recipe(name)
+    except a.Error:
+        assert len(calls) - before == 1, name
+    else:
+        raise AssertionError("accepted malformed recipe: " + name)
+print("Bash semantics preserved")
+"""
+        self.assertEqual(self.run_command(sys.executable, "-B", "-c", script),
+                         "Bash semantics preserved\n")
+
     def test_recipe_fallback_and_errors_stay_with_bash(self):
         self.recipe("complex", "sources=(\"c-$version.tar.gz::https://example.org/$(printf c)/$version.tar.gz\")\n"
                                "sha256=(\"" + "0" * 64 + "\")\n"

@@ -74,6 +74,47 @@ class BootScripts(unittest.TestCase):
         for node in ("dev/fuse", "dev/net/tun"):
             self.assertEqual(self.mode(node), 0o666)
 
+    def test_modules_config_priority_and_cmdline(self):
+        for directory in ("usr/lib", "run", "etc"):
+            (self.root / directory / "modules-load.d").mkdir()
+        for directory, name, text in (
+            ("usr/lib", "10-local.conf", "vendor-local"),
+            ("run", "10-local.conf", "runtime-local"),
+            ("etc", "10-local.conf", "local # comment"),
+            ("usr/lib", "20-runtime.conf", "vendor-runtime"),
+            ("run", "20-runtime.conf", "runtime"),
+            ("usr/lib", "30-vendor.conf", "vendor"),
+        ):
+            (self.root / directory / "modules-load.d" / name).write_text(text + "\n")
+        self.stub("modprobe", f'echo "$*" >>{self.log}')
+        cmdline = self.root / "proc/cmdline"
+        cmdline.write_text("root=/dev/sda2 modules-load=extra-one,extra-two\n")
+        self.run_script("boot/modules")
+        self.assertEqual(self.log.read_text().splitlines(),
+                         ["-b local", "-b runtime", "-b vendor", "-b extra-one", "-b extra-two"])
+
+        # nomodules prevents explicit loads from both configuration and cmdline.
+        self.log.unlink()
+        cmdline.write_text("root=/dev/sda2 nomodules modules-load=extra-one,extra-two\n")
+        self.run_script("boot/modules")
+        self.assertFalse(self.log.exists())
+
+    def test_sysctl_filename_order_and_legacy_file(self):
+        for directory in ("usr/lib", "run", "etc"):
+            (self.root / directory / "sysctl.d").mkdir()
+        kernel = self.root / "proc/sys/kernel"
+        kernel.mkdir(parents=True)
+        for name in ("demo", "order_demo"):
+            (kernel / name).touch()
+        (self.root / "etc/sysctl.d/10-first.conf").write_text(
+            "kernel.demo = early\nkernel.order_demo = early\n")
+        (self.root / "usr/lib/sysctl.d/90-last.conf").write_text(
+            "kernel.demo = late\nkernel.order_demo = late\n")
+        (self.root / "etc/sysctl.conf").write_text("kernel.demo = legacy\n")
+        self.run_script("boot/sysctl")
+        self.assertEqual((kernel / "demo").read_text(), "legacy\n")
+        self.assertEqual((kernel / "order_demo").read_text(), "late\n")
+
     def test_tmpfiles_starts_few_processes(self):
         for name in ("cat", "chmod", "chown", "mkdir", "sed", "tr"):
             self.stub(name, f'echo {name} >>{self.log}; exec {shutil.which(name)} "$@"')

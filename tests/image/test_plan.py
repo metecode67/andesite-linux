@@ -178,15 +178,222 @@ class ImageBuildTests(unittest.TestCase):
             self.assertTrue(all(Path(c[0]).name == "cp" and c[1] == "--reflink=auto" and c[2] == "-t" for c in cp_calls))
 
     def test_unmount_handles_escaped_paths_and_order(self):
-        mounts = "a /run/x/one proc rw 0 0\nb /run/x/with\\040space proc rw 0 0\nc /run/x/one/sub proc rw 0 0\n"
-        with mock.patch("builtins.open", return_value=io.StringIO(mounts)), \
-                mock.patch.object(self.mod.subprocess, "run") as run:
+        mounts = ("a /run/x/one proc rw 0 0\n"
+                  "b /run/x/with\\040space proc rw 0 0\n"
+                  "c /run/x/one/sub proc rw 0 0\n"
+                  "d /run/x proc rw 0 0\n"
+                  "e /run/x-other proc rw 0 0\n")
+        with mock.patch("builtins.open", side_effect=[io.StringIO(mounts), io.StringIO("")]), \
+                mock.patch.object(self.mod, "local_tree", return_value=Path("/run/x")), \
+                mock.patch.object(self.mod.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)) as run:
             self.mod.unmount("/run/x")
         self.assertEqual([c.args[0] for c in run.call_args_list], [
-            ["umount", "-l", "/run/x/with space"],
-            ["umount", "-l", "/run/x/one/sub"],
-            ["umount", "-l", "/run/x/one"],
+            ["umount", "--", "/run/x/with space"],
+            ["umount", "--", "/run/x/one/sub"],
+            ["umount", "--", "/run/x/one"],
+            ["umount", "--", "/run/x"],
         ])
+
+    def test_failed_unmount_preserves_work_and_does_not_delete(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            img = self.image(tmp)
+            work = img.root.parent
+            img.root.mkdir(parents=True)
+            marker = img.root / "keep"
+            marker.touch()
+            with mock.patch.object(self.mod, "WORK", work), \
+                    mock.patch.object(self.mod, "mounts_under", return_value=[str(img.root)]) as lookup, \
+                    mock.patch.object(self.mod.subprocess, "run", return_value=types.SimpleNamespace(returncode=1)), \
+                    mock.patch.object(self.mod.shutil, "rmtree") as delete:
+                with self.assertRaisesRegex(self.mod.Error, "cannot unmount"):
+                    img.clean_work()
+                delete.assert_not_called()
+                self.assertEqual(lookup.call_args_list, [mock.call(work), mock.call(img.root)])
+            self.assertTrue(marker.exists())
+
+    def test_still_mounted_after_unmount_preserves_tree(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            img = self.image(tmp)
+            work = img.root.parent
+            img.root.mkdir(parents=True)
+            marker = img.root / "keep"
+            marker.touch()
+            # Even a successful exit from umount cannot substitute for
+            # verifying that no mount remains (such as a stacked mount).
+            with mock.patch.object(self.mod, "WORK", work), \
+                    mock.patch.object(self.mod, "mounts_under", return_value=[str(img.root)]), \
+                    mock.patch.object(self.mod.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)), \
+                    mock.patch.object(self.mod.shutil, "rmtree") as delete:
+                with self.assertRaisesRegex(self.mod.Error, "still mounted"):
+                    img.clean_work()
+                delete.assert_not_called()
+            self.assertTrue(marker.exists())
+
+    def test_mount_elsewhere_in_work_is_not_unmounted_or_deleted(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            img = self.image(tmp)
+            work = img.root.parent
+            img.root.mkdir(parents=True)
+            marker = work / "keep"
+            marker.touch()
+            for mounted in (work, img.iso):
+                with self.subTest(mounted=mounted), \
+                        mock.patch.object(self.mod, "WORK", work), \
+                        mock.patch.object(self.mod, "mounts_under",
+                                          return_value=[str(img.root / "dev"), str(mounted)]) as lookup, \
+                        mock.patch.object(self.mod.subprocess, "run") as run, \
+                        mock.patch.object(self.mod.shutil, "rmtree") as delete:
+                    with self.assertRaisesRegex(self.mod.Error, "unexpected mount"):
+                        img.clean_work()
+                    lookup.assert_called_once_with(work)
+                    run.assert_not_called()
+                    delete.assert_not_called()
+                self.assertTrue(marker.exists())
+
+    def test_mount_appearing_after_work_preflight_preserves_tree(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            img = self.image(tmp)
+            work = img.root.parent
+            img.root.mkdir(parents=True)
+            (work / "keep").touch()
+            with mock.patch.object(self.mod, "WORK", work), \
+                    mock.patch.object(self.mod, "mounts_under",
+                                      side_effect=[[], [], [], [str(img.iso)]]), \
+                    mock.patch.object(self.mod.subprocess, "run") as run, \
+                    mock.patch.object(self.mod.shutil, "rmtree") as delete:
+                with self.assertRaisesRegex(self.mod.Error, "still mounted"):
+                    img.clean_work()
+                run.assert_not_called()
+                delete.assert_not_called()
+            self.assertTrue((work / "keep").exists())
+
+    def test_unreadable_mount_table_never_allows_recursive_removal(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / "keep").touch()
+            with mock.patch("builtins.open", side_effect=OSError("cannot read")), \
+                    mock.patch.object(self.mod.shutil, "rmtree") as delete:
+                with self.assertRaisesRegex(self.mod.Error, "cannot inspect mount table"):
+                    self.mod.remove_tree(root)
+                delete.assert_not_called()
+            self.assertTrue((root / "keep").exists())
+
+    def test_pack_does_not_touch_a_mounted_root(self):
+        with tempfile.TemporaryDirectory() as t:
+            img = self.image(Path(t))
+            img.root.mkdir(parents=True)
+            with mock.patch.object(self.mod, "mounts_under", return_value=[str(img.root / "dev")]), \
+                    mock.patch.object(self.mod, "sh") as sh, \
+                    mock.patch.object(self.mod.shutil, "rmtree") as delete:
+                with self.assertRaisesRegex(self.mod.Error, "still mounted"):
+                    img.pack()
+                sh.assert_not_called()
+                delete.assert_not_called()
+            self.assertTrue(img.root.exists())
+
+    def test_cleanup_failure_does_not_hide_the_original_build_failure(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            img = self.image(tmp)
+            work = img.root.parent
+            def made():
+                img.root.mkdir(parents=True)
+                (img.root / "keep").touch()
+            def fail():
+                raise self.mod.Error("build failed")
+            img.make_root, img.make_live = made, fail
+            with mock.patch.object(self.mod, "WORK", work), \
+                    mock.patch.object(self.mod, "mounts_under",
+                                      side_effect=[[], [], [], [], [str(img.root / "dev")], [str(img.root / "dev")]]), \
+                    mock.patch.object(self.mod.subprocess, "run", return_value=types.SimpleNamespace(returncode=1)), \
+                    mock.patch.object(self.mod.andesite, "warn") as warn:
+                with self.assertRaisesRegex(self.mod.Error, "^build failed$"):
+                    img.build()
+                warn.assert_called_once()
+                self.assertIn("keeping", warn.call_args.args[0])
+            self.assertTrue((img.root / "keep").exists())
+
+    def test_keep_preserves_work_after_success(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            img = self.image(tmp, keep=True)
+            work = img.root.parent
+            def made():
+                img.root.mkdir(parents=True)
+                (img.root / "keep").touch()
+            img.make_root = made
+            img.make_live = img.make_boot = img.make_repo = img.pack = lambda: None
+            with mock.patch.object(self.mod, "WORK", work), \
+                    mock.patch.object(self.mod, "mounts_under", return_value=[]):
+                img.build()
+            self.assertTrue((img.root / "keep").exists())
+
+    def test_pack_rechecks_for_mounts_before_freeing_root(self):
+        with tempfile.TemporaryDirectory() as t:
+            img = self.image(Path(t))
+            img.root.mkdir(parents=True)
+            (img.root / "keep").touch()
+            with mock.patch.object(self.mod, "mounts_under",
+                                   side_effect=[[], [str(img.root / "dev")]]), \
+                    mock.patch.object(self.mod, "sh") as sh, \
+                    mock.patch.object(self.mod.shutil, "rmtree") as delete:
+                with self.assertRaisesRegex(self.mod.Error, "still mounted"):
+                    img.pack()
+                self.assertEqual(sh.call_count, 1)  # only compression; no xorriso
+                self.assertEqual(sh.call_args.args[0], "mksquashfs")
+                delete.assert_not_called()
+            self.assertTrue((img.root / "keep").exists())
+
+    def test_recursive_cleanup_rejects_symlink_ancestors(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            target = tmp / "outside"
+            (target / "sub").mkdir(parents=True)
+            marker = target / "sub/keep"
+            marker.touch()
+            link = tmp / "linked"
+            link.symlink_to(target, target_is_directory=True)
+            with mock.patch.object(self.mod.shutil, "rmtree") as delete:
+                with self.assertRaisesRegex(self.mod.Error, "symlink path"):
+                    self.mod.remove_tree(link / "sub")
+                delete.assert_not_called()
+            self.assertTrue(marker.exists())
+
+    def test_path_resolve_errors_are_project_errors(self):
+        with tempfile.TemporaryDirectory() as t:
+            for problem in (RuntimeError("symlink loop"), OSError("cannot resolve")):
+                with self.subTest(problem=problem), \
+                        mock.patch.object(self.mod.Path, "resolve", side_effect=problem):
+                    with self.assertRaisesRegex(self.mod.Error, "cannot resolve image work path"):
+                        self.mod.local_tree(Path(t))
+
+    def test_symlink_loop_remains_after_failed_build_without_masking_error(self):
+        with tempfile.TemporaryDirectory() as t:
+            img = self.image(Path(t))
+            work = img.root.parent
+            def made():
+                # Do not follow or remove the loop. The original build error
+                # should remain the reported failure.
+                img.root.symlink_to(img.root, target_is_directory=True)
+                (work / "keep").touch()
+            def fail():
+                raise self.mod.Error("build failed")
+            img.make_root, img.make_live = made, fail
+            with mock.patch.object(self.mod, "WORK", work), \
+                    mock.patch.object(self.mod, "mounts_under", return_value=[]), \
+                    mock.patch.object(self.mod.subprocess, "run") as run, \
+                    mock.patch.object(self.mod.andesite, "warn") as warn:
+                with self.assertRaisesRegex(self.mod.Error, "^build failed$"):
+                    img.build()
+                run.assert_not_called()
+                warn.assert_called_once()
+                self.assertIn("symlink path", warn.call_args.args[0])
+            self.assertTrue((work / "keep").exists())
+            self.assertTrue(img.root.is_symlink())
 
 
 if __name__ == "__main__":
