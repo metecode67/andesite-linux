@@ -89,8 +89,19 @@ class VM:
             self.command("qmp_capabilities")
             self.resources = resources.pop_all()
 
+    def _qemu_err(self):
+        try:
+            text = (self.dir / "qemu.err").read_text(errors="replace").strip()
+        except OSError:
+            text = ""
+        return text[-500:] or "no output"
+
     def _connect(self, path):
-        for _ in range(100):
+        # Without KVM startup is many times slower; a fixed ten seconds is not
+        # enough when the machine is busy or UEFI initializes slowly.
+        timeout = 10 * SLOW
+        end = time.time() + timeout
+        while time.time() < end:
             s = socket.socket(socket.AF_UNIX)
             try:
                 s.connect(str(path))
@@ -98,9 +109,9 @@ class VM:
             except OSError:
                 s.close()
                 if self.proc.poll() is not None:
-                    raise Failure(f"{self.name}: qemu ended: {(self.dir / 'qemu.err').read_text()[-500:]}") from None
+                    raise Failure(f"{self.name}: qemu ended: {self._qemu_err()}") from None
                 time.sleep(0.1)
-        raise Failure(f"{self.name}: no connection to qemu")
+        raise Failure(f"{self.name}: no connection to qemu after {timeout} s: {self._qemu_err()}")
 
     def __enter__(self):
         return self
