@@ -1,8 +1,10 @@
 """Exercise the installer's storage plan without root or real block devices."""
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -433,6 +435,175 @@ install_boot
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("Cannot write /etc/mkinitramfs.conf", r.stderr)
         self.assertNotIn("in_target", r.stdout)
+
+
+class InterruptedInstall(unittest.TestCase):
+    def test_interrupt_stops_package_job_and_its_child_before_unmounting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m = Path(tmp)
+            bin_dir = m / "bin"
+            bin_dir.mkdir()
+            quarry = bin_dir / "quarry"
+            quarry.write_text(r'''#!/bin/bash
+printf 'started\n' >> "$MARK/events"
+trap 'printf "term\n" >> "$MARK/events"; exit 0' TERM
+( trap '' TERM; command sleep 0.5; printf 'late\n' >> "$MARK/events" ) &
+wait
+''')
+            quarry.chmod(0o755)
+            harness = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LOG=$MARK/install.log
+T=$MARK/target
+mkdir -p "$T"
+MODE=manual PROFILE=standard BOOT_DISK=none
+prepare_packages() { :; }
+validate_layout() { :; }
+mountpoint() { return 1; }
+mount_manual() { :; }
+make_swap() { :; }
+mount_kernel() { :; }
+progress() { :; }
+sleep() { command sleep 0.05; }
+do_install
+'''
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
+                       PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+            p = subprocess.Popen(["bash", "-c", harness], env=env, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            events = m / "events"
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and p.poll() is None:
+                if events.exists() and "started" in events.read_text():
+                    break
+                time.sleep(0.02)
+            if not (events.exists() and "started" in events.read_text()):
+                out, err = p.communicate(timeout=5)
+                self.fail(f"package job did not start: {out} {err}")
+            p.send_signal(signal.SIGTERM)
+            out, err = p.communicate(timeout=5)
+            self.assertEqual(p.returncode, 1, (out, err))
+            self.assertIn("Interrupted.", err)
+            time.sleep(0.8)
+            self.assertNotIn("late", events.read_text())
+
+
+    def test_second_interrupt_cannot_skip_package_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m = Path(tmp)
+            quarry = m / "quarry"
+            quarry.write_text(r'''#!/bin/bash
+trap '' TERM INT
+printf 'started\n' >> "$MARK/events"
+for i in {1..300}; do
+    if grep -qx unmount "$MARK/events"; then
+        printf 'late\n' >> "$MARK/events"
+        exit
+    fi
+    command sleep 0.01
+done
+''')
+            quarry.chmod(0o755)
+            harness = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LOG=$MARK/install.log
+T=$MARK/target
+mkdir -p "$T"
+MODE=manual PROFILE=standard BOOT_DISK=none
+prepare_packages() { :; }
+validate_layout() { :; }
+mountpoint() { return 1; }
+mount_manual() { MOUNTED=1; }
+make_swap() { :; }
+mount_kernel() { :; }
+progress() { :; }
+configure_system() { exit 92; }
+awk() { printf '%s\n' "$T"; }
+umount() { printf 'unmount\n' >> "$MARK/events"; }
+sleep() {
+    if [[ -z ${PACKAGES_PID-} ]]; then printf 'stopping\n' >> "$MARK/events"; fi
+    command sleep 0.1
+}
+do_install
+'''
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
+                       PATH=str(m) + os.pathsep + os.environ["PATH"])
+            events = m / "events"
+            with subprocess.Popen(["bash", "-c", harness], env=env, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+                for marker, sig in [("started", signal.SIGTERM), ("stopping", signal.SIGINT)]:
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline and p.poll() is None:
+                        if events.exists() and marker in events.read_text().splitlines():
+                            break
+                        time.sleep(0.01)
+                    self.assertIsNone(p.poll(), f"installer exited before {marker}")
+                    self.assertTrue(events.exists() and marker in events.read_text().splitlines(),
+                                    f"installer did not reach {marker}")
+                    p.send_signal(sig)
+                out, err = p.communicate(timeout=5)
+                self.assertEqual(p.returncode, 1, (out, err))
+            time.sleep(0.3)
+            self.assertIn("unmount", events.read_text().splitlines())
+            self.assertNotIn("late", events.read_text().splitlines())
+
+
+    def test_interrupt_during_package_pid_capture_stops_worker(self):
+        # Interrupt before the PID assignment, both before setsid and after
+        # the actual package command has entered its new process group.
+        for before_setsid in (False, True):
+            with self.subTest(before_setsid=before_setsid), tempfile.TemporaryDirectory() as tmp:
+                m = Path(tmp)
+                worker = m / ("setsid" if before_setsid else "quarry")
+                worker.write_text(r'''#!/bin/bash
+trap 'printf "term\n" >> "$MARK/events"; exit' TERM
+printf 'ready\n' >> "$MARK/events"
+deadline=$((SECONDS + 3))
+while ((SECONDS < deadline)); do
+    if [[ -e $MARK/unmounted ]]; then
+        printf 'late\n' >> "$MARK/events"
+        exit
+    fi
+done
+''')
+                worker.chmod(0o755)
+                harness = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LOG=$MARK/install.log
+T=$MARK/target
+mkdir -p "$T"
+MODE=manual PROFILE=standard BOOT_DISK=none
+prepare_packages() { :; }
+validate_layout() { :; }
+mountpoint() { return 1; }
+mount_manual() { MOUNTED=1; }
+make_swap() { :; }
+mount_kernel() { :; }
+progress() { :; }
+configure_system() { exit 92; }
+awk() { printf '%s\n' "$T"; }
+umount() { : > "$MARK/unmounted"; }
+# Synchronize the test at the real assignment without a production hook.
+set -T
+trap '
+    if [[ $BASHPID == $$ && $BASH_COMMAND == "PACKAGES_PID=\$!" ]]; then
+        deadline=$((SECONDS + 2))
+        while [[ ! -s $MARK/events && $SECONDS -lt $deadline ]]; do command sleep 0.01; done
+        [[ -s $MARK/events ]] || exit 93
+        kill -TERM "$$"
+    fi
+' DEBUG
+do_install
+'''
+                env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
+                           PATH=str(m) + os.pathsep + os.environ["PATH"])
+                r = subprocess.run(["bash", "-c", harness], env=env, text=True,
+                                   capture_output=True, timeout=8)
+                self.assertEqual(r.returncode, 1, (r.stdout, r.stderr))
+                self.assertIn("Interrupted.", r.stderr)
+                self.assertTrue((m / "unmounted").exists())
+                time.sleep(0.2)
+                self.assertEqual((m / "events").read_text().splitlines(), ["ready", "term"])
 
 
 if __name__ == "__main__":

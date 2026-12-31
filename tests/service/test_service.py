@@ -64,6 +64,27 @@ class ServiceCommand(unittest.TestCase):
         r = self.run_service("disable", "test-daemon")
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_disable_reports_unlink_failure(self):
+        self.assertEqual(self.run_service("enable", "test-daemon", "test-net").returncode, 0)
+        fake = self.bin / "rm"
+        fake.write_text(
+            "#!/bin/sh\n"
+            'case "$2" in */test-daemon) echo "simulated unlink failure" >&2; exit 1 ;; esac\n'
+            'exec /bin/rm "$@"\n')
+        fake.chmod(0o755)
+
+        r = self.run_service("disable", "test-daemon", "test-net")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("simulated unlink failure", r.stderr)
+        self.assertTrue((self.etc / "boot.d/test-daemon").is_symlink())
+        self.assertFalse((self.etc / "network.d/test-net").is_symlink())
+
+        r = self.run_service("disable", "--now", "test-daemon")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("simulated unlink failure", r.stderr)
+        self.assertNotIn("the service manager is not running", r.stderr)
+        self.assertFalse(self.log.exists())
+
     def test_now_is_accepted_in_either_order(self):
         for args in (("enable", "--now", "test-daemon"),
                      ("enable", "test-daemon", "--now"),

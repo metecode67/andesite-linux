@@ -3,8 +3,8 @@
 ## What you need
 
 A 64-bit x86 computer with BIOS or UEFI (Secure Boot off), 1 GiB of memory for a
-text-mode system or 2 GiB for the desktop, and a disk of 2, 3 or 8 GiB for the
-minimal, standard and desktop profiles.
+text-mode system or 2 GiB for the desktop, and a disk of at least 2, 3 or 8 GiB
+for the minimal, standard and desktop profiles, respectively.
 
 ## Choose and verify an image
 
@@ -48,9 +48,10 @@ dd if=andesite-1.0-x86_64.iso of=/dev/sdX bs=4M conv=fsync,nocreat status=progre
 
 Wait for `dd` to finish before removing the stick. Start the computer from it.
 The desktop image offers both desktop and text sessions. The menu also offers
-a copy to memory (the stick can be removed afterwards), safe graphics for
-screens that stay black, and a serial console. The user of the live system is
-`live`, without a password; `doas` runs a command as root.
+a copy to memory (if there is enough free memory, the stick can be removed
+afterwards), safe graphics for screens that stay black, and a serial console.
+The user of the live system is `live`, without a password; `doas` runs a command
+as root.
 
 The live system finds a wired network by itself. Wireless networks are in the
 quick settings of the desktop; in text mode:
@@ -62,36 +63,50 @@ iwctl station wlan0 connect "Network name"
 ## Install
 
 On the desktop, choose "Install" in the welcome window. In text mode, run
-`andesite-install`. Both ask the same questions and use the same program to do the
-work. Neither needs a network, because the medium carries the packages.
+`andesite-install`. Both show a summary before changing a disk and use the same
+program to do the work. The graphical installer starts with the language,
+always installs the *desktop* profile, and asks for keyboard, time zone, disk
+and encryption, your account and computer name (with autologin), and look; it
+does not ask about SSH or a separate root password. Super+Alt+S turns the screen
+reader on or off there, and that choice is kept at the login screen and for the
+first user. Text mode asks for:
 
 1. the keyboard and the time zone,
-2. the disk, and whether to encrypt it,
-3. the software (text mode): *minimal* (the base system), *standard* (text mode
-   with editors, network and hardware tools) or *desktop*,
-4. the host name and your account.
+2. the disk and whether to encrypt it, or your own partitions,
+3. the software profile the medium can install: *minimal* (the base system),
+   *standard* (text mode with editors, network and hardware tools) or *desktop*
+   (the Andesite desktop on Wayland, with a terminal, browser and sound), and
+   whether to start the SSH server,
+4. the host name and your account, including whether root gets a separate
+   password.
 
-Then there is a summary. Nothing is written before you confirm it. The log is in
-`/var/log/andesite-install.log`, also on the new system.
+Neither installer needs a network: the medium carries the packages for the
+profiles it offers. Then there is a summary. In text mode, disk installs also
+require you to type `erase` after the summary; the graphical installer shows a
+confirmation instead. Nothing is written to a disk before you confirm it. The
+log is in `/var/log/andesite-install.log`, also on the new system.
 
-A disk that the installer may erase gets a GPT with
+In disk mode, the installer erases the whole disk and writes a GPT with
 
 | Partition | Size | Use |
 |-----------|------|-----|
 | 1 | 1 MiB | BIOS boot loader |
 | 2 | 512 MiB | EFI system partition, `/boot/efi` |
-| 3 | 1 GiB | `/boot`, only with encryption |
-| last | the rest | `/`, ext4, in LUKS2 with encryption |
+| 3 | 1 GiB | `/boot`, ext4, only with encryption |
+| last (3 without encryption, 4 with) | the rest | `/`, ext4, in LUKS2 with encryption |
 
 GRUB is installed for both BIOS and UEFI, so the disk starts in either kind of
-computer. Swap is a file, `/swapfile`, up to 4 GiB; with encryption it is
-encrypted too.
+computer. Unless a manual layout provides a swap partition or you set `SWAP=0`,
+swap is a file, `/swapfile`. With the default `SWAP=auto` it is sized from RAM
+and free space, at most 4 GiB; a number sets its size in MiB if there is room.
+With encryption it is encrypted too.
 
 ### Your own partitions
 
 In the text installer, choose "Use partitions that I have made myself" instead of a
 disk. You can open a shell to run `cfdisk`, and then say what each partition is for
 and whether it is formatted. Check the partition requirements before you continue.
+Encryption is not available in manual mode: `ENCRYPT` works only with `MODE=disk`.
 
 * One partition for `/`. Use a Linux file system such as ext4. FAT cannot
   store the ownership and permissions the system needs.
@@ -102,12 +117,13 @@ and whether it is formatted. Check the partition requirements before you continu
   mount point.
 
 Unmount partitions and disable swap on the target devices before installing.
-Do not assign a disk and one of its partitions in the same plan.
-Give each file system a different mount point. Use absolute paths such as
-`/home` without trailing slashes, `.` or `..` components. Leave `/dev`, `/proc`,
-`/sys`, `/run` and their subdirectories to the system. The installer checks
-that the required formatting tools are available. It rechecks the entire
-plan immediately before it starts writing.
+Do not assign a device more than once, or a disk and one of its partitions in the
+same plan. Give each file system a different mount point. For mount points other
+than `/`, use absolute paths such as `/home`, with only letters, digits, `.`, `_`
+and `-` in each component, no trailing slash, and no `.` or `..` components. Leave
+`/dev`, `/proc`, `/sys`, `/run` and their subdirectories to the system. The
+installer checks that the required formatting tools are available. It rechecks
+the whole storage plan immediately before it starts writing.
 
 When `BOOT_DISK` is not specified, the installer looks for a single whole disk
 behind the root partition, including through mapped devices. If that inspection
@@ -118,20 +134,30 @@ a boot loader yourself. If the device topology cannot be inspected, automatic
 selection fails on either firmware. Do not select a whole device used directly
 as a file system or swap as the BIOS boot disk.
 
-Use `swap:keep` for an **existing swap partition**. To erase a partition and
-initialize it as swap, select **Create swap** or specify `swap:mkswap` in the
-answer file. Either option disables automatic creation of a swap file.
+Use `DEVICE:swap:keep` for an **existing swap partition**. To erase a partition
+and initialize it as swap, select **Create swap** for a partition that is not
+swap yet, or specify `DEVICE:swap:mkswap` in the answer file. Either option
+disables automatic creation of a swap file.
 
 ## Without questions
 
-`andesite-install --answers FILE` takes the answers from a file and **erases the
-disk it names without asking**. Use `--check` for a read-only check. Lines are
-`KEY=value`, taken literally; `#` starts a comment line. With `-` as the file, the
-answers are read from standard input. Each key can appear once. Keep the file
-under 64 KiB and restrict access to it because it contains passwords.
+`andesite-install --answers FILE` takes the answers from a file and installs
+without asking. In the default disk mode it **erases the disk named by `DISK`**;
+in manual mode it formats or makes swap on every partition whose action is not
+`keep`. Use `--check` to check without installing or changing a disk. Lines are
+`KEY=value` (a space before `=` is not allowed; spaces after it are part of the
+value); values are not expanded by a shell. A value of at least two characters
+enclosed in matching single (`'`) or double (`"`) quotes loses only that
+surrounding pair (the graphical installer writes values in double quotes).
+Unmatched quotes and everything else are literal.
+`#` starts a comment only at the beginning of a line, after optional spaces.
+With `-` as the file, the answers are read from standard input. Each key can
+appear once. Keep the file under 64 KiB and restrict access to it because it
+contains passwords.
 
 Check the settings before installing. This command validates the answers,
-probes the selected devices and checks the packages on local installation media.
+probes the selected devices and checks the packages when they come from a local
+repository.
 
 ```sh
 doas andesite-install --answers ./answers --check
@@ -141,34 +167,35 @@ doas andesite-install --answers ./answers --check
 |-----|---------|---------|
 | `MODE` | `disk` (erase `DISK`) or `manual` (use `MOUNTS`) | `disk` |
 | `DISK` | the disk, such as `/dev/sda` | |
-| `ENCRYPT`, `PASSPHRASE` | `yes` for LUKS2, and its passphrase | `no` |
-| `MOUNTS` | `DEVICE:MOUNTPOINT:ACTION`, separated by spaces. Use `swap:keep` or `swap:mkswap` for swap. File system actions are `keep`, `ext4`, `vfat`, `btrfs` or `xfs` | |
+| `ENCRYPT`, `PASSPHRASE` | `yes` for LUKS2, and its passphrase; only with `MODE=disk` | `no` |
+| `MOUNTS` | `DEVICE:MOUNTPOINT:ACTION`, separated by spaces. For swap use `DEVICE:swap:keep` or `DEVICE:swap:mkswap`; for other file systems the actions are `keep`, `ext4`, `vfat`, `btrfs` or `xfs` | |
 | `BOOT_DISK` | with `manual`: disk for the BIOS loader, or `none` | inferred if possible; see above |
-| `SWAP` | swap file in MiB, `0`, or `auto` | `auto` |
+| `SWAP` | swap file in MiB, `0`, or `auto`; a number sets the size when there is room, while `auto` is at most 4 GiB | `auto` |
 | `HOSTNAME`, `TIMEZONE` | | `andesite`, `UTC` |
-| `KEYMAP` | keymap of the text console | US |
+| `KEYMAP` | keymap of the text console, such as `de-latin1` | `us` (kernel default) |
 | `XKB_LAYOUT`, `XKB_VARIANT` | keyboard of the desktop | as `KEYMAP` |
-| `LANGUAGE` | such as `de_DE.UTF-8` | `C.UTF-8` |
+| `LANGUAGE` | such as `de_DE.UTF-8` (letters and underscores, then `.UTF-8`) | `C.UTF-8` |
 | `PROFILE` | `minimal`, `standard` or `desktop` | `standard` |
 | `PACKAGES` | extra repository package names, separated by spaces | |
-| `USER_NAME`, `USER_FULLNAME`, `USER_PASSWORD` | the first user | none |
+| `USER_NAME`, `USER_FULLNAME`, `USER_PASSWORD` | the first user; `USER_PASSWORD` is required when `USER_NAME` is set. With `PROFILE=desktop` and no `USER_NAME`, the first-start assistant creates the account; other profiles need `USER_NAME` or `ROOT_PASSWORD` | none |
 | `USER_ADMIN` | may administer the system | `yes` |
-| `AUTOLOGIN` | log the first user in without a password | `no` |
-| `COLOR_SCHEME`, `ACCENT`, `DESKTOP_STYLE` | desktop look for the first user: `dark`, `light` or `auto`; accent `ember`, `blue`, `teal`, `green`, `yellow`, `red`, `pink`, `purple` or `slate`; style `taskbar` or `dock` | `dark`, `ember`, `taskbar` |
-| `SCREEN_READER` | `yes`: speech is on at the graphical login screen and in the first user's desktop | `no` |
-| `ROOT_PASSWORD` | empty: root cannot log in | |
+| `AUTOLOGIN` | with `desktop` and `USER_NAME` set, log that user in without a password | `no` |
+| `COLOR_SCHEME`, `ACCENT`, `DESKTOP_STYLE` | desktop look for the first user (`desktop` with `USER_NAME` set): `dark`, `light` or `auto`; accent `ember`, `blue`, `teal`, `green`, `yellow`, `red`, `pink`, `purple` or `slate`; style `taskbar` or `dock` | `dark`, `ember`, `taskbar` |
+| `SCREEN_READER` | `yes`: with `desktop`, speech is on at the graphical login screen and in the first user's desktop | `no` |
+| `ROOT_PASSWORD` | empty: root cannot log in; then `USER_ADMIN` must be `yes` | |
 | `SSH` | start the SSH server at boot | `no` |
-| `KERNEL_OPTIONS` | added to the kernel command line | |
-| `REPO` | package repository, a URL or directory | the medium, then the live system’s repositories |
-| `FINISH` | `reboot`, `poweroff` or `nothing` | `nothing` |
+| `KERNEL_OPTIONS` | added to the kernel command line; a `console=ttyS…` option also enables the serial console in GRUB | |
+| `REPO` | package repository: a directory, `file:///` URL or HTTP(S) URL | the medium, then the live system’s `/etc/quarry.d/` files |
+| `FINISH` | `reboot`, `poweroff` or `nothing`; interactive installs ask separately at the end | `nothing` |
 
 An example is in `/usr/share/doc/andesite-install/answers.example`. For a local
 repository (a directory or a `file:///` URL), both `--check` and installation
-verify the signed index, resolve dependencies and check every selected archive
-against the index before preparing the disk. This includes extra packages,
-firmware selected for this machine and `cryptsetup` for encrypted installations.
-Reading the archives can take a few minutes on slow media. The installer
-reads them in place and removes its temporary package database afterwards.
+verify the signed index and that it contains every package of the profile, resolve
+dependencies and check every selected archive against the index before preparing
+the disk. This includes extra packages, firmware selected for this machine and
+`cryptsetup` for encrypted installations. Reading the archives can take a few
+minutes on slow media. The installer reads them in place and removes its temporary
+package database afterwards.
 
 For a network installation, set `REPO` to an HTTP(S) URL. If the medium
 has no package directory and `REPO` is empty, the installer uses the live
@@ -196,7 +223,8 @@ server.
 
 * A black screen after the menu: take "Safe graphics", which adds `nomodeset`.
 * "The root device was not found": the initramfs has a rescue shell. `blkid` shows
-  the disks. A missing driver goes into `MODULES_ADD` in `/etc/mkinitramfs.conf`.
+  the disks. A missing driver goes into `MODULES_ADD` in `/etc/mkinitramfs.conf`;
+  change it from the repair shell below and run `mkinitramfs`.
 * The computer does not show the disk: start the medium in the mode (BIOS or UEFI)
   that you installed in, or choose the disk in the firmware's boot menu.
 
@@ -235,7 +263,8 @@ is not the installation you want, stop. Mount any separate filesystems needed
 for the repair at their installed paths. In particular:
 
 * If `fstab` lists a separate `/boot`, run `mount UUID=BOOT_UUID "$target/boot"`
-  **first**. Otherwise a new kernel or initramfs can end up hidden beneath it.
+  before mounting `/boot/efi` or changing kernels or initramfs. Otherwise a new
+  kernel or initramfs can end up hidden beneath it.
 * If it lists an EFI system partition at `/boot/efi`, run
   `mount UUID=EFI_UUID "$target/boot/efi"`. For a manual layout, use the mount
   point recorded in that system's `fstab`. Do not mount the BIOS boot partition.
