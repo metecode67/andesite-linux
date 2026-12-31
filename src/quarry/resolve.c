@@ -135,14 +135,6 @@ static void show_missing(const pkg *p, const char *need)
 	    p->installed ? "this operation would take away; no fitting upgrade is available" : "is not available in any repository");
 }
 
-static bool soname_present(const char *so)
-{
-	for (size_t i = 0; i < final.n; i++)
-		if (list_has(&final.v[i]->soname, so))
-			return true;
-	return false;
-}
-
 /* One round of repairs; true if something changed. */
 static bool settle(void)
 {
@@ -190,24 +182,6 @@ static bool settle(void)
 			if (db_find(c->name))
 				c->explicit_ = db_find(c->name)->explicit_;
 			return true;
-		}
-	}
-	/* Libraries: an old program must not lose the library version it is linked to. */
-	bool changing = false;
-	for (size_t i = 0; i < final.n; i++)
-		changing |= !final.v[i]->installed;
-	for (size_t i = 0; changing && i < final.n; i++) {
-		pkg *p = final.v[i];
-		for (size_t j = 0; p->installed && j < p->needs.n; j++) {
-			pkg *had = map_get(&all_sonames, p->needs.v[j]);
-			if (!had || map_get(&final.by_name, had->name) == had || soname_present(p->needs.v[j]))
-				continue;
-			pkg *up = repo_find(p->name);
-			if (up && !list_has(&up->needs, p->needs.v[j]) && select_pkg(up)) {
-				up->explicit_ = p->explicit_;
-				return true;
-			}
-			show_missing(p, p->needs.v[j]);
 		}
 	}
 	return false;
@@ -282,9 +256,79 @@ static plan make_plan(void)
 	return t;
 }
 
+static pkg *newer(const pkg *p)
+{
+	pkg *up = repo_find(p->name);
+	return up && vercmp(up->version, p->version) > 0 ? up : NULL;
+}
+
+static bool keep_all(const pkg *p)
+{
+	(void)p;
+	return true;
+}
+
+/* A dependency can satisfy the package name but be too old for a new
+ * binary. The builder also counts libraries from indirect dependencies. */
+static pkg *library_upgrade(pkg *p, const char *so)
+{
+	pkg **deps = NULL, *up = NULL;
+	size_t n = 0;
+	visit(&final, p, &deps, &n, keep_all);
+	for (size_t i = 0; i < n; i++) {
+		pkg *q = deps[i];
+		q->mark = 0;
+		if (!q->installed || up)
+			continue;
+		pkg *c = newer(q);
+		if (c && list_has(&c->soname, so))
+			up = c;
+	}
+	free(deps);
+	return up;
+}
+
+static bool settle_libraries(void)
+{
+	bool changing = false;
+	for (size_t i = 0; i < final.n; i++)
+		changing |= !final.v[i]->installed;
+	if (!changing)
+		return false;
+
+	map provided = { 0 };
+	for (size_t i = 0; i < final.n; i++)
+		for (size_t j = 0; j < final.v[i]->soname.n; j++)
+			map_set(&provided, final.v[i]->soname.v[j], final.v[i]);
+
+	pkg *blocked = NULL;
+	const char *missing = NULL;
+	for (size_t i = 0; i < final.n; i++) {
+		pkg *p = final.v[i];
+		for (size_t j = 0; j < p->needs.n; j++) {
+			const char *so = p->needs.v[j];
+			if (map_get(&provided, so) || (p->installed && !map_get(&all_sonames, so)))
+				continue;
+			pkg *up = p->installed ? newer(p) : library_upgrade(p, so);
+			if (up && !list_has(&up->needs, so) && select_pkg(up)) {
+				up->explicit_ = db_find(up->name)->explicit_;
+				free(provided.e);
+				return true;
+			}
+			/* Another upgrade in this round may still supply it. */
+			blocked = p;
+			missing = so;
+		}
+	}
+	free(provided.e);
+	if (blocked)
+		die("%s %s needs %s, which would be missing after this operation", blocked->name, blocked->version, missing);
+	return false;
+}
+
 static plan finish(void)
 {
-	while (settle())
+	while (settle() || settle_libraries())
 		;
 	check_conflicts();
 	return make_plan();
@@ -333,6 +377,14 @@ plan resolve_install(const list *targets)
 	/* Resolving the rest of the request can still fail, upgrade or replace
 	 * an already installed dependency. Leave disk changes to the transaction. */
 	plan t = finish();
+	/* Pulling in a newer library can invalidate a version the installed
+	 * package satisfied when we first read the request. */
+	for (size_t i = 0; i < targets->n; i++) {
+		const char *arg = targets->v[i];
+		dep d;
+		if (!ends(arg, ".qpk") && dep_parse(arg, &d) && d.op != OP_ANY && !set_find(&final, &d))
+			die("cannot satisfy %s together with the other requests", arg);
+	}
 	for (size_t i = 0; i < requested.n; i++) {
 		pkg *p = map_get(&final.by_name, requested.v[i]);
 		if (!p)
@@ -352,10 +404,11 @@ plan resolve_upgrade(const list *names)
 		if (!db_find(names->v[i]))
 			die("%s is not installed", names->v[i]);
 	for (size_t i = 0; i < ninstalled; i++) {
-		pkg *p = installed[i], *up = repo_find(p->name);
+		pkg *p = installed[i];
 		if (names->n && !list_has(names, p->name))
 			continue;
-		if (up && vercmp(up->version, p->version) > 0) {
+		pkg *up = newer(p);
+		if (up) {
 			up->explicit_ = p->explicit_;
 			select_pkg(up);
 		}
@@ -369,12 +422,6 @@ plan resolve_upgrade(const list *names)
 			}
 	}
 	return finish();
-}
-
-static bool keep_all(const pkg *p)
-{
-	(void)p;
-	return true;
 }
 
 /* What the explicitly installed packages of a set need, themselves included. */

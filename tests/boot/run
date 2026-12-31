@@ -108,21 +108,50 @@ def check_network(vm, port):
     say(f"{vm.name}: network works")
 
 
+def check_ports(vm):
+    # While resolving its pool, chronyd can briefly have an unconnected UDP
+    # socket. Give just that client time to finish, and require it to close.
+    for attempt in range(4):
+        pending = []
+        for line in vm.run("doas ss -Htulnp").splitlines():
+            fields = line.split()
+            check(len(fields) >= 6, f"{vm.name}: unexpected ss output: {line}")
+            host, _, port = fields[4].rpartition(":")
+            if host in ("127.0.0.1", "[::1]") or (fields[0] == "udp" and port in ("68", "546")):
+                continue
+            if (fields[:2] == ["udp", "UNCONN"] and host in ("0.0.0.0", "[::]", "*")
+                    and port.isdigit() and 32768 <= int(port) <= 65535
+                    and fields[5] in ("0.0.0.0:*", "[::]:*", "*:*") and len(fields) == 7
+                    and re.fullmatch(r'users:\(\("chronyd",pid=\d+,fd=\d+\)\)', fields[6])):
+                pending.append(line)
+            else:
+                raise Failure(f"{vm.name}: open port: {line}")
+        if not pending:
+            return
+        check(attempt < 3, f"{vm.name}: open ports: {pending}")
+        time.sleep(2)
+
+
 def check_defaults(vm):
     """What somebody who knows Linux looks at first."""
-    out = vm.run("doas find / -xdev -perm -2 ! -type l ! -type s ! -type c ! -perm -1000; doas find /usr /etc -xdev ! -user root", 120)
+    out = vm.run("doas find / -xdev -perm -2 ! -type l ! -type s ! -type c ! -perm -1000 && doas find /usr /etc -xdev ! -user root", 120)
     check(not out, f"{vm.name}: world-writable files or files with a strange owner:\n{out}")
     modes = vm.run("doas stat -c '%a %U %n' /etc/shadow /etc/gshadow /etc/doas.conf /root /var/log/messages /var/log/auth.log")
     check([m.split()[0] for m in modes.splitlines()] == ["600", "600", "600", "750", "640", "640"], f"{vm.name}: wrong modes:\n{modes}")
-    out = vm.run("doas ss -Htuln")
-    ports = [x.split()[4] for x in out.splitlines() if not re.search(r"(127\.0\.0\.1|\[::1\]):|:(68|546)$", x.split()[4])]
-    check(not ports, f"{vm.name}: open ports: {ports}")
+    check_ports(vm)
     check("reboot(8)" in vm.run("man -k reboot"), f"{vm.name}: no manual pages")
-    vm.run("man 1 ls | grep -q 'list directory contents'; test $(sysctl -n kernel.kptr_restrict) = 2")
-    vm.run("bash -lic 'complete -p doas >/dev/null; alias ls' 2>/dev/null | grep -q color; command -v $EDITOR")
-    vm.run(". /etc/os-release; test $ID = andesite; . /usr/lib/os-release; test -n \"$PRETTY_NAME\"")
-    out = vm.run("doas quarry verify | grep -v 'configuration file'", check=False)
-    check("0 problems" in out, f"{vm.name}: {out}")
+    # Read the whole page. With grep -q, mandoc could report a broken pipe.
+    vm.run("(set -o pipefail; man 1 ls | grep -F 'list directory contents' >/dev/null)")
+    vm.run('test "$(sysctl -n kernel.kptr_restrict)" = 2')
+    # bash-completion loads the doas function on the first completion.
+    vm.run("bash -lic 'complete -p doas 2>/dev/null || { _comp_load doas && complete -p doas; }'")
+    vm.run("(set -o pipefail; bash -lic 'alias ls' | grep -F -- --color >/dev/null)")
+    vm.run('command -v "$EDITOR"')
+    vm.run('(. /etc/os-release && test "$ID" = andesite && unset PRETTY_NAME && '
+           '. /usr/lib/os-release && test -n "$PRETTY_NAME")')
+    # Quarry already excludes local configuration changes from its exit status.
+    out = vm.run("doas quarry verify", 180)
+    check(re.search(r"(?:^|\n):: [1-9][0-9]* packages checked, 0 problems\Z", out), f"{vm.name}: {out}")
     say(f"{vm.name}: permissions, ports, manual pages and package files are in order")
 
 

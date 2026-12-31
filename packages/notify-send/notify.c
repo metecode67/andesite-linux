@@ -6,7 +6,9 @@
  *               [-r ID] [-p] [-h TYPE:NAME:VALUE]... SUMMARY [BODY]
  */
 #include <basu/sd-bus.h>
+#include <errno.h>
 #include <getopt.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +20,18 @@ static int usage(void)
 	fputs("usage: notify-send [-a app] [-u low|normal|critical] [-t ms] [-i icon] [-r id] [-p]\n"
 	      "                   [-h type:name:value]... summary [body]\n", stderr);
 	return 2;
+}
+
+/* D-Bus uses a uint32 replacement ID and an int32 timeout in milliseconds. */
+static int number(const char *s, int64_t min, int64_t max, int64_t *out)
+{
+	char *end;
+	errno = 0;
+	long long v = strtoll(s, &end, 10);
+	if (errno || end == s || *end || v < min || v > max)
+		return 0;
+	*out = v;
+	return 1;
 }
 
 static int add_hint(sd_bus_message *m, char *spec)
@@ -47,6 +61,7 @@ int main(int argc, char **argv)
 	char *hints[MAX_HINTS];
 	int nhints = 0, urgency = 1, timeout = -1, print = 0, c;
 	uint32_t id = 0;
+	int64_t value;
 	while ((c = getopt_long(argc, argv, "a:u:t:i:r:ph:", longs, NULL)) != -1)
 		switch (c) {
 		case 'a': app = optarg; break;
@@ -56,9 +71,17 @@ int main(int argc, char **argv)
 			else if (!strcmp(optarg, "critical")) urgency = 2;
 			else return usage();
 			break;
-		case 't': timeout = atoi(optarg); break;
+		case 't':
+			if (!number(optarg, -1, INT32_MAX, &value))
+				return usage();
+			timeout = (int)value;
+			break;
 		case 'i': icon = optarg; break;
-		case 'r': id = strtoul(optarg, NULL, 10); break;
+		case 'r':
+			if (!number(optarg, 0, UINT32_MAX, &value))
+				return usage();
+			id = (uint32_t)value;
+			break;
 		case 'p': print = 1; break;
 		case 'h':
 			if (nhints == MAX_HINTS)

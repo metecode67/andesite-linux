@@ -148,9 +148,16 @@ There is one version of each package per repository, so quarry does not search.
 It starts with the installed set, adds what was asked for, and repairs until
 nothing changes: missing dependencies are added, `replaces` is honoured, and an
 installed package that would lose a dependency is upgraded, or the operation is
-refused. Packages also record the sonames they provide and need. An upgrade that
-would take `libssl.so.3` away from an installed program pulls in the rebuilt
-program too, or is refused.
+refused.
+
+Packages record the shared library names (sonames) they provide and need. If a
+new program needs `libssl.so.3` and an installed dependency only supplies
+`libssl.so.1`, quarry looks for an upgrade of that dependency. This also works
+when you upgrade just the program. If another installed program would lose
+`libssl.so.1`, quarry looks for a newer build of that program too. It refuses
+the operation before changing any packages if it would leave a new package
+without a required library, take one away from an installed program or break
+a version constraint you requested.
 
 Version numbers compare piecewise: numbers as numbers, letters as text, a number
 is newer than a letter, `~` sorts before everything, and `alpha`, `beta`, `pre`,
