@@ -21,6 +21,7 @@
 
 /* --- util.c --- memory is never freed: quarry is a short-lived process. */
 _Noreturn void die(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+extern void (*on_die)(void); /* die() runs this once, after the message */
 void warn(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void *xcalloc(size_t n, size_t size);

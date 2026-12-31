@@ -621,6 +621,31 @@ static void load_stage_prefix(void)
 	}
 }
 
+/* While there is no journal/plan: take back what was staged. */
+static void undo_staging(void)
+{
+	char *files = faccessat(state_fd, "journal/info", F_OK, 0) ? NULL : read_at(state_fd, "journal/files", NULL);
+	if (files) {
+		load_stage_prefix();
+		manifest *m = manifest_parse(files, "journal");
+		const char *base;
+		for (size_t i = 0; i < m->n; i++) {
+			int dir = m->e[i].type == 'd' ? -1 : fs_parent(m->e[i].path, false, &base);
+			if (dir >= 0)
+				unlinkat(dir, stage_name(i), 0);
+		}
+		restore_staged_dirs();
+	}
+	remove_tree_at(state_fd, "journal");
+}
+
+/* A full disk, a damaged package: free the space now, and complete the packages before this one. */
+static void staging_failed(void)
+{
+	undo_staging();
+	pending_run();
+}
+
 /* Step 4. Repeatable: also used for recovery. */
 static void commit(const char *name)
 {
@@ -716,6 +741,7 @@ static void install_one(pkg *p)
 	int j = openat(state_fd, "journal", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (j < 0)
 		die("/" STATE_DIR "/journal: %s", strerror(errno));
+	on_die = staging_failed;
 	write_at(j, "files", p->files_text, strlen(p->files_text), false);
 	if (p->install)
 		write_at(j, "install", p->install, strlen(p->install), false);
@@ -741,6 +767,7 @@ static void install_one(pkg *p)
 	char *ops = decide(p, old);
 	fs_sync();
 	write_at(j, "plan", ops, p->files->n, true);
+	on_die = NULL;
 	crash_point("planned");
 	close(j);
 	commit(p->name);
@@ -780,20 +807,8 @@ void transaction_recover(void)
 			pkg *p = pkg_parse(info, n, "journal");
 			note("finishing the interrupted installation of %s %s", p->name, p->version);
 			commit(p->name);
-		} else {
-			if (files) {
-				load_stage_prefix();
-				manifest *m = manifest_parse(files, "journal");
-				const char *base;
-				for (size_t i = 0; i < m->n; i++) {
-					int dir = m->e[i].type == 'd' ? -1 : fs_parent(m->e[i].path, false, &base);
-					if (dir >= 0)
-						unlinkat(dir, stage_name(i), 0);
-				}
-				restore_staged_dirs();
-			}
-			remove_tree_at(state_fd, "journal");
-		}
+		} else
+			undo_staging();
 		fs_forget();
 		db_reload();
 		owners = (map){ 0 };
@@ -846,6 +861,7 @@ int transaction_run(plan *t)
 	buf add = { 0 }, up = { 0 }, re = { 0 }, del = { 0 };
 	size_t nadd = 0, nup = 0, nre = 0;
 	uint64_t download = 0, new_size = 0, old_size = 0;
+	double grown = 0, room = 0; /* old and new files of only one package are there at the same time */
 	for (size_t i = 0; opt.dry_run && i < t->promote.n; i++) {
 		pkg *p = db_find(t->promote.v[i]);
 		if (opt.porcelain)
@@ -876,6 +892,9 @@ int transaction_run(plan *t)
 		download += p->repo && !starts(p->repo->url, "file://") ? p->csize : 0;
 		new_size += p->size;
 		old_size += old ? old->size : 0;
+		if (grown + (double)p->size > room)
+			room = grown + (double)p->size;
+		grown += (double)p->size - (old ? (double)old->size : 0);
 	}
 	for (size_t i = 0; i < t->ndel; i++) {
 		buf_printf(&del, "%s%s-%s", i % 4 ? "  " : "\n  ", t->del[i]->name, t->del[i]->version);
@@ -913,8 +932,8 @@ int transaction_run(plan *t)
 	if (opt.download_only)
 		return 0;
 	struct statvfs vfs;
-	if (!fstatvfs(root_fd, &vfs) && new_size > (uint64_t)vfs.f_bavail * vfs.f_frsize)
-		die("not enough disk space: %s needed, %s free", human(new_size), human((uint64_t)vfs.f_bavail * vfs.f_frsize));
+	if (!fstatvfs(root_fd, &vfs) && room > (double)vfs.f_bavail * (double)vfs.f_frsize)
+		die("not enough disk space: %s needed, %s free", human((uint64_t)room), human((uint64_t)vfs.f_bavail * vfs.f_frsize));
 	if (check_files(t))
 		die("file conflicts; nothing was changed%s", opt.overwrite ? "" : " (--overwrite takes over files that belong to no package)");
 

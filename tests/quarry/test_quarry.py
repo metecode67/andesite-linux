@@ -863,6 +863,21 @@ class Porcelain(Base):
 
 
 class Upgrades(Base):
+    def test_disk_space_counts_what_is_replaced(self):
+        v = os.statvfs(self.t)
+        size = lambda share: f"name = {{}}\nversion = {{}}\nsize = {int(v.f_bavail * v.f_frsize * share)}\n"  # noqa: E731
+        big = {n: size(0.4) for n in "abc"}
+        for n in "abc":
+            self.pkg(n, "1-1", info=big[n].format(n, "1-1"))
+            self.install(n)
+        for n in "abc":
+            self.pkg(n, "2-1", info=big[n].format(n, "2-1"))
+        self.index()
+        self.r("upgrade")  # one after the other: 0.4 of the free space, not 1.2
+        self.pkg("d", info=size(0.7).format("d", "1.0-1"))
+        self.pkg("e", info=size(0.7).format("e", "1.0-1"))
+        self.assertIn("not enough disk space", self.install("d", "e", ok=False))
+
     def test_upgrade_removes_old_files(self):
         self.pkg("a", "1.0-1", files={"usr/lib/a/old": F("1"), "usr/lib/a/both": F("1"), "usr/lib/gone/x": F("1")})
         self.install("a")
@@ -1342,6 +1357,16 @@ class Interruptions(Base):
         self.assertEqual(stat.S_IMODE(data.stat().st_mode), 0o755)
         self.assertFalse((data / "f").exists())
         self.assertEqual(self.installed(), {})
+        self.assert_clean()
+
+    def test_failure_while_unpacking_leaves_nothing(self):
+        def damage(members, manifest):
+            members[-1] = tar_member("usr/lib/z", data=b"wrong")
+        self.pkg("a")
+        self.pkg("b", files={"usr/lib/y": F("fine"), "usr/lib/z": F("right")}, tamper=damage)
+        self.assertIn("checksum of usr/lib/z", self.install("a", "b", ok=False))
+        self.assertEqual(self.installed(), {"a": "1.0-1"})
+        self.assertFalse((self.root / "usr/lib").exists())
         self.assert_clean()
 
     def test_interrupted_removal(self):

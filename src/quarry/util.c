@@ -29,12 +29,18 @@ static void vmsg(FILE *f, const char *col, const char *label, const char *fmt, v
 	fflush(f);
 }
 
+void (*on_die)(void);
+
 void die(const char *fmt, ...)
 {
 	va_list ap;
+	void (*last)(void) = on_die;
 	va_start(ap, fmt);
 	vmsg(stderr, "\033[1;31m", "error:", fmt, ap);
 	va_end(ap);
+	on_die = NULL;
+	if (last)
+		last();
 	exit(1);
 }
 
