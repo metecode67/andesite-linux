@@ -3,23 +3,83 @@
 conf() { [ -f "$1" ] && echo "$1" || echo "$2"; }
 home=${XDG_CONFIG_HOME-$HOME/.config}
 
+# The compositor IPC connection closes on clean exit and on a crash, even if
+# the socket path stays behind. Fall back to its process if IPC never appears.
+compositor_pid=
+case ${SWAYSOCK-} in
+*/sway-ipc.*.*.sock)
+	name=${SWAYSOCK##*/}
+	pid=${name%.sock}
+	pid=${pid##*.}
+	case $pid in *[!0-9]*|'') ;; *) compositor_pid=$pid ;; esac
+	;;
+esac
+if [ -z "$compositor_pid" ] && [ -r "/proc/$$/status" ]; then
+	while read -r key value rest; do
+		if [ "$key" = "PPid:" ]; then compositor_pid=$value; break; fi
+	done <"/proc/$$/status"
+fi
+
+children=
+start() {
+	"$@" &
+	children="$children $!"
+}
+watcher=
+
+cleanup() {
+	trap - EXIT INT TERM HUP
+	if [ -n "$watcher" ]; then
+		kill -TERM "$watcher" 2>/dev/null || true
+	fi
+	for p in $children; do
+		kill -TERM "$p" 2>/dev/null || true
+	done
+	i=0
+	while [ "$i" -lt 20 ]; do
+		alive=
+		for p in $children; do
+			if kill -0 "$p" 2>/dev/null; then alive=1; fi
+		done
+		if [ -n "$watcher" ] && kill -0 "$watcher" 2>/dev/null; then alive=1; fi
+		[ -n "$alive" ] || break
+		sleep 0.1
+		i=$((i + 1))
+	done
+	for p in $children; do
+		kill -KILL "$p" 2>/dev/null || true
+	done
+	if [ -n "$watcher" ]; then
+		kill -KILL "$watcher" 2>/dev/null || true
+		wait "$watcher" 2>/dev/null || true
+		watcher=
+	fi
+	for p in $children; do
+		wait "$p" 2>/dev/null || true
+	done
+	children=
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM HUP
+
 dbus-update-activation-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
 
-mako -c "$(conf "$home/mako/config" /etc/andesite/mako.conf)" &
+start mako -c "$(conf "$home/mako/config" /etc/andesite/mako.conf)"
 
 if command -v pipewire >/dev/null; then
-	pipewire &
+	start pipewire
 	# The other two connect to the socket the first one opens.
 	n=0
 	while [ ! -S "$XDG_RUNTIME_DIR/pipewire-0" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
-	wireplumber &
-	pipewire-pulse &
+	start wireplumber
+	start pipewire-pulse
 	(sleep 2; pkill -USR1 -u "$(id -u)" -x desktop-status) &
+	children="$children $!"
 fi
 
 # The live session has no password, so it never locks by itself.
 if [ -e /etc/andesite/live ]; then
-	swayidle -w timeout 900 'swaymsg "output * power off"' resume 'swaymsg "output * power on"' &
+	start swayidle -w timeout 900 'swaymsg "output * power off"' resume 'swaymsg "output * power on"'
 	if [ ! -e "${XDG_RUNTIME_DIR}/welcomed" ]; then
 		: >"${XDG_RUNTIME_DIR}/welcomed"
 		n=0
@@ -32,8 +92,20 @@ Run <b>andesite-install</b> in a terminal to install." 2>/dev/null || [ $n -ge 2
 		done
 	fi
 else
-	swayidle -w \
+	start swayidle -w \
 		timeout 600 desktop-lock \
-		timeout 720 'swaymsg "output * power off"' resume 'swaymsg "output * power on"' &
+		timeout 720 'swaymsg "output * power off"' resume 'swaymsg "output * power on"'
 fi
-wait
+
+if command -v tiling-session-watch >/dev/null; then
+	tiling-session-watch "${SWAYSOCK-}" "${compositor_pid-}" &
+	watcher=$!
+	wait "$watcher"
+	rc=$?
+	watcher=
+	if [ "$rc" -ne 0 ]; then
+		wait
+	fi
+else
+	wait
+fi
