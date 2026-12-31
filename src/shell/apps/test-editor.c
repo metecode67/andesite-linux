@@ -19,6 +19,16 @@ static void check_text(Doc *d, const char *want)
   g_assert_cmpstr(text, ==, want);
 }
 
+static void check_file_error(AdwDialog *dialog, const char *heading, const char *name)
+{
+  g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
+  g_assert_cmpstr(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(dialog)), ==, heading);
+  const char *body = adw_alert_dialog_get_body(ADW_ALERT_DIALOG(dialog));
+  const char *match = strstr(body, name);
+  g_assert_nonnull(match);
+  g_assert_null(strstr(match + strlen(name), name));
+}
+
 static void test_reload(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditor", G_APPLICATION_NON_UNIQUE);
@@ -103,11 +113,8 @@ static void test_reload(void)
   check_text(copy, "copy");
   g_assert_true(gtk_text_view_get_editable(GTK_TEXT_VIEW(copy->view)));
   error = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
-  g_assert_true(ADW_IS_ALERT_DIALOG(error));
   /* A failed Save As must name the attempted target, even on an untitled tab. */
-  g_assert_cmpstr(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(error)), ==, "Cannot save the file");
-  g_autofree char *prefix = g_strdup_printf("“%s”\n", long_name);
-  g_assert_true(g_str_has_prefix(adw_alert_dialog_get_body(ADW_ALERT_DIALOG(error)), prefix));
+  check_file_error(error, "Cannot save the file", long_name);
   adw_dialog_force_close(error);
 
   write_file(copy, target, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
@@ -267,13 +274,18 @@ static void test_open_failure(void)
   g_autofree char *fresh_name = doc_name(fresh);
   g_assert_true(g_str_has_prefix(fresh_name, "Untitled"));
   AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
-  g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
-  g_assert_cmpstr(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(dialog)), ==, "Cannot open the file");
-  g_assert_nonnull(strstr(adw_alert_dialog_get_body(ADW_ALERT_DIALOG(dialog)), long_name));
+  check_file_error(dialog, "Cannot open the file", long_name);
   adw_dialog_force_close(dialog);
-  g_assert_true(g_file_delete(file, NULL, NULL));
   while (g_main_context_iteration(NULL, FALSE))
     ;
+
+  /* Some backends return a reason without a path. Keep both pieces. */
+  show_file_error(fresh, "Cannot open the file", file, "Permission denied");
+  dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  check_file_error(dialog, "Cannot open the file", long_name);
+  g_assert_nonnull(strstr(adw_alert_dialog_get_body(ADW_ALERT_DIALOG(dialog)), "Permission denied"));
+  adw_dialog_force_close(dialog);
+  g_assert_true(g_file_delete(file, NULL, NULL));
   gtk_window_close(GTK_WINDOW(e->window));
   while (g_main_context_iteration(NULL, FALSE))
     ;

@@ -163,6 +163,12 @@ static void show_error(Doc *d, const char *heading, const char *text)
 /* A long filename can be wider than the alert heading. The body wraps it. */
 static void show_file_error(Doc *d, const char *heading, GFile *file, const char *text)
 {
+  /* GIO often includes the full path. Other errors give only the reason. */
+  g_autofree char *path = g_file_get_parse_name(file);
+  if (strstr(text, path)) {
+    show_error(d, heading, text);
+    return;
+  }
   g_autofree char *name = file_name(file);
   g_autofree char *body = g_strdup_printf("“%s”\n%s", name, text);
   show_error(d, heading, body);
