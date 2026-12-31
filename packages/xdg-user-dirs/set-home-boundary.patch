@@ -1,0 +1,26 @@
+xdg-user-dirs-update: keep sibling paths absolute in --set
+
+Adapt only the home-component boundary fix from Matthias Klumpp's upstream
+commit 205a95b47e7cbae59a34835d77fb9c4d07244257 (GPL-2.0-or-later):
+https://gitlab.freedesktop.org/xdg/xdg-user-dirs/-/commit/205a95b47e7cbae59a34835d77fb9c4d07244257
+
+A trailing slash on HOME already supplies the boundary (including HOME=/).
+The rest of upstream's allocator and parsing refactor is not needed here.
+
+--- a/src/xdg-user-dirs-update.c
++++ b/src/xdg-user-dirs-update.c
+@@ -1148,2 +1148,3 @@
+       char *path, *home;
++      size_t home_len;
+       /* Set a key */
+@@ -1155,5 +1156,7 @@
+       path = set_value;
+-      if (has_prefix (path, home))
+-        {
+-          path += strlen (home);
++      home_len = strlen (home);
++      if (home_len != 0 && strncmp (path, home, home_len) == 0 &&
++          (home[home_len - 1] == '/' || path[home_len] == '/' || path[home_len] == '\0'))
++        {
++          path += home_len;
+           while (*path == '/')
