@@ -1,6 +1,6 @@
 name=notify-send
 version=$DISTRO_VERSION
-release=2
+release=3
 summary="Send desktop notifications from the command line"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"

@@ -15,6 +15,14 @@
 
 enum { MAX_HINTS = 16 };
 
+enum hint_kind { HINT_INT, HINT_BYTE, HINT_BOOLEAN, HINT_STRING };
+
+struct hint {
+	enum hint_kind kind;
+	char *name, *value;
+	int64_t number;
+};
+
 static int usage(void)
 {
 	fputs("usage: notify-send [-a app] [-u low|normal|critical] [-t ms] [-i icon] [-r id] [-p]\n"
@@ -34,20 +42,52 @@ static int number(const char *s, int64_t min, int64_t max, int64_t *out)
 	return 1;
 }
 
-static int add_hint(sd_bus_message *m, char *spec)
+static int parse_hint(char *spec, struct hint *hint)
 {
 	char *name = strchr(spec, ':'), *value = name ? strchr(name + 1, ':') : NULL;
 	if (!value)
-		return -1;
+		return 0;
 	*name++ = 0, *value++ = 0;
-	if (!strcmp(spec, "int"))
-		return sd_bus_message_append(m, "{sv}", name, "i", atoi(value));
-	if (!strcmp(spec, "byte"))
-		return sd_bus_message_append(m, "{sv}", name, "y", atoi(value));
-	if (!strcmp(spec, "boolean"))
-		return sd_bus_message_append(m, "{sv}", name, "b", !strcmp(value, "true"));
-	if (!strcmp(spec, "string"))
-		return sd_bus_message_append(m, "{sv}", name, "s", value);
+	if (!*spec || !*name)
+		return 0;
+	hint->name = name;
+	hint->value = value;
+	if (!strcmp(spec, "int")) {
+		if (!number(value, INT32_MIN, INT32_MAX, &hint->number))
+			return 0;
+		hint->kind = HINT_INT;
+	} else if (!strcmp(spec, "byte")) {
+		if (!number(value, 0, UINT8_MAX, &hint->number))
+			return 0;
+		hint->kind = HINT_BYTE;
+	} else if (!strcmp(spec, "boolean")) {
+		if (!strcmp(value, "true"))
+			hint->number = 1;
+		else if (!strcmp(value, "false"))
+			hint->number = 0;
+		else
+			return 0;
+		hint->kind = HINT_BOOLEAN;
+	} else if (!strcmp(spec, "string")) {
+		hint->kind = HINT_STRING;
+	} else {
+		return 0;
+	}
+	return 1;
+}
+
+static int add_hint(sd_bus_message *m, const struct hint *hint)
+{
+	switch (hint->kind) {
+	case HINT_INT:
+		return sd_bus_message_append(m, "{sv}", hint->name, "i", (int)hint->number);
+	case HINT_BYTE:
+		return sd_bus_message_append(m, "{sv}", hint->name, "y", (int)hint->number);
+	case HINT_BOOLEAN:
+		return sd_bus_message_append(m, "{sv}", hint->name, "b", hint->number != 0);
+	case HINT_STRING:
+		return sd_bus_message_append(m, "{sv}", hint->name, "s", hint->value);
+	}
 	return -1;
 }
 
@@ -58,7 +98,7 @@ int main(int argc, char **argv)
 		{"icon", 1, NULL, 'i'}, {"replace-id", 1, NULL, 'r'}, {"print-id", 0, NULL, 'p'},
 		{"hint", 1, NULL, 'h'}, {0, 0, NULL, 0}};
 	const char *app = "notify-send", *icon = "";
-	char *hints[MAX_HINTS];
+	struct hint hints[MAX_HINTS];
 	int nhints = 0, urgency = 1, timeout = -1, print = 0, c;
 	uint32_t id = 0;
 	int64_t value;
@@ -86,7 +126,11 @@ int main(int argc, char **argv)
 		case 'h':
 			if (nhints == MAX_HINTS)
 				return usage();
-			hints[nhints++] = optarg;
+			if (!parse_hint(optarg, &hints[nhints])) {
+				fputs("notify-send: a hint is TYPE:NAME:VALUE, with int, byte, boolean or string\n", stderr);
+				return 2;
+			}
+			nhints++;
 			break;
 		default: return usage();
 		}
@@ -107,10 +151,8 @@ int main(int argc, char **argv)
 	    (r = sd_bus_message_append(m, "{sv}", "urgency", "y", urgency)) < 0)
 		goto fail;
 	for (int i = 0; i < nhints; i++)
-		if (add_hint(m, hints[i]) < 0) {
-			fputs("notify-send: a hint is TYPE:NAME:VALUE, with int, byte, boolean or string\n", stderr);
-			return 2;
-		}
+		if ((r = add_hint(m, &hints[i])) < 0)
+			goto fail;
 	if ((r = sd_bus_message_close_container(m)) < 0 || (r = sd_bus_message_append(m, "i", timeout)) < 0 ||
 	    (r = sd_bus_call(bus, m, 0, &err, &reply)) < 0 || (r = sd_bus_message_read(reply, "u", &id)) < 0)
 		goto fail;
