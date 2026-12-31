@@ -25,3 +25,11 @@ done
 expect_status 1 -r 0 -t -1
 expect_status 1 -r 42 -t 0
 expect_status 1 -r 4294967295 -t 2147483647
+
+for hint in 'no-separators' 'int::1' 'double:x:2' 'int:x:' 'int:x:12abc' \
+            'int:x:-2147483649' 'int:x:2147483648' 'byte:x:-1' 'byte:x:256' \
+            'byte:x:0x1ff' 'boolean:transient:' 'boolean:transient:tr ue' 'boolean:x:1x'; do
+    expect_status 2 -h "$hint"
+done
+expect_status 1 -h 'int:x:-2147483648' -h 'int:y:2147483647' -h 'byte:x:0xff'
+expect_status 1 -h 'boolean:transient:TRUE' -h 'boolean:resident:1' -h 'string:body:a:b'

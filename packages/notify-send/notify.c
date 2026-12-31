@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 enum { MAX_HINTS = 16 };
 
@@ -22,33 +23,71 @@ static int usage(void)
 	return 2;
 }
 
-/* D-Bus uses a uint32 replacement ID and an int32 timeout in milliseconds. */
-static int number(const char *s, int64_t min, int64_t max, int64_t *out)
+static int number(const char *s, int base, int64_t min, int64_t max, int64_t *out)
 {
 	char *end;
 	errno = 0;
-	long long v = strtoll(s, &end, 10);
+	long long v = strtoll(s, &end, base);
 	if (errno || end == s || *end || v < min || v > max)
 		return 0;
 	*out = v;
 	return 1;
 }
 
-static int add_hint(sd_bus_message *m, char *spec)
+struct hint {
+	const char *name, *signature;
+	union {
+		int32_t number;
+		const char *string;
+	} value;
+};
+
+/* Validate options before opening the bus. Only the first two colons are
+ * separators: a string value may be empty or contain more colons. */
+static int parse_hint(char *spec, struct hint *hint)
 {
 	char *name = strchr(spec, ':'), *value = name ? strchr(name + 1, ':') : NULL;
-	if (!value)
-		return -1;
+	int64_t n;
+
+	if (!value || value == name + 1)
+		return 0;
 	*name++ = 0, *value++ = 0;
-	if (!strcmp(spec, "int"))
-		return sd_bus_message_append(m, "{sv}", name, "i", atoi(value));
-	if (!strcmp(spec, "byte"))
-		return sd_bus_message_append(m, "{sv}", name, "y", atoi(value));
-	if (!strcmp(spec, "boolean"))
-		return sd_bus_message_append(m, "{sv}", name, "b", !strcmp(value, "true"));
-	if (!strcmp(spec, "string"))
-		return sd_bus_message_append(m, "{sv}", name, "s", value);
-	return -1;
+	hint->name = name;
+	if (!strcasecmp(spec, "string")) {
+		hint->signature = "s";
+		hint->value.string = value;
+		return 1;
+	}
+	if (!strcasecmp(spec, "int")) {
+		hint->signature = "i";
+		if (!number(value, 10, INT32_MIN, INT32_MAX, &n))
+			return 0;
+	} else if (!strcasecmp(spec, "byte")) {
+		hint->signature = "y";
+		int base = !strncasecmp(value, "0x", 2) ? 16 : 10;
+		if (!number(value, base, 0, UINT8_MAX, &n))
+			return 0;
+	} else if (!strcasecmp(spec, "boolean")) {
+		hint->signature = "b";
+		if (!strcasecmp(value, "true"))
+			n = 1;
+		else if (!strcasecmp(value, "false"))
+			n = 0;
+		else if (*value && value[strspn(value, "0123456789")] == '\0')
+			n = value[strspn(value, "0")] != '\0';
+		else
+			return 0;
+	} else
+		return 0;
+	hint->value.number = (int32_t)n;
+	return 1;
+}
+
+static int add_hint(sd_bus_message *m, const struct hint *hint)
+{
+	if (*hint->signature == 's')
+		return sd_bus_message_append(m, "{sv}", hint->name, "s", hint->value.string);
+	return sd_bus_message_append(m, "{sv}", hint->name, hint->signature, hint->value.number);
 }
 
 int main(int argc, char **argv)
@@ -58,7 +97,7 @@ int main(int argc, char **argv)
 		{"icon", 1, NULL, 'i'}, {"replace-id", 1, NULL, 'r'}, {"print-id", 0, NULL, 'p'},
 		{"hint", 1, NULL, 'h'}, {0, 0, NULL, 0}};
 	const char *app = "notify-send", *icon = "";
-	char *hints[MAX_HINTS];
+	struct hint hints[MAX_HINTS];
 	int nhints = 0, urgency = 1, timeout = -1, print = 0, c;
 	uint32_t id = 0;
 	int64_t value;
@@ -72,13 +111,13 @@ int main(int argc, char **argv)
 			else return usage();
 			break;
 		case 't':
-			if (!number(optarg, -1, INT32_MAX, &value))
+			if (!number(optarg, 10, -1, INT32_MAX, &value))
 				return usage();
 			timeout = (int)value;
 			break;
 		case 'i': icon = optarg; break;
 		case 'r':
-			if (!number(optarg, 0, UINT32_MAX, &value))
+			if (!number(optarg, 10, 0, UINT32_MAX, &value))
 				return usage();
 			id = (uint32_t)value;
 			break;
@@ -86,7 +125,11 @@ int main(int argc, char **argv)
 		case 'h':
 			if (nhints == MAX_HINTS)
 				return usage();
-			hints[nhints++] = optarg;
+			if (!parse_hint(optarg, &hints[nhints])) {
+				fputs("notify-send: expected TYPE:NAME:VALUE with a valid int, byte, boolean or string value\n", stderr);
+				return 2;
+			}
+			nhints++;
 			break;
 		default: return usage();
 		}
@@ -107,10 +150,8 @@ int main(int argc, char **argv)
 	    (r = sd_bus_message_append(m, "{sv}", "urgency", "y", urgency)) < 0)
 		goto fail;
 	for (int i = 0; i < nhints; i++)
-		if (add_hint(m, hints[i]) < 0) {
-			fputs("notify-send: a hint is TYPE:NAME:VALUE, with int, byte, boolean or string\n", stderr);
-			return 2;
-		}
+		if ((r = add_hint(m, &hints[i])) < 0)
+			goto fail;
 	if ((r = sd_bus_message_close_container(m)) < 0 || (r = sd_bus_message_append(m, "i", timeout)) < 0 ||
 	    (r = sd_bus_call(bus, m, 0, &err, &reply)) < 0 || (r = sd_bus_message_read(reply, "u", &id)) < 0)
 		goto fail;
