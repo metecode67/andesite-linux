@@ -1,9 +1,24 @@
 /* History and bookmarks in one dialog. */
 #include "browser.h"
 
-typedef struct { BrowserWindow *window; AdwDialog *dialog; GtkWidget *stack, *entry, *lists[2]; } Library;
+typedef struct {
+    BrowserWindow *window;
+    AdwDialog *dialog;
+    GtkWidget *stack, *entry, *lists[2];
+    GCancellable *search_cancel[2];
+    guint search_generation[2];
+    gboolean closed;
+} Library;
 
-static void fill(Library *l, int which);
+typedef struct {
+    GWeakRef dialog;
+    GCancellable *cancel;
+    char *text;
+    int which;
+    guint generation;
+} LibrarySearch;
+
+static void start_search(Library *l, int which);
 
 static void on_row(GtkListBox *box, GtkListBoxRow *row, Library *l)
 {
@@ -50,10 +65,8 @@ static void header(GtkListBoxRow *row, GtkListBoxRow *before, gpointer data)
     gtk_list_box_row_set_header(row, label);
 }
 
-static void fill(Library *l, int which)
+static void show_items(Library *l, int which, GPtrArray *items)
 {
-    const char *text = gtk_editable_get_text(GTK_EDITABLE(l->entry));
-    g_autoptr(GPtrArray) items = which ? store_bookmarks(text) : store_history(text, 400);
     gtk_list_box_remove_all(GTK_LIST_BOX(l->lists[which]));
     for (guint i = 0; i < items->len; i++) {
         Entry *e = items->pdata[i];
@@ -77,15 +90,57 @@ static void fill(Library *l, int which)
     }
 }
 
-static void on_search(GtkEditable *e, Library *l) { fill(l, 0); fill(l, 1); }
+static void on_library_search(GObject *source, GAsyncResult *result, gpointer data)
+{
+    LibrarySearch *req = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GPtrArray) items = req->which ? store_bookmarks_finish(result, &error) : store_history_finish(result, &error);
+    AdwDialog *dialog = g_weak_ref_get(&req->dialog);
+    if (dialog) {
+        Library *l = g_object_get_data(G_OBJECT(dialog), "library");
+        if (l && !l->closed && items && l->search_generation[req->which] == req->generation &&
+            g_str_equal(gtk_editable_get_text(GTK_EDITABLE(l->entry)), req->text))
+            show_items(l, req->which, items);
+        g_object_unref(dialog);
+    }
+    g_weak_ref_clear(&req->dialog);
+    g_clear_object(&req->cancel);
+    g_free(req->text);
+    g_free(req);
+}
+
+static void start_search(Library *l, int which)
+{
+    if (l->closed)
+        return;
+    if (l->search_cancel[which]) {
+        g_cancellable_cancel(l->search_cancel[which]);
+        g_clear_object(&l->search_cancel[which]);
+    }
+    l->search_generation[which]++;
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(l->entry));
+    LibrarySearch *req = g_new0(LibrarySearch, 1);
+    g_weak_ref_init(&req->dialog, l->dialog);
+    req->cancel = g_cancellable_new();
+    req->text = g_strdup(text);
+    req->which = which;
+    req->generation = l->search_generation[which];
+    l->search_cancel[which] = g_object_ref(req->cancel);
+    if (which)
+        store_bookmarks_async(text, req->cancel, on_library_search, req);
+    else
+        store_history_async(text, 400, req->cancel, on_library_search, req);
+}
+
+static void on_search(GtkEditable *e, Library *l) { start_search(l, 0); start_search(l, 1); }
 
 static void on_clear_reply(AdwAlertDialog *d, const char *reply, Library *l)
 {
-    if (g_str_equal(reply, "cancel"))
+    if (l->closed || (!g_str_equal(reply, "hour") && !g_str_equal(reply, "day") && !g_str_equal(reply, "all")))
         return;
     gint64 now = g_get_real_time() / G_USEC_PER_SEC;
     store_forget_since(g_str_equal(reply, "hour") ? now - 3600 : g_str_equal(reply, "day") ? now - 86400 : 0);
-    fill(l, 0);
+    start_search(l, 0);
 }
 
 static void on_clear(GtkButton *b, Library *l)
@@ -104,7 +159,26 @@ static void on_page_changed(AdwViewStack *stack, GParamSpec *spec, GtkWidget *cl
     gtk_widget_set_visible(clear, g_str_equal(adw_view_stack_get_visible_child_name(stack), "history"));
 }
 
-static void on_closed(AdwDialog *d, Library *l) { g_free(l); }
+static void library_free(gpointer data)
+{
+    Library *l = data;
+    for (int i = 0; i < 2; i++) {
+        if (l->search_cancel[i])
+            g_cancellable_cancel(l->search_cancel[i]);
+        g_clear_object(&l->search_cancel[i]);
+    }
+    g_free(l);
+}
+
+static void on_closed(AdwDialog *d, Library *l)
+{
+    l->closed = TRUE;
+    for (int i = 0; i < 2; i++) {
+        if (l->search_cancel[i])
+            g_cancellable_cancel(l->search_cancel[i]);
+        g_clear_object(&l->search_cancel[i]);
+    }
+}
 
 void library_show(BrowserWindow *window, const char *page)
 {
@@ -140,7 +214,6 @@ void library_show(BrowserWindow *window, const char *page)
         adw_clamp_set_child(ADW_CLAMP(clamp), box);
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), clamp);
         adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(l->stack), scroll, names[i], titles[i], icons[i]);
-        fill(l, i);
     }
     adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_STACK(l->stack));
     adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_SWITCHER_POLICY_WIDE);
@@ -161,7 +234,10 @@ void library_show(BrowserWindow *window, const char *page)
     on_page_changed(ADW_VIEW_STACK(l->stack), NULL, clear);
     g_signal_connect(l->stack, "notify::visible-child", G_CALLBACK(on_page_changed), clear);
     g_signal_connect(l->entry, "search-changed", G_CALLBACK(on_search), l);
+    g_object_set_data_full(G_OBJECT(l->dialog), "library", l, library_free);
     g_signal_connect(l->dialog, "closed", G_CALLBACK(on_closed), l);
     adw_dialog_present(l->dialog, GTK_WIDGET(window));
     gtk_widget_grab_focus(l->entry);
+    start_search(l, 0);
+    start_search(l, 1);
 }

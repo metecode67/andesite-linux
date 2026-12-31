@@ -154,12 +154,52 @@ void store_title(const char *uri, const char *title)
     run(s);
 }
 
+static GPtrArray *entries_empty(void)
+{
+    return g_ptr_array_new_with_free_func((GDestroyNotify)entry_free);
+}
+
+static GPtrArray *history_on(sqlite3 *conn, const char *t, int limit)
+{
+    GPtrArray *empty = entries_empty();
+    if (!conn || !t)
+        return empty;
+    g_autofree char *p = pattern(t);
+    sqlite3_stmt *s = NULL;
+    if (sqlite3_prepare_v2(conn, "SELECT uri, title, last FROM history WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' "
+                           "ORDER BY last DESC LIMIT ?2", -1, &s, NULL) != SQLITE_OK)
+        return empty;
+    text(s, 1, p);
+    sqlite3_bind_int(s, 2, limit);
+    GPtrArray *out = collect(s);
+    g_ptr_array_unref(empty);
+    return out;
+}
+
+static GPtrArray *bookmarks_on(sqlite3 *conn, const char *t)
+{
+    GPtrArray *empty = entries_empty();
+    if (!conn || !t)
+        return empty;
+    g_autofree char *p = pattern(t);
+    sqlite3_stmt *s = NULL;
+    if (sqlite3_prepare_v2(conn, "SELECT uri, title, added FROM bookmarks WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' "
+                           "ORDER BY title COLLATE NOCASE", -1, &s, NULL) != SQLITE_OK)
+        return empty;
+    text(s, 1, p);
+    GPtrArray *out = collect(s);
+    g_ptr_array_unref(empty);
+    return out;
+}
+
 GPtrArray *store_history(const char *t, int limit)
 {
-    g_autofree char *p = pattern(t);
-    sqlite3_stmt *s = query("SELECT uri, title, last FROM history WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT ?2");
-    if (s) { text(s, 1, p); sqlite3_bind_int(s, 2, limit); }
-    return collect(s);
+    return history_on(db, t, limit);
+}
+
+GPtrArray *store_bookmarks(const char *t)
+{
+    return bookmarks_on(db, t);
 }
 
 GPtrArray *store_top(int limit)
@@ -172,7 +212,7 @@ GPtrArray *store_top(int limit)
 
 static GPtrArray *suggest_on(sqlite3 *conn, const char *t, int limit, gboolean include_history)
 {
-    GPtrArray *empty = g_ptr_array_new_with_free_func((GDestroyNotify)entry_free);
+    GPtrArray *empty = entries_empty();
     if (!conn || !t)
         return empty;
     g_autofree char *p = pattern(t);
@@ -197,27 +237,29 @@ GPtrArray *store_suggest(const char *t, int limit, gboolean include_history)
     return suggest_on(db, t, limit, include_history);
 }
 
+typedef enum { QUERY_SUGGEST, QUERY_HISTORY, QUERY_BOOKMARKS } QueryKind;
 typedef struct {
     char *path, *text;
     int limit;
     gboolean include_history;
-} SuggestJob;
+    QueryKind kind;
+} QueryJob;
 
-static void suggest_job_free(SuggestJob *j)
+static void query_job_free(QueryJob *j)
 {
     g_free(j->path);
     g_free(j->text);
     g_free(j);
 }
 
-static int suggest_cancelled(void *data)
+static int query_cancelled(void *data)
 {
     return data && g_cancellable_is_cancelled(data);
 }
 
-static void suggest_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+static void query_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
 {
-    SuggestJob *j = data;
+    QueryJob *j = data;
     if (g_task_return_error_if_cancelled(task))
         return;
     sqlite3 *conn = NULL;
@@ -226,8 +268,13 @@ static void suggest_thread(GTask *task, gpointer source, gpointer data, GCancell
     if (rc == SQLITE_OK) {
         sqlite3_busy_timeout(conn, 2000);
         if (cancellable)
-            sqlite3_progress_handler(conn, 1000, suggest_cancelled, cancellable);
-        out = suggest_on(conn, j->text, j->limit, j->include_history);
+            sqlite3_progress_handler(conn, 1000, query_cancelled, cancellable);
+        if (j->kind == QUERY_HISTORY)
+            out = history_on(conn, j->text, j->limit);
+        else if (j->kind == QUERY_BOOKMARKS)
+            out = bookmarks_on(conn, j->text);
+        else
+            out = suggest_on(conn, j->text, j->limit, j->include_history);
     }
     if (conn)
         sqlite3_close(conn);
@@ -237,25 +284,52 @@ static void suggest_thread(GTask *task, gpointer source, gpointer data, GCancell
         return;
     }
     if (!out)
-        out = g_ptr_array_new_with_free_func((GDestroyNotify)entry_free);
+        out = entries_empty();
     g_task_return_pointer(task, out, (GDestroyNotify)g_ptr_array_unref);
+}
+
+static void start_query(QueryKind kind, const char *text, int limit, gboolean include_history, GCancellable *cancellable,
+                        GAsyncReadyCallback callback, gpointer data)
+{
+    GTask *task = g_task_new(NULL, cancellable, callback, data);
+    QueryJob *j = g_new0(QueryJob, 1);
+    j->path = g_strdup(history_path);
+    j->text = g_strdup(text ? text : "");
+    j->limit = limit;
+    j->include_history = include_history;
+    j->kind = kind;
+    g_task_set_task_data(task, j, (GDestroyNotify)query_job_free);
+    g_task_run_in_thread(task, query_thread);
+    g_object_unref(task);
 }
 
 void store_suggest_async(const char *text, int limit, gboolean include_history, GCancellable *cancellable,
                          GAsyncReadyCallback callback, gpointer data)
 {
-    GTask *task = g_task_new(NULL, cancellable, callback, data);
-    SuggestJob *j = g_new0(SuggestJob, 1);
-    j->path = g_strdup(history_path);
-    j->text = g_strdup(text ? text : "");
-    j->limit = limit;
-    j->include_history = include_history;
-    g_task_set_task_data(task, j, (GDestroyNotify)suggest_job_free);
-    g_task_run_in_thread(task, suggest_thread);
-    g_object_unref(task);
+    start_query(QUERY_SUGGEST, text, limit, include_history, cancellable, callback, data);
 }
 
 GPtrArray *store_suggest_finish(GAsyncResult *result, GError **error)
+{
+    return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+void store_history_async(const char *text, int limit, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data)
+{
+    start_query(QUERY_HISTORY, text, limit, TRUE, cancellable, callback, data);
+}
+
+GPtrArray *store_history_finish(GAsyncResult *result, GError **error)
+{
+    return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+void store_bookmarks_async(const char *text, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data)
+{
+    start_query(QUERY_BOOKMARKS, text, 0, TRUE, cancellable, callback, data);
+}
+
+GPtrArray *store_bookmarks_finish(GAsyncResult *result, GError **error)
 {
     return g_task_propagate_pointer(G_TASK(result), error);
 }
@@ -281,14 +355,6 @@ void store_forget_since(gint64 since)
     if (s) sqlite3_bind_int64(s, 1, since);
     run(s);
     checkpoint();
-}
-
-GPtrArray *store_bookmarks(const char *t)
-{
-    g_autofree char *p = pattern(t);
-    sqlite3_stmt *s = query("SELECT uri, title, added FROM bookmarks WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY title COLLATE NOCASE");
-    if (s) text(s, 1, p);
-    return collect(s);
 }
 
 gboolean store_is_bookmark(const char *uri)
