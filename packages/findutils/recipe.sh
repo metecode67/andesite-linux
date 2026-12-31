@@ -1,6 +1,6 @@
 name=findutils
 version=4.11.0
-release=1
+release=2
 summary="find, xargs and locate"
 url="https://www.gnu.org/software/findutils/"
 license="GPL-3.0-or-later"
@@ -14,5 +14,8 @@ build() {
 	make
 }
 # musl reads the path that test-fstatat passes as a null pointer, which POSIX leaves undefined.
-check() { make -k check XFAIL_TESTS=test-fstatat; }
+check() {
+	make -k check XFAIL_TESTS=test-fstatat
+	sh "$RECIPE/test-updatedb-output.sh"
+}
 package() { make DESTDIR="$PKG" install; }
