@@ -121,6 +121,8 @@ static void on_users(GObject *source, GAsyncResult *result, gpointer data)
 {
     g_autoptr(AdwAvatar) avatar = data;
     g_autoptr(GVariant) reply = andesite_call_finish(result, NULL);
+    if (!gtk_widget_get_root(GTK_WIDGET(avatar)))
+        return; /* the screen was unlocked before the list arrived */
     g_autoptr(GVariant) list = reply ? g_variant_get_child_value(reply, 0) : NULL;
     for (gsize i = 0; list && i < g_variant_n_children(list); i++) {
         g_autoptr(GVariant) u = g_variant_get_child_value(list, i);
@@ -165,7 +167,7 @@ static void on_monitor(GtkSessionLockInstance *instance, GdkMonitor *monitor, gp
     GtkWidget *avatar = adw_avatar_new(80, g_get_user_name(), TRUE), *name = gtk_label_new(g_get_user_name());
     gtk_widget_set_margin_top(avatar, 48);
     gtk_widget_add_css_class(name, "title-3");
-    g_object_set_data(G_OBJECT(avatar), "name", name);
+    g_object_set_data_full(G_OBJECT(avatar), "name", g_object_ref(name), g_object_unref);
     gtk_box_append(GTK_BOX(column), avatar);
     gtk_box_append(GTK_BOX(column), name);
     f->entry = gtk_password_entry_new();
