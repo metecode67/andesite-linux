@@ -264,6 +264,14 @@ mount_manual() { echo "prepare: $BOOT_DISK"; exit 0; }
         # An explicit whole disk or 'none' does not depend on inference.
         self.assertEqual(self.shell(start + ambiguous + "BOOT_DISK=/dev/data; do_install"), "prepare: /dev/data")
         self.assertEqual(self.shell(start + ambiguous + "BOOT_DISK=none; do_install"), "prepare: none")
+        # Explicit targets bypass topology inference, not device validation.
+        for disk, error in (("/dev/missing", "not a block device"),
+                            ("/dev/data1", "not a whole disk"),
+                            ("/dev/ro", "read-only"), ("/dev/live", "live system")):
+            with self.subTest(explicit=disk):
+                out = self.shell(start + f"BOOT_DISK={disk}; do_install", success=False)
+                self.assertIn(error, out)
+                self.assertNotIn("prepare:", out)
         # Under UEFI the validated ESP is sufficient when BIOS inference is ambiguous.
         efi = "uefi() { return 0; }; MOUNTS+=' /dev/data4:/efi:keep'; "
         self.assertEqual(self.shell(start + ambiguous + efi + "do_install"), "prepare: none")
