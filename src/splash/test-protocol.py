@@ -167,7 +167,9 @@ def run(binary, run_dir, dev_dir, master, slave):
     t.command("show")
 
     # The real passphrase flow: prompting, backspace in UTF-8, Ctrl+U, retry.
-    t.ask("password", "Unlock the disk", b"caf\xc3\xa9\x7f\x15ok\x7f!\n", b"o!")
+    # Keep UTF-8 deletion separate: a subsequent Ctrl+U would erase a stray byte.
+    t.ask("password", "Unlock the disk", b"A\xc3\xa9\x7fB\n", b"AB")
+    t.ask("password", "Clear the line", b"discard\x15ok\x7f!\n", b"o!")
     t.ask("retry", "Try again", b"caf\xc3\xa9\n", b"caf\xc3\xa9")
     t.expect_pty("That was not right. Try again: ")
 
