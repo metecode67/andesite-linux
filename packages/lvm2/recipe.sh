@@ -1,6 +1,6 @@
 name=lvm2
 version=2.03.44
-release=1
+release=2
 summary="Device mapper library and dmsetup"
 url="https://sourceware.org/lvm2/"
 license="GPL-2.0-only LGPL-2.1-only"
@@ -19,4 +19,9 @@ build() {
 	make device-mapper
 }
 
-package() { make DESTDIR="$PKG" install_device-mapper; chmod -R u+w "$PKG"; }
+package() {
+	# The upstream recursive install can build dmsetup from two make processes
+	# at once. Serialize only installation to avoid racing on the same objects.
+	make -j1 DESTDIR="$PKG" install_device-mapper
+	chmod -R u+w "$PKG"
+}
