@@ -5,13 +5,53 @@
  * now and let the user ask for the rest, instead of freezing the window while
  * every card is built. */
 #define GRID_INITIAL 30
+/* A multiple of 6 fills whole rows for all 1-3 column widths, so the
+ * separate batch grids line up with the row spacing inside each grid. */
+#define GRID_BATCH 60
+
+typedef struct {
+    GtkWidget *box;
+    GPtrArray *rest;
+    guint next, source;
+} ShowAll;
+
+static void show_all_free(gpointer data)
+{
+    ShowAll *s = data;
+    if (s->source)
+        g_source_remove(s->source);
+    g_clear_pointer(&s->rest, g_ptr_array_unref);
+    g_free(s);
+}
+
+static gboolean show_all_batch(gpointer data)
+{
+    ShowAll *s = data;
+    s->source = 0;
+    guint n = MIN((guint)GRID_BATCH, s->rest->len - s->next);
+    GPtrArray *batch = g_ptr_array_new();
+    for (guint i = 0; i < n; i++)
+        g_ptr_array_add(batch, g_ptr_array_index(s->rest, s->next + i));
+    s->next += n;
+    gtk_box_append(GTK_BOX(s->box), app_grid(batch));
+    if (s->next < s->rest->len)
+        s->source = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, show_all_batch, s, NULL);
+    else
+        g_clear_pointer(&s->rest, g_ptr_array_unref);
+    return G_SOURCE_REMOVE;
+}
 
 static void show_all_apps(GtkButton *button, gpointer data)
 {
     GtkWidget *box = data;
     GPtrArray *rest = g_object_steal_data(G_OBJECT(button), "rest");
     gtk_box_remove(GTK_BOX(box), GTK_WIDGET(button));
-    gtk_box_append(GTK_BOX(box), app_grid(rest));
+    ShowAll *s = g_new0(ShowAll, 1);
+    s->box = box;
+    s->rest = rest;
+    /* Owned by the grid box: clearing the page or closing the window cancels the rest. */
+    g_object_set_data_full(G_OBJECT(box), "show-all", s, show_all_free);
+    show_all_batch(s);
 }
 
 static GtkWidget *app_grid_initial(GPtrArray *apps)
