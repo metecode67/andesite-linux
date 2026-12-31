@@ -57,6 +57,7 @@ log() { echo "[$(date +%T)] $*" >>"$LOG"; }
 fail() { # message: end the installation
 	log "FAILED: $*"
 	cleanup
+	local shown=0
 	if ((UI_ON)); then
 		ui_msg "The installation did not finish" "$*
 
@@ -64,9 +65,14 @@ The last messages are in $LOG:
 
 $(tail -n 6 "$LOG" | cut -c1-110)"
 		ui_stop
+		shown=1
 	fi
 	local message=$*
-	if [[ $PROGRESS ]]; then echo "ERROR ${message//$'\n'/; }"; else echo "andesite-install: $*" >&2; fi
+	if [[ $PROGRESS ]]; then echo "ERROR ${message//$'\n'/; }"
+	else
+		echo "andesite-install: $*" >&2
+		((shown)) || echo "The last messages are in $LOG." >&2
+	fi
 	exit 1
 }
 run() { log "+ $*"; "$@" >>"$LOG" 2>&1 </dev/null; }
@@ -533,27 +539,51 @@ set_password() { # user password
 	printf '%s:%s\n' "$1" "$2" | chroot "$T" /usr/bin/env -i PATH=/usr/bin chpasswd -c SHA512 >>"$LOG" 2>&1 ||
 		fail "Cannot set the password of $1."
 }
+target_fail() { # path inside the target
+	fail "Cannot write $1. The disk may be full or damaged."
+}
+write_target() { # path text: replace a file of the new system atomically
+	local path=$1 text=$2
+	if ! printf '%s' "$text" >"$path.new" 2>>"$LOG"; then
+		rm -f -- "$path.new"
+		target_fail "${path#"$T"}"
+	fi
+	if ! mv -f -- "$path.new" "$path" 2>>"$LOG"; then
+		rm -f -- "$path.new"
+		target_fail "${path#"$T"}"
+	fi
+}
 
 configure_system() {
-	local g f
-	{ grep '^#' "$T/etc/fstab"; printf %s "$FSTAB" | column -t 2>/dev/null || printf %s "$FSTAB"; } >"$T/etc/fstab.new"
-	mv "$T/etc/fstab.new" "$T/etc/fstab"
-	echo "$HOSTNAME" >"$T/etc/hostname"
-	sed -i "/^127\.0\.1\.1/d" "$T/etc/hosts"
-	printf '127.0.1.1\t%s%s\n' "$HOSTNAME" "$([[ $HOSTNAME == *.* ]] && echo " ${HOSTNAME%%.*}")" >>"$T/etc/hosts"
-	ln -sfn "../usr/share/zoneinfo/$TIMEZONE" "$T/etc/localtime"
+	local g f fstab hosts vconsole text
+	fstab=$(grep '^#' "$T/etc/fstab" 2>>"$LOG") || fstab=
+	[[ -z $fstab ]] || fstab+=$'\n'
+	fstab+=$(printf '%s' "$FSTAB" | column -t 2>/dev/null || printf '%s' "$FSTAB")
+	write_target "$T/etc/fstab" "$fstab"$'\n'
+	write_target "$T/etc/hostname" "$HOSTNAME"$'\n'
+	hosts=$(sed '/^127\.0\.1\.1/d' "$T/etc/hosts" 2>>"$LOG") || target_fail /etc/hosts
+	[[ -z $hosts ]] || hosts+=$'\n'
+	hosts+=$(printf '127.0.1.1\t%s%s' "$HOSTNAME" "$([[ $HOSTNAME == *.* ]] && echo " ${HOSTNAME%%.*}")")
+	write_target "$T/etc/hosts" "$hosts"$'\n'
+	ln -sfn "../usr/share/zoneinfo/$TIMEZONE" "$T/etc/localtime" 2>>"$LOG" || target_fail /etc/localtime
 	if [[ -z $XKB_LAYOUT && -n $KEYMAP ]]; then
 		IFS='|' read -r XKB_LAYOUT XKB_VARIANT < <(grep -v '^#' /usr/share/andesite/keyboards |
 			awk -F '\t' -v k="${KEYMAP##*/}" '{n = split($4, p, "/")} p[n] == k {print $2 "|" $3; exit}')
 	fi
-	sed -i -e "s/^KEYMAP=.*/KEYMAP=${KEYMAP##*/}/" -e "s/^XKBLAYOUT=.*/XKBLAYOUT=${XKB_LAYOUT:-us}/" \
-		-e "s/^XKBVARIANT=.*/XKBVARIANT=$XKB_VARIANT/" "$T/etc/vconsole.conf"
-	[[ -z $LANGUAGE ]] || echo "LANG=$LANGUAGE" >"$T/etc/locale.conf"
+	vconsole=$(sed -e "s/^KEYMAP=.*/KEYMAP=${KEYMAP##*/}/" -e "s/^XKBLAYOUT=.*/XKBLAYOUT=${XKB_LAYOUT:-us}/" \
+		-e "s/^XKBVARIANT=.*/XKBVARIANT=$XKB_VARIANT/" "$T/etc/vconsole.conf" 2>>"$LOG") || target_fail /etc/vconsole.conf
+	write_target "$T/etc/vconsole.conf" "$vconsole"$'\n'
+	[[ -z $LANGUAGE ]] || write_target "$T/etc/locale.conf" "LANG=$LANGUAGE"$'\n'
 	# Network settings made in the live system.
-	for f in /etc/dhcpcd.conf /etc/resolv.conf.head; do [[ -f $f ]] && run cp -p "$f" "$T$f"; done
+	for f in /etc/dhcpcd.conf /etc/resolv.conf.head; do
+		[[ -f $f ]] || continue
+		cp -p -- "$f" "$T$f" >>"$LOG" 2>&1 || target_fail "$f"
+	done
 	if compgen -G '/var/lib/iwd/*' >/dev/null && [[ -d $T/usr/lib/iwd || -e $T/usr/bin/iwctl ]]; then
-		run mkdir -p "$T/var/lib/iwd"; run chmod 700 "$T/var/lib/iwd"; run cp -a /var/lib/iwd/. "$T/var/lib/iwd/"
-		in_target service enable iwd
+		mkdir -p "$T/var/lib/iwd" >>"$LOG" 2>&1 || target_fail /var/lib/iwd
+		chmod 700 "$T/var/lib/iwd" >>"$LOG" 2>&1 || target_fail /var/lib/iwd
+		cp -a /var/lib/iwd/. "$T/var/lib/iwd/" >>"$LOG" 2>&1 || target_fail /var/lib/iwd
+		in_target service enable iwd || fail "Cannot enable the wireless service."
 	fi
 
 	if [[ -n $ROOT_PASSWORD ]]; then set_password root "$ROOT_PASSWORD"; fi
@@ -569,35 +599,35 @@ configure_system() {
 	if [[ $PROFILE == desktop ]]; then
 		if [[ $SCREEN_READER == yes ]]; then
 			g=$T/var/lib/greeter/config/glib-2.0/settings
-			mkdir -p "$g"
-			printf '[org/andesite/desktop]\nscreen-reader=true\n' >"$g/keyfile"
+			mkdir -p "$g" >>"$LOG" 2>&1 || target_fail /var/lib/greeter
+			write_target "$g/keyfile" $'[org/andesite/desktop]\nscreen-reader=true\n'
 			in_target chown -R greeter: /var/lib/greeter || fail "Cannot prepare the login screen."
 		fi
 		if [[ -z $USER_NAME ]]; then
-			: >"$T/etc/andesite/first-start" # the assistant makes the account
+			write_target "$T/etc/andesite/first-start" "" # the assistant makes the account
 		else
-			if [[ $AUTOLOGIN == yes ]]; then echo "$USER_NAME" >"$T/etc/andesite/autologin"; fi
+			if [[ $AUTOLOGIN == yes ]]; then write_target "$T/etc/andesite/autologin" "$USER_NAME"$'\n'; fi
 			g=$T/home/$USER_NAME/.config/glib-2.0/settings
-			mkdir -p "$g"
-			{
-				echo "[org/andesite/desktop]"
-				[[ -z $COLOR_SCHEME ]] || echo "color-scheme='$COLOR_SCHEME'"
-				[[ -z $ACCENT ]] || echo "accent='$ACCENT'"
-				[[ -z $DESKTOP_STYLE ]] || echo "desktop-style='$DESKTOP_STYLE'"
-				[[ $SCREEN_READER != yes ]] || echo "screen-reader=true"
-				echo "setup-done=true"
-			} >"$g/keyfile"
-			chmod 700 "$T/home/$USER_NAME/.config"
+			mkdir -p "$g" >>"$LOG" 2>&1 || target_fail "/home/$USER_NAME/.config"
+			text=$'[org/andesite/desktop]\n'
+			[[ -z $COLOR_SCHEME ]] || text+="color-scheme='$COLOR_SCHEME'"$'\n'
+			[[ -z $ACCENT ]] || text+="accent='$ACCENT'"$'\n'
+			[[ -z $DESKTOP_STYLE ]] || text+="desktop-style='$DESKTOP_STYLE'"$'\n'
+			[[ $SCREEN_READER != yes ]] || text+="screen-reader=true"$'\n'
+			text+=$'setup-done=true\n'
+			write_target "$g/keyfile" "$text"
+			chmod 700 "$T/home/$USER_NAME/.config" >>"$LOG" 2>&1 || target_fail "/home/$USER_NAME/.config"
 			in_target chown -R "$USER_NAME:" "/home/$USER_NAME/.config" || fail "Cannot prepare the home directory."
 		fi
 	fi
 }
 
 install_boot() {
-	local cmd=$KERNEL_OPTIONS dir="$T/boot/efi"
+	local cmd=$KERNEL_OPTIONS dir="$T/boot/efi" conf grub
 	if [[ -n $CRYPT_DEV ]]; then
 		cmd="cryptdevice=UUID=$(blkid -s UUID -o value "$CRYPT_DEV"):cryptroot $cmd"
-		sed -i 's/^CRYPTSETUP=.*/CRYPTSETUP=yes/' "$T/etc/mkinitramfs.conf"
+		conf=$(sed 's/^CRYPTSETUP=.*/CRYPTSETUP=yes/' "$T/etc/mkinitramfs.conf" 2>>"$LOG") || target_fail /etc/mkinitramfs.conf
+		write_target "$T/etc/mkinitramfs.conf" "$conf"$'\n'
 	fi
 	cmd=${cmd% }
 	# Write the value as a single-quoted shell string so quotes, backslashes
@@ -609,18 +639,19 @@ install_boot() {
 		rest=${rest#*"'"}
 	done
 	quoted+="$rest'"
-	GRUB_LINE="GRUB_CMDLINE_LINUX=$quoted" awk '
+	grub=$(GRUB_LINE="GRUB_CMDLINE_LINUX=$quoted" awk '
 		BEGIN { line = ENVIRON["GRUB_LINE"] }
 		/^GRUB_CMDLINE_LINUX=/ { print line; next }
 		{ print }
-	' "$T/etc/default/grub" >"$T/etc/default/grub.new" &&
-		mv "$T/etc/default/grub.new" "$T/etc/default/grub" ||
-		fail "The kernel command line could not be saved."
+	' "$T/etc/default/grub" 2>>"$LOG") || target_fail /etc/default/grub
+	write_target "$T/etc/default/grub" "$grub"$'\n'
 	if [[ $cmd == *console=ttyS* ]]; then
-		sed -i -e 's/^#GRUB_TERMINAL=.*/GRUB_TERMINAL="console serial"/' -e 's/^#GRUB_SERIAL_COMMAND/GRUB_SERIAL_COMMAND/' "$T/etc/default/grub"
+		grub=$(sed -e 's/^#GRUB_TERMINAL=.*/GRUB_TERMINAL="console serial"/' -e 's/^#GRUB_SERIAL_COMMAND/GRUB_SERIAL_COMMAND/' \
+			"$T/etc/default/grub" 2>>"$LOG") || target_fail /etc/default/grub
+		write_target "$T/etc/default/grub" "$grub"$'\n'
 	fi
-	rm -f "$T/etc/andesite/no-kernel-hook"
-	in_target /usr/lib/andesite/kernel-hook || fail "The initramfs could not be made."
+	rm -f -- "$T/etc/andesite/no-kernel-hook" 2>>"$LOG" || target_fail /etc/andesite/no-kernel-hook
+	in_target /usr/lib/andesite/kernel-hook || fail "The initramfs could not be made. The disk may be full or damaged."
 
 	if [[ -n $BOOT_DISK && $BOOT_DISK != none ]]; then
 		if ! in_target grub-install --target=i386-pc "$BOOT_DISK"; then
@@ -684,16 +715,16 @@ do_install() {
 			if ((UI_ON)); then ui_progress 2 $((8 + n)); else echo "PROGRESS $((8 + n)) ${STEPS[2]}"; fi
 		fi
 	done
-	wait $pid || fail "The packages could not be installed."
+	wait $pid || fail "The packages could not be installed: the disk may be full or the network may be down."
 	progress 3 75
 	configure_system
 	progress 4 80
 	install_boot
 	progress 5 96
-	mkdir -p "$T/var/log"
+	mkdir -p "$T/var/log" >>"$LOG" 2>&1 || target_fail /var/log
 	sync
 	log "installed $PRETTY_NAME, profile $PROFILE"
-	install -m 600 "$LOG" "$T/var/log/andesite-install.log"
+	install -m 600 "$LOG" "$T/var/log/andesite-install.log" >>"$LOG" 2>&1 || target_fail /var/log/andesite-install.log
 	cleanup
 	mountpoint -q "$T" && fail "$T could not be unmounted."
 	progress 6 100
