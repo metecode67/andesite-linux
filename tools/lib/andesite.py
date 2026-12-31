@@ -558,11 +558,11 @@ def generated(url):
     return "/-/archive/" in url
 
 
-def content_hash(archive):
+def content_hash(archive=None, *, fileobj=None):
     """Hash of what a source archive holds: names below its top directory, types, executable bits, data."""
     entries, tops = [], set()
     try:
-        with tarfile.open(archive) as t:
+        with tarfile.open(archive, fileobj=fileobj) as t:
             for m in t:
                 top, _, name = m.name.partition("/")
                 tops.add(top)
