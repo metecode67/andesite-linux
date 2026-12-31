@@ -211,6 +211,19 @@ static void loaded_free(gpointer p)
   g_free(l);
 }
 
+/* The old picture stays visible while its replacement is decoded. */
+static void sync_trash(Viewer *v)
+{
+  GAction *action = g_action_map_lookup_action(G_ACTION_MAP(v->window), "trash");
+  g_simple_action_set_enabled(G_SIMPLE_ACTION(action), v->file && !v->loading);
+}
+
+static void set_title(Viewer *v, const char *name)
+{
+  adw_window_title_set_title(ADW_WINDOW_TITLE(v->title), name);
+  gtk_window_set_title(GTK_WINDOW(v->window), name);
+}
+
 static void update(gpointer data)
 {
   Viewer *v = data;
@@ -218,7 +231,7 @@ static void update(gpointer data)
   gboolean many = v->files && v->files->len > 1;
   gtk_widget_set_visible(v->previous, many);
   gtk_widget_set_visible(v->next, many);
-  if (!v->file || !c->texture)
+  if (v->loading || !v->file || !c->texture)
     return;
   g_autofree char *name = g_file_get_basename(v->file), *shown = g_filename_display_name(name);
   int width = gdk_texture_get_width(c->texture), height = gdk_texture_get_height(c->texture);
@@ -229,9 +242,8 @@ static void update(gpointer data)
   }
   g_autofree char *info = g_strdup_printf("%d × %d, %.0f %%", width, height, canvas_zoom(c) * 100);
   g_autofree char *place = many && v->index >= 0 ? g_strdup_printf("%s, %d of %u", info, v->index + 1, v->files->len) : g_strdup(info);
-  adw_window_title_set_title(ADW_WINDOW_TITLE(v->title), shown);
+  set_title(v, shown);
   adw_window_title_set_subtitle(ADW_WINDOW_TITLE(v->title), place);
-  gtk_window_set_title(GTK_WINDOW(v->window), shown);
 }
 
 /* A frame needs an immutable snapshot. The iterator may reuse its pixels. */
@@ -340,19 +352,19 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer data)
     g_autofree char *m = g_markup_escape_text(e->message, -1);
     adw_status_page_set_description(ADW_STATUS_PAGE(v->status), m);
     g_autofree char *name = g_file_get_basename(v->file), *shown = g_filename_display_name(name);
-    adw_window_title_set_title(ADW_WINDOW_TITLE(v->title), shown);
+    set_title(v, shown);
     adw_window_title_set_subtitle(ADW_WINDOW_TITLE(v->title), NULL);
     gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "status");
-    update(v);
-    return;
+  } else {
+    if (l->animation)
+      show_frame(v, l->animation);
+    else
+      canvas_set_texture(v->canvas, l->texture, TRUE);
+    loaded_free(l);
+    gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "picture");
   }
-  if (l->animation)
-    show_frame(v, l->animation);
-  else
-    canvas_set_texture(v->canvas, l->texture, TRUE);
-  loaded_free(l);
-  gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "picture");
   update(v);
+  sync_trash(v);
 }
 
 static void show(Viewer *v, GFile *f)
@@ -360,6 +372,7 @@ static void show(Viewer *v, GFile *f)
   stop(v);
   g_set_object(&v->file, f);
   v->loading = g_cancellable_new();
+  sync_trash(v);
   g_autoptr(GTask) t = g_task_new(NULL, v->loading, on_loaded, v);
   g_task_set_task_data(t, g_object_ref(f), g_object_unref);
   g_task_run_in_thread(t, load_thread);
@@ -513,7 +526,7 @@ static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
 {
   Viewer *v = data;
   g_autoptr(GError) e = NULL;
-  if (!v->file)
+  if (v->loading || !v->file)
     return;
   if (!g_file_trash(v->file, NULL, &e)) {
     andesite_toast(v->view, "%s", e->message);
@@ -529,11 +542,12 @@ static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
   }
   stop(v);
   g_clear_object(&v->file);
+  sync_trash(v);
   canvas_set_texture(v->canvas, NULL, TRUE);
   adw_status_page_set_icon_name(ADW_STATUS_PAGE(v->status), "image-x-generic-symbolic");
   adw_status_page_set_title(ADW_STATUS_PAGE(v->status), "No picture open");
   adw_status_page_set_description(ADW_STATUS_PAGE(v->status), "Drop one here, or choose one");
-  adw_window_title_set_title(ADW_WINDOW_TITLE(v->title), "Image Viewer");
+  set_title(v, "Image Viewer");
   adw_window_title_set_subtitle(ADW_WINDOW_TITLE(v->title), NULL);
   gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "status");
   update(v);
@@ -585,6 +599,7 @@ static Viewer *viewer_new(GtkApplication *app)
   gtk_window_set_icon_name(GTK_WINDOW(v->window), "org.andesite.ImageViewer");
   gtk_window_set_default_size(GTK_WINDOW(v->window), 900, 640);
   g_action_map_add_action_entries(G_ACTION_MAP(v->window), actions, G_N_ELEMENTS(actions), v);
+  sync_trash(v);
 
   v->canvas = g_object_new(TYPE_CANVAS, "hexpand", TRUE, "vexpand", TRUE, NULL);
   v->canvas->changed = update;
