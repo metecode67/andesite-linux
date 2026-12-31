@@ -11,6 +11,10 @@ void store_title(const char *uri, const char *title);
 GPtrArray *store_history(const char *text, int limit);     /* newest first */
 GPtrArray *store_top(int limit);                           /* most visited */
 GPtrArray *store_suggest(const char *text, int limit, gboolean include_history);
+/* Run a suggestion lookup off the main loop; cancel it when the typed text changes. */
+void store_suggest_async(const char *text, int limit, gboolean include_history, GCancellable *cancellable,
+                         GAsyncReadyCallback callback, gpointer data);
+GPtrArray *store_suggest_finish(GAsyncResult *result, GError **error);
 void store_forget(const char *uri);
 void store_forget_since(gint64 since);                     /* seconds; 0: everything */
 GPtrArray *store_bookmarks(const char *text);

@@ -15,6 +15,46 @@ static gboolean file_contains(const char *path, const char *needle)
     return FALSE;
 }
 
+typedef struct {
+    GMainLoop *loop;
+    GPtrArray *result;
+    gboolean cancelled;
+} SuggestWait;
+
+static void on_suggest_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    SuggestWait *wait = data;
+    g_autoptr(GError) error = NULL;
+    wait->result = store_suggest_finish(result, &error);
+    wait->cancelled = !wait->result && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_main_loop_quit(wait->loop);
+}
+
+static void test_async_suggestions(void)
+{
+    store_init();
+    store_set_bookmark("https://example.org/bookmark", "Saved", TRUE);
+    store_visit("https://example.org/other", "History only");
+    SuggestWait wait = { .loop = g_main_loop_new(NULL, FALSE) };
+    store_suggest_async("example", 7, TRUE, NULL, on_suggest_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_nonnull(wait.result);
+    g_assert_cmpuint(wait.result->len, ==, 2);
+    g_ptr_array_unref(wait.result);
+
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    g_cancellable_cancel(cancel);
+    wait.result = NULL;
+    wait.cancelled = FALSE;
+    store_suggest_async("example", 7, TRUE, cancel, on_suggest_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_null(wait.result);
+    g_assert_true(wait.cancelled);
+
+    g_main_loop_unref(wait.loop);
+    store_close();
+}
+
 static void test_forgetting(void)
 {
     store_init();
@@ -138,6 +178,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
     g_test_add_func("/browser/restore", test_restore);
     g_test_add_func("/browser/suggestions", test_suggestions);
+    g_test_add_func("/browser/async-suggestions", test_async_suggestions);
     g_test_add_func("/browser/origins", test_origins);
     g_test_add_func("/browser/site-settings", test_site_settings);
     g_test_add_func("/browser/forgetting", test_forgetting);
