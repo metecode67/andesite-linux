@@ -62,6 +62,25 @@ class DesktopTest(unittest.TestCase):
         self.store.change(self.remove, self.links.publish)
         self.assertEqual(self.cmd.read_text(), "changed")
 
+    def test_metapackage_exports_only_its_command_from_its_dependencies(self):
+        def install(root, old):
+            names = ["usr/bin/sample", "usr/bin/helper"]
+            (root / "usr/bin").mkdir(parents=True)
+            for path in names:
+                (root / path).write_text("#!/bin/sh\n")
+                (root / path).chmod(0o755)
+            state = {"requests": {"sample": ["sample", "common"], "helper": ["helper"]},
+                     "packages": {"sample": {"files": []}, "helper": {"files": []},
+                                  "common": {"files": names}}}
+            self.links.prepare(root, old, state)
+            return state
+
+        self.store.change(install, self.links.publish)
+        self.assertTrue(self.cmd.is_file())
+        self.assertFalse(self.cmd.with_name("debian-helper").exists())
+        self.store.change(self.remove, self.links.publish)
+        self.assertFalse(os.path.lexists(self.cmd))
+
     def test_host_commands_and_untrusted_field_codes_rejected(self):
         for value in ("../../bad", "/tmp/other", "app --x;true", "app %i", "app $(touch /tmp/p)"):
             path = self.home / "bad"

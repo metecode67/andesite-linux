@@ -81,11 +81,16 @@ class Exports:
         names = set()
         for kind in self.places:
             (folder / kind).mkdir(parents=True)
-        selected = {p for group in state.get("requests", {}).values() for p in group}
+        requests = state.get("requests", {})
+        selected = {p for group in requests.values() for p in group}
         for p in sorted(selected):
             for item in state["packages"][p]["files"]:
+                if not item.startswith(("usr/bin/", "usr/share/applications/")):
+                    continue
                 path = Path(item)
-                if p in state["requests"] and path.parent == Path("usr/bin"):
+                # A metapackage can put its namesake command in a dependency
+                # (libreoffice-common, vlc-bin). Keep unrelated helpers private.
+                if path.parent == Path("usr/bin") and (p in requests or p in requests.get(path.name, ())):
                     if re.fullmatch(TOKEN, path.name) and os.access(root / item, os.X_OK):
                         leaf = f"bin/{self.distro}-{path.name}"
                         script = folder / leaf

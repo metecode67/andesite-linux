@@ -17,6 +17,20 @@ def reuse(previous, root, paths):
         os.link(previous / path, target(root, path), follow_symlinks=False)
 
 
+def office_registry(root, files):
+    # Debian's postinst normally populates this with ucf. Only supply the
+    # packaged default for this exact dangling link, inside the new generation.
+    share = Path("usr/lib/libreoffice/share")
+    source = share / ".registry/main.xcd"
+    link = share / "registry/main.xcd"
+    config = Path("etc/libreoffice/registry/main.xcd")
+    if str(source) not in files or str(link) not in files or os.path.lexists(root / config):
+        return
+    if ((root / link).is_symlink() and os.readlink(root / link) == os.path.relpath(config, link.parent)
+            and not (root / source).is_symlink() and (root / source).is_file()):
+        target(root, config).symlink_to(os.path.relpath(source, config.parent))
+
+
 def fetch(folder, name, rec):
     archive = folder / name
     download(rec["URL"], archive, rec["Size"], rec["SHA256"])
@@ -97,6 +111,8 @@ def change(store, action, name, index=None, exports=None):
                     raise ValueError(f"Select a concrete package for {app}")
                 if any(f.startswith(SERVICE_DIRS) for f in state["packages"][app]["files"]):
                     raise ValueError(f"{app} ships a system service")
+        if "libreoffice-common" in selected:
+            office_registry(root, state["packages"]["libreoffice-common"]["files"])
         if exports:
             exports.prepare(root, old, state)
         return state
