@@ -1,6 +1,6 @@
 name=andesite-splash
 version=$DISTRO_VERSION
-release=4
+release=5
 summary="Boot splash that also asks for disk passphrases"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT AND OFL-1.1"
