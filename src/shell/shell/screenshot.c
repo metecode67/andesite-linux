@@ -1,5 +1,7 @@
 /* Screenshots with grim, and small pictures of windows for the taskbar. */
 #include "shell.h"
+#include "screenshot-file.h"
+#include <gio/gunixoutputstream.h>
 #include <glib/gstdio.h>
 
 typedef struct { ShotFunc done; gpointer data; char *path; GdkTexture *full; } Shot;
@@ -11,6 +13,8 @@ static gboolean dragging;
 
 static void shot_finish(Shot *s, gboolean ok)
 {
+    if (!ok && s->path)
+        g_unlink(s->path); /* only paths we exclusively created */
     s->done(ok ? s->path : NULL, s->data);
     g_free(s->path);
     g_clear_object(&s->full);
@@ -49,6 +53,16 @@ static void failed(Shot *s, const char *why)
 {
     notify_send("screenshot", "dialog-error-symbolic", "The screenshot failed", why, NULL, FALSE, NULL, NULL, NULL);
     shot_finish(s, FALSE);
+}
+
+static int open_output(Shot *s, GError **error)
+{
+    const char *pictures = g_get_user_special_dir(G_USER_DIRECTORY_PICTURES);
+    g_autofree char *fallback = g_build_filename(g_get_home_dir(), "Pictures", NULL);
+    g_autofree char *dir = g_build_filename(pictures ? pictures : fallback, "Screenshots", NULL);
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
+    g_autofree char *stem = g_date_time_format(now, "Screenshot %Y-%m-%d %H-%M-%S");
+    return screenshot_file_create(dir, stem, &s->path, error);
 }
 
 /* --- Choosing an area ------------------------------------------------------ */
@@ -95,8 +109,25 @@ static void crop(Shot *s, double x, double y, double w, double h, double shown_w
     g_free(pixels);
     g_autoptr(GBytes) bytes = g_bytes_new_take(part, (gsize)pw * 4 * ph);
     g_autoptr(GdkTexture) out = gdk_memory_texture_new(pw, ph, GDK_MEMORY_DEFAULT, bytes, (gsize)pw * 4);
-    if (gdk_texture_save_to_png(out, s->path)) saved(s);
-    else failed(s, "The picture could not be written.");
+    g_autoptr(GBytes) png = gdk_texture_save_to_png_bytes(out);
+    if (!png) {
+        failed(s, "The picture could not be encoded.");
+        return;
+    }
+    g_autoptr(GError) error = NULL;
+    int fd = open_output(s, &error);
+    if (fd < 0) {
+        failed(s, error->message);
+        return;
+    }
+    g_autoptr(GOutputStream) stream = g_unix_output_stream_new(fd, TRUE);
+    gsize size;
+    const void *encoded = g_bytes_get_data(png, &size);
+    if (!g_output_stream_write_all(stream, encoded, size, NULL, NULL, &error) ||
+        !g_output_stream_close(stream, NULL, &error))
+        failed(s, error->message);
+    else
+        saved(s);
 }
 
 static void drag_begin(GtkGestureDrag *g, double x, double y, GtkWidget *area)
@@ -132,7 +163,6 @@ static gboolean chooser_key(GtkEventControllerKey *c, guint key, guint code, Gdk
     Shot *s = choosing;
     double w = gtk_widget_get_width(area), h = gtk_widget_get_height(area);
     if (key == GDK_KEY_Escape) {
-        g_unlink(s->path);
         chooser_close();
         shot_finish(s, FALSE);
     } else if (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter) {
@@ -189,14 +219,27 @@ static void on_grim(GObject *source, GAsyncResult *result, gpointer data)
         failed(s, error->message);
         return;
     }
-    if (g_object_get_data(source, "area")) {
-        s->full = gdk_texture_new_from_filename(s->path, &error);
-        if (!s->full) failed(s, error->message);
-        else if (chooser) shot_finish(s, FALSE);
-        else choose(s);
-    } else {
+    GStatBuf st;
+    if (g_stat(s->path, &st) != 0 || st.st_size == 0)
+        failed(s, "No picture was written.");
+    else
         saved(s);
+}
+
+static void on_area(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Shot *s = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GBytes) png = NULL;
+    if (!g_subprocess_communicate_finish(G_SUBPROCESS(source), result, &png, NULL, &error) ||
+        !g_subprocess_wait_check(G_SUBPROCESS(source), NULL, &error)) {
+        failed(s, error->message);
+        return;
     }
+    s->full = gdk_texture_new_from_bytes(png, &error);
+    if (!s->full) failed(s, error->message);
+    else if (chooser) shot_finish(s, FALSE);
+    else choose(s);
 }
 
 void screenshot_take(const char *mode, ShotFunc done, gpointer data)
@@ -204,14 +247,6 @@ void screenshot_take(const char *mode, ShotFunc done, gpointer data)
     Shot *s = g_new0(Shot, 1);
     s->done = done;
     s->data = data;
-    const char *pictures = g_get_user_special_dir(G_USER_DIRECTORY_PICTURES);
-    g_autofree char *fallback = g_build_filename(g_get_home_dir(), "Pictures", NULL);
-    g_autofree char *dir = g_build_filename(pictures ? pictures : fallback, "Screenshots", NULL);
-    g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    g_autofree char *name = g_date_time_format(now, "Screenshot %Y-%m-%d %H-%M-%S.png");
-    g_mkdir_with_parents(dir, 0755);
-    s->path = g_build_filename(dir, name, NULL);
-
     const char *window = NULL;
     if (g_str_equal(mode, "window")) {
         GListModel *list = windows_list();
@@ -228,16 +263,29 @@ void screenshot_take(const char *mode, ShotFunc done, gpointer data)
         return;
     }
     g_autoptr(GError) error = NULL;
+    /* The complete area preview stays in memory, even if cancelled. For a
+     * whole screen or window, let grim stream straight to our exclusive fd. */
+    gboolean area = g_str_equal(mode, "area");
+    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(area ? G_SUBPROCESS_FLAGS_STDOUT_PIPE : G_SUBPROCESS_FLAGS_NONE);
+    if (!area) {
+        int fd = open_output(s, &error);
+        if (fd < 0) {
+            failed(s, error->message);
+            return;
+        }
+        g_subprocess_launcher_take_stdout_fd(launcher, fd);
+    }
     g_autoptr(GSubprocess) p = window
-        ? g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, &error, "grim", "-T", window, s->path, NULL)
-        : g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, &error, "grim", s->path, NULL);
+        ? g_subprocess_launcher_spawn(launcher, &error, "grim", "-T", window, "-", NULL)
+        : g_subprocess_launcher_spawn(launcher, &error, "grim", "-", NULL);
     if (!p) {
         failed(s, error->message);
         return;
     }
-    if (g_str_equal(mode, "area"))
-        g_object_set_data(G_OBJECT(p), "area", GINT_TO_POINTER(1));
-    g_subprocess_wait_check_async(p, NULL, on_grim, s);
+    if (area)
+        g_subprocess_communicate_async(p, NULL, NULL, on_area, s);
+    else
+        g_subprocess_wait_check_async(p, NULL, on_grim, s);
 }
 
 typedef struct { ThumbnailFunc fn; gpointer data; } Thumb;
