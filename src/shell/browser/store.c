@@ -182,11 +182,19 @@ GPtrArray *store_suggest(const char *t, int limit, gboolean include_history)
     return collect(s);
 }
 
+static void checkpoint(void)
+{
+    if (db)
+        sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", NULL, NULL, NULL);
+}
+
 void store_forget(const char *uri)
 {
     sqlite3_stmt *s = query("DELETE FROM history WHERE uri = ?1");
     if (s) text(s, 1, uri);
     run(s);
+    /* Leave no copy of the removed page in the write-ahead log. */
+    checkpoint();
 }
 
 void store_forget_since(gint64 since)
@@ -194,8 +202,7 @@ void store_forget_since(gint64 since)
     sqlite3_stmt *s = query("DELETE FROM history WHERE last >= ?1");
     if (s) sqlite3_bind_int64(s, 1, since);
     run(s);
-    if (db)
-        sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", NULL, NULL, NULL);
+    checkpoint();
 }
 
 GPtrArray *store_bookmarks(const char *t)
