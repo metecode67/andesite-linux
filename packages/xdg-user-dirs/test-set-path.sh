@@ -35,3 +35,39 @@ expect_line '$HOME/'
 HOME=$HOME/
 set_folder "${HOME}Archive"
 expect_line '$HOME/Archive'
+
+# The updater and the lookup helper each read user-dirs.dirs. Both must
+# consume a whole setting, including when the escaped value exceeds 512 bytes.
+HOME=${HOME%/}
+part=long-directory-name-with-spaces-123456789
+suffix=''
+i=0
+while [ "$i" -lt 16 ]; do
+    suffix="$suffix/$part"
+    i=$((i + 1))
+done
+suffix="$suffix/"'a "quote" and a \ backslash'
+for prefix in "$HOME" "$tmp/ann-backup"; do
+    long=$prefix$suffix
+    mkdir -p "$long"
+    set_folder "$long"
+    expect_folder "$long"
+    cfg=$XDG_CONFIG_HOME/user-dirs.dirs
+    before=$(grep '^XDG_DOWNLOAD_DIR=' "$cfg")
+    "$bin/xdg-user-dirs-update" --set MUSIC "$HOME/Music"
+    [ "$(grep '^XDG_DOWNLOAD_DIR=' "$cfg")" = "$before" ]
+    expect_folder "$long"
+    [ "$("$bin/xdg-user-dir" MUSIC)" = "$HOME/Music" ]
+done
+
+# A real read error (opening a directory for reading) is not an empty
+# first-run file. A separate output path makes unintended saves visible.
+XDG_CONFIG_HOME=$tmp/unreadable-config
+mkdir -p "$XDG_CONFIG_HOME/user-dirs.dirs"
+output=$tmp/previous-output
+printf '%s\n' 'keep previous output' > "$output"
+if "$bin/xdg-user-dirs-update" --dummy-output "$output" --set MUSIC "$HOME/Music"; then
+    printf '%s\n' 'unexpected successful update after input read error' >&2
+    exit 1
+fi
+[ "$(cat "$output")" = 'keep previous output' ]

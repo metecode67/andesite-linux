@@ -1,0 +1,114 @@
+xdg-user-dirs: read entire user-dirs.dirs assignments
+
+A fixed 512-byte fgets buffer treats pieces of the same physical line as
+separate entries. Lookup returns a partial path; an unrelated --set then
+serializes that partial path back to disk. Read one line at a time using
+one reusable getline buffer in each consumer. Do not save a partial map
+after an input error. Missing configuration is still a valid first run.
+
+The update-side move to getline follows upstream commit 205a95b47e7c
+(https://gitlab.freedesktop.org/xdg/xdg-user-dirs/-/commit/205a95b47e7cbae59a34835d77fb9c4d07244257).
+The lookup change and read-error handling are local. No changes to either
+file's license, parser grammar or on-disk format.
+
+--- a/src/xdg-user-dir-lookup.c
++++ b/src/xdg-user-dir-lookup.c
+@@ -52,10 +52,11 @@
+ {
+   FILE *file;
+   char *home_dir, *config_home, *config_file;
+-  char buffer[512];
++  char *buffer = NULL;
++  size_t capacity = 0;
+   char *user_dir;
+   char *p, *d;
+-  int len;
++  ssize_t len;
+   int relative;
+
+   home_dir = getenv ("HOME");
+@@ -89,10 +90,9 @@
+     goto error;
+
+   user_dir = NULL;
+-  while (fgets (buffer, sizeof (buffer), file))
++  while ((len = getline (&buffer, &capacity, file)) != -1)
+     {
+       /* Remove newline at end */
+-      len = strlen (buffer);
+       if (len > 0 && buffer[len-1] == '\n')
+         buffer[len-1] = 0;
+
+@@ -161,7 +161,13 @@
+         }
+       *d = 0;
+     }
++  if (!feof (file) || ferror (file))
++    {
++      free (user_dir);
++      user_dir = NULL;
++    }
+ error2:
++  free (buffer);
+   fclose (file);
+
+   if (user_dir)
+--- a/src/xdg-user-dirs-update.c
++++ b/src/xdg-user-dirs-update.c
+@@ -660,25 +660,33 @@
+ load_user_dirs (void)
+ {
+   FILE *file;
+-  char buffer[512];
++  char *buffer = NULL;
++  size_t capacity = 0;
+   char *p;
+   char *key, *key_end, *value, *value_end;
+-  int len;
++  ssize_t len;
++  int complete;
+   Directory dir;
+   char *user_config_file;
+
+   user_config_file = get_user_config_file ("user-dirs.dirs");
+
+   file = fopen (user_config_file, "r");
+-  free (user_config_file);
+-
+   if (file == NULL)
+-    return;
++    {
++      if (errno != ENOENT)
++        {
++          perror (user_config_file);
++          exit (1);
++        }
++      free (user_config_file);
++      return;
++    }
++  free (user_config_file);
+
+-  while (fgets (buffer, sizeof (buffer), file))
++  while ((len = getline (&buffer, &capacity, file)) != -1)
+     {
+       /* Remove newline at end */
+-      len = strlen (buffer);
+       if (len > 0 && buffer[len-1] == '\n')
+         buffer[len-1] = 0;
+
+@@ -751,7 +759,15 @@
+       user_dirs = add_directory (user_dirs, &dir);
+     }
+
++  /* A short read must not turn into a successful partial rewrite. */
++  complete = feof (file) && !ferror (file);
++  free (buffer);
+   fclose (file);
++  if (!complete)
++    {
++      fprintf (stderr, "Cannot read user-dirs.dirs completely; not updating it\n");
++      exit (1);
++    }
+ }
+
+ static void
