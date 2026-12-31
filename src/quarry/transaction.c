@@ -494,6 +494,43 @@ static void remove_old_files(const char *name, manifest *old, manifest *new, con
 	}
 }
 
+/* Undo directory creation and mode changes made while staging before journal/plan. */
+static void restore_staged_dirs(void)
+{
+	char *text = read_at(state_fd, "journal/dirs", NULL);
+	if (!text)
+		return;
+	list lines = { 0 };
+	for (char *s = text; *s;) {
+		char *nl = strchr(s, '\n');
+		if (!nl)
+			break;
+		list_add(&lines, xstrndup(s, (size_t)(nl - s)));
+		s = nl + 1;
+	}
+	for (size_t i = lines.n; i-- > 0;) {
+		char *line = lines.v[i], *path = strchr(line, '\t'), *mode_text = path ? strchr(path + 1, '\t') : NULL;
+		if (!path || !mode_text)
+			continue;
+		*path++ = 0;
+		*mode_text++ = 0;
+		mode_t mode = (mode_t)strtoul(mode_text, NULL, 8);
+		if (!strcmp(line, "M")) {
+			int fd = fs_open(path, O_RDONLY | O_DIRECTORY, 0);
+			if (fd >= 0) {
+				if (fchmod(fd, mode))
+					warn("cannot restore the mode of /%s: %s", path, strerror(errno));
+				close(fd);
+			}
+		} else if (!strcmp(line, "C")) {
+			const char *base;
+			int dir = fs_parent(path, false, &base);
+			if (dir >= 0)
+				unlinkat(dir, base, AT_REMOVEDIR);
+		}
+	}
+}
+
 static void load_stage_prefix(void)
 {
 	size_t len;
@@ -658,6 +695,7 @@ void transaction_recover(void)
 					if (dir >= 0)
 						unlinkat(dir, stage_name(i), 0);
 				}
+				restore_staged_dirs();
 			}
 			remove_tree_at(state_fd, "journal");
 		}
