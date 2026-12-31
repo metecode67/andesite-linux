@@ -193,7 +193,7 @@ jobs:
       - name: Sign the packages and build the images
         id: build_images
         env:
-          SIGNING_KEY: ${{ secrets.ANDESITE_SIGNING_KEY }}
+          SIGNING_KEY: ${{ inputs.publish && secrets.ANDESITE_SIGNING_KEY || '' }}
           PUBLISH: ${{ inputs.publish }}
         run: .github/scripts/images.sh
       - name: Boot and install, the graphical image
