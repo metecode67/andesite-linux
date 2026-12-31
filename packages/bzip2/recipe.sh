@@ -1,6 +1,6 @@
 name=bzip2
 version=1.0.8
-release=1
+release=2
 summary="Block-sorting file compressor"
 url="https://sourceware.org/bzip2/"
 license="bzip2-1.0.6"
@@ -21,7 +21,18 @@ check() { make test; }
 package() {
 	make PREFIX="$PKG/usr" install
 	rm -rf "$PKG/usr/man" "$PKG"/usr/bin/bz{cmp,egrep,fgrep,less}
-	install -Dm644 -t "$PKG/usr/share/man/man1" bzip2.1 bzdiff.1 bzgrep.1 bzmore.1
+	local man="$PKG/usr/share/man/man1" alias
+	install -Dm644 -t "$man" bzip2.1 bzdiff.1 bzgrep.1 bzmore.1
+	# Keep the alias pages dropped with upstream's /usr/man. mkpkg also
+	# compresses the relative symlink targets when it compresses the pages.
+	for alias in bunzip2 bzcat bzip2recover; do
+		ln -s bzip2.1 "$man/$alias.1"
+	done
+	for alias in bzegrep bzfgrep; do
+		ln -s bzgrep.1 "$man/$alias.1"
+	done
+	ln -s bzdiff.1 "$man/bzcmp.1"
+	ln -s bzmore.1 "$man/bzless.1"
 	install -m755 "libbz2.so.$version" "$PKG/usr/lib/"
 	ln -s "libbz2.so.$version" "$PKG/usr/lib/libbz2.so.1.0"
 	ln -s "libbz2.so.$version" "$PKG/usr/lib/libbz2.so.1"

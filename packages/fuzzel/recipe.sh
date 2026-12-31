@@ -1,11 +1,11 @@
 name=fuzzel
-version=1.15.0
-release=1
+version=1.15.1
+release=2
 summary="Application launcher for Wayland"
 url="https://codeberg.org/dnkl/fuzzel"
 license="MIT"
-sources=("https://distfiles.alpinelinux.org/distfiles/edge/fuzzel-$version.tar.gz")
-sha256=("95b6c022fc1f1c7ab586d47c1594417cc311bf41ea8f5f8b5641478da7b5cf3b")
+sources=("fuzzel-$version.tar.gz::https://codeberg.org/dnkl/fuzzel/archive/$version.tar.gz")
+sha256=("c3ac956fc8dc1056d3db3a670efa2bbd9cb6be229f43fa3ca64d52f7445072af")
 depends=(wayland libxkbcommon fcft pixman cairo libpng)
 makedepends=(meson wayland-protocols tllist scdoc)
 

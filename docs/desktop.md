@@ -43,18 +43,23 @@ Super is the key with the Windows or Command logo.
 | Super+Return, Ctrl+Alt+T | Terminal |
 | Super+R, Alt+F2 | Run a command |
 | Alt+F1 | Start |
-| Alt+Tab, Super+Tab | Switch windows |
+| Alt+Tab, Super+Tab | Next window; Alt+Shift+Tab selects the previous one |
+| Alt+Space | Open the window menu (minimize, maximize, change workspace or close) |
 | Super+Left, Right | Snap to half the screen; with Shift, move to the next display |
 | Super+Shift+Up, Down | Snap to the top or bottom half |
-| Super+Up, Down | Maximize, minimize |
+| Super+Up | Toggle maximize |
+| Super+Down | Minimize the window |
 | Super+D | Show the desktop |
 | Super+Ctrl+Left, Right | Previous or next workspace; with Shift, take the window along |
-| Super+1 ... 9 | Workspace; with Shift, move the window there |
-| Super+F, Alt+F4, Super+Q | Full screen, close |
+| Super+1 ... 9 | Go to an existing workspace (four by default); with Shift, send the window there without switching to it |
+| Super+Space | Switch keyboard layouts when more than one is configured |
+| Super+F | Toggle full screen |
+| Alt+F4, Super+Q | Close the window |
 | Super+left button, right button | Move or resize a window with the mouse |
 | Print, Super+Shift+S (or Shift+Print), Alt+Print | Screenshot of the screen, an area, the window |
 | Ctrl+Shift+Esc | System monitor |
-| Super+L, Ctrl+Alt+Delete, Super+Shift+E | Lock, power menu |
+| Super+L | Lock the screen |
+| Ctrl+Alt+Delete, Super+Shift+E | Power menu |
 | Super+Alt+S | Turn the [screen reader](accessibility.md) on or off, also on the login and lock screens |
 
 With the dock there are also:
@@ -62,8 +67,9 @@ With the dock there are also:
 | Keys | Action |
 |------|--------|
 | Super | All apps |
-| Super+Space | The search field, when only one keyboard layout is set (it switches between several) |
-| Super+W, Super+M, Super+H | Close, minimize |
+| Super+Space | Open the search field when only one keyboard layout is set |
+| Super+W | Close the window |
+| Super+M, Super+H | Minimize the window |
 | Super+comma | Settings |
 
 Screenshots go to `~/Pictures/Screenshots` and to the clipboard.

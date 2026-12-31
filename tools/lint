@@ -366,6 +366,30 @@ def lint(name, known, graph, closures):
     return err, wrn
 
 
+def source_cache_errors(recipes):
+    # Remote sources share build/sources regardless of the recipe they came
+    # from. Identical archives may be shared, but different pinned contents
+    # must not use the same cache file (even within a single recipe).
+    entries = {}
+    for name, recipe in recipes.items():
+        try:
+            sources = recipe.source_list()
+        except andesite.Error:
+            continue  # lint() reports the invalid source list
+        for fn, url, digest in sources:
+            if url is not None:
+                entries.setdefault(fn, set()).add((name, digest))
+    errors = {}
+    for fn, uses in sorted(entries.items()):
+        if len({digest for _, digest in uses}) > 1:
+            names = sorted({name for name, _ in uses})
+            message = (f"source cache file {fn} has different checksums in {', '.join(names)}; "
+                       "give each distinct archive its own name with NAME::URL")
+            for name in names:
+                errors.setdefault(name, []).append(message)
+    return errors
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("name", nargs="*", help="packages (default: all)")
@@ -381,9 +405,11 @@ def main():
         recipes[n] = r
     graph = runtime_graph(recipes, known)
     closures = {}
+    cache_errors = source_cache_errors(recipes)
     names = a.name or andesite.all_recipes()
     for n in names:
         err, wrn = lint(n, known, graph, closures)
+        err.extend(cache_errors.get(n, []))
         errors += len(err)
         for e in err:
             print(f"{n}: error: {e}")
