@@ -10,23 +10,37 @@ PACKAGE = TOP / "packages/nftables"
 
 
 class NftablesService(unittest.TestCase):
-    def test_install_and_upgrade_enable_the_service(self):
-        install = PACKAGE / "install.sh"
-        self.assertTrue(install.exists(), "packages/nftables has no install.sh")
+    def test_boot_setting_on_install_and_upgrade(self):
+        """Run the package hooks and the shipped service tool in a private dinit tree."""
+        service = TOP / "packages/andesite-base/files/service"
         with tempfile.TemporaryDirectory() as tmp:
-            log = Path(tmp) / "service.log"
-            script = (
-                'service() { printf "%s\\n" "$*" >>"$LOG"; }\n'
-                '. "$1"\n'
-                'post_install\n'
-                'post_upgrade 1.1.7-1\n'
-            )
-            env = {"PATH": "/usr/bin:/bin", "LOG": str(log)}
-            result = subprocess.run(["bash", "-euc", script, "test", str(install)],
-                                    env=env, text=True, capture_output=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(log.read_text().splitlines(),
-                             ["enable nftables", "enable nftables"])
+            etc = Path(tmp)
+            (etc / "nftables").symlink_to(PACKAGE / "nftables.service")
+            link = etc / "boot.d/nftables"
+            env = {"PATH": "/usr/bin:/bin", "SERVICE_ETC": tmp, "SERVICE": str(service)}
+
+            def run(*args):
+                script = 'service() { sh "$SERVICE" "$@"; }; . "$1"; shift; "$@"'
+                subprocess.run(["sh", "-euc", script, "test", str(PACKAGE / "install.sh"), *args],
+                               env=env, check=True, capture_output=True, text=True, timeout=10)
+
+            run("post_install")
+            self.assertTrue(link.is_symlink(), "fresh installs enable the firewall")
+
+            # The last release without a default still needs the one-time migration.
+            run("service", "disable", "nftables")
+            run("post_upgrade", "1.1.7-1")
+            self.assertTrue(link.is_symlink(), "systems skipping release 2 still get the default")
+
+            run("post_upgrade", "1.1.7-2")
+            self.assertTrue(link.is_symlink(), "an enabled firewall stays enabled")
+
+            for old_version in ("1.1.7-2", "1.1.7-3"):
+                with self.subTest(old_version=old_version):
+                    run("service", "disable", "nftables")
+                    self.assertFalse(link.is_symlink())
+                    run("post_upgrade", old_version)
+                    self.assertFalse(link.is_symlink(), "an upgrade must not undo service disable")
 
     def test_default_rules_allow_sshd(self):
         rules = (PACKAGE / "nftables.conf").read_text()
