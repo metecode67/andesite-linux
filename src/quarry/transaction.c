@@ -494,6 +494,19 @@ static void remove_old_files(const char *name, manifest *old, manifest *new, con
 	}
 }
 
+static void load_stage_prefix(void)
+{
+	size_t len;
+	char *p = read_at(state_fd, "journal/stage", &len);
+	stage_prefix_reset();
+	if (p) {
+		if (strlen(p) != len)
+			die("bad staging prefix in /" STATE_DIR "/journal");
+		stage_prefix_set(p);
+		free(p);
+	}
+}
+
 /* Step 4. Repeatable: also used for recovery. */
 static void commit(const char *name)
 {
@@ -503,6 +516,7 @@ static void commit(const char *name)
 	manifest *m = manifest_parse(read_at(state_fd, "journal/files", NULL), name);
 	if (len != m->n)
 		die("the journal in /" STATE_DIR "/journal is damaged");
+	load_stage_prefix();
 	pkg *old = db_find(name);
 	note_changes(old ? db_files(old) : NULL, m);
 	for (size_t i = 0; i < m->n; i++) {
@@ -585,7 +599,12 @@ static void install_one(pkg *p)
 	if (p->install)
 		write_at(j, "install", p->install, strlen(p->install), false);
 	char *info = xasprintf("%sreason = %s\n", p->info, p->explicit_ ? "explicit" : "dependency");
+	/* Recovery treats a journal with info but no stage as legacy. Publish
+	 * the durable stage marker first so new journals never look legacy. */
+	stage_prefix_new();
+	write_at(j, "stage", stage_prefix_get(), strlen(stage_prefix_get()), true);
 	write_at(j, "info", info, strlen(info), true);
+	crash_point("journal-info");
 	crash_point("journal");
 	archive_stage(p);
 	crash_point("staged");
@@ -631,6 +650,7 @@ void transaction_recover(void)
 			commit(p->name);
 		} else {
 			if (files) {
+				load_stage_prefix();
 				manifest *m = manifest_parse(files, "journal");
 				const char *base;
 				for (size_t i = 0; i < m->n; i++) {

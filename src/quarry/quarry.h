@@ -116,7 +116,11 @@ void archive_load_meta(pkg *p); /* fills info, files, install from p->archive */
 pkg *archive_open_local(const char *path);
 /* Write every file of the package under temporary names beside its destination. */
 void archive_stage(pkg *p);
-const char *stage_name(size_t i);
+void stage_prefix_reset(void);
+void stage_prefix_set(const char *s);
+void stage_prefix_new(void);
+const char *stage_prefix_get(void);
+const char *stage_name(size_t i); /* random per-package prefix, journal/stage */
 
 /* --- sig.c --- */
 int cmd_keygen(const char *sec, const char *pub);
