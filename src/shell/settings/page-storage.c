@@ -1,5 +1,7 @@
 #include "settings.h"
 
+static void reload(GVariant *params, gpointer page);
+
 static void on_done(GObject *source, GAsyncResult *result, gpointer data)
 {
     g_autoptr(GtkWidget) widget = data;
@@ -9,6 +11,10 @@ static void on_done(GObject *source, GAsyncResult *result, gpointer data)
     if (text)
         andesite_toast(widget, "%s", text);
     gtk_widget_set_sensitive(widget, TRUE);
+    /* Mount and eject change the volume without a VolumeAdded/Removed signal. */
+    GtkWidget *page = gtk_widget_get_ancestor(widget, ADW_TYPE_PREFERENCES_PAGE);
+    if (page)
+        reload(NULL, page);
 }
 
 static void on_action(GtkButton *button, gpointer data)
