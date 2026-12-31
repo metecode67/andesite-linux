@@ -101,7 +101,7 @@ are for the owner.
 Prepare these if you were asked to, and then stop:
 
 * **Publishing.** Never start *Build and publish* with *Publish* ticked, never create a
-  release or a tag. The tick is set by default, so a test build has to say
+  release or a tag. Publish is off by default; still make test builds explicit with
   `-f publish=false`.
 * **The signing key.** Never create, replace or delete `keys/andesite.pub` or the secret
   `ANDESITE_SIGNING_KEY`, not even for a moment. Every installed system trusts that key.
