@@ -1,6 +1,7 @@
 """Exercise recipe lint checks on small local recipes."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -13,8 +14,15 @@ class Lint(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.packages = Path(tmp.name) / "packages"
-        self.build = Path(tmp.name) / "build"
+        self.root = Path(tmp.name)
+        self.packages = self.root / "packages"
+        self.build = self.root / "build"
+        for path in ("tools/lint", "tools/lib/andesite.py"):
+            dest = self.root / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(TOP / path, dest)
+        (self.root / "distro.conf").write_text(
+            "DISTRO_VERSION=1.0\nDISTRO_TARGET=x86_64-linux-musl\n")
 
     def recipe(self, name, body="", files=None, license="MIT"):
         directory = self.packages / name
@@ -29,8 +37,8 @@ class Lint(unittest.TestCase):
 
     def lint(self, *names, status=0):
         env = dict(os.environ, ANDESITE_PACKAGES=str(self.packages), ANDESITE_BUILD=str(self.build))
-        result = subprocess.run([TOP / "tools/lint", *names], text=True, capture_output=True,
-                                env=env, cwd=TOP, timeout=10)
+        result = subprocess.run([self.root / "tools/lint", *names], text=True, capture_output=True,
+                                env=env, cwd=self.root, timeout=10)
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, status, output)
         self.assertNotIn("Traceback", output)
@@ -109,6 +117,47 @@ class Lint(unittest.TestCase):
         self.recipe("musl", "provides=(libc)\nsources=(ldconfig)\n" + script,
                     {"ldconfig": "#!/bin/sh\nexit 0\n"})
         self.lint("musl")
+
+    def test_subpackage_dependencies_do_not_satisfy_main_scripts(self):
+        self.recipe("bash", "provides=(sh)")
+        script = "sources=(run)\npackage() { :; }\npackage_sh_app_data() { :; }\n"
+        self.recipe("sh-app", "subpackages=(sh-app-data)\ndepends_sh_app_data=(bash)\n" + script,
+                    {"run": "#!/bin/sh -e\nexit 0\n"})
+        self.assertIn("no shell dependency", self.lint("sh-app", status=1))
+
+        # The main package's own dependency is still enough.
+        self.recipe("sh-app", "subpackages=(sh-app-data)\ndepends=(bash)\n"
+                    "depends_sh_app_data=(bash)\n" + script, {"run": "#!/bin/sh -e\nexit 0\n"})
+        self.lint("sh-app")
+
+        # Depending on the subpackage brings its closure into the main package.
+        self.recipe("sh-app", "subpackages=(sh-app-data)\ndepends=(sh-app-data)\n"
+                    "depends_sh_app_data=(bash)\n" + script, {"run": "#!/bin/sh -e\nexit 0\n"})
+        self.lint("sh-app")
+
+    def test_tree_sources_are_inspected(self):
+        self.recipe("bash", "provides=(sh)")
+        for path, text in {
+            "src/fixture/run": "#!/bin/sh -e\nexit 0\n",
+            "src/fixture/bin/bash-run": "#!/usr/bin/env bash\nexit 0\n",
+            "src/fixture/readme.txt": "not a script\n",
+        }.items():
+            path = self.root / path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        package = "package() { :; }\n"
+
+        self.recipe("tree-file", 'sources=("tree::src/fixture/run")\n' + package)
+        self.assertIn("src/fixture/run: script runs with /bin/sh", self.lint("tree-file", status=1))
+        self.recipe("tree-file", 'sources=("tree::src/fixture/run")\ndepends=(bash)\n' + package)
+        self.lint("tree-file")
+
+        self.recipe("tree-dir", 'sources=("tree::src/fixture")\n' + package)
+        out = self.lint("tree-dir", status=1)
+        self.assertIn("src/fixture/run: script runs with /bin/sh", out)
+        self.assertIn("src/fixture/bin/bash-run: script runs with /bin/bash", out)
+        self.recipe("tree-dir", 'sources=("tree::src/fixture")\ndepends=(bash)\n' + package)
+        self.lint("tree-dir")
 
 
 if __name__ == "__main__":

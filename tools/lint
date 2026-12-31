@@ -2,6 +2,7 @@
 """Check recipes for mistakes. Exits 1 if there are errors."""
 import argparse
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -210,20 +211,35 @@ def dep_names(values):
     return names
 
 
+def dependency_packages(deps, known):
+    packages = set()
+    for dep in deps:
+        m = andesite.DEP_RE.fullmatch(dep)
+        if not m:
+            continue
+        name, op, version = m.groups()
+        if name in known.packages:
+            have = known.packages[name][0]
+            if not op or andesite.vercmp_op(have, op, version):
+                packages.add(name)
+                continue
+        possible = [p for p, provided in known.providers.get(name, ())
+                    if not op or (provided is not None and andesite.vercmp_op(provided, op, version))]
+        if possible:
+            packages.add(min(possible))
+    return packages
+
+
 def runtime_graph(recipes, known):
     graph = {}
     for name, r in recipes.items():
-        deps = list(r.depends)
+        graph[name] = dependency_packages(r.depends, known)
         for sub in r.subpackages:
-            deps += r.sub("depends", sub) or []
-        owners = set()
-        for d in deps:
-            if not andesite.DEP_RE.fullmatch(d):
-                continue
-            owner = known.find(d)
-            if owner is not None:
-                owners.add(owner)
-        graph[name] = owners
+            deps = r.sub("depends", sub)
+            if deps is None:
+                deps = [d for d in r.depends
+                        if (m := andesite.DEP_RE.fullmatch(d)) and m[1] != sub]
+            graph[sub] = dependency_packages(deps, known)
     return graph
 
 
@@ -241,11 +257,11 @@ def closure(name, graph, cache):
     return seen
 
 
-def provider_owners(known, name):
-    owners = {known.packages[p][1] for p, _ in known.providers.get(name, ())}
+def provider_packages(known, name):
+    packages = {p for p, _ in known.providers.get(name, ())}
     if name in known.packages:
-        owners.add(known.packages[name][1])
-    return owners
+        packages.add(name)
+    return packages
 
 
 def shell_interpreter(path):
@@ -272,12 +288,31 @@ def shell_interpreter(path):
     return interp if interp in ("sh", "bash") else None
 
 
+def source_files(r, srcs):
+    seen = set()
+    for fn, url, _ in srcs:
+        if url is not None:
+            continue
+        path = Path(fn) if os.path.isabs(fn) else r.dir / fn
+        if path.is_dir():
+            files = ((child, child.relative_to(andesite.TOP).as_posix())
+                     for child in sorted(path.rglob("*")) if child.is_file())
+        elif path.is_file():
+            label = path.relative_to(andesite.TOP).as_posix() if os.path.isabs(fn) else fn
+            files = [(path, label)]
+        else:
+            continue
+        for script, label in files:
+            if script not in seen:
+                seen.add(script)
+                yield script, label
+
+
 def shell_dependency_error(r, script, interp, known, graph, closures):
-    provides = dep_names(r.vars["provides"] + [x for p in r.subpackages for x in r.sub("provides", p) or []])
-    if "libc" in provides:
+    if "libc" in dep_names(r.vars["provides"]):
         return None  # the libc package cannot depend on the shell that a usable system gets anyway
     capability = "sh" if interp == "sh" else "bash"
-    if closure(r.name, graph, closures) & provider_owners(known, capability):
+    if closure(r.name, graph, closures) & provider_packages(known, capability):
         return None
     if interp == "sh":
         return f"{script}: script runs with /bin/sh but the package has no shell dependency " \
@@ -300,15 +335,10 @@ def lint(name, known, graph, closures):
         err.append(problem)
     if len(r.summary) > 80 or r.summary.endswith("."):
         wrn.append("summary should be under 80 characters and without a full stop")
-    for fn, url, _ in srcs:
-        if url is not None or os.path.isabs(fn):
-            continue
-        script = r.dir / fn
-        if not script.is_file():
-            continue
+    for script, label in source_files(r, srcs):
         interp = shell_interpreter(script)
         if interp:
-            problem = shell_dependency_error(r, fn, interp, known, graph, closures)
+            problem = shell_dependency_error(r, label, interp, known, graph, closures)
             if problem:
                 err.append(problem)
     for fn, url, sha in srcs:
