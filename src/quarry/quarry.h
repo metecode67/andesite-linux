@@ -62,10 +62,13 @@ int fs_dir(const char *path, bool create);
 /* Open the parent directory of path (cached; do not close). -1 with errno when absent. */
 int fs_parent(const char *path, bool create, const char **base);
 void fs_forget(void); /* drop the cached parent directory */
+void fs_will_sync(int fd); /* fs_sync() includes this file system; those of fs_parent() are */
+void fs_sync(void);
 char *fs_real(const char *path); /* canonical path of the parent directory + base name */
 char *read_fd(int fd, const char *name, size_t *len); /* reads and closes fd */
 char *read_at(int dir, const char *name, size_t *len); /* NULL when absent; dies on other errors */
 void write_at(int dir, const char *name, const void *data, size_t len, bool atomic);
+void sync_at(int dir, const char *name);
 void remove_tree_at(int dir, const char *name);
 
 /* --- version.c --- */
@@ -114,6 +117,8 @@ manifest *manifest_parse(char *text, const char *what); /* text is kept and modi
 /* --- archive.c --- */
 void archive_load_meta(pkg *p); /* fills info, files, install from p->archive */
 pkg *archive_open_local(const char *path);
+/* The directories that archive_stage() will create or change, as lines for journal/dirs. */
+buf archive_dirs(const pkg *p);
 /* Write every file of the package under temporary names beside its destination. */
 void archive_stage(pkg *p);
 void stage_prefix_reset(void);

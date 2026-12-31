@@ -520,12 +520,6 @@ static char *decide(pkg *p, pkg *old)
 	return ops;
 }
 
-static void flush_disk(void)
-{
-	if (!opt.no_sync && syncfs(root_fd))
-		die("cannot write to %s: %s", root_path, strerror(errno));
-}
-
 /* Remove what the old manifest has and the new one (if any) does not. */
 static void remove_old_files(manifest *old, manifest *new, const list *conf)
 {
@@ -672,7 +666,7 @@ static void commit(const char *name)
 		remove_old_files(db_files(old), m, &old->conffile);
 	if (!faccessat(state_fd, "journal/install", F_OK, 0))
 		pending_add(name, old ? "post_upgrade" : "post_install", old ? old->version : "");
-	flush_disk();
+	fs_sync();
 	crash_point("removed");
 	if (mkdirat(state_fd, "installed", 0755) && errno != EEXIST)
 		die("/" STATE_DIR ": %s", strerror(errno));
@@ -729,14 +723,23 @@ static void install_one(pkg *p)
 	/* Recovery treats a journal with info but no stage as legacy. Publish
 	 * the durable stage marker first so new journals never look legacy. */
 	stage_prefix_new();
-	write_at(j, "stage", stage_prefix_get(), strlen(stage_prefix_get()), true);
+	write_at(j, "stage", stage_prefix_get(), strlen(stage_prefix_get()), false);
+	buf dirs = archive_dirs(p);
+	if (dirs.n) {
+		write_at(j, "dirs", dirs.p, dirs.n, false);
+		sync_at(j, "dirs");
+	}
+	free(dirs.p);
+	/* Recovery needs these to find what is staged. The last write syncs their names too. */
+	sync_at(j, "files");
+	sync_at(j, "stage");
 	write_at(j, "info", info, strlen(info), true);
 	crash_point("journal-info");
 	crash_point("journal");
 	archive_stage(p);
 	crash_point("staged");
 	char *ops = decide(p, old);
-	flush_disk();
+	fs_sync();
 	write_at(j, "plan", ops, p->files->n, true);
 	crash_point("planned");
 	close(j);
@@ -941,7 +944,7 @@ int transaction_run(plan *t)
 		promote_requested(t);
 	progress(99, false, "Finishing");
 	int failed = pending_run();
-	flush_disk();
+	fs_sync();
 	moving_done();
 	if (interrupted)
 		die("interrupted after %zu of %zu packages; the packages handled so far are complete", k, total);

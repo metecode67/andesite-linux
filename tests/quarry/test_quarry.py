@@ -11,6 +11,7 @@ import http.server
 import io
 import os
 import random
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1360,6 +1361,141 @@ class Interruptions(Base):
         self.assertEqual([p.wait() for p in ps], [0] * 6)
         self.assertEqual(sorted(self.installed()), list("abcdef"))
         self.assert_clean()
+
+
+class PowerLoss(Base):
+    """Like Interruptions, but what was not synced is lost too, as far as a file system may lose it: the
+    file is there, because names and modes go through the journal in order, and it is empty."""
+    SHIM = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static struct { dev_t dev; ino_t ino; int fd; } unsynced[4096];
+static int n;
+static void synced(dev_t dev, ino_t ino)
+{
+	for (int i = 0; i < n; i++)
+		if (unsynced[i].fd >= 0 && unsynced[i].dev == dev && (!ino || unsynced[i].ino == ino)) {
+			close(unsynced[i].fd);
+			unsynced[i].fd = -1;
+		}
+}
+ssize_t write(int fd, const void *b, size_t len)
+{
+	struct stat st;
+	char path[64];
+	if (fd > 2 && !fstat(fd, &st) && S_ISREG(st.st_mode) && n < 4096) {
+		synced(st.st_dev, st.st_ino);
+		snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+		unsynced[n].dev = st.st_dev;
+		unsynced[n].ino = st.st_ino;
+		unsynced[n++].fd = open(path, O_WRONLY | O_CLOEXEC);
+	}
+	return ((ssize_t (*)(int, const void *, size_t))dlsym(RTLD_NEXT, "write"))(fd, b, len);
+}
+int fsync(int fd)
+{
+	struct stat st;
+	if (!fstat(fd, &st) && S_ISREG(st.st_mode))
+		synced(st.st_dev, st.st_ino);
+	return 0;
+}
+int syncfs(int fd)
+{
+	struct stat st;
+	if (!fstat(fd, &st))
+		synced(st.st_dev, 0);
+	return 0;
+}
+void _exit(int code)
+{
+	for (int i = 0; code == 99 && i < n; i++)
+		if (unsynced[i].fd >= 0 && ftruncate(unsynced[i].fd, 0))
+			perror("ftruncate");
+	for (;;)
+		syscall(SYS_exit_group, code);
+}
+"""
+
+    def setUp(self):
+        super().setUp()
+        (self.t / "shim.c").write_text(self.SHIM)
+        subprocess.run(["cc", "-shared", "-fPIC", "-o", self.t / "shim.so", self.t / "shim.c", "-ldl"], check=True)
+        self.env = dict(os.environ, LD_PRELOAD=str(self.t / "shim.so"), NO_COLOR="1",
+                        ASAN_OPTIONS="detect_leaks=0:verify_asan_link_order=0")
+
+    def files(self, v):
+        return {**{f"usr/share/a/{v}/{i}": F(f"{v}{i}") for i in range(10)}, "usr/bin/a": F(v, 0o755), "usr/bin/b": L("a"), "etc/a.conf": F(v)}
+
+    def check(self, point, upgrade, run):
+        self.pkg("a", "1-1", files=self.files("1"), conffile="/etc/a.conf")
+        self.index()
+        if upgrade:
+            run(self.repo_args("install", "a"), 0)
+        self.pkg("a", "2-1", files=self.files("2"), conffile="/etc/a.conf")
+        self.index()
+        tree = ["find", self.root, "-path", self.root / "var", "-prune", "-o", "-printf", "%P %M %l\\n"]
+        before = run(tree, 0)
+        run(self.repo_args(*(["upgrade"] if upgrade else ["install", "a"])), 99, dict(self.env, QUARRY_CRASH=point))
+        run([QUARRY, "--root", self.root, "clean"], 0)
+        have = run([QUARRY, "--root", self.root, "list"], 0).strip()
+        self.assertEqual(have, "a 2-1" if point not in ("journal-info", "journal", "staged") else "a 1-1" if upgrade else "")
+        self.assertIn("0 problems", run([QUARRY, "--root", self.root, "verify"], 0))
+        if have != "a 2-1":
+            self.assertEqual(sorted(run(tree, 0).split("\n")), sorted(before.split("\n")))
+        if have:
+            self.assertIn("/usr/bin/a\n", run([QUARRY, "--root", self.root, "files", "a"], 0))
+        left = run(["find", self.root, "-name", ".quarry*", "-o", "-name", "journal", "-o", "-name", "*.tmp~"], 0)
+        self.assertEqual(left, "")
+
+    def repo_args(self, *args):
+        return [QUARRY, "--root", self.root, "--yes", "--repo", self.repo, "--key", self.t / "k.pub", *args]
+
+    def run_here(self, cmd, code, env=None):
+        r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, env=env or self.env)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_every_point(self):
+        for upgrade in (False, True):
+            for point in ("journal-info", "journal", "staged", "planned", "renaming", "renamed", "removed", "recorded"):
+                with self.subTest(point=point, upgrade=upgrade):
+                    shutil.rmtree(self.root)
+                    self.root.mkdir()
+                    self.check(point, upgrade, self.run_here)
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs root")
+    def test_separate_file_systems(self):
+        # /usr and /var mounted for one shell and its children only; it reads commands from here.
+        (self.root / "usr").mkdir()
+        (self.root / "var").mkdir()
+        script = 'mount -t tmpfs none "$0/usr" && mount -t tmpfs none "$0/var" && echo ready || exit 1\n' \
+                 'while read -r cmd; do eval "$cmd"; rc=$?; echo; echo "status $rc"; done'
+        for point in ("staged", "planned", "recorded"):
+            with self.subTest(point=point):
+                sh = subprocess.Popen(["unshare", "-m", "sh", "-c", script, self.root], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, text=True)
+                self.addCleanup(sh.communicate)
+                if sh.stdout.readline() != "ready\n":
+                    self.skipTest("cannot mount here")
+
+                def run(cmd, code, env=None):
+                    env = env or self.env
+                    line = ["env", *(f"{k}={env[k]}" for k in ("LD_PRELOAD", "ASAN_OPTIONS", "QUARRY_CRASH") if k in env), *cmd]
+                    sh.stdin.write(shlex.join(map(str, line)) + "\n")
+                    sh.stdin.flush()
+                    out = ""
+                    while not (x := sh.stdout.readline()).startswith("status "):
+                        self.assertTrue(x, out)
+                        out += x
+                    self.assertEqual(x, f"status {code}\n", out)
+                    return out[:-1]
+                self.check(point, False, run)
+                sh.communicate()
 
 
 @unittest.skipUnless(os.geteuid() == 0, "needs root")

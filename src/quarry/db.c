@@ -72,6 +72,8 @@ void db_open(bool lock)
 	if (state_fd < 0 && (lock || errno != ENOENT))
 		die("/" STATE_DIR ": %s", strerror(errno));
 	if (lock) {
+		fs_will_sync(root_fd);
+		fs_will_sync(state_fd);
 		int fd = openat(state_fd, "lock", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
 		if (fd < 0)
 			die("cannot lock the package database: %s", strerror(errno));
