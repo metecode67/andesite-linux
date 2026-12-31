@@ -216,6 +216,12 @@ static char *when(GDateTime *time)
     return g_date_time_format(time, "%-d %b");
 }
 
+void notify_card_refresh(GtkWidget *card, ShellNotification *n)
+{
+    g_autofree char *time = when(n->time);
+    gtk_label_set_text(g_object_get_data(G_OBJECT(card), "clock"), time);
+}
+
 GtkWidget *notify_card_new(ShellNotification *n, gboolean popup)
 {
     GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10), *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
@@ -252,6 +258,7 @@ GtkWidget *notify_card_new(ShellNotification *n, gboolean popup)
     gtk_widget_add_css_class(name, "dim-label");
     gtk_widget_add_css_class(clock, "caption");
     gtk_widget_add_css_class(clock, "dim-label");
+    g_object_set_data(G_OBJECT(card), "clock", clock);
     GtkWidget *x = gtk_button_new_from_icon_name("window-close-symbolic");
     gtk_widget_add_css_class(x, "flat");
     gtk_widget_add_css_class(x, "circular");
@@ -330,8 +337,12 @@ static void show(ShellNotification *n)
         quiet |= g_str_has_prefix(*m, n->app_id) && (!(*m)[strlen(n->app_id)] || g_str_equal(*m + strlen(n->app_id), ".desktop")) && !n->urgent;
 
     popup_remove(n);
-    if (!g_list_store_find(history, n, &at))
-        g_list_store_insert(history, 0, n);
+    if (g_list_store_find(history, n, &at)) { /* the program replaced it: the history needs a card with the new text */
+        g_list_store_remove(history, at);
+        g_date_time_unref(n->time);
+        n->time = g_date_time_new_now_local();
+    }
+    g_list_store_insert(history, 0, n);
     while (g_list_model_get_n_items(G_LIST_MODEL(history)) > MAX_HISTORY) {
         g_autoptr(ShellNotification) old = g_list_model_get_item(G_LIST_MODEL(history), MAX_HISTORY);
         close_notification(old, 1);

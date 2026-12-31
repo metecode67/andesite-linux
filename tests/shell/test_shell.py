@@ -70,6 +70,12 @@ class Shell:
     def call(self, method):
         self.session.call_sync("org.andesite.Shell1", "/org/andesite/Shell1", "org.andesite.Shell1", method, None, None, 0, 5000, None)
 
+    def notify(self, summary, replaces=0, timeout=0, **hints):
+        from gi.repository import GLib
+        return self.session.call_sync(
+            "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
+            GLib.Variant("(susssasa{sv}i)", ("Test", replaces, "", summary, "", [], hints, timeout)), None, 0, 5000, None).unpack()[0]
+
     def daemon(self, method):
         self.system.call_sync("org.andesite.System1", "/org/andesite/System1", "org.andesite.System1.Power", method, None, None, 0, 5000, None)
 
@@ -86,6 +92,19 @@ def test_clock(shell, tmp):
     (tmp / "ahead").write_text("7200")
     shell.daemon("Suspend")
     shell.wait("the time on the lock screen and the taskbar after sleep", lambda: [n.role for n in shell.all(clock(7200))].count("label") == 2, 3)
+
+
+def test_history(shell, tmp):
+    """The history shows the last text of a notification that its program replaced, and how old each one is."""
+    old = shell.notify("Copying 1 of 9")
+    shell.notify("Something else")
+    (tmp / "ahead").write_text("300")
+    shell.notify("Copying 9 of 9", replaces=old)
+    shell.call("ToggleNotifications")
+    shell.wait("the new text", lambda: shell.shown("Copying 9 of 9"))
+    texts = [n.name for n in shell.bus.tree(shell.p.pid, 3).walk() if n.role == "label" and n.has(shell.atspi.SHOWING)]
+    texts = texts[texts.index("Copying 9 of 9") - 1:]
+    assert texts[0] == "now" and texts[texts.index("Something else") - 1] == "5 min" and "Copying 1 of 9" not in texts, texts
 
 
 def driver(program, tmp, names):

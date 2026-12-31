@@ -128,6 +128,7 @@ void notify_mark_read(void);
 void notify_clear(void);
 void notify_watch(gpointer lifetime, AndesiteFunc fn, gpointer data);
 GtkWidget *notify_card_new(ShellNotification *n, gboolean popup);
+void notify_card_refresh(GtkWidget *card, ShellNotification *n); /* how long ago it came */
 /* A notification of the shell itself. `actions`: "id", "Label", ..., NULL. `tag` replaces an earlier
  * one with the same tag. `fn` gets the action's id, "default" for a click on the card. */
 typedef void (*NotifyFunc)(const char *action, gpointer data);
