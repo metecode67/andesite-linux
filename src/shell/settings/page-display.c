@@ -269,6 +269,8 @@ static void on_randr(GObject *source, GAsyncResult *result, gpointer data)
 
 static void reload(GtkWidget *page)
 {
+    /* Invalidate even when the replacement process cannot start. */
+    g_object_set_data(G_OBJECT(page), "randr", NULL);
     g_autoptr(GError) error = NULL;
     g_autoptr(GSubprocess) p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &error, "wlr-randr", NULL);
     if (!p) {
