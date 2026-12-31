@@ -568,17 +568,39 @@ static gboolean tick_jobs(gpointer data)
   return G_SOURCE_CONTINUE;
 }
 
-static void on_jobs_changed(GListModel *m, guint pos, guint removed, guint added, gpointer data)
+/* Progress only matters while the window can be seen. Hidden, minimized and unmapped
+ * windows must not wake up for it. */
+static gboolean jobs_shown(FilesWindow *w)
 {
-  FilesWindow *w = data;
-  gboolean any = g_list_model_get_n_items(m) > 0;
+  if (!gtk_widget_get_visible(GTK_WIDGET(w)) || !gtk_widget_get_mapped(GTK_WIDGET(w)))
+    return FALSE;
+  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(w));
+  return !(surface && GDK_IS_TOPLEVEL(surface) && (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED));
+}
+
+static void update_jobs_timer(FilesWindow *w)
+{
+  gboolean any = g_list_model_get_n_items(files_jobs()) > 0;
   gtk_revealer_set_reveal_child(GTK_REVEALER(w->jobs_revealer), any);
-  if (any && !w->jobs_timer)
-    w->jobs_timer = g_timeout_add(200, tick_jobs, w);
-  else if (!any)
-    g_clear_handle_id(&w->jobs_timer, g_source_remove);
-  if (any)
+  if (any && jobs_shown(w)) {
+    if (!w->jobs_timer)
+      w->jobs_timer = g_timeout_add(200, tick_jobs, w);
     tick_jobs(w);
+  } else {
+    g_clear_handle_id(&w->jobs_timer, g_source_remove);
+  }
+}
+
+static void on_jobs_changed(GListModel *m, guint pos, guint removed, guint added, gpointer data) { update_jobs_timer(data); }
+
+static void on_jobs_visibility(GObject *object, GParamSpec *pspec, gpointer data) { update_jobs_timer(data); }
+static void on_jobs_unmap(GtkWidget *widget, gpointer data) { update_jobs_timer(data); }
+static void on_jobs_map(GtkWidget *widget, gpointer data) { update_jobs_timer(data); }
+static void on_jobs_realize(GtkWidget *widget, gpointer data)
+{
+  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
+  if (surface && GDK_IS_TOPLEVEL(surface))
+    g_signal_connect_object(surface, "notify::state", G_CALLBACK(on_jobs_visibility), data, 0);
 }
 
 /* --- Actions ------------------------------------------------------------- */
@@ -930,6 +952,10 @@ static void files_window_init(FilesWindow *w)
   gtk_widget_add_controller(GTK_WIDGET(w), GTK_EVENT_CONTROLLER(click));
 
   g_signal_connect_object(files_jobs(), "items-changed", G_CALLBACK(on_jobs_changed), w, G_CONNECT_AFTER);
+  g_signal_connect(w, "realize", G_CALLBACK(on_jobs_realize), w);
+  g_signal_connect(w, "map", G_CALLBACK(on_jobs_map), w);
+  g_signal_connect(w, "unmap", G_CALLBACK(on_jobs_unmap), w);
+  g_signal_connect(w, "notify::visible", G_CALLBACK(on_jobs_visibility), w);
   on_jobs_changed(files_jobs(), 0, 0, 0, w);
   fill_sidebar(w, NULL);
   andesite_watch("Storage", w, (AndesiteFunc)refresh_sidebar, w);
