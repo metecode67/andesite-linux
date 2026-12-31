@@ -105,6 +105,7 @@ GtkWidget *menu_popup(GtkWidget *widget, GMenuModel *menu, const char *prefix, G
 void lock_init(void);                            /* locks again after a crash */
 void lock_screen(void);
 gboolean lock_is_locked(void);
+void lock_refresh_clock(void);                   /* update the clock now, e.g. after waking */
 void idle_init(void);                            /* lock, screen off, suspend, night light */
 void watch_init(void);                           /* battery, updates, drives */
 /* Ask for a password; `done(granted)` runs once. `program` is a display name or NULL. */

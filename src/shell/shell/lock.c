@@ -90,6 +90,15 @@ static gboolean tick(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+/* A timeout does not run during sleep, and the wall clock may have jumped. */
+void lock_refresh_clock(void)
+{
+    if (!wanted || !faces)
+        return;
+    g_clear_handle_id(&clock_id, g_source_remove);
+    tick(NULL);
+}
+
 static void update_summary(gpointer data)
 {
     Face *f = data;
@@ -216,8 +225,7 @@ static void on_monitor(GtkSessionLockInstance *instance, GdkMonitor *monitor, gp
     andesite_call("Users", "ListUsers", NULL, NULL, NULL, on_users, g_object_ref(avatar));
     gtk_session_lock_instance_assign_window_to_monitor(instance, window, monitor);
     gtk_widget_grab_focus(f->entry);
-    g_clear_handle_id(&clock_id, g_source_remove);
-    tick(NULL);
+    lock_refresh_clock();
 }
 
 static void on_locked(GtkSessionLockInstance *instance, gpointer data) { shell_set_locked(TRUE); }

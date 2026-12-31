@@ -80,6 +80,7 @@ static void on_about_to_sleep(GVariant *params, gpointer data)
 static void on_resumed(GVariant *params, gpointer data)
 {
     wl_screens_power(TRUE);
+    lock_refresh_clock();
     if (g_settings_get_boolean(andesite_settings(), "night-light-schedule"))
         update_night(NULL);
 }
