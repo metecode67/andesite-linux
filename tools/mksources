@@ -53,10 +53,11 @@ def main():
             out = work / f"{prefix}-sources-{i + 1}.tar"
             with tarfile.open(out, "w") as t:
                 for n in parts[i]:
-                    info = t.gettarinfo(files[n], f"sources/{n}")
-                    info.uid = info.gid = 0
-                    info.uname = info.gname = "root"
                     with open(files[n], "rb") as f:
+                        # Pack the opened archive, not the path of a cache symlink.
+                        info = t.gettarinfo(arcname=f"sources/{n}", fileobj=f)
+                        info.uid = info.gid = 0
+                        info.uname = info.gname = "root"
                         t.addfile(info, f)
             return out
         with ThreadPoolExecutor(2) as pool:
