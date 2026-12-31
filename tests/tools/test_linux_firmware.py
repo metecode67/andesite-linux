@@ -48,6 +48,46 @@ class Firmware(unittest.TestCase):
                         subprocess.check_output(["zstd", "-qdc", str(link.resolve(strict=True))]),
                         source.read_bytes())
 
+    def test_oem_sensor_hub_aliases_survive_split(self):
+        # WHENCE 20261224: the kernel requests intel/ish/... names, but the
+        # actual ThinkPad and Dell payloads live in separate vendor trees.
+        targets = {
+            "intel/ish/ish_lnlm_53c4ffad_a672a235.bin":
+                "LENOVO/ish/ish_lnlm_lenovo_X9-14_2025_5.8.36.09092.bin",
+            "intel/ish/ish_lnlm_39ceeaf8.bin":
+                "dell/ish/ish_lnlm_39ceeaf8_58.7727.0.bin",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src, pkg, subpkg = (root / p for p in ("src", "pkg", "intel"))
+            lines = []
+            for path in (*targets.values(), "i915/fixture.bin", "dell/other.bin"):
+                payload = src / path
+                payload.parent.mkdir(parents=True, exist_ok=True)
+                payload.write_bytes(path.encode())
+                lines.append(f"File: {path}")
+            for link, target in targets.items():
+                lines.append(f"Link: {link} -> ../../{target}")
+            (src / "WHENCE").write_text("\n".join(lines) + "\n")
+            (src / "LICENSE").touch()
+            (src / "LICENSES").mkdir()
+            (src / "LICENSES/fixture").touch()
+            env = dict(os.environ, SRC=str(src), PKG=str(pkg),
+                       SUBPKG=str(subpkg), JOBS="2")
+            subprocess.run(
+                ["bash", "-ec", '. "$1"; package; package_linux_firmware_intel',
+                 "firmware", str(RECIPE)], env=env, cwd=src, check=True, timeout=15)
+            fw = pkg / "usr/lib/firmware"
+            for link, target in targets.items():
+                with self.subTest(link=link):
+                    alias = fw / (link + ".zst")
+                    self.assertTrue(alias.is_symlink())
+                    self.assertEqual(alias.resolve(strict=True), fw / (target + ".zst"))
+                    self.assertEqual(subprocess.check_output(["zstd", "-qdc", alias.resolve(strict=True)]),
+                                     (src / target).read_bytes())
+            self.assertFalse((fw / "dell/other.bin.zst").exists())
+            self.assertTrue((subpkg / "usr/lib/firmware/i915/fixture.bin.zst").is_file())
+
     def test_ti_audio_firmware_kept(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

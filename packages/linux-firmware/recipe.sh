@@ -1,6 +1,6 @@
 name=linux-firmware
 version=20261224
-release=3
+release=4
 summary="Firmware for wireless, Bluetooth, network, sound and storage devices"
 url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
 license="custom: redistributable, see WHENCE"
@@ -26,6 +26,8 @@ class() {
 	# Audio amplifier firmware used by x86 laptops; the other ti/ files are
 	# for ARM boards.
 	ti/audio/*) echo main ;;
+	# Targets of the Intel sensor hub aliases in intel/ish/ on x86 laptops.
+	LENOVO/ish/*|dell/ish/*) echo main ;;
 	mrvl/prestera/*|mrvl/cpt*|qcom/*|dpaa2/*|ti/*|ti-keystone/*|amlogic/*|arm/*|nxp/*|imx/*|cnm/*|s5p-*|r8a77*|\
 	rcar*|meson/*|rockchip/*|powervr/*|ueagle*|inside-secure/*|mediatek/mt8*|mediatek/sof*|mediatek/mt79[0-9]*soc*|\
 	mediatek/mt798*|mediatek/mt7996/*|mediatek/mt7988*|mediatek/mt7622*|ath10k/WCN3990/*|ath10k/QCA4019/*|ath11k/IPQ*|ath12k/IPQ*|ath11k/QCN*|\
