@@ -399,8 +399,7 @@ def install_interactive(ctx, work):
         vm.wait_picture("grub", 90)
         vm.key("t")
         time.sleep(5 * SLOW)
-        while vm.is_splash() or vm.colors("probe") < 3:
-            time.sleep(1)
+        vm.wait_picture("console", 120, at_least=3, skip_splash=True)
         time.sleep(5 * SLOW)
         step("andesite-install\n", "1-welcome", 1.5)
         step("\n", None, 1.5)
@@ -424,10 +423,8 @@ def install_interactive(ctx, work):
         step("\n")
         step("erase\n", "10-progress", 10)
         end = time.time() + 900 * SLOW
-        while not vm.proc.poll() and time.time() < end:  # "Restart now" is the default; keys are ignored before
+        while vm.proc.poll() is None and time.time() < end:  # "Restart now" is the default; keys are ignored before
             step("\n", None, 5)
-            if vm.proc.poll() is not None:
-                break
         check(vm.proc.poll() is not None, "the installer did not restart the computer")
     with VM(work, "columns", uefi=True, disks=[disk], log=say) as vm:
         vm.wait_picture("grub", 60)

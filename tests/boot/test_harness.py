@@ -20,6 +20,50 @@ boot = runpy.run_path(str(RUNNER))
 
 
 class Harness(unittest.TestCase):
+    def probe(self, data):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        vm = VM.__new__(VM)
+        vm.name, vm.dir = "display", Path(tmp.name)
+        vm.command = lambda cmd, filename: Path(filename).write_bytes(data)
+        return vm
+
+    def test_probe_pixel_boundaries(self):
+        # The first colour starts with whitespace. It is part of the image.
+        data = bytearray(b"\n\x20\x40" * 98)
+        data[-3:] = b"\n\x20\x41"
+        vm = self.probe(b"P6\n98 1\n255\n" + data)
+        self.assertEqual(vm.colors("probe"), 2)
+        self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_scaled_screen_probes(self):
+        w, h = 640, 480
+        data = bytearray(w * h * 3)
+        for y in (105, 451 + 14):
+            offset = ((h * y // 800) * w + w // 2) * 3
+            data[offset:offset + 3] = bytes([244, 128, 45])
+        vm = self.probe(b"P6\n640 480\n255\n" + data)
+        self.assertTrue(vm.is_splash())
+        self.assertTrue(vm.accent_at(640, 451))
+        self.assertFalse(vm.accent_at(650, 451))
+        self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_bad_screendump(self):
+        for data in (b"", b"P6\n0 0\n255\n", b"P6\n800 600\n255\nabc"):
+            vm = self.probe(data)
+            with self.subTest(data=data), self.assertRaisesRegex(Failure, "display.*screendump"):
+                vm.is_splash()
+            self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_console_wait_times_out_on_a_stuck_splash(self):
+        vm = self.probe(b"")
+        vm.proc = SimpleNamespace(poll=lambda: None)
+        vm.colors, vm.is_splash, vm.screenshot = Mock(return_value=250), Mock(return_value=True), Mock()
+        with patch("vm.time.monotonic", side_effect=[0, 1, 1000]), patch("vm.time.sleep"):
+            with self.assertRaisesRegex(Failure, "console"):
+                vm.wait_picture("console", 90, at_least=3, skip_splash=True)
+        vm.screenshot.assert_called_once_with("console-timeout")
+
     def test_selection(self):
         def run(*args):
             return subprocess.run([sys.executable, RUNNER, *args], capture_output=True, text=True)
