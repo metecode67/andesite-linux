@@ -119,12 +119,27 @@ def files(d):
 
 
 def settings(d):
+    # A DHCP adapter with an effective resolver, but no explicit override.
+    d.put("sys/class/net/eth0/type", "1\n")
+    (d.root / "sys/class/net/eth0/device").mkdir()
+    d.put("etc/resolv.conf", "nameserver 192.0.2.53\n")
+    d.put("etc/dhcpcd.conf", "hostname\n")
     p = d.start("settings/andesite-settings")
     for page in re.findall(r"X\((\w+)\)", re.search(r"#define PAGES\(X\)((?:.*\\\n)*.*)", (TOP / "src/shell/settings/settings.h").read_text())[1]):
         d.call("org.andesite.Settings", "/org/andesite/Settings", "org.freedesktop.Application", "ActivateAction",
                "(sava{sv})", "page", [GLib.Variant("s", page)], {})
         time.sleep(0.4)  # the pages fade
         yield f"settings, {page}", p
+        if page == "network":
+            def press(name):
+                target = d.wait(lambda: next((n for n in d.bus.tree(p.pid).walk() if n.role == "button"
+                                              and n.name == name and n.has(atspi.SHOWING, atspi.SENSITIVE)), None))
+                d.bus.press(target)
+
+            press("Change the addresses")
+            press("Apply")
+            d.wait(lambda: "dhcpcd --rebind eth0" in d.ran())
+            yield "settings, network: Apply keeps automatic DNS automatic", d.read("etc/dhcpcd.conf") == "hostname\n"
         if page == "look":
             chosen = [n.name for n in d.bus.tree(p.pid).walk() if n.role == "radio" and n.has(atspi.CHECKED, atspi.SHOWING)]
             yield f"settings, {page}: the chosen style and accent are told ({', '.join(chosen)})", {"Taskbar", "Dark", "Ember"} <= set(chosen)
