@@ -12,10 +12,9 @@ static const char *sort_key(GFileInfo *info, const char *attr, gboolean fold)
   const char *name = g_file_info_get_display_name(info);
   g_autofree char *folded = fold ? g_utf8_casefold(name, -1) : NULL;
   g_autofree char *collated = g_utf8_collate_key_for_filename(folded ? folded : name, -1);
-  if (!collated)
-    collated = g_strdup("");
   g_file_info_set_attribute_string(info, attr, collated);
-  return g_file_info_get_attribute_string(info, attr);
+  key = g_file_info_get_attribute_string(info, attr);
+  return key ? key : ""; /* an info with an attribute mask refuses to keep it */
 }
 
 int files_name_compare(gconstpointer a, gconstpointer b, gpointer data)

@@ -293,7 +293,8 @@ static void on_suggestions(GObject *source, GAsyncResult *result, gpointer data)
     if (self) {
         if (found && !self->closing && self->suggest_generation == req->generation &&
             g_str_equal(gtk_editable_get_text(GTK_EDITABLE(self->entry)), req->text) &&
-            (gtk_widget_get_state_flags(self->entry) & GTK_STATE_FLAG_FOCUS_WITHIN)) {
+            (gtk_widget_get_state_flags(self->entry) & GTK_STATE_FLAG_FOCUS_WITHIN) &&
+            !(gtk_widget_get_visible(self->popover) && gtk_list_box_get_selected_row(GTK_LIST_BOX(self->list)))) {
             gtk_list_box_remove_all(GTK_LIST_BOX(self->list));
             show_suggestions(self, req->text, found);
         }
@@ -311,13 +312,14 @@ static void on_typed(GtkEditable *e, BrowserWindow *self)
         return;
     const char *text = gtk_editable_get_text(e);
     g_object_set_data(G_OBJECT(self->entry), "edited", GINT_TO_POINTER(1));
-    gtk_list_box_remove_all(GTK_LIST_BOX(self->list));
     if (!*text || !(gtk_widget_get_state_flags(self->entry) & GTK_STATE_FLAG_FOCUS_WITHIN)) {
         hide_suggestions(self);
         return;
     }
     cancel_suggestions(self);
-    gtk_popover_popdown(GTK_POPOVER(self->popover));
+    /* What was found before stays in view until the new answer is there, or the list would flicker with
+     * every letter. Enter must not open a row chosen for the old text. */
+    gtk_list_box_unselect_all(GTK_LIST_BOX(self->list));
     SuggestRequest *req = g_new0(SuggestRequest, 1);
     g_weak_ref_init(&req->window, self);
     req->cancel = g_cancellable_new();
