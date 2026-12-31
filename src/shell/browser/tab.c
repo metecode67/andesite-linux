@@ -20,7 +20,7 @@ G_DEFINE_FINAL_TYPE(BrowserTab, browser_tab, GTK_TYPE_BOX)
 enum { CHANGED, OPEN_TAB, CLOSE, FULLSCREEN, N_SIGNALS };
 static guint signals[N_SIGNALS];
 
-typedef struct { WebKitPermissionRequest *request; char *origin, *key, *text; } Ask;
+typedef struct { WebKitPermissionRequest *request; char *origin, *keys[3], *text; } Ask;
 
 static void changed(BrowserTab *self) { g_signal_emit(self, signals[CHANGED], 0); }
 
@@ -265,7 +265,8 @@ static void ask_free(Ask *a)
 {
     g_object_unref(a->request);
     g_free(a->origin);
-    g_free(a->key);
+    for (int i = 0; a->keys[i]; i++)
+        g_free(a->keys[i]);
     g_free(a->text);
     g_free(a);
 }
@@ -286,10 +287,12 @@ static void answer(BrowserTab *self, gboolean allow, gboolean remember)
     if (allow) webkit_permission_request_allow(a->request);
     else webkit_permission_request_deny(a->request);
     if (remember && !self->private) {
-        if (a->key && g_str_equal(a->key, "screen"))
-            store_set_site(a->origin, a->key, allow ? NULL : "block");
-        else
-            store_set_site(a->origin, a->key, allow ? "allow" : "block");
+        for (int i = 0; a->keys[i]; i++) {
+            if (g_str_equal(a->keys[i], "screen"))
+                store_set_site(a->origin, a->keys[i], allow ? NULL : "block");
+            else
+                store_set_site(a->origin, a->keys[i], allow ? "allow" : "block");
+        }
     }
     ask_free(a);
     show_ask(self);
@@ -300,41 +303,54 @@ static void on_block(GtkButton *b, BrowserTab *self) { answer(self, FALSE, TRUE)
 
 static gboolean on_permission(WebKitWebView *v, WebKitPermissionRequest *request, BrowserTab *self)
 {
-    const char *key = NULL, *what = NULL;
+    const char *keys[3] = { NULL, NULL, NULL }, *what = NULL;
     if (WEBKIT_IS_GEOLOCATION_PERMISSION_REQUEST(request)) {
-        key = "location"; what = "know where you are";
+        keys[0] = "location"; what = "know where you are";
     } else if (WEBKIT_IS_NOTIFICATION_PERMISSION_REQUEST(request)) {
-        key = "notifications"; what = "show notifications";
+        keys[0] = "notifications"; what = "show notifications";
     } else if (WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request)) {
         gboolean camera = webkit_user_media_permission_is_for_video_device(WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request));
         gboolean sound = webkit_user_media_permission_is_for_audio_device(WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request));
         gboolean display = webkit_user_media_permission_is_for_display_device(WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request));
-        key = display ? "screen" : camera ? "camera" : "microphone";
-        what = display ? "see your screen" : camera && sound ? "use your camera and microphone" : camera ? "use your camera" : "use your microphone";
+        if (display) {
+            keys[0] = "screen"; what = "see your screen";
+        } else if (camera || sound) {
+            int n = 0;
+            if (camera) keys[n++] = "camera";
+            if (sound) keys[n++] = "microphone";
+            what = camera && sound ? "use your camera and microphone" : camera ? "use your camera" : "use your microphone";
+        } else {
+            webkit_permission_request_deny(request);
+            return TRUE;
+        }
     } else if (WEBKIT_IS_POINTER_LOCK_PERMISSION_REQUEST(request)) {
         webkit_permission_request_allow(request); /* Esc ends it */
         return TRUE;
     } else if (WEBKIT_IS_CLIPBOARD_PERMISSION_REQUEST(request)) {
-        key = "clipboard"; what = "read what you copied";
+        keys[0] = "clipboard"; what = "read what you copied";
     } else {
         webkit_permission_request_deny(request);
         return TRUE;
     }
     char *origin = origin_of(webkit_web_view_get_uri(v));
-    g_autofree char *choice = store_site(origin, key);
-    if (!origin || g_str_equal(choice, "block") || g_queue_get_length(&self->asks) >= 6) {
+    SiteDecision decision = store_site_decision(origin, keys);
+    if (!origin || decision == SITE_BLOCK || g_queue_get_length(&self->asks) >= 6) {
         webkit_permission_request_deny(request);
         g_free(origin);
         return TRUE;
     }
-    if (!self->private && g_str_equal(choice, "allow") && !g_str_equal(key, "screen")) {
+    if (!self->private && decision == SITE_ALLOW) {
         webkit_permission_request_allow(request);
         g_free(origin);
         return TRUE;
     }
     g_autofree char *site = address_for_display(origin);
     Ask *a = g_new0(Ask, 1);
-    *a = (Ask){ g_object_ref(request), origin, g_strdup(key), g_strdup_printf("%s wants to %s.", site, what) };
+    a->request = g_object_ref(request);
+    a->origin = origin;
+    for (int i = 0; keys[i]; i++)
+        a->keys[i] = g_strdup(keys[i]);
+    a->text = g_strdup_printf("%s wants to %s.", site, what);
     g_queue_push_tail(&self->asks, a);
     show_ask(self);
     return TRUE;

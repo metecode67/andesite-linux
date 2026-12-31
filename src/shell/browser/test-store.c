@@ -15,6 +15,30 @@ static gboolean file_contains(const char *path, const char *needle)
     return FALSE;
 }
 
+static void test_site_permissions(void)
+{
+    store_init();
+    const char *origin = "https://meet.example";
+    const char *both[] = { "camera", "microphone", NULL };
+    const char *camera[] = { "camera", NULL };
+    const char *screen[] = { "screen", NULL };
+    g_assert_cmpint(store_site_decision(origin, both), ==, SITE_ASK);
+    store_set_site(origin, "camera", "allow");
+    g_assert_cmpint(store_site_decision(origin, camera), ==, SITE_ALLOW);
+    g_assert_cmpint(store_site_decision(origin, both), ==, SITE_ASK); /* microphone has not been allowed */
+    store_set_site(origin, "microphone", "block");
+    g_assert_cmpint(store_site_decision(origin, both), ==, SITE_BLOCK); /* a block wins over an allow */
+    g_assert_cmpint(store_site_decision(origin, camera), ==, SITE_ALLOW);
+    store_set_site(origin, "microphone", "allow");
+    g_assert_cmpint(store_site_decision(origin, both), ==, SITE_ALLOW);
+    store_set_site(origin, "screen", "allow");
+    g_assert_cmpint(store_site_decision(origin, screen), ==, SITE_ASK); /* screen sharing always asks */
+    store_set_site(origin, "screen", "block");
+    g_assert_cmpint(store_site_decision(origin, screen), ==, SITE_BLOCK);
+    g_assert_cmpint(store_site_decision(origin, NULL), ==, SITE_ASK);
+    store_close();
+}
+
 static void test_forgetting(void)
 {
     store_init();
@@ -140,6 +164,7 @@ int main(int argc, char **argv)
     g_test_add_func("/browser/suggestions", test_suggestions);
     g_test_add_func("/browser/origins", test_origins);
     g_test_add_func("/browser/site-settings", test_site_settings);
+    g_test_add_func("/browser/site-permissions", test_site_permissions);
     g_test_add_func("/browser/forgetting", test_forgetting);
     return g_test_run();
 }

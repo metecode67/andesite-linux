@@ -20,6 +20,9 @@ void store_set_bookmark(const char *uri, const char *title, gboolean on);
 char *store_site(const char *origin, const char *key);
 void store_set_site(const char *origin, const char *key, const char *value);  /* NULL forgets */
 void store_forget_sites(void);
+/* How to answer a request that needs every key in a NULL-terminated list. */
+typedef enum { SITE_ASK, SITE_ALLOW, SITE_BLOCK } SiteDecision;
+SiteDecision store_site_decision(const char *origin, const char *keys[]);
 char *origin_of(const char *uri);                          /* NULL if none */
 /* Preferences: "search", "restore", "block", "https". */
 char *pref_get(const char *key, const char *fallback);
