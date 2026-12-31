@@ -13,6 +13,7 @@ SCRIPT = LIB / "andesite-install"
 # rather than running any installer command, even when CI runs as root.
 STUBS = r'''
 . "$ANDESITE_INSTALL_LIB/andesite-install"
+LOG="${ANDESITE_TARGET:-/tmp}/andesite-install-test.log"
 MODE=manual
 BOOT_DISK=none
 uefi() { return 1; }
@@ -385,6 +386,53 @@ install_boot
         self.assertEqual(log.count("mkswap /dev/data2"), 1)
         self.assertLess(log.index("mount /dev/data1 "), log.index("mount /dev/data3 "))
         self.assertIn("SWAP=0", log)
+
+
+class WriteFailures(unittest.TestCase):
+    """A target that fills up must stop the install, not be called a success."""
+
+    def run_target(self, setup, commands):
+        with tempfile.TemporaryDirectory() as target:
+            setup(Path(target))
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), ANDESITE_TARGET=target)
+            return subprocess.run(["bash", "-c", STUBS + commands], env=env,
+                                  text=True, capture_output=True, timeout=5)
+
+    def test_configuration_write_failure_is_not_ignored(self):
+        def setup(t):
+            (t / "etc").mkdir()
+            for name in ("fstab", "hosts", "vconsole.conf", "group"):
+                (t / "etc" / name).write_text("")
+            (t / "etc/fstab.new").mkdir()  # cannot be replaced by a file
+        r = self.run_target(setup, r'''
+PROFILE=standard FSTAB="UUID=id / ext4 rw 0 1"$'\n' KEYMAP=us XKB_LAYOUT=us XKB_VARIANT= LANGUAGE= HOSTNAME=rock TIMEZONE=UTC
+T=$ANDESITE_TARGET
+in_target() { echo "$*"; }
+set_password() { :; }
+configure_system
+''')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("Cannot write /etc/fstab", r.stderr)
+
+    def test_boot_configuration_write_failure_stops_before_initramfs(self):
+        def setup(t):
+            (t / "etc/default").mkdir(parents=True)
+            (t / "etc/andesite").mkdir(parents=True)
+            (t / "etc/mkinitramfs.conf").write_text("CRYPTSETUP=auto\n")
+            (t / "etc/mkinitramfs.conf.new").mkdir()
+            (t / "etc/default/grub").write_text('GRUB_CMDLINE_LINUX=""\n')
+        r = self.run_target(setup, r'''
+T=$ANDESITE_TARGET
+KERNEL_OPTIONS=
+CRYPT_DEV=/dev/data4
+BOOT_DISK=none
+in_target() { echo "in_target $*"; }
+mountpoint() { return 1; }
+install_boot
+''')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("Cannot write /etc/mkinitramfs.conf", r.stderr)
+        self.assertNotIn("in_target", r.stdout)
 
 
 if __name__ == "__main__":
