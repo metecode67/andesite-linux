@@ -1,6 +1,6 @@
 name=quarry
 version=1.0
-release=13
+release=14
 summary="The Andesite Linux package manager"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"

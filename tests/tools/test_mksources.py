@@ -82,6 +82,30 @@ class MkSources(unittest.TestCase):
         self.assertIn(f"{hashlib.sha256(packed).hexdigest()}  beta.tar.gz  beta 1.0\n", listing)
         self.assertNotIn("content:", listing)
 
+    def test_packs_bytes_from_a_linked_source_cache_entry(self):
+        # A maintainer reuses a verified distfile from a separate cache. The
+        # release must remain usable without that cache or its directory layout.
+        blob = self.root / "distfiles" / "shared.tar.gz"
+        blob.parent.mkdir()
+        with tarfile.open(blob, "w:gz") as upstream:
+            info = tarfile.TarInfo("alpha/README")
+            content = b"fixture source\n"
+            info.size = len(content)
+            upstream.addfile(info, io.BytesIO(content))
+        data = blob.read_bytes()
+        (self.sources / "alpha.tar.gz").symlink_to(blob)
+        digest = hashlib.sha256(data).hexdigest()
+        self.recipe("alpha", "https://example.invalid/alpha.tar.gz", digest)
+
+        self.run_tool(self.out)
+        blob.unlink()
+        with tarfile.open(self.out / "andesite-1.0-sources-1.tar") as t:
+            member = t.getmember("sources/alpha.tar.gz")
+            self.assertTrue(member.isfile(), "release contains a cache link instead of the archive")
+            self.assertEqual(t.extractfile(member).read(), data)
+        listing = (self.out / "andesite-1.0-sources.txt").read_text()
+        self.assertIn(f"{digest}  alpha.tar.gz  alpha 1.0\n", listing)
+
     def test_failed_pack_keeps_the_old_release_and_cleans_up(self):
         alpha = self.source("alpha.tar.zst", b"alpha archive\n")
         self.recipe("alpha", "https://example.invalid/alpha.tar.zst", alpha)

@@ -77,9 +77,11 @@ class Recipes(unittest.TestCase):
     def test_license_expressions(self):
         good = ('"MIT"', '"GPL-2.0-or-later AND LGPL-2.1-or-later"', '"Apache-2.0 OR MIT"',
                 '"GPL-3.0-only WITH GCC-exception-3.1"', '"(MIT OR Apache-2.0) AND BSD-3-Clause"',
-                '"custom: Intel Microcode License"', '"LicenseRef-Proprietary"')
+                '"custom: Intel Microcode License"', '"LicenseRef-Proprietary"',
+                '"GPL-2.0+"', '"GPL-2.0-or-later+"')
         bad = ('"GPL-2.0-only LGPL-2.1-only"', '"MIT AND"', '"MIT and Apache-2.0"', '"MIT, Apache-2.0"',
-               '"(MIT OR Apache-2.0"', '"MIT WITH"')
+               '"(MIT OR Apache-2.0"', '"MIT WITH"', '"GPL-2.0++"', '"MIT++"', '"++/MIT"',
+               '"LicenseRef-Proprietary+"', '"GPL-2.0+foo"')
         for license in good:
             with self.subTest(license=license):
                 self.recipe("app", license=license)
