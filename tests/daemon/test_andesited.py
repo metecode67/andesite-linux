@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -94,6 +95,7 @@ def png(w=64, h=64):
 @unittest.skipUnless(os.geteuid() == 0, "needs root")
 class Base(unittest.TestCase):
     live = first_start = False
+    wrapper = ()  # goes before the daemon's command
 
     def setUp(self):
         self.t = Path(tempfile.mkdtemp(prefix="andesited-test."))
@@ -110,7 +112,7 @@ class Base(unittest.TestCase):
         self.log = open(self.t / "log", "w+")
         self.addCleanup(self.log.close)
         self.before_daemon()
-        self.d = self.spawn(ANDESITED, "--session", "--root", self.root, "--bin", self.bin, stderr=self.log, env=dict(
+        self.d = self.spawn(*self.wrapper, ANDESITED, "--session", "--root", self.root, "--bin", self.bin, stderr=self.log, env=dict(
             os.environ, DBUS_SESSION_BUS_ADDRESS=self.address, G_MESSAGES_DEBUG="", ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1"))
         self.addCleanup(self.check_daemon)
         self.anna, self.ben = self.client(ANNA), self.client(BEN)
@@ -214,6 +216,18 @@ class Base(unittest.TestCase):
         self.assertEqual(e.exception.name, name, e.exception.text)
         return e.exception.text
 
+    def meanwhile(self, slow, other):
+        """Do something slow. How long it took, and the longest that another caller waited for an answer until then."""
+        waits, start = [0], time.time()
+        t = threading.Thread(target=slow)
+        t.start()
+        while t.is_alive():
+            before = time.time()
+            other.get("Host.OsName")
+            waits.append(time.time() - before)
+        t.join()
+        return time.time() - start, max(waits)
+
     def unlock(self, client, admin="anna", password="secret"):
         return client.call("Auth.UnlockFor", "sss", client.name, admin, password)
 
@@ -291,25 +305,36 @@ class Permissions(Base):
         self.assertNotIn("guess", log)
         self.assertNotIn("secret", log)
 
+    def test_guessing_at_once(self):
+        """Guesses that arrive together are counted one after the other."""
+        r = self.many(BEN, 20, "Auth", "CheckPassword", "guess")
+        self.assertEqual((r.count("False"), sum("Busy" in x for x in r)), (3, 17))
+        self.assertTrue(self.anna.call("Auth.CheckPassword", "s", "secret"))
+
+    def many(self, uid, n, iface, method, arg):
+        """Send the same call n times without waiting: the answers."""
+        r = subprocess.run(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-Ic", """
+import sys, gi
+from gi.repository import Gio, GLib
+address, n, iface, method, arg = sys.argv[1:]
+b = Gio.DBusConnection.new_for_address_sync(address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+loop, left = GLib.MainLoop(), [int(n)]
+def done(c, r):
+    try: print(*c.call_finish(r).unpack())
+    except GLib.Error as e: print(e.message)
+    left[0] -= 1
+    left[0] or loop.quit()
+for i in range(int(n)):
+    b.call("org.andesite.System1", "/org/andesite/System1", "org.andesite.System1." + iface, method, GLib.Variant("(s)", (arg,)), None, 0, 30000, None, done)
+loop.run()
+""", self.address, str(n), iface, method, arg], capture_output=True, text=True, check=True)
+        return r.stdout.splitlines()
+
     def test_flood(self):
         """One user cannot start programs without end, and does not get in the way of another."""
         self.fake("quarry", "sleep 2")
-        r = subprocess.run(["setpriv", f"--reuid={BEN}", f"--regid={BEN}", "--clear-groups", PY, "-Ic", """
-import sys, gi
-from gi.repository import Gio, GLib
-b = Gio.DBusConnection.new_for_address_sync(sys.argv[1], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
-loop, left, busy = GLib.MainLoop(), [120], [0]
-def done(c, r):
-    try: c.call_finish(r)
-    except GLib.Error as e: busy[0] += "Error.Busy" in e.message
-    left[0] -= 1
-    left[0] or loop.quit()
-for i in range(120):
-    b.call("org.andesite.System1", "/org/andesite/System1", "org.andesite.System1.Packages", "OwnerOf", GLib.Variant("(s)", ("/x",)), None, 0, 30000, None, done)
-loop.run()
-print(busy[0])
-""", self.address], capture_output=True, text=True, check=True)
-        self.assertEqual(int(r.stdout), 120 - 64)
+        r = self.many(BEN, 120, "Packages", "OwnerOf", "/x")
+        self.assertEqual(sum("Error.Busy" in x for x in r), 120 - 64)
         self.anna.call("Users.ListUsers")
         self.ben.call("Users.ListUsers")
 
@@ -466,6 +491,16 @@ class Users(Base):
         for word in ("reset", "hunter2"):
             self.assertNotIn(word, log)
 
+    def test_password_keeps_nobody_waiting(self):
+        """useradd or passwd may hold the lock of the password file for a while."""
+        lock = self.put("etc/shadow.lock", str(os.getpid()))
+        took, waited = self.meanwhile(lambda: self.denied("Failed", self.ben, "Users.SetPassword", "sss", "ben", "hunter2", "new one"), self.anna)
+        self.assertGreater(took, 0.9)
+        self.assertLess(waited, took / 2)
+        lock.write_text(str(self.d.pid))  # left over from before a restart: nobody else can have this PID
+        self.ben.call("Users.SetPassword", "sss", "ben", "hunter2", "new one")
+        self.assertTrue(self.ben.call("Auth.CheckPassword", "s", "new one"))
+
     def test_names_and_admin(self):
         self.ben.signals(0)
         self.ben.call("Users.SetFullName", "ss", "ben", "Ben Stein")
@@ -477,6 +512,24 @@ class Users(Base):
         self.assertTrue(self.user("ben")["admin"])
         self.anna.call("Users.SetAdmin", "sb", "anna", False)
         self.assertFalse(self.user("anna")["admin"])
+
+    def test_last_administrators_at_once(self):
+        """Two administrators, and both are taken away before the first change is done."""
+        self.unlock(self.anna)
+        self.anna.call("Users.SetAdmin", "sb", "ben", True)
+        real = shutil.which("gpasswd", path="/usr/bin:/usr/sbin")
+        (self.bin / "gpasswd").unlink()
+        self.fake("gpasswd", f'sleep 0.5; exec {real} "$@"')
+        self.unlock(self.ben, "ben", "hunter2")
+        t = threading.Thread(target=lambda: self.anna.call("Users.SetAdmin", "sb", "ben", False))
+        t.start()
+        self.wait(lambda: any(x.startswith("gpasswd") for x in self.ran()))
+        self.assertIn("only administrator", self.denied("NotAllowed", self.ben, "Users.SetAdmin", "sb", "anna", False))
+        self.assertIn("only administrator", self.denied("NotAllowed", self.ben, "Users.DeleteUser", "sb", "anna", False))
+        t.join()
+        self.assertEqual([u["name"] for u in self.ben.call("Users.ListUsers") if u["admin"]], ["anna"])
+        self.anna.call("Users.SetAdmin", "sb", "ben", True)
+        self.anna.call("Users.SetAdmin", "sb", "anna", False)  # not counted any more
 
     def test_icon(self):
         self.ben.call("Users.SetIcon", "say", "ben", png().hex())
@@ -556,6 +609,7 @@ class ServicesTest(Base):
         (self.root / "etc/dinit.d/boot.d/dbus").symlink_to("/usr/lib/dinit.d/dbus")
         self.fake("dinitctl", 'if [ "$1" = list ]; then echo "[{+}     ] dbus (pid: 12)"; echo "[     {X}] sshd (exit status: 1)"; fi')
         self.fake("service", '[ "$1" = logs ] && printf "line one\\nline two\\n"; true')
+        self.fake("dinit-monitor", "exec sleep 20")
 
     def test_all(self):
         s = {x["name"]: x for x in self.ben.call("Services.ListServices")}
@@ -573,6 +627,16 @@ class ServicesTest(Base):
         self.denied("NotAllowed", self.anna, "Services.SetEnabled", "sb", "dbus", False)
         for bad in ("../../etc/passwd", "--help", "nothing", "", "getty", "a/b"):
             self.denied("InvalidArgument", self.anna, "Services.Start", "s", bad)
+
+    def watched(self):
+        return [set(x.split("%n ")[1].split()) for x in (self.t / "ran").read_text().splitlines() if x.startswith("dinit-monitor")]
+
+    def test_watching(self):
+        """A service that is enabled later is watched as well, and a dangling link does not end the watching."""
+        self.wait(lambda: self.watched() == [{"dbus", "getty@tty1"}])
+        (self.root / "etc/dinit.d/boot.d/sshd").symlink_to("/usr/lib/dinit.d/sshd")
+        (self.root / "etc/dinit.d/boot.d/gone").symlink_to("/usr/lib/dinit.d/gone")
+        self.wait(lambda: self.watched()[1:] == [{"dbus", "getty@tty1", "sshd"}], 5)
 
     def test_logs_failure(self):
         self.fake("service", '[ "$1" = logs ] && { echo "service: cannot read the log" >&2; exit 1; }; true')
@@ -594,7 +658,7 @@ class NetworkTest(Base):
         self.put("etc/dhcpcd.conf", "hostname\n")
 
     def before_daemon(self):
-        self.iwd = self.spawn(PY, "-I", HERE / "fake_iwd.py", self.address, stdout=subprocess.PIPE, text=True)
+        self.iwd = self.spawn(PY, "-I", HERE / "fake_iwd.py", self.address, self.t / "slow", stdout=subprocess.PIPE, text=True)
 
     def networks(self):
         return {n["ssid"]: n for n in self.ben.call("Network.ListWifi")}
@@ -632,6 +696,16 @@ class NetworkTest(Base):
         self.ben.call("Network.ScanWifi")
         log = (self.t / "log").read_text()
         self.assertNotIn("horse", log)
+
+    def test_new_password_keeps_nobody_waiting(self):
+        self.wait(lambda: len(self.networks()) == 4)
+        self.ben.call("Network.ConnectWifi", "ss", "Home", "correct horse")
+        self.wait(lambda: self.networks()["Home"]["known"])
+        (self.t / "slow").write_text("1")  # iwd takes a second to forget the old password
+        took, waited = self.meanwhile(lambda: self.ben.call("Network.ConnectWifi", "ss", "Home", "correct horse"), self.anna)
+        self.assertGreater(took, 0.9)
+        self.assertLess(waited, took / 2)
+        self.assertEqual(self.iwd.stdout.readline() + self.iwd.stdout.readline(), "passphrase correct horse\n" * 2)
 
     def test_wifi_off(self):
         self.wait(lambda: self.networks())
@@ -689,6 +763,35 @@ class NetworkTest(Base):
             self.denied("InvalidArgument", self.anna, "Network.SetAddressing", "sa{sv}", dev, good)
         self.anna.call("Network.SetAddressing", "sa{sv}", "eth0", {"dhcp": ["b", True]})
         self.assertEqual(self.read("etc/dhcpcd.conf"), "hostname\n")
+
+
+class NetworkEvents(NetworkTest):
+    wrapper = ("unshare", "--net")
+
+    def event(self, up):
+        """The kernel reports something about the loopback device, which is not in the list."""
+        subprocess.run(["nsenter", f"--net=/proc/{self.d.pid}/ns/net", sys.executable, "-Ic", "import fcntl, socket, struct\n"
+                        f"fcntl.ioctl(socket.socket(), 0x8914, struct.pack('16sH22x', b'lo', {int(up)}))"], check=True)  # SIOCSIFFLAGS
+
+    def announced(self, seconds):
+        return [s[2] for s in self.ben.signals(seconds)].count("DevicesChanged")
+
+    def test_changes(self):
+        self.event(True)
+        self.announced(0.7)
+        self.event(False)
+        self.assertEqual(self.announced(0.7), 0)
+        self.put("sys/class/net/wlan0/carrier", "0\n")
+        self.event(True)
+        self.assertEqual(self.announced(0.7), 1)
+        self.put("etc/resolv.conf", "nameserver 192.168.1.2\n")
+        self.assertEqual(self.announced(1), 1)
+        self.assertEqual(self.ben.call("Network.ListDevices")[0]["dns"], ["192.168.1.2"])
+
+
+for name in dir(NetworkTest):  # they need no events
+    if name.startswith("test_"):
+        setattr(NetworkEvents, name, None)
 
 
 class PackagesTest(Base):
@@ -795,6 +898,41 @@ class PackagesTest(Base):
         self.put("junk", "junk")
         state, text = self.finish(self.anna, self.anna.call("Packages.Install", "as", [str(self.root / "junk")]))
         self.assertEqual(state, "failed")
+
+    def test_copying_a_file_keeps_nobody_waiting(self):
+        self.unlock(self.anna)
+        f = self.t / "big.qpk"
+        with open(f, "wb") as o:
+            o.truncate(256 << 20)
+        os.chown(f, ANNA, ANNA)
+        jobs = []
+
+        def fine():
+            took, waited = self.meanwhile(lambda: jobs.append(self.anna.call("Packages.Install", "as", [str(f)])), self.ben)
+            self.assertEqual(self.finish(self.anna, jobs[-1])[0], "failed")
+            return waited < took / 2
+        self.assertTrue(any(fine() for _ in range(3)))
+        self.assertEqual(list((self.root / "var/cache/andesite/uploads").iterdir()), [])
+
+    def test_changed_once(self):
+        """Programs load the list of packages again for each of these signals."""
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        self.unlock(self.anna)
+        self.ben.signals(1.5)
+        self.finish(self.anna, self.anna.call("Packages.Install", "as", ["paint"]))
+        self.assertEqual([s[2] for s in self.ben.signals(2.5)].count("Changed"), 1)
+        subprocess.run([QUARRY, "--root", self.root, "-qy", "remove", "paint"], check=True)  # on the command line
+        self.assertEqual([s[2] for s in self.ben.signals(2.5)].count("Changed"), 1)
+
+    def test_background_process(self):
+        """An install script may leave something running that keeps quarry's standard error open."""
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        (self.bin / "quarry").unlink()
+        self.fake("quarry", "sleep 20 &\nexit 0")
+        self.unlock(self.anna)
+        first = self.anna.call("Packages.Install", "as", ["paint"])
+        self.assertEqual(self.finish(self.anna, first)[0], "done")
+        self.wait(lambda: not self.ben.get("Packages.Busy"))
 
     def test_cancel(self):
         self.wait(lambda: self.names("Packages.ListInstalled"))

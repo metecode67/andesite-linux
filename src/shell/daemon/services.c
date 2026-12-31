@@ -229,9 +229,12 @@ static void logs(Call *c)
 /* dinit-monitor runs a command for each change of the services it is told about. */
 static void watch_states(void);
 static GSubprocess *monitor;
+static gboolean relisted; /* it was ended because of a new list of services */
+static guint retry_id, retry = 30;
 
 static gboolean watch_again(gpointer unused)
 {
+	retry_id = 0;
 	watch_states();
 	return G_SOURCE_REMOVE;
 }
@@ -243,9 +246,15 @@ static void monitor_line(GObject *o, GAsyncResult *res, gpointer user)
 	g_autofree char *line = g_data_input_stream_read_line_finish(in, res, NULL, NULL);
 	if (!line) {
 		g_clear_object(&monitor);
-		g_timeout_add_seconds(30, watch_again, NULL);
+		if (relisted)
+			watch_states();
+		else {
+			retry_id = g_timeout_add_seconds(retry, watch_again, NULL);
+			retry = MIN(2 * retry, 3600); /* one service that cannot be loaded ends it every time */
+		}
 		return;
 	}
+	retry = 30;
 	debounce(&soon, 300, changed_now);
 	g_data_input_stream_read_line_async(g_object_ref(in), G_PRIORITY_DEFAULT, NULL, monitor_line, NULL);
 }
@@ -258,13 +267,16 @@ static void watch_states(void)
 	gpointer k;
 	if (monitor)
 		return;
+	relisted = FALSE;
 	g_ptr_array_add(av, program("dinit-monitor"));
 	g_ptr_array_add(av, g_strdup("--command"));
 	g_ptr_array_add(av, g_strdup("/usr/bin/echo %n"));
 	g_hash_table_iter_init(&it, on);
-	while (g_hash_table_iter_next(&it, &k, NULL))
-		if (valid_service_name(k))
+	while (g_hash_table_iter_next(&it, &k, NULL)) {
+		g_autoptr(Service) s = valid_service_name(k) ? service_load(k) : NULL;
+		if (s) /* not a link that a removed package left behind */
 			g_ptr_array_add(av, g_strdup(k));
+	}
 	if (av->len == 3)
 		return;
 	g_ptr_array_add(av, NULL);
@@ -278,8 +290,13 @@ static void watch_states(void)
 static void links_changed(void)
 {
 	changed_now();
+	retry = 30;
+	g_clear_handle_id(&retry_id, g_source_remove);
+	relisted = monitor != NULL;
 	if (monitor) /* start over with the new list of services */
 		g_subprocess_force_exit(monitor);
+	else
+		watch_states();
 }
 
 void services_init(void)
