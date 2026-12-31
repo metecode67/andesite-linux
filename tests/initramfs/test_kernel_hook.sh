@@ -12,7 +12,7 @@ below_tmp() { # script
 }
 below_tmp kernel-hook
 stub() { printf '#!/bin/sh\n%s\n' "$2" >"$TMP/bin/$1"; chmod 755 "$TMP/bin/$1"; }
-stub sync "echo sync \"\$(ls '$TMP/boot' | tr '\\n' ' ')\" >>'$TMP/log'"
+stub sync "echo sync \"\$(ls '$TMP/boot' | tr '\\n' ' ')\" >>'$TMP/log'; [ ! -e '$TMP/fail-sync' ]"
 # Like the real one, an entry for each kernel.
 stub grub-mkconfig "cd '$TMP/boot' && ls vmlinuz-* >\"\$2\""
 PATH=$TMP/bin:$PATH
@@ -31,7 +31,22 @@ stub mkinitramfs "echo new >'$TMP/boot/initramfs-'\"\$2.img\""
 : >"$TMP/boot/grub/grub.cfg"
 kernel 1; sh "$TMP/bin/kernel-hook"
 is grub initramfs-1.img vmlinuz-1
-kernel 2; sh "$TMP/bin/kernel-hook"
+# Do not remove the previous kernel pair or change its menu when flushing the
+# new files to disk fails. A later successful run must still finish the upgrade.
+cp "$TMP/boot/vmlinuz-1" "$TMP/old-kernel"
+cp "$TMP/boot/initramfs-1.img" "$TMP/old-initramfs"
+cp "$TMP/boot/grub/grub.cfg" "$TMP/old-menu"
+kernel 2
+: >"$TMP/fail-sync"
+if sh "$TMP/bin/kernel-hook" 2>"$TMP/err"; then
+	echo "boot filesystem sync failure went unnoticed" >&2
+	exit 1
+fi
+cmp "$TMP/old-kernel" "$TMP/boot/vmlinuz-1"
+cmp "$TMP/old-initramfs" "$TMP/boot/initramfs-1.img"
+cmp "$TMP/old-menu" "$TMP/boot/grub/grub.cfg"
+rm "$TMP/fail-sync"
+sh "$TMP/bin/kernel-hook"
 is grub initramfs-2.img vmlinuz-2
 [ "$(cat "$TMP/boot/grub/grub.cfg")" = vmlinuz-2 ]
 # The new files are on the disk before the old ones go.
