@@ -7,7 +7,7 @@ typedef struct {
     GVariant *details;
     char *error;
     GCancellable *cancel;
-    gboolean shown, ask_remove, installing;
+    gboolean shown, ask_remove;
 } Page;
 
 static const char *title_of(Page *p, App *app)
@@ -15,12 +15,26 @@ static const char *title_of(Page *p, App *app)
     return app && !p->file ? app->name : p->package ? p->package : "";
 }
 
+/* Only the page that requested this particular installation may turn into a
+ * repository page. Other open files can belong to the same package. */
+static void file_installed(GtkWidget *box, gboolean ok)
+{
+    Page *p = g_object_get_data(G_OBJECT(box), "page");
+    if (ok && p->file) {
+        g_clear_pointer(&p->file, g_free);
+        g_clear_pointer(&p->details, g_variant_unref);
+        g_clear_pointer(&p->error, g_free);
+        /* The store notifies this page's reload watch after this callback. */
+    }
+}
+
 static void on_install(GtkButton *button, gpointer data)
 {
     Page *p = data;
     const char *names[] = { p->file ? p->file : p->package, NULL };
     g_autofree char *reason = g_strdup_printf("Install %s", title_of(p, store_app_of(p->package)));
-    store_start(GTK_WIDGET(p->box), "Install", names, p->package, reason);
+    store_start_with_result(p->box, "Install", names, p->package, reason,
+                            p->file ? file_installed : NULL);
 }
 
 static void on_open(GtkButton *button, gpointer data)
@@ -339,31 +353,7 @@ static void on_inspected(GObject *source, GAsyncResult *result, gpointer data)
     p->details = g_variant_ref_sink(g_variant_dict_end(&d));
     if (!p->package)
         p->package = g_strdup("");
-    store_watch(p->box, fill, p);
-}
-
-static void on_file_job(gpointer data) /* after a successful installation show the real thing */
-{
-    Page *p = data;
-    if (!p->file)
-        return;
-    if (p->package && *p->package && store_job(p->package)) {
-        p->installing = TRUE;
-        return;
-    }
-    if (!p->installing)
-        return;
-    p->installing = FALSE;
-    gboolean ok = FALSE;
-    if (store_take_result(p->package, &ok) && ok) {
-        g_clear_pointer(&p->file, g_free);
-        g_clear_pointer(&p->details, g_variant_unref);
-        g_clear_pointer(&p->error, g_free);
-        reload(p);
-    } else {
-        /* A failed or cancelled installation leaves the file page in place so it can be tried again. */
-        fill(p);
-    }
+    store_watch(p->box, reload, p);
 }
 
 AdwNavigationPage *file_page_new(const char *path)
@@ -375,7 +365,6 @@ AdwNavigationPage *file_page_new(const char *path)
     p->cancel = g_cancellable_new();
     AdwNavigationPage *page = page_new(p, base);
     fill(p);
-    store_watch(p->box, on_file_job, p);
     g_autoptr(GSubprocess) q = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error,
                                                 "quarry", "--porcelain", "info", "--", path, NULL);
     if (q)
