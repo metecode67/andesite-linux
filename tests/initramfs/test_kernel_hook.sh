@@ -51,6 +51,9 @@ rm "$TMP/bin/cp"
 
 # mkinitramfs itself: a part of an archive does not stay to fill the disk.
 below_tmp mkinitramfs
+chmod +x "$TMP/bin/mkinitramfs"
+mkdir "$TMP/work"
+export TMPDIR=$TMP/work
 : >"$TMP/usr/lib/modules/3/modules.dep"
 mkdir -p "$TMP/usr/lib/andesite/initramfs"
 : >"$TMP/usr/lib/andesite/initramfs/init"
@@ -59,9 +62,49 @@ stub modprobe :
 stub depmod :
 stub cpio 'cat >/dev/null; echo archive'
 stub zstd cat
-sh "$TMP/bin/mkinitramfs" -k 3 >/dev/null
+"$TMP/bin/mkinitramfs" -k 3 >/dev/null
 is grub initramfs-2.img initramfs-3.img vmlinuz-2
 stub cat "case \$* in *main.zst) echo part; exit 1 ;; esac; exec $(command -v cat) \"\$@\""
-if sh "$TMP/bin/mkinitramfs" -k 3 2>/dev/null; then echo "a failure went unnoticed"; exit 1; fi
+if "$TMP/bin/mkinitramfs" -k 3 2>/dev/null; then echo "a failure went unnoticed"; exit 1; fi
 is grub initramfs-2.img initramfs-3.img vmlinuz-2
+rm "$TMP/bin/cat"
+archive=$TMP/boot/initramfs-3.img
+cp "$archive" "$TMP/complete.img"
+
+# The compressor can exit successfully after receiving an incomplete archive.
+# Test the direct entry point with an existing image and successful zstd.
+archive_failure() {
+	if "$TMP/bin/mkinitramfs" -k 3 2>"$TMP/err"; then
+		echo "$1 failure went unnoticed" >&2
+		exit 1
+	fi
+	cmp "$TMP/complete.img" "$archive"
+	is grub initramfs-2.img initramfs-3.img vmlinuz-2
+	[ -z "$(ls -A "$TMPDIR")" ]
+	grep -Fq "cannot create ${2:-the initramfs archive}" "$TMP/err"
+}
+stub cpio 'cat >/dev/null; echo partial; exit 1'
+archive_failure cpio
+stub cpio 'cat >/dev/null; echo archive'
+
+real_find=$(command -v find)
+stub find "if [ \"\$1\" = . ]; then echo .; exit 1; fi; exec '$real_find' \"\$@\""
+archive_failure find
+rm "$TMP/bin/find"
+real_sort=$(command -v sort)
+stub sort "case \$PWD in */root) cat >/dev/null; echo .; exit 1 ;; esac; exec '$real_sort' \"\$@\""
+archive_failure sort
+rm "$TMP/bin/sort"
+stub zstd 'cat >/dev/null; echo partial; exit 1'
+archive_failure zstd
+stub zstd cat
+
+# The early uncompressed microcode archive must also catch upstream failure.
+mkdir -p "$TMP/usr/lib/firmware/intel-ucode"
+echo microcode >"$TMP/usr/lib/firmware/intel-ucode/test.bin"
+stub find "case \$PWD:\$1 in */early:.) echo .; exit 1 ;; esac; exec '$real_find' \"\$@\""
+archive_failure "microcode find" "the microcode archive"
+rm "$TMP/bin/find"
+"$TMP/bin/mkinitramfs" -k 3 >/dev/null
+[ "$(cat "$archive")" = "$(printf 'archive\narchive')" ]
 echo "kernel hook: ok"
