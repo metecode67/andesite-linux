@@ -7,3 +7,9 @@ executable('andesite-settings',
   install: true)
 
 test('settings local time', executable('test-local-time', 'test-local-time.c', dependencies: gio), protocol: 'tap')
+if desktop_tests
+  notifications_test = executable('test-notifications', 'test-notifications.c', 'page-notifications.c', 'rows.c',
+    dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
+  test('notifications page', test_session, args: [notifications_test],
+    env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data', 'G_DEBUG=fatal-criticals'], timeout: 60)
+endif
