@@ -12,6 +12,7 @@ import io
 import json
 import lzma
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -381,8 +382,16 @@ def extract(archive, dest):
         with zipfile.ZipFile(archive) as z:
             for i in z.infolist():
                 check_member(i.filename)
-                out = z.extract(i, dest)
                 mode = i.external_attr >> 16
+                if stat.S_ISLNK(mode):
+                    # zipfile.extract() sanitizes the member name, but a
+                    # symlink can still make a later member write outside
+                    # dest.  Resolve its target relative to the link and
+                    # reject anything that leaves the extraction root.
+                    target = z.read(i).decode()
+                    check_member(posixpath.normpath(posixpath.join(
+                        posixpath.dirname(i.filename), target)))
+                out = z.extract(i, dest)
                 if stat.S_ISLNK(mode):
                     target = Path(out).read_text()
                     os.unlink(out)
