@@ -30,8 +30,9 @@ A small Debian system in a folder of the user, entered with bubblewrap: "the lay
 The last three were judged from what they are, not measured. Debian, not Ubuntu, because Ubuntu's
 Firefox, Chromium and Thunderbird packages only fetch a snap, which needs systemd.
 
-Measured with the core on the real 1.0-test1 system, with Ubuntu 26.04 in the layer (Debian's
-servers could not be reached there; `.github/workflows/compat.yml` runs the tests with Debian):
+Measured with the core on the unpacked 1.0-test1 system, with Ubuntu 26.04 in the layer, because
+Debian's servers could not be reached there. `.github/workflows/compat.yml` runs `tests/compat/run`
+with Debian 13, on Ubuntu's runner: set-up, `jq`, a program from a file and an AppImage pass.
 
 | What | Result |
 | --- | --- |

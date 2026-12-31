@@ -22,7 +22,7 @@ debs=$top/debs
 mkdir -p "$new"
 
 echo "Downloading ..."
-while read -r sum size url; do
+while read -r sum _ url; do
 	[ "$sum" = "#" ] && continue
 	file=$debs/${url##*/}
 	echo "$sum  $file" >&3
