@@ -296,6 +296,11 @@ def handle(iface, method, a, sender):
 
 
 def on_call(_c, sender, _path, iface, method, params, inv):
+    if method == "ConnectWifi" and params[1].startswith("wrong"):
+        # It looks as if it worked, and is refused in the end.
+        emit("Network", "WifiChanged")
+        GLib.timeout_add(2000, lambda: inv.return_dbus_error("org.andesite.Error.Failed", "That password is not right") and False)
+        return
     try:
         out = handle(iface.rsplit(".", 1)[1], method, params.unpack(), sender)
         inv.return_value(GLib.Variant(f"({out[0]})", (out[1],)) if out else None)

@@ -298,6 +298,8 @@ static void update_backlight(gpointer data)
 
 /* --- Wi-Fi ---------------------------------------------------------------- */
 
+static void load_networks(void);
+
 typedef struct { char *ssid; GtkWidget *entry; } Connect;
 
 static void connect_free(Connect *c)
@@ -312,9 +314,13 @@ static void on_connected(GObject *source, GAsyncResult *result, gpointer data)
     Connect *c = data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
-    if (!reply && c->entry) {
+    if (reply && c->entry) {
+        gtk_editable_set_text(GTK_EDITABLE(c->entry), ""); /* nothing keeps the list from changing any more */
+        if (quick_is_open())
+            load_networks();
+    } else if (c->entry) {
         gtk_widget_set_sensitive(c->entry, TRUE);
-        gtk_widget_remove_css_class(c->entry, "error");
+        gtk_widget_grab_focus(c->entry);
     }
     g_autofree char *text = reply ? NULL : andesite_error_text(error);
     if (text) {
@@ -378,10 +384,10 @@ static void on_networks(GObject *source, GAsyncResult *result, gpointer data)
     gtk_spinner_stop(GTK_SPINNER(wifi_spinner));
     if (!reply)
         return;
-    /* Somebody is typing a password: leave the list alone. */
+    /* Somebody is typing a password, or it is being tried and may have to be corrected: leave the list alone. */
     for (GtkWidget *r = gtk_widget_get_first_child(wifi_list); r; r = gtk_widget_get_next_sibling(r)) {
         GtkWidget *entry = g_object_get_data(G_OBJECT(r), "entry");
-        if (entry && gtk_widget_get_sensitive(entry) && *gtk_editable_get_text(GTK_EDITABLE(entry)))
+        if (entry && *gtk_editable_get_text(GTK_EDITABLE(entry)))
             return;
     }
     clear(wifi_list);
