@@ -36,4 +36,8 @@ install_data('data/xdg-open', install_dir: get_option('bindir'), install_mode: '
 if desktop_tests
   query_test = executable('test-start-query', 'test-start-query.c', 'start-query.c', dependencies: gtk)
   test('start-query', test_session, args: [query_test])
+  # Test auth.c with an ordinary X11 window and deferred mock D-Bus replies.
+  auth_test = executable('test-auth', 'test-auth.c', include_directories: include_directories('../lib'),
+    dependencies: [gio, gtk, adw, dependency('gtk4-layer-shell-0').partial_dependency(compile_args: true, includes: true)])
+  test('auth', test_session, args: [auth_test])
 endif

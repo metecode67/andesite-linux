@@ -31,9 +31,10 @@ static void finish(gboolean granted)
         gtk_window_destroy(window);
         window = NULL;
     }
+    /* The completion callback owns the in-flight Request, even if done reenters the loop. */
+    gboolean in_flight = r->in_flight;
     r->done(granted, r->data);
-    /* An unlock request already sent still has our callback: keep its Request alive. */
-    if (!r->in_flight)
+    if (!in_flight)
         request_free(r);
     next();
 }
@@ -75,6 +76,9 @@ static void on_unlocked(GObject *source, GAsyncResult *result, gpointer data)
 
 static void on_allow(GtkWidget *w, gpointer data)
 {
+    if (!current || current->in_flight || (w != allow && w != entry))
+        return;
+    current->in_flight = TRUE;
     const char *admin = "";
     if (admins && admins->len > 1 && who)
         admin = admins->pdata[gtk_drop_down_get_selected(GTK_DROP_DOWN(who))];
@@ -84,7 +88,6 @@ static void on_allow(GtkWidget *w, gpointer data)
     gtk_widget_set_sensitive(allow, FALSE);
     gtk_widget_set_sensitive(deny, FALSE);
     gtk_spinner_start(GTK_SPINNER(spinner));
-    current->in_flight = TRUE;
     andesite_call("Auth", "UnlockFor",
                   g_variant_new("(sss)", current->bus_name, admin, gtk_editable_get_text(GTK_EDITABLE(entry))),
                   NULL, NULL, on_unlocked, current);
