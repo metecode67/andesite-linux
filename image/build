@@ -59,8 +59,13 @@ def image_plan(index, requested, extra):
 def local_tree(path):
     """Accept only a real, absolute work-tree path, without symlink ancestors."""
     path = Path(os.path.abspath(path))
-    if path != path.resolve():
-        raise Error(f"refusing to clean a symlink path: {path}")
+    try:
+        # resolve(strict=False) behaves differently around symlink loops across
+        # Python versions. Refuse symlink components explicitly as well.
+        if any(p.is_symlink() for p in (path, *path.parents)) or path != path.resolve():
+            raise Error(f"refusing to clean a symlink path: {path}")
+    except (OSError, RuntimeError) as e:
+        raise Error(f"cannot resolve image work path {path}: {e}") from e
     return path
 
 
@@ -268,10 +273,17 @@ class Image:
         say(f"{out} ({out.stat().st_size >> 20} MiB)")
 
     def clean_work(self):
-        unmount(self.root)
-        # A mount elsewhere in WORK (including WORK itself) is not ours to
-        # unmount; leave it and the work tree untouched instead of deleting it.
-        remove_tree(WORK)
+        work, root = local_tree(WORK), local_tree(self.root)
+        # Refuse a foreign work-tree mount before touching even the mounts
+        # below the image root: they may live inside that foreign filesystem.
+        unexpected = [m for m in mounts_under(work)
+                      if m != str(root) and not m.startswith(str(root) + "/")]
+        if unexpected:
+            raise Error(f"refusing to clean {work}: unexpected mount: {', '.join(unexpected)}")
+        unmount(root)
+        # Recheck all of WORK immediately before removal, including any mount
+        # which appeared after the preflight.
+        remove_tree(work)
 
     def build(self):
         self.clean_work()
