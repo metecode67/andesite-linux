@@ -87,6 +87,31 @@ unpack_musl() {
 	done
 }
 
+# wait_group_gone <pgid>: wait until the group and its downloads have exited.
+wait_group_gone() {
+	local i=0
+	while kill -0 -- "-$1" 2>/dev/null; do
+		if [ "$i" -ge 100 ]; then
+			kill -KILL -- "-$1" 2>/dev/null || true
+			return 0
+		fi
+		sleep 0.05
+		i=$((i + 1))
+	done
+}
+
+# stop_step: interrupt the active step's whole process group, including curl
+# and compiler children, so a stopped bootstrap leaves no work behind.
+stop_step() {
+	trap - INT TERM HUP
+	if [ -n "${step_child:-}" ]; then
+		kill -TERM -- "-$step_child" 2>/dev/null || true
+		wait "$step_child" 2>/dev/null || true
+		wait_group_gone "$step_child"
+	fi
+	exit 130
+}
+
 # step <name> <function>: run once, output to the log, stamp when finished
 step() {
 	local name=$1 log
@@ -96,8 +121,16 @@ step() {
 	log=$LOGS/$STAGE-$name.log
 	say "$STAGE: $name"
 	local start=$SECONDS rc=0
-	(set -e; cd "$WORK"; "$@") >"$log" 2>&1 &
-	wait $! || rc=$?
+	# Each step gets its own process group; no background work survives an
+	# interrupt, and a rerun cannot race with the previous step.
+	set -m
+	(set -e; cd "$WORK"; "$@") >"$log" 2>&1 </dev/null &
+	step_child=$!
+	set +m
+	trap stop_step INT TERM HUP
+	wait "$step_child" || rc=$?
+	trap - INT TERM HUP
+	step_child=
 	if [ $rc -ne 0 ]; then
 		tail -n 30 "$log" >&2
 		die "$STAGE: $name failed, see $log"

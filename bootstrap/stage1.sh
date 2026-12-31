@@ -197,12 +197,39 @@ if [ "${1:-}" = small ]; then
 	exit
 fi
 # The small ones are mostly single-threaded configure scripts: build the
-# compiler, which is not, at the same time.
+# compiler, which is not, at the same time. Each half gets its own process
+# group so stopping stage1 stops both of them and their active steps.
+stop_stage1() {
+	trap - INT TERM HUP
+	if [ -n "${small:-}" ]; then
+		kill -TERM -- "-$small" 2>/dev/null || true
+	fi
+	if [ -n "${big:-}" ]; then
+		kill -TERM -- "-$big" 2>/dev/null || true
+	fi
+	if [ -n "${small:-}" ]; then
+		wait "$small" 2>/dev/null || true
+		wait_group_gone "$small"
+	fi
+	if [ -n "${big:-}" ]; then
+		wait "$big" 2>/dev/null || true
+		wait_group_gone "$big"
+	fi
+	exit 130
+}
+
+small='' big=''
+trap stop_stage1 INT TERM HUP
+set -m
 (small_tools) & small=$!
 (compiler) & big=$!
+set +m
 rc=0
-wait $small || rc=1
-wait $big || rc=1
+wait "$small" || rc=1
+small=''
+wait "$big" || rc=1
+big=''
+trap - INT TERM HUP
 [ $rc -eq 0 ] || die "stage1 is incomplete, see above"
 step perl perl
 step flex native flex "$plain; ln -sf flex /usr/bin/lex"
