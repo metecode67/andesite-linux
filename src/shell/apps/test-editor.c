@@ -256,6 +256,36 @@ static void test_open_failure(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void test_long_line(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorLongLine", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-long-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "long.txt", NULL);
+  g_autofree char *long_text = g_strconcat(g_strnfill(WRAP_LIMIT + 100, 'x'), "\n", NULL);
+  g_assert_true(g_file_set_contents(path, long_text, -1, NULL));
+  g_autoptr(GFile) file = g_file_new_for_path(path);
+  load(d, file);
+  wait_for_io(d);
+  g_assert_true(gtk_text_buffer_get_char_count(GTK_TEXT_BUFFER(d->buffer)) > WRAP_LIMIT);
+  g_assert_cmpint(gtk_text_view_get_wrap_mode(GTK_TEXT_VIEW(d->view)), ==, GTK_WRAP_NONE);
+
+  /* A normal file keeps the configured word wrapping. */
+  g_assert_true(g_file_set_contents(path, "short line\n", -1, NULL));
+  on_reload_answer(NULL, "reload", d->root);
+  wait_for_io(d);
+  check_text(d, "short line");
+  g_assert_cmpint(gtk_text_view_get_wrap_mode(GTK_TEXT_VIEW(d->view)), ==, GTK_WRAP_WORD_CHAR);
+
+  gtk_window_close(GTK_WINDOW(e->window));
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void test_home_directory(void)
 {
   const char *home = g_get_home_dir();
@@ -282,6 +312,7 @@ int main(int argc, char **argv)
   g_test_add_func("/editor/home-directory", test_home_directory);
   g_test_add_func("/editor/open-failure", test_open_failure);
   g_test_add_func("/editor/language", test_language);
+  g_test_add_func("/editor/long-line", test_long_line);
   g_test_add_func("/editor/replace", test_replace);
   g_test_add_func("/editor/save-as", test_save_as);
   return g_test_run();
