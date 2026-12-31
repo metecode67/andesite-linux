@@ -357,6 +357,120 @@ void store_forget_since(gint64 since)
     checkpoint();
 }
 
+typedef enum { WRITE_FORGET, WRITE_FORGET_SINCE, WRITE_BOOKMARK } WriteKind;
+typedef struct {
+    char *path, *uri, *title;
+    gint64 since;
+    gboolean on;
+    WriteKind kind;
+} WriteJob;
+
+static void write_job_free(WriteJob *j)
+{
+    g_free(j->path);
+    g_free(j->uri);
+    g_free(j->title);
+    g_free(j);
+}
+
+static void write_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+    WriteJob *j = data;
+    if (g_task_return_error_if_cancelled(task))
+        return;
+    sqlite3 *conn = NULL;
+    int rc = j->path ? sqlite3_open_v2(j->path, &conn, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL) : SQLITE_CANTOPEN;
+    if (rc != SQLITE_OK) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "history: %s", conn ? sqlite3_errmsg(conn) : "not open");
+        if (conn)
+            sqlite3_close(conn);
+        return;
+    }
+    sqlite3_busy_timeout(conn, 2000);
+    if (cancellable)
+        sqlite3_progress_handler(conn, 1000, query_cancelled, cancellable);
+    static GMutex write_lock; /* writes from several dialogs stay in order and do not collide */
+    g_mutex_lock(&write_lock);
+    sqlite3_stmt *s = NULL;
+    const char *sql = j->kind == WRITE_FORGET ? "DELETE FROM history WHERE uri = ?1"
+                    : j->kind == WRITE_FORGET_SINCE ? "DELETE FROM history WHERE last >= ?1"
+                    : j->on ? "INSERT OR REPLACE INTO bookmarks VALUES(?1, ?2, unixepoch())"
+                    : "DELETE FROM bookmarks WHERE uri = ?1";
+    gboolean ok = sqlite3_prepare_v2(conn, sql, -1, &s, NULL) == SQLITE_OK;
+    if (ok) {
+        if (j->kind == WRITE_FORGET)
+            text(s, 1, j->uri);
+        else if (j->kind == WRITE_FORGET_SINCE)
+            sqlite3_bind_int64(s, 1, j->since);
+        else {
+            text(s, 1, j->uri);
+            if (j->on)
+                text(s, 2, j->title && *j->title ? j->title : j->uri);
+        }
+        ok = sqlite3_step(s) == SQLITE_DONE;
+    }
+    if (ok && j->kind != WRITE_BOOKMARK)
+        sqlite3_exec(conn, "PRAGMA wal_checkpoint(TRUNCATE)", NULL, NULL, NULL);
+    if (!ok && !g_cancellable_is_cancelled(cancellable))
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "history: %s", sqlite3_errmsg(conn));
+    sqlite3_finalize(s);
+    g_mutex_unlock(&write_lock);
+    sqlite3_close(conn);
+    if (!ok) {
+        if (g_cancellable_is_cancelled(cancellable))
+            g_task_return_error_if_cancelled(task);
+        return;
+    }
+    g_task_return_boolean(task, TRUE);
+}
+
+static void start_write(WriteKind kind, const char *uri, const char *title, gboolean on, gint64 since,
+                        GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data)
+{
+    GTask *task = g_task_new(NULL, cancellable, callback, data);
+    WriteJob *j = g_new0(WriteJob, 1);
+    j->path = g_strdup(history_path);
+    j->uri = g_strdup(uri);
+    j->title = g_strdup(title);
+    j->on = on;
+    j->since = since;
+    j->kind = kind;
+    g_task_set_task_data(task, j, (GDestroyNotify)write_job_free);
+    g_task_run_in_thread(task, write_thread);
+    g_object_unref(task);
+}
+
+void store_forget_async(const char *uri, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data)
+{
+    start_write(WRITE_FORGET, uri, NULL, FALSE, 0, cancellable, callback, data);
+}
+
+gboolean store_forget_finish(GAsyncResult *result, GError **error)
+{
+    return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+void store_forget_since_async(gint64 since, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data)
+{
+    start_write(WRITE_FORGET_SINCE, NULL, NULL, FALSE, since, cancellable, callback, data);
+}
+
+gboolean store_forget_since_finish(GAsyncResult *result, GError **error)
+{
+    return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+void store_set_bookmark_async(const char *uri, const char *title, gboolean on, GCancellable *cancellable,
+                              GAsyncReadyCallback callback, gpointer data)
+{
+    start_write(WRITE_BOOKMARK, uri, title, on, 0, cancellable, callback, data);
+}
+
+gboolean store_set_bookmark_finish(GAsyncResult *result, GError **error)
+{
+    return g_task_propagate_boolean(G_TASK(result), error);
+}
+
 gboolean store_is_bookmark(const char *uri)
 {
     sqlite3_stmt *s = query("SELECT 1 FROM bookmarks WHERE uri = ?1");

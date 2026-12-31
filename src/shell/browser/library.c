@@ -20,6 +20,42 @@ typedef struct {
 
 static void start_search(Library *l, int which);
 
+typedef struct { GWeakRef dialog; int which, op; } LibraryForget;
+
+static LibraryForget *forget_new(Library *l, int which, int op)
+{
+    LibraryForget *req = g_new0(LibraryForget, 1);
+    g_weak_ref_init(&req->dialog, l->dialog);
+    req->which = which;
+    req->op = op;
+    return req;
+}
+
+enum { FORGET_ONE, FORGET_SINCE, FORGET_BOOKMARK };
+
+static void on_forget_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+    LibraryForget *req = data;
+    g_autoptr(GError) error = NULL;
+    gboolean ok = req->op == FORGET_BOOKMARK ? store_set_bookmark_finish(result, &error)
+                : req->op == FORGET_SINCE ? store_forget_since_finish(result, &error)
+                : store_forget_finish(result, &error);
+    AdwDialog *dialog = g_weak_ref_get(&req->dialog);
+    if (dialog) {
+        Library *l = g_object_get_data(G_OBJECT(dialog), "library");
+        if (l && !l->closed) {
+            if (!ok && error)
+                andesite_toast(GTK_WIDGET(l->window), "%s", error->message);
+            start_search(l, req->which);
+        }
+        g_object_unref(dialog);
+    } else if (!ok && error) {
+        g_message("history: %s", error->message);
+    }
+    g_weak_ref_clear(&req->dialog);
+    g_free(req);
+}
+
 static void on_row(GtkListBox *box, GtkListBoxRow *row, Library *l)
 {
     const char *uri = g_object_get_data(G_OBJECT(row), "uri");
@@ -32,11 +68,13 @@ static void on_row(GtkListBox *box, GtkListBoxRow *row, Library *l)
 static void on_remove(GtkButton *b, Library *l)
 {
     GtkWidget *row = gtk_widget_get_ancestor(GTK_WIDGET(b), GTK_TYPE_LIST_BOX_ROW);
-    const char *uri = g_object_get_data(G_OBJECT(row), "uri");
+    g_autofree char *uri = g_strdup(g_object_get_data(G_OBJECT(row), "uri"));
     int which = gtk_widget_get_parent(row) == l->lists[1];
-    if (which) store_set_bookmark(uri, NULL, FALSE);
-    else store_forget(uri);
     gtk_list_box_remove(GTK_LIST_BOX(l->lists[which]), row);
+    if (which)
+        store_set_bookmark_async(uri, NULL, FALSE, NULL, on_forget_done, forget_new(l, which, FORGET_BOOKMARK));
+    else
+        store_forget_async(uri, NULL, on_forget_done, forget_new(l, which, FORGET_ONE));
 }
 
 static char *day(gint64 time)
@@ -139,8 +177,8 @@ static void on_clear_reply(AdwAlertDialog *d, const char *reply, Library *l)
     if (l->closed || (!g_str_equal(reply, "hour") && !g_str_equal(reply, "day") && !g_str_equal(reply, "all")))
         return;
     gint64 now = g_get_real_time() / G_USEC_PER_SEC;
-    store_forget_since(g_str_equal(reply, "hour") ? now - 3600 : g_str_equal(reply, "day") ? now - 86400 : 0);
-    start_search(l, 0);
+    store_forget_since_async(g_str_equal(reply, "hour") ? now - 3600 : g_str_equal(reply, "day") ? now - 86400 : 0,
+                             NULL, on_forget_done, forget_new(l, 0, FORGET_SINCE));
 }
 
 static void on_clear(GtkButton *b, Library *l)
