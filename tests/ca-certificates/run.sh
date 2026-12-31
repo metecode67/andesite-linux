@@ -18,7 +18,7 @@ openssl x509 -in /tmp/public.pem -addreject serverAuth -trustout -out /tmp/limit
 # The key-shaped block below is only a non-secret marker.
 {
 	echo 'An administrator-only note'
-	sed 's/$/\r/' /tmp/public.pem
+	sed -e '/^-----/s/$/  /' -e 's/$/\r/' /tmp/public.pem
 	printf '%s\n' '-----BEGIN PRIVATE KEY-----' 'not-a-key' '-----END PRIVATE KEY-----'
 	cat /tmp/limited.pem
 	cat /tmp/public.pem
