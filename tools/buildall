@@ -184,21 +184,32 @@ def main():
             late = deadline is not None and time.monotonic() >= deadline
             if late and not running:
                 break
-            for n in pending:
-                if late or len(running) >= a.parallel or (running and os.getloadavg()[0] > a.load):
+            throttled = False
+            for n in list(pending):
+                if late or len(running) >= a.parallel:
                     break
                 if edges[n] - done:
                     continue
+                if running and os.getloadavg()[0] > a.load:
+                    throttled = True
+                    break
+                hashes[n] = recipes[n].hash
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
                 pending.remove(n)
                 andesite.say(f"[{len(done) + len(failed) + len(skipped) + len(running) + 1}/{len(seq)}] building {n}")
                 cmd = [sys.executable, os.path.join(HERE, "mkpkg"), "--ignore-missing"]
                 if not a.check:
                     cmd.append("--if-needed")
                 cmd.append(n)
-                hashes[n] = recipes[n].hash
                 running[n] = subprocess.Popen(cmd + (["--check"] if a.check else []))
-                break
-            time.sleep(0.5)
+            if running:
+                if throttled or broken_recipe:
+                    # Load can fall or a failed recipe can change while a build runs.
+                    time.sleep(0.5)
+                else:
+                    # Wake for the first worker to exit. Leave its status for Popen.poll().
+                    os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
     except KeyboardInterrupt:
         for p in running.values():
             p.terminate()
