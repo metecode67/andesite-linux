@@ -1,6 +1,6 @@
 name=musl
 version=1.2.6
-release=1
+release=2
 summary="The C library, with the dynamic linker"
 url="https://musl.libc.org/"
 license="MIT"
@@ -30,6 +30,7 @@ check() {
 	./getent passwd root
 	[ "$(./getconf PAGESIZE)" = 4096 ]
 	[ "$(printf 'na\303\257ve' | ./iconv -f UTF-8 -t ISO-8859-1 | od -An -tx1 | tr -d ' ')" = 6e61ef7665 ]
+	sh "$RECIPE/test-iconv.sh" ./iconv
 }
 package() {
 	make DESTDIR="$PKG" install
