@@ -1114,6 +1114,8 @@ static TrashItem *read_info(const char *trash, const char *name)
 {
   g_autofree char *base = g_strconcat(name, ".trashinfo", NULL);
   g_autofree char *info = g_build_filename(trash, "info", base, NULL);
+  g_autofree char *home = home_trash();
+  gboolean at_home = !strcmp(trash, home);
   g_autofree char *text = NULL;
   TrashItem *item = g_new0(TrashItem, 1);
   item->path = g_build_filename(trash, "files", name, NULL);
@@ -1125,10 +1127,14 @@ static TrashItem *read_info(const char *trash, const char *name)
     g_strchomp(lines[i]);
     if (!item->original && g_str_has_prefix(lines[i], "Path=")) {
       g_autofree char *p = g_uri_unescape_string(lines[i] + 5, NULL);
-      if (p && *p == '/') {
-        item->original = clean_path(p);
-      } else if (p && *p) {
-        /* must stay below the top directory */
+      if (!p || !*p)
+        continue;
+      if (at_home) {
+        /* The home trash stores absolute paths only. */
+        if (*p == '/')
+          item->original = clean_path(p);
+      } else if (*p != '/') {
+        /* Other trash folders store paths relative to the top of their drive. */
         g_autofree char *top = trash_top(trash), *full = g_canonicalize_filename(p, top);
         size_t n = strcmp(top, "/") ? strlen(top) : 0;
         if (g_str_has_prefix(full, top) && full[n] == '/')
@@ -1200,14 +1206,15 @@ GPtrArray *trash_list(void)
 
 gboolean trash_path_is_inside(const char *path)
 {
-  g_autofree char *home = home_trash();
-  size_t n = strlen(home);
-  if (!strncmp(path, home, n) && (!path[n] || path[n] == '/'))
-    return TRUE;
-  g_autofree char *own = g_strdup_printf("/.Trash-%u/", (unsigned)getuid());
-  g_autofree char *shared = g_strdup_printf("/.Trash/%u/", (unsigned)getuid());
-  g_autofree char *slashed = g_strconcat(path, "/", NULL);
-  return strstr(slashed, own) || strstr(slashed, shared);
+  /* Compare against real trash folders: an ordinary project can contain a
+   * folder that happens to be named like a trash folder. */
+  g_auto(GStrv) dirs = trash_dirs();
+  for (int i = 0; dirs[i]; i++) {
+    size_t n = strlen(dirs[i]);
+    if (!strncmp(path, dirs[i], n) && (!path[n] || path[n] == '/'))
+      return TRUE;
+  }
+  return FALSE;
 }
 
 static gboolean restore_item(FileOp *op, const char *path, const char *wanted, GError **error)

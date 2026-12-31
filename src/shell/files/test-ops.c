@@ -613,6 +613,68 @@ static void test_ordinary_files_folder(void)
   wipe(d);
 }
 
+/* A project folder named like a drive's trash folder is not the trash. */
+static void test_trash_like_folder(void)
+{
+  g_autofree char *d = fresh(disk);
+  g_autofree char *own = g_strdup_printf(".Trash-%u", (unsigned)getuid());
+  g_autofree char *folder = g_build_filename(d, own, NULL);
+  g_autofree char *inside = g_build_filename(folder, "note", NULL);
+  g_assert_no_errno(g_mkdir(folder, 0755));
+  g_assert_true(g_file_set_contents(inside, "mine", -1, NULL));
+  g_assert_false(trash_path_is_inside(inside));
+
+  const char *paths[] = { folder, NULL };
+  FileOp *op = file_op_new(OP_TRASH, paths, NULL);
+  g_autoptr(GError) e = NULL;
+  g_assert_true(file_op_run(op, NULL, &e));
+  g_assert_no_error(e);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 1);
+  g_assert_false(have(d, own));
+  g_autofree char *trashed = g_strdup(((OpResult *)g_ptr_array_index(file_op_get_results(op), 0))->to);
+  g_assert_true(trash_path_is_inside(trashed));
+  file_op_free(op);
+  wipe(trashed);
+  wipe(d);
+}
+
+/* Paths in metadata are interpreted only for the kind of trash folder that
+ * contains them: home metadata is absolute, drive metadata is relative. */
+static void test_trash_info_paths(void)
+{
+  g_autofree char *home = g_build_filename(g_get_user_data_dir(), "Trash", NULL);
+  g_autofree char *home_files = g_build_filename(home, "files", NULL);
+  g_assert_no_errno(g_mkdir_with_parents(home_files, 0700));
+
+  put(home, "files/relative-item", "data");
+  put(home, "info/relative-item.trashinfo",
+      "[Trash Info]\nPath=tmp/escape\nDeletionDate=2026-01-01T00:00:00\n");
+  g_autofree char *home_item = g_build_filename(home_files, "relative-item", NULL);
+  g_assert_nonnull(trash_info_path(home_item));
+  g_assert_null(trash_original_path(home_item));
+  wipe(home_item);
+
+  if (shm) {
+    g_autofree char *own = g_strdup_printf(".Trash-%u", (unsigned)getuid());
+    g_autofree char *trash = g_build_filename("/dev/shm", own, NULL);
+    g_autofree char *files = g_build_filename(trash, "files", NULL);
+    g_assert_no_errno(g_mkdir_with_parents(files, 0700));
+    put(trash, "files/absolute-item", "data");
+    put(trash, "info/absolute-item.trashinfo",
+        "[Trash Info]\nPath=/etc/passwd\nDeletionDate=2026-01-01T00:00:00\n");
+    g_autofree char *item = g_build_filename(files, "absolute-item", NULL);
+    g_assert_null(trash_original_path(item));
+    wipe(item);
+
+    put(trash, "files/escaped-item", "data");
+    put(trash, "info/escaped-item.trashinfo",
+        "[Trash Info]\nPath=../../escape\nDeletionDate=2026-01-01T00:00:00\n");
+    g_autofree char *escaped = g_build_filename(files, "escaped-item", NULL);
+    g_assert_null(trash_original_path(escaped));
+    wipe(escaped);
+  }
+}
+
 static void test_names(void)
 {
   g_autofree char *d = fresh(disk);
@@ -689,6 +751,8 @@ int main(int argc, char **argv)
   g_test_add_func("/ops/delete-links", test_delete_links);
   g_test_add_func("/ops/trash", test_trash);
   g_test_add_func("/ops/ordinary-files-folder", test_ordinary_files_folder);
+  g_test_add_func("/ops/trash-like-folder", test_trash_like_folder);
+  g_test_add_func("/ops/trash-info-paths", test_trash_info_paths);
   g_test_add_func("/ops/names", test_names);
   g_test_add_func("/ops/xattr", test_xattr);
   int rc = g_test_run();
