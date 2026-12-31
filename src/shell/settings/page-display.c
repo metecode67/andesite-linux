@@ -220,13 +220,47 @@ static void show_outputs(AdwPreferencesPage *page, GPtrArray *outputs)
     }
 }
 
+typedef struct {
+    GCancellable *cancel;
+    GSubprocess *proc;
+} Randr;
+
+typedef struct {
+    GWeakRef page;
+    GCancellable *cancel;
+} RandrJob;
+
+static void randr_free(gpointer data)
+{
+    Randr *r = data;
+    if (r->cancel)
+        g_cancellable_cancel(r->cancel);
+    if (r->proc)
+        g_subprocess_force_exit(r->proc);
+    g_clear_object(&r->cancel);
+    g_clear_object(&r->proc);
+    g_free(r);
+}
+
 static void on_randr(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GtkWidget) page = data;
+    RandrJob *job = data;
     g_autofree char *text = NULL;
     g_autoptr(GError) error = NULL;
-    if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &text, NULL, &error) || !text) {
-        g_message("wlr-randr: %s", error ? error->message : "no output");
+    gboolean ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &text, NULL, &error);
+    gboolean cancelled = g_cancellable_is_cancelled(job->cancel);
+    g_autoptr(GtkWidget) page = g_weak_ref_get(&job->page);
+    g_weak_ref_clear(&job->page);
+    g_clear_object(&job->cancel);
+    g_free(job);
+    if (cancelled || !page || !gtk_widget_get_root(page))
+        return;
+    Randr *r = g_object_get_data(G_OBJECT(page), "randr");
+    if (r && r->proc == G_SUBPROCESS(source))
+        g_clear_object(&r->proc);
+    if (!ok || !text) {
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            g_message("wlr-randr: %s", error ? error->message : "no output");
         return;
     }
     g_autoptr(GPtrArray) outputs = parse_outputs(text);
@@ -237,10 +271,18 @@ static void reload(GtkWidget *page)
 {
     g_autoptr(GError) error = NULL;
     g_autoptr(GSubprocess) p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &error, "wlr-randr", NULL);
-    if (p)
-        g_subprocess_communicate_utf8_async(p, NULL, NULL, on_randr, g_object_ref(page));
-    else
+    if (!p) {
         g_message("%s", error->message);
+        return;
+    }
+    Randr *r = g_new0(Randr, 1);
+    r->cancel = g_cancellable_new();
+    r->proc = g_object_ref(p);
+    g_object_set_data_full(G_OBJECT(page), "randr", r, randr_free);
+    RandrJob *job = g_new0(RandrJob, 1);
+    g_weak_ref_init(&job->page, page);
+    job->cancel = g_object_ref(r->cancel);
+    g_subprocess_communicate_utf8_async(p, NULL, r->cancel, on_randr, job);
 }
 
 static void on_monitors(GListModel *monitors, guint pos, guint removed, guint added, gpointer page) { reload(page); }
