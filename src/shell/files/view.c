@@ -2,6 +2,7 @@
 #include "andesite.h"
 #include "archive.h"
 #include "jobs.h"
+#include "name-sort.h"
 #include "prefs.h"
 #include "properties.h"
 #include "thumbs.h"
@@ -1560,12 +1561,7 @@ static int by_folder(gconstpointer a, gconstpointer b, gpointer data)
 }
 static int by_name(gconstpointer a, gconstpointer b, gpointer data)
 {
-  const char *x = g_file_info_get_display_name((GFileInfo *)a), *y = g_file_info_get_display_name((GFileInfo *)b);
-  g_autofree char *kx = g_utf8_collate_key_for_filename(x, -1), *ky = g_utf8_collate_key_for_filename(y, -1);
-  g_autofree char *fx = g_utf8_casefold(x, -1), *fy = g_utf8_casefold(y, -1);
-  g_autofree char *cx = g_utf8_collate_key_for_filename(fx, -1), *cy = g_utf8_collate_key_for_filename(fy, -1);
-  int c = strcmp(cx, cy);
-  return c ? c : strcmp(kx, ky);
+  return files_name_compare(a, b, data);
 }
 static int by_size(gconstpointer a, gconstpointer b, gpointer data)
 {
