@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the result for everyone. Without the tick this only builds and tests
+        description: Publish the result for everyone, including live package updates. Leave off for a trial build
         type: boolean
-        default: true
+        default: false
       version:
         description: Name of the release
         default: 1.0-test2
@@ -197,8 +197,10 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
         run: .github/scripts/images.sh
       - name: Boot and install, the graphical image
+        id: boot_desktop
         run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh desktop
       - name: Boot and install, the text image
+        id: boot_standard
         # Even if graphical boot failed, collect independent text-boot evidence.
         if: ${{ !cancelled() && steps.build_images.outcome == 'success' }}
         run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh standard
@@ -215,6 +217,16 @@ jobs:
             build/test/boot-results/**/qemu.err
             build/test/boot-results/**/command
           retention-days: 14
+      # Keep failed trial ISOs separate from boot-verified release assets.
+      - name: Save unverified trial images for debugging
+        if: ${{ failure() && !cancelled() && !inputs.publish && steps.build_images.outcome == 'success' && (steps.boot_desktop.outcome == 'failure' || steps.boot_standard.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unverified-images-${{ github.run_attempt }}
+          path: build/images/*.iso
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: images
