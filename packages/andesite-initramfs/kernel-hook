@@ -9,14 +9,25 @@ rc=0
 for d in /usr/lib/modules/*/vmlinuz; do
 	[ -e "$d" ] || continue
 	k=${d%/vmlinuz}; k=${k##*/}
-	cmp -s "$d" "/boot/vmlinuz-$k" || { cp "$d" "/boot/vmlinuz-$k.new" && mv "/boot/vmlinuz-$k.new" "/boot/vmlinuz-$k"; } || rc=1
-	mkinitramfs -k "$k" || rc=1
+	if cmp -s "$d" "/boot/vmlinuz-$k" || { cp "$d" "/boot/vmlinuz-$k.new" && mv "/boot/vmlinuz-$k.new" "/boot/vmlinuz-$k"; }; then
+		mkinitramfs -k "$k" || rc=1
+	else rc=1; fi
+	rm -f "/boot/vmlinuz-$k.new"
+	# Without an initramfs it cannot find the disk: not in the boot menu.
+	[ -e "/boot/initramfs-$k.img" ] || rm -f "/boot/vmlinuz-$k"
 done
-for f in /boot/vmlinuz-*; do
-	[ -e "$f" ] || continue
-	k=${f#/boot/vmlinuz-}
-	[ -e "/usr/lib/modules/$k/vmlinuz" ] || rm -f "$f" "/boot/initramfs-$k.img"
-done
+# The kernels without modules still start and show a login prompt. Keep them until
+# their successor is complete and on the disk.
+if [ $rc = 0 ]; then
+	sync -f /boot
+	for f in /boot/vmlinuz-*; do
+		[ -e "$f" ] || continue
+		k=${f#/boot/vmlinuz-}
+		[ -e "/usr/lib/modules/$k/vmlinuz" ] || rm -f "$f" "/boot/initramfs-$k.img"
+	done
+else
+	echo "The new kernel is not complete (is /boot full?). The files of the old one stay in /boot." >&2
+fi
 if [ -e /boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null; then
 	grub-mkconfig -o /boot/grub/grub.cfg.new 2>/dev/null && mv /boot/grub/grub.cfg.new /boot/grub/grub.cfg || rc=1
 fi

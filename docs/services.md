@@ -30,7 +30,8 @@ the installer puts administrators.
 1. The boot loader loads the kernel and the initramfs, which shows the splash,
    finds the root file system, unlocks it if it is encrypted, mounts it read-only
    and starts dinit. Escape hides the splash and shows the messages.
-2. `sysinit` collects early boot: `early-fs` mounts the kernel's file systems,
+2. `sysinit` collects early boot: `early-fs` mounts the kernel's file systems and
+   makes the device nodes of modules that load on first use,
    `udevd`, `udev-coldplug` and `udev-settle` set up devices, `root-fs` checks
    the root file system and makes it writable, `local-fs` handles `/etc/fstab`,
    `/etc/crypttab` and swap, `tmpfiles` creates volatile files. `modules`,
@@ -41,6 +42,8 @@ the installer puts administrators.
 5. `login` starts the login prompts on tty1 to tty6, the graphical login if it is
    installed, and prompts on serial lines named by `console=ttyS0` and the like on
    the kernel command line.
+   The graphical login starts as soon as the services it names are there; it does not
+   wait for the others of step 3 and 4.
 
 At shutdown the services stop in the reverse order; then
 `/usr/lib/dinit/shutdown-hook` turns off swap and unmounts the file systems.

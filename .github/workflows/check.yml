@@ -135,6 +135,8 @@ jobs:
         run: python3 -B tests/software/test_file_install.py /tmp/shell
       - name: Test a refused Wi-Fi password in Quick settings
         run: python3 -B tests/shell/test_quick_wifi.py /tmp/shell
+      - name: Test the shell's clocks, notifications and panels
+        run: python3 -B tests/shell/test_shell.py /tmp/shell
       - name: Test graphical installer recovery
         run: xvfb-run -a dbus-run-session -- python3 -B tests/installer/check-frontend.py /tmp/shell
       - name: Desktop for screen readers

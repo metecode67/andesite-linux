@@ -60,6 +60,10 @@ static void on_opened(gpointer p)
     gtk_label_set_text(GTK_LABEL(day), d);
     gtk_label_set_text(GTK_LABEL(date), full);
     show_today(now);
+    for (guint i = 0; i < g_list_model_get_n_items(notify_history()); i++) {
+        g_autoptr(ShellNotification) n = g_list_model_get_item(notify_history(), i);
+        notify_card_refresh(gtk_list_box_row_get_child(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), (int)i)), n);
+    }
     notify_mark_read();
 }
 

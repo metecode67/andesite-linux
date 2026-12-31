@@ -134,18 +134,13 @@ static GVariant *describe(struct udev_device *dev, GPtrArray *a)
 	struct udev_device *disk = whole_disk(dev);
 	g_autofree char *label = label_of(dev);
 	GVariantBuilder b;
-	struct statvfs v;
-	guint64 size = sectors ? g_ascii_strtoull(sectors, NULL, 10) * 512 : 0, used = 0;
-	if (point && !statvfs(point, &v)) {
-		size = (guint64)v.f_blocks * v.f_frsize;
-		used = (guint64)(v.f_blocks - v.f_bfree) * v.f_frsize;
-	}
+	guint64 size = sectors ? g_ascii_strtoull(sectors, NULL, 10) * 512 : 0;
 	g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
 	dict_add(&b, "device", g_variant_new_string(node));
 	dict_add(&b, "label", g_variant_new_string(label));
 	dict_add(&b, "fstype", g_variant_new_string(fs && g_utf8_validate(fs, -1, NULL) ? fs : ""));
 	dict_add(&b, "size", g_variant_new_uint64(size));
-	dict_add(&b, "used", g_variant_new_uint64(used));
+	dict_add(&b, "used", g_variant_new_uint64(0)); /* see measure() */
 	dict_add(&b, "mount_point", g_variant_new_string(point && g_utf8_validate(point, -1, NULL) ? point : ""));
 	dict_add(&b, "removable", g_variant_new_boolean(is_removable(dev)));
 	dict_add(&b, "system", g_variant_new_boolean(is_system(a, dev)));
@@ -176,6 +171,36 @@ static GPtrArray *block_devices(void)
 	return a;
 }
 
+/* The size and use of mounted file systems. FAT counts its free clusters in the whole
+ * table the first time, and a drive that has a problem may answer very late. */
+static void measure(GTask *t, gpointer src, gpointer data, GCancellable *cancel)
+{
+	GVariantBuilder b;
+	GVariantIter it;
+	GVariant *volume;
+	g_variant_builder_init(&b, G_VARIANT_TYPE("aa{sv}"));
+	g_variant_iter_init(&it, data);
+	while ((volume = g_variant_iter_next_value(&it))) {
+		g_autoptr(GVariantDict) d = g_variant_dict_new(volume);
+		const char *point = "";
+		struct statvfs v;
+		g_variant_lookup(volume, "mount_point", "&s", &point);
+		if (*point && !statvfs(point, &v)) {
+			g_variant_dict_insert(d, "size", "t", (guint64)v.f_blocks * v.f_frsize);
+			g_variant_dict_insert(d, "used", "t", (guint64)(v.f_blocks - v.f_bfree) * v.f_frsize);
+		}
+		g_variant_builder_add_value(&b, g_variant_dict_end(d));
+		g_variant_unref(volume);
+	}
+	g_task_return_pointer(t, g_variant_ref_sink(g_variant_builder_end(&b)), (GDestroyNotify)g_variant_unref);
+}
+
+static void measured(GObject *o, GAsyncResult *res, gpointer call)
+{
+	g_autoptr(GVariant) volumes = g_task_propagate_pointer(G_TASK(res), NULL);
+	call_return(call, g_variant_new("(@aa{sv})", volumes));
+}
+
 static void list_volumes(Call *c)
 {
 	g_autoptr(GPtrArray) devs = block_devices(), m = mounts();
@@ -184,7 +209,9 @@ static void list_volumes(Call *c)
 	for (guint i = 0; i < devs->len; i++)
 		if (is_volume(g_ptr_array_index(devs, i)))
 			g_variant_builder_add_value(&b, describe(g_ptr_array_index(devs, i), m));
-	call_return(c, g_variant_new("(aa{sv})", &b));
+	g_autoptr(GTask) t = g_task_new(NULL, NULL, measured, c);
+	g_task_set_task_data(t, g_variant_ref_sink(g_variant_builder_end(&b)), (GDestroyNotify)g_variant_unref);
+	g_task_run_in_thread(t, measure);
 }
 
 /* The volume with this device node, found by asking udev and not the path. */

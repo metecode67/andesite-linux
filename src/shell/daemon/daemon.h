@@ -90,8 +90,9 @@ void auth_init(void);
 gboolean auth_privileged(const char *sender, uid_t uid);
 void auth_forget(const char *sender);
 typedef enum { PW_OK, PW_BAD, PW_WAIT } PasswordResult;
-/* Checks against shadow and counts failures. On PW_WAIT *wait has the seconds left. */
-PasswordResult auth_check(uid_t by, const char *user, const char *password, guint *wait);
+typedef void (*AuthDone)(PasswordResult r, guint wait, gpointer data); /* wait: on PW_WAIT, the seconds left */
+/* Checks against shadow and counts failures. The password has to stay until `done` is called. */
+void auth_check(uid_t by, const char *user, const char *password, AuthDone done, gpointer data);
 
 typedef struct { char *name, *full_name, *home, *shell; uid_t uid; gid_t gid; } User;
 void user_free(User *u);

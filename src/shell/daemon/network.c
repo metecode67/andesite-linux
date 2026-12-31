@@ -347,9 +347,20 @@ static void refresh(void)
 	was = online;
 }
 
+static GVariant *device_list(void);
+
 static void links_changed(void)
 {
+	/* The kernel also tells of every router advertisement that only prolongs what there is. */
+	static GVariant *told;
+	GVariant *now = g_variant_ref_sink(device_list());
 	refresh();
+	if (told && g_variant_equal(told, now)) {
+		g_variant_unref(now);
+		return;
+	}
+	g_clear_pointer(&told, g_variant_unref);
+	told = now;
 	emit("Network", "DevicesChanged", NULL);
 }
 
@@ -492,7 +503,7 @@ static GVariant *name_servers(void)
 	return g_variant_ref_sink(g_variant_builder_end(&b));
 }
 
-static void list_devices(Call *c)
+static GVariant *device_list(void)
 {
 	g_autoptr(GPtrArray) a = links();
 	g_autoptr(GVariant) dns = name_servers();
@@ -526,7 +537,12 @@ static void list_devices(Call *c)
 		dict_add(&b, "speed", g_variant_new_uint32(mbit > 0 ? (guint32)mbit : 0));
 		g_variant_builder_close(&b);
 	}
-	call_return(c, g_variant_new("(aa{sv})", &b));
+	return g_variant_builder_end(&b);
+}
+
+static void list_devices(Call *c)
+{
+	call_return(c, g_variant_new("(@aa{sv})", device_list()));
 }
 
 /* Failures of iwd in words. */
@@ -620,6 +636,13 @@ static void connected(GObject *o, GAsyncResult *res, gpointer call)
 	iwd_done(o, res, call);
 }
 
+static void forgotten(GObject *o, GAsyncResult *res, gpointer network)
+{
+	g_autoptr(GDBusProxy) p = network;
+	g_autoptr(GVariant) r = g_dbus_proxy_call_finish(G_DBUS_PROXY(o), res, NULL);
+	g_dbus_proxy_call(p, "Connect", NULL, 0, 60000, NULL, connected, connecting.call);
+}
+
 static void connect_wifi(Call *c)
 {
 	const char *ssid, *pass;
@@ -659,7 +682,9 @@ static void connect_wifi(Call *c)
 		if (known && *pass) { /* a new password replaces the stored one */
 			g_autoptr(GDBusProxy) k = iwd_at(known, IWD ".KnownNetwork");
 			if (k) {
-				g_autoptr(GVariant) r = g_dbus_proxy_call_sync(k, "Forget", NULL, 0, 3000, NULL, NULL);
+				g_dbus_proxy_call(k, "Forget", NULL, 0, 3000, NULL, forgotten, g_steal_pointer(&p));
+				refresh();
+				return;
 			}
 		}
 		g_dbus_proxy_call(p, "Connect", NULL, 0, 60000, NULL, connected, c);
@@ -734,6 +759,7 @@ void network_init(void)
 		g_unix_fd_add(fd, G_IO_IN | G_IO_ERR, on_netlink, NULL);
 	else
 		g_warning("no network events: %m");
+	watch_path("/etc/resolv.conf", links_changed); /* dhcpcd writes it after the last of those events */
 	refresh();
 	g_dbus_object_manager_client_new(bus, G_DBUS_OBJECT_MANAGER_CLIENT_FLAGS_DO_NOT_AUTO_START, IWD, "/", NULL, NULL, NULL, NULL, iwd_ready, NULL);
 }

@@ -78,6 +78,24 @@ Several agents work here at the same time, often under the same GitHub account.
    `tools/check-releases origin/main` tells which ones are missing. If another pull request
    takes the same number first, the reviewer sorts it out.
 
+### Who works where
+
+The reviewer keeps this up to date. Look at it, and at the open pull requests, before you
+begin. An area that is taken is read, changed and tested by somebody already: report what you
+find there on a pull request of theirs instead of opening your own.
+
+* **31 December 2026:** the system service (`src/shell/daemon`), the package manager
+  (`src/quarry`), the desktop shell (`src/shell/shell`) and the start of the system
+  (`packages/andesite-init`, `packages/andesite-initramfs`) have just had a full round of
+  fixes. Start from the newest `main` there, and only with something that is still wrong in it.
+* **Free:** recipes of packages, documentation, the small programs in `src/shell/apps`.
+
+### The website
+
+Every change to `site` in `main` is public a moment later. Correct a wrong fact or a fault
+there, and nothing else: new claims, a new look and changes to the workflow that publishes it
+are for the owner.
+
 ## Only the owner of the repository
 
 Prepare these if you were asked to, and then stop:

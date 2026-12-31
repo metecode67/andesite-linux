@@ -3,6 +3,7 @@ type = scripted
 command = /usr/lib/andesite/boot/live-setup
 depends-on: sysinit
 before: login
+before: greeter
 before: getty@tty1
 before: serial-getty
 log-type = buffer
