@@ -58,8 +58,11 @@ def image_plan(index, requested, extra):
 
 def unmount(root):
     """Unmount whatever an interrupted run left below root."""
-    mounts = [line.split()[1] for line in open("/proc/self/mounts")]
-    for m in sorted((m for m in mounts if m.startswith(str(root) + "/")), reverse=True):
+    prefix = str(root) + "/"
+    with open("/proc/self/mounts") as f:
+        mounts = [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split()[1])
+                  for line in f if line.split()]
+    for m in sorted((m for m in mounts if m.startswith(prefix)), reverse=True):
         subprocess.run(["umount", "-l", m])
 
 
@@ -79,7 +82,7 @@ class Image:
     def chroot(self, *cmd, **kw):
         env = {"PATH": "/usr/bin", "LC_ALL": "C.UTF-8", "HOME": "/root", "SOURCE_DATE_EPOCH": str(self.epoch)}
         return sh("unshare", "--mount", "--pid", "--fork", "--kill-child", "sh", "-c",
-                  'r=$1; shift; mount -t proc proc "$r/proc"; mount --rbind /dev "$r/dev"; '
+                  'set -eu; r=$1; shift; mount -t proc proc "$r/proc"; mount --rbind /dev "$r/dev"; '
                   'mount -t tmpfs tmpfs "$r/run"; mount -t tmpfs tmpfs "$r/tmp"; exec chroot "$r" "$@"',
                   "sh", self.root, *cmd, env=env | {"PATH": os.environ["PATH"] + ":/usr/sbin:/usr/bin"}, **kw)
 
@@ -180,9 +183,9 @@ class Image:
         """The packages for an installation without network, with a signed index."""
         d = self.iso / "andesite/repo"
         d.mkdir(parents=True)
-        for n in self.repo_packages:
-            f = self.index.pkgs[n]["file"][0]
-            sh("cp", "--reflink=auto", REPO / f, d / f)
+        files = [REPO / self.index.pkgs[n]["file"][0] for n in self.repo_packages]
+        for i in range(0, len(files), 200):
+            sh("cp", "--reflink=auto", "-t", d, *files[i:i + 200])
         with andesite.lock("repo"):
             n, signed = andesite.update_index(d)
         if not signed:
@@ -196,6 +199,10 @@ class Image:
         sh("mksquashfs", self.root, sfs, "-comp", "zstd", "-Xcompression-level", self.a.level, "-b", "1M",
            "-noappend", "-no-progress", "-quiet", "-wildcards",
            "-e", "proc/*", "sys/*", "dev/*", "run/*", "tmp/*", "var/tmp/*", env=self.env)
+        # The root tree is not needed to write the ISO; freeing it here lowers
+        # peak disk use while xorriso builds the image.
+        if not self.a.keep:
+            shutil.rmtree(self.root, ignore_errors=True)
         name = f"andesite-{self.version}{'' if self.desktop else '-' + self.profile}-{self.conf['DISTRO_ARCH']}.iso"
         out = Path(self.a.output) if self.a.output else BUILD / "images" / name
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -203,12 +210,16 @@ class Image:
         tmp = out.with_name("." + out.name + ".new")
         tmp.unlink(missing_ok=True)
         date = subprocess.run(["date", "-u", "-d", f"@{self.epoch}", "+%Y%m%d%H%M%S00"], capture_output=True, text=True).stdout.strip()
-        sh("xorriso", "-as", "mkisofs", "-quiet", "-iso-level", "3", "-r", "-J", "-joliet-long",
-           "-V", self.label, "-A", self.conf["DISTRO_NAME"], "--modification-date=" + date,
-           "-b", "boot/grub/bios.img", "-no-emul-boot", "-boot-load-size", "4", "-boot-info-table",
-           "--grub2-boot-info", "--grub2-mbr", WORK / "boot_hybrid.img", "--protective-msdos-label",
-           "--efi-boot", "boot/grub/efi.img", "-efi-boot-part", "--efi-boot-image",
-           "-o", tmp, self.iso, env=self.env)
+        try:
+            sh("xorriso", "-as", "mkisofs", "-quiet", "-iso-level", "3", "-r", "-J", "-joliet-long",
+               "-V", self.label, "-A", self.conf["DISTRO_NAME"], "--modification-date=" + date,
+               "-b", "boot/grub/bios.img", "-no-emul-boot", "-boot-load-size", "4", "-boot-info-table",
+               "--grub2-boot-info", "--grub2-mbr", WORK / "boot_hybrid.img", "--protective-msdos-label",
+               "--efi-boot", "boot/grub/efi.img", "-efi-boot-part", "--efi-boot-image",
+               "-o", tmp, self.iso, env=self.env)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         tmp.rename(out)
         digest = andesite.sha256_file(out)
         out.with_name(out.name + ".sha256").write_text(f"{digest}  {out.name}\n")
@@ -218,13 +229,16 @@ class Image:
         unmount(self.root)
         shutil.rmtree(WORK, ignore_errors=True)
         WORK.mkdir(parents=True)
-        self.make_root()
-        self.make_live()
-        self.make_boot()
-        self.make_repo()
-        self.pack()
-        if not self.a.keep:
-            shutil.rmtree(WORK, ignore_errors=True)
+        try:
+            self.make_root()
+            self.make_live()
+            self.make_boot()
+            self.make_repo()
+            self.pack()
+        finally:
+            if not self.a.keep:
+                unmount(self.root)
+                shutil.rmtree(WORK, ignore_errors=True)
 
 
 def main():
@@ -255,4 +269,5 @@ def main():
         Image(a).build()
 
 
-andesite.main(main)
+if __name__ == "__main__":
+    andesite.main(main)
