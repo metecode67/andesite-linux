@@ -19,7 +19,10 @@ done
 # The kernels without modules still start and show a login prompt. Keep them until
 # their successor is complete and on the disk.
 if [ $rc = 0 ]; then
-	sync -f /boot
+	if ! sync -f /boot; then
+		echo "Cannot sync /boot. Keeping the previous kernel files and boot menu." >&2
+		exit 1
+	fi
 	for f in /boot/vmlinuz-*; do
 		[ -e "$f" ] || continue
 		k=${f#/boot/vmlinuz-}

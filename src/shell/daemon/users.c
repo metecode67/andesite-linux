@@ -258,9 +258,14 @@ static void store_password_async(const char *user, const char *password, GAsyncR
 }
 
 typedef struct { Call *c; char *name, *password; } Creation;
+/* Main-thread only. Keep the reservation through the child and password write. */
+static GHashTable *creating;
 
 static void creation_free(Creation *n)
 {
+	g_hash_table_remove(creating, n->name);
+	if (!g_hash_table_size(creating))
+		g_clear_pointer(&creating, g_hash_table_unref);
 	wipe(n->password);
 	g_free(n->password);
 	g_free(n->name);
@@ -289,18 +294,83 @@ static void created(gboolean ok, const char *out, const char *err, gpointer user
 	creation_free(n);
 }
 
+/* Only the first field identifies an account or group. Scan the target's local
+ * files off the bus thread, without retaining the potentially long member lists. */
+static int name_in_db(const char *db, const char *name)
+{
+	g_autofree char *path = root_path(db);
+	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0)
+		return -1;
+	struct stat st;
+	FILE *f = !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
+	if (!f) {
+		close(fd);
+		return -1;
+	}
+	const char *p = name;
+	int ch;
+	while ((ch = getc_unlocked(f)) != EOF) {
+		if (ch == '\n')
+			p = name;
+		else if (p) {
+			if (!*p && ch == ':')
+				break;
+			p = *p && *p == ch ? p + 1 : NULL;
+		}
+	}
+	int found = ch != EOF ? 1 : ferror(f) ? -1 : 0;
+	fclose(f);
+	return found;
+}
+
+static void check_new_name(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+	const char *name = data;
+	static const struct { const char *path, *kind; } dbs[] = {
+		{ "/etc/passwd", "user" }, { "/etc/group", "group" }
+	};
+	for (guint i = 0; i < G_N_ELEMENTS(dbs); i++) {
+		int found = name_in_db(dbs[i].path, name);
+		if (found > 0) {
+			g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_EXISTS, "There is already a %s %s", dbs[i].kind, name);
+			return;
+		}
+		if (found < 0) {
+			g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot read %s", dbs[i].path);
+			return;
+		}
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+static void create_checked(GObject *source, GAsyncResult *res, gpointer data)
+{
+	Creation *n = data;
+	g_autoptr(GError) error = NULL;
+	if (!g_task_propagate_boolean(G_TASK(res), &error)) {
+		call_fail(n->c, g_error_matches(error, G_IO_ERROR, G_IO_ERROR_EXISTS) ? ERR_INVALID : ERR_FAILED, "%s", error->message);
+		creation_free(n);
+		return;
+	}
+	const char *full;
+	gboolean admin;
+	g_variant_get_child(n->c->args, 1, "&s", &full);
+	g_variant_get_child(n->c->args, 2, "b", &admin);
+	const char *groups = admin ? "wheel,audio,video,input,render,seat,users" : "audio,video,input,render,seat,users";
+	if (opt_root)
+		RUN(NULL, created, n, "useradd", "-P", opt_root, "-m", "-c", full, "-G", groups, "--", n->name);
+	else
+		RUN(NULL, created, n, "useradd", "-m", "-s", "/usr/bin/bash", "-c", full, "-G", groups, "--", n->name);
+}
+
 static void create_user(Call *c)
 {
 	const char *name, *full, *password;
 	gboolean admin;
 	g_variant_get(c->args, "(&s&sb&s)", &name, &full, &admin, &password);
-	g_autoptr(User) there = valid_user_name(name) ? user_by_name(name) : NULL;
 	if (!valid_user_name(name)) {
 		call_fail(c, ERR_INVALID, "A user name starts with a small letter or _ and has small letters, digits, - and _");
-		return;
-	}
-	if (there) {
-		call_fail(c, ERR_INVALID, "There is already a user %s", name);
 		return;
 	}
 	if (!valid_full_name(full)) {
@@ -311,15 +381,20 @@ static void create_user(Call *c)
 		call_fail(c, ERR_INVALID, *password ? "The password has characters that are not allowed" : "The password is empty");
 		return;
 	}
+	if (!creating)
+		creating = g_hash_table_new(g_str_hash, g_str_equal);
+	if (g_hash_table_contains(creating, name)) {
+		call_fail(c, ERR_BUSY, "User %s is already being created", name);
+		return;
+	}
 	Creation *n = g_new0(Creation, 1);
 	n->c = c;
 	n->name = g_strdup(name);
 	n->password = g_strdup(password);
-	const char *groups = admin ? "wheel,audio,video,input,render,seat,users" : "audio,video,input,render,seat,users";
-	if (opt_root)
-		RUN(NULL, created, n, "useradd", "-P", opt_root, "-m", "-c", full, "-G", groups, "--", name);
-	else
-		RUN(NULL, created, n, "useradd", "-m", "-s", "/usr/bin/bash", "-c", full, "-G", groups, "--", name);
+	g_hash_table_add(creating, n->name);
+	g_autoptr(GTask) task = g_task_new(NULL, NULL, create_checked, n);
+	g_task_set_task_data(task, n->name, NULL); /* owned by the pending creation */
+	g_task_run_in_thread(task, check_new_name);
 }
 
 static gboolean has_processes(uid_t uid)

@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # shellcheck disable=SC1007,SC1010,SC1091,SC2034,SC2046,SC2054,SC3013
 # mkinitramfs: build the initial RAM file system.
 set -eu
@@ -160,9 +160,12 @@ echo "MODULES_LOAD=\"$MODULES_LOAD\"" >"$R/etc/initramfs.conf"
 cp /usr/lib/os-release "$R/etc/initrd-release" 2>/dev/null || :
 
 # --- archive, with fixed times for a reproducible result
+# A successful compressor does not imply that find/sort/cpio produced a
+# complete archive. Check the whole pipeline before replacing the old image.
+set -o pipefail
 find "$R" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-0}" {} +
 (cd "$R" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) |
-	zstd -q -T0 "-$COMPRESS_LEVEL" >"$T/main.zst" || die "cannot compress the initramfs"
+	zstd -q -T0 "-$COMPRESS_LEVEL" >"$T/main.zst" || die "cannot create the initramfs archive"
 
 # Processor microcode comes first, uncompressed, where the kernel looks early.
 E=$T/early
@@ -174,7 +177,7 @@ if [ "$MICROCODE" = yes ]; then
 	if ls $fw/intel-ucode/* >/dev/null 2>&1; then cat $fw/intel-ucode/* >"$U/GenuineIntel.bin"; fi
 	if [ -n "$(ls "$U")" ]; then
 		find "$E" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-0}" {} +
-		(cd "$E" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) >"$T/early.cpio"
+		(cd "$E" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) >"$T/early.cpio" || die "cannot create the microcode archive"
 	fi
 fi
 [ -e "$T/early.cpio" ] || : >"$T/early.cpio"

@@ -27,7 +27,8 @@ defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with i
    package() { make DESTDIR="$PKG" install; }
    ```
 
-2. `tools/fetch --hash which` downloads the source and prints the `sha256` line.
+2. Choose a distinct [source cache name](#sources) first. `tools/fetch --hash which`
+   fetches the source (or uses the cached copy) and prints the `sha256` line.
    Compare it with the checksum or signature upstream publishes, then paste it.
    For archives that GitLab generates (`/-/archive/`) the line says `content:…`: it pins
    the files in the archive, because the server packs them differently from time to time.
@@ -54,6 +55,15 @@ installed systems do not see an upgrade.
 | `foo-1.0.tar.gz::https://…/v1.0.tar.gz` | the same, saved under a clear name |
 | `foo.conf` | a file beside the recipe, copied to `$SRC` |
 | `tree::src/quarry` | a file or directory of this repository, copied to `$SRC/<name>`; a directory source becomes the working directory unless an earlier archive set it |
+
+Remote sources share the same `build/sources` directory across all recipes. Give
+archives with different contents distinct cache filenames using `NAME::URL`,
+even if their upstream URLs are different. Do this **before** `tools/fetch --hash`:
+it reuses an existing file by name and could otherwise print the checksum of a
+different project's archive. `tools/lint foo` checks `foo`'s remote filenames
+against other recipes as well as within `foo`, and reports conflicting pinned
+checksums. The same name and checksum may be shared deliberately. Recipe-local
+files and `tree::` sources are not part of this cache.
 
 `*.patch` files beside the recipe are applied in order with `-p1`. Start each
 with a line on what it does and where it comes from.
