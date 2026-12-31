@@ -57,13 +57,20 @@ static void queue_proc(int pid, guint64 start, const char *name, const char *com
   g_ptr_array_add(batch, p);
 }
 
+/* The user running these tests may be the first account on the machine. */
+static guint alice_uid(void)
+{
+  return getuid() == 1000 ? 1001 : 1000;
+}
+
 static Monitor *monitor_new_for_test(void)
 {
   Monitor *m = g_new0(Monitor, 1);
   m->items = g_hash_table_new(NULL, NULL);
   m->apps = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
   m->users = g_hash_table_new_full(NULL, NULL, NULL, g_free);
-  g_hash_table_insert(m->users, GUINT_TO_POINTER(1000), g_strdup("alice"));
+  g_hash_table_insert(m->users, GUINT_TO_POINTER(alice_uid()), g_strdup("alice"));
+  g_hash_table_insert(m->users, GUINT_TO_POINTER(getuid()), g_strdup("me"));
   m->old = g_hash_table_new_full(NULL, NULL, NULL, (GDestroyNotify)proc_free);
   m->store = g_list_store_new(TYPE_ITEM);
   return m;
@@ -90,7 +97,7 @@ static void test_hidden_interval(void)
   Monitor *m = monitor_new_for_test();
   Machine now = { .all_total = 1000 };
 
-  queue_proc(42, 1, "work", "work --first", 1000, 100, 4096, 'R');
+  queue_proc(42, 1, "work", "work --first", alice_uid(), 100, 4096, 'R');
   read_called = FALSE;
   refresh_processes(m, FALSE, &now); /* first reading populates the list even if hidden */
   g_assert_true(read_called);
@@ -113,7 +120,7 @@ static void test_hidden_interval(void)
   m->last_time = 12345;
   read_called = FALSE;
   seen_ticks = G_MAXUINT64;
-  queue_proc(42, 1, "work", "work --hidden", 1000, 150, 8192, 'S');
+  queue_proc(42, 1, "work", "work --hidden", alice_uid(), 150, 8192, 'S');
   Machine hidden = { .all_total = 2000 };
   refresh_processes(m, FALSE, &hidden);
   g_assert_false(read_called);
@@ -144,7 +151,7 @@ static void test_hidden_interval(void)
   g_assert_cmpuint(old->ticks, ==, 150);
 
   /* Consecutive visible refreshes measure only the new interval. */
-  queue_proc(42, 1, "work", "work --hidden", 1000, 150, 8192, 'S');
+  queue_proc(42, 1, "work", "work --hidden", alice_uid(), 150, 8192, 'S');
   Machine next = { .all_total = 3500 };
   refresh_processes(m, TRUE, &next);
   g_assert_cmpuint(seen_ticks, ==, 500);
@@ -159,18 +166,21 @@ static void test_recycled_process_and_exit(void)
 {
   Monitor *m = monitor_new_for_test();
   Machine now = { .all_total = 5000 };
-  queue_proc(7, 10, "old", "old --one", 1000, 100, 1024, 'R');
+  queue_proc(7, 10, "old", "old --one", alice_uid(), 100, 1024, 'R');
   refresh_processes(m, TRUE, &now);
   g_autoptr(Item) it = one_item(m);
   g_assert_cmpstr(it->name, ==, "old");
+  g_assert_false(it->own);
   g_clear_object(&it);
 
   /* Same PID, new start time: a new process, not a CPU delta. */
-  queue_proc(7, 11, "new", "new --two", 1000, 900, 2048, 'S');
+  queue_proc(7, 11, "new", "new --two", getuid(), 900, 2048, 'S');
   Machine second = { .all_total = 5100 };
   refresh_processes(m, TRUE, &second);
   it = one_item(m);
   g_assert_cmpstr(it->name, ==, "new");
+  g_assert_true(it->own);
+  g_assert_cmpstr(it->user, ==, "me");
   g_assert_cmpuint(it->start, ==, 11);
   g_assert_cmpfloat(it->cpu, ==, 0);
   g_assert_cmpuint(it->memory, ==, 2048);
