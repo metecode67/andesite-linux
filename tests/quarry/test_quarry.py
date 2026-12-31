@@ -182,6 +182,9 @@ LIB=$TEST_ROOT LOG=$TEST_ROOT/log T=$TEST_ROOT/root
 REPO=file://$TEST_ROOT/repo PROFILE=minimal PACKAGES=$TEST_PACKAGES MODE=$TEST_MODE ENCRYPT=yes PROGRESS=1
 quarry() { "$QUARRY" --key "$TEST_ROOT/k.pub" "$@"; }
 cleanup() { :; }
+# This fixture has no devices: storage validation and mounting are stubs.
+# Disable automatic BIOS target inference to isolate package preflight.
+BOOT_DISK=none
 validate_layout() { :; }
 partition_disk() { echo "partition ${INSTALL_LIST[*]}"; exit 73; }
 mount_manual() { echo "mount ${INSTALL_LIST[*]}"; exit 73; }

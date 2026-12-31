@@ -44,6 +44,10 @@ lsblk() {
                 /dev/data[1-4]) printf '%s\n' "$4" /dev/data ;;
                 *) echo "$4" ;;
             esac ;;
+        NAME,TYPE)
+            [[ -z ${TOPOLOGY_FAIL-} ]] || return 1
+            printf '%s\n' "${TOPOLOGY-/dev/data1 part
+/dev/data disk}" ;;
         MOUNTPOINT) echo "${BUSY-}" ;;
         *) exit 90 ;;
     esac
@@ -225,6 +229,56 @@ install_packages
         result = subprocess.run(["bash", "-c", cmd, "test", *rows, *bad], env=env, text=True,
                                 capture_output=True, check=True, timeout=5)
         self.assertEqual(result.stdout.splitlines(), bad)
+
+    def test_manual_bios_target_before_writes(self):
+        # Exercise the real post-package-preflight path. Stop at the first
+        # storage operation and record the actual target carried forward.
+        start = r"""
+BOOT_DISK=
+MOUNTS=/dev/by-id/root:/:keep
+LOG=$T/log
+progress() { :; }
+prepare_packages() { :; }
+fail() { echo "$*"; exit 1; }
+mount_manual() { echo "prepare: $BOOT_DISK"; exit 0; }
+"""
+        self.assertEqual(self.shell(start + "do_install"), "prepare: /dev/data")
+        # A layered root still has one containing disk, even if it occurs twice.
+        stacked = "TOPOLOGY='/dev/dm-0 lvm\n/dev/data1 part\n/dev/data disk\n/dev/data2 part\n/dev/data disk'; "
+        self.assertEqual(self.shell(start + stacked + "do_install"), "prepare: /dev/data")
+        # The topology can change between initial validation and installation.
+        ambiguous = "TOPOLOGY='/dev/dm-0 lvm\n/dev/data1 part\n/dev/data disk\n/dev/other1 part\n/dev/other disk'; "
+        for setting in (ambiguous, "TOPOLOGY='/dev/data disk'; ", "TOPOLOGY_FAIL=yes; "):
+            with self.subTest(setting=setting):
+                out = self.shell(start + "validate_layout; " + setting + "do_install", success=False)
+                self.assertIn("BIOS boot disk", out)
+                self.assertNotIn("prepare:", out)
+        # Even a unique inferred disk must pass the same final whole-device
+        # safety checks as a disk explicitly named in an answer file.
+        for disk, error in (("/dev/ro", "read-only"), ("/dev/live", "live system")):
+            with self.subTest(disk=disk):
+                setting = f"TOPOLOGY='/dev/data1 part\n{disk} disk'; "
+                out = self.shell(start + setting + "do_install", success=False)
+                self.assertIn(error, out)
+                self.assertNotIn("prepare:", out)
+        # An explicit whole disk or 'none' does not depend on inference.
+        self.assertEqual(self.shell(start + ambiguous + "BOOT_DISK=/dev/data; do_install"), "prepare: /dev/data")
+        self.assertEqual(self.shell(start + ambiguous + "BOOT_DISK=none; do_install"), "prepare: none")
+        # Explicit targets bypass topology inference, not device validation.
+        for disk, error in (("/dev/missing", "not a block device"),
+                            ("/dev/data1", "not a whole disk"),
+                            ("/dev/ro", "read-only"), ("/dev/live", "live system")):
+            with self.subTest(explicit=disk):
+                out = self.shell(start + f"BOOT_DISK={disk}; do_install", success=False)
+                self.assertIn(error, out)
+                self.assertNotIn("prepare:", out)
+        # Under UEFI the validated ESP is sufficient when BIOS inference is ambiguous.
+        efi = "uefi() { return 0; }; MOUNTS+=' /dev/data4:/efi:keep'; "
+        self.assertEqual(self.shell(start + ambiguous + efi + "do_install"), "prepare: none")
+
+    def test_whole_filesystem_is_not_a_bios_loader_target(self):
+        self.assertIn("BIOS boot", self.plan("/dev/data:/:ext4", "BOOT_DISK=/dev/data"))
+        self.assertEqual(self.plan("/dev/data:/:ext4", "BOOT_DISK=none"), "")
 
     def test_disk_mode(self):
         cmd = "MODE=disk; PROFILE=desktop; DISK=/dev/data; "
