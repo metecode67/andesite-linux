@@ -1,8 +1,45 @@
 #!/bin/sh
 # Menu to lock, log out, restart or power off.
-pgrep -u "$(id -u)" -x fuzzel >/dev/null && exit 0
+uid=$(id -u)
+display=${WAYLAND_DISPLAY-}
+
+picker_in_session() {
+	tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null |
+		grep -Fxq -- "WAYLAND_DISPLAY=$display"
+}
+
+picker_is_menu() {
+	tr '\0' '\n' <"/proc/$1/cmdline" 2>/dev/null |
+		grep -Fxq -- "--namespace=desktop-power"
+}
+
+session_pickers() {
+	for pid in $(pgrep -u "$uid" -x fuzzel 2>/dev/null); do
+		picker_in_session "$pid" && echo "$pid"
+	done
+}
+
+for pid in $(session_pickers); do
+	if picker_is_menu "$pid"; then
+		exit 0
+	fi
+done
+for pid in $(session_pickers); do
+	if ! picker_is_menu "$pid"; then
+		kill -TERM "$pid" 2>/dev/null || true
+	fi
+done
+n=0
+while [ -n "$(session_pickers)" ]; do
+	if [ "$n" -ge 30 ]; then
+		notify-send -a desktop-level -r 9101 "Could not open the power menu" 2>/dev/null
+		exit 1
+	fi
+	sleep 0.01
+	n=$((n + 1))
+done
 choice=$(printf '%s\n' "󰌾   Lock" "󰍃   Log out" "󰜉   Restart" "󰐥   Power off" |
-	fuzzel --dmenu --index --lines 4 --width 22 --font "Inter:size=12, Symbols Nerd Font:size=12" \
+	fuzzel --dmenu --index --namespace=desktop-power --lines 4 --width 22 --font "Inter:size=12, Symbols Nerd Font:size=12" \
 		--prompt "" --placeholder "Session") || exit 0
 case $choice in
 0) exec desktop-lock ;;
