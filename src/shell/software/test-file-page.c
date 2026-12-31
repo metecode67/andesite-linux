@@ -55,7 +55,7 @@ static void wait_job(gboolean running)
 
 int main(int argc, char **argv)
 {
-    g_assert_cmpint(argc, ==, 2);
+    g_assert_cmpint(argc, ==, 3);
 
     /* test-session supplies an isolated HOME and bus. Never contact the actual
      * system daemon or package manager, even if they exist on the test host. */
@@ -71,7 +71,7 @@ int main(int argc, char **argv)
     g_setenv("PATH", path, TRUE);
 
     g_autoptr(GError) error = NULL;
-    g_autoptr(GSubprocess) mock = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &error, argv[1], NULL);
+    g_autoptr(GSubprocess) mock = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &error, argv[1], argv[2], NULL);
     g_assert_no_error(error);
     g_assert_nonnull(mock);
     g_autoptr(GDataInputStream) output = g_data_input_stream_new(g_subprocess_get_stdout_pipe(mock));
