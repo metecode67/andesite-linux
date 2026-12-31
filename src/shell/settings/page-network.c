@@ -174,7 +174,7 @@ static void on_edit(GtkButton *button, gpointer row)
     adw_preferences_group_add(top, mode);
     GtkWidget *address = entry_in(fixed, "Address and prefix, such as 192.168.1.20/24", addresses[0] ? addresses[0] : "");
     GtkWidget *gateway = entry_in(fixed, "Router", andesite_dict_string(v, "gateway"));
-    GtkWidget *dns_row = entry_in(names, "Servers, separated by commas", andesite_dict_bool(v, "dhcp") ? "" : servers);
+    GtkWidget *dns_row = entry_in(names, "Servers, separated by commas", servers);
     AdwDialog *dialog = form_dialog(andesite_dict_string(v, "name"), "Apply", GTK_WIDGET(page), G_CALLBACK(on_addressing), row);
     g_object_set_data(G_OBJECT(dialog), "mode", mode);
     g_object_set_data(G_OBJECT(dialog), "address", address);
