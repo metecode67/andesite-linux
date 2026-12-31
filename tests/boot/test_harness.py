@@ -49,6 +49,25 @@ class Harness(unittest.TestCase):
             boot["check_package"](ctx, vm)
         vm.run.assert_called_once()
 
+    def test_first_start_desktop(self):
+        output = ("grace-pc\nuid=1000(grace) gid=1000(grace) groups=1000(grace),10(wheel)\n"
+                  "'dock'\n/usr/share/zoneinfo/America/New_York\nsetup-complete\n")
+        vm = Mock()
+        vm.name = "first-start"
+        vm._read.return_value = None
+        vm.expect.side_effect = lambda pattern, timeout: VM.expect(vm, pattern, timeout)
+
+        def check_session(text):
+            vm.buf = text
+            with patch("time.sleep"):
+                boot["check_first_start_desktop"](vm)
+
+        check_session(output)
+        for before, after in (("'dock'", "'taskbar'"), ("uid=1000(grace)", "uid=1001(tess)"),
+                              (",10(wheel)", ""), ("New_York", "Istanbul"), ("setup-complete", "")):
+            with self.subTest(before=before), self.assertRaises(Failure):
+                check_session(output.replace(before, after))
+
     def test_failed_qemu_startup_releases_resources(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.Popen") as popen:
             proc = popen.return_value
