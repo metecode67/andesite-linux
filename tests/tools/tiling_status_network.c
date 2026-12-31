@@ -5,14 +5,13 @@
 #include "../../packages/desktop-tiling/src/status.c"
 #undef main
 
-static struct ifaddrs *fixture;
-int fixture_getifaddrs(struct ifaddrs **head) { *head = fixture; return 0; }
+static struct ifaddrs rows[2];
+int fixture_getifaddrs(struct ifaddrs **head) { *head = rows[0].ifa_addr ? rows : NULL; return 0; }
 void fixture_freeifaddrs(struct ifaddrs *head) { (void)head; }
 
 int main(int argc, char **argv)
 {
-	struct ifaddrs rows[2] = {0};
-	union { struct sockaddr_in v4; struct sockaddr_in6 v6; } ips[2] = {0};
+	static union { struct sockaddr_in v4; struct sockaddr_in6 v6; } ips[2];
 	if (argc > 3)
 		return 2;
 	for (int n = 0; n < argc - 1; n++) {
@@ -32,8 +31,6 @@ int main(int argc, char **argv)
 		}
 		if (n)
 			rows[n - 1].ifa_next = &rows[n];
-		else
-			fixture = rows;
 	}
 	first = 1;
 	network();

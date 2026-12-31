@@ -32,7 +32,7 @@ class DesktopLaunch(unittest.TestCase):
     def test_tiling_status_network(self):
         binary = self.home / "network-block"
         fixture = Path(__file__).with_name("tiling_status_network.c")
-        subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-o", binary, fixture],
+        subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", binary, fixture],
                        check=True, timeout=30)
         for addresses, expected in (
                 ([], "offline"), (["fe80::1", "::1"], "offline"),
