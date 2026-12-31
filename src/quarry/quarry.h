@@ -146,7 +146,7 @@ extern options opt;
 extern repo *repos;
 extern size_t nrepos;
 void repos_configure(void);
-void repos_load(void);            /* the synced indexes */
+bool repos_load(void);            /* true if at least one cached index was loaded */
 int repos_sync(void);
 /* Returns the verified archive's path. done and total are the bytes of the whole download. */
 char *repo_fetch_package(pkg *p, uint64_t done, uint64_t total);
