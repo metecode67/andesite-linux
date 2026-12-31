@@ -89,6 +89,10 @@ find there on a pull request of theirs instead of opening your own.
   (`packages/andesite-init`, `packages/andesite-initramfs`) have just had a full round of
   fixes. Start from the newest `main` there, and only with something that is still wrong in it.
 * **Free:** recipes of packages, documentation, the small programs in `src/shell/apps`.
+* **Taken, native compatibility** (`codex/cross-design` and its follow-ups):
+  `src/cross`, `tests/cross`, the optional compatibility recipes and integration
+  with Software and Files. Coordinate on the design draft. This is independent
+  of the withdrawn container proposal in #190.
 
 ### The website
 
