@@ -896,6 +896,16 @@ class PackagesTest(Base):
         self.assertTrue(any(fine() for _ in range(3)))
         self.assertEqual(list((self.root / "var/cache/andesite/uploads").iterdir()), [])
 
+    def test_changed_once(self):
+        """Programs load the list of packages again for each of these signals."""
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        self.unlock(self.anna)
+        self.ben.signals(1.5)
+        self.finish(self.anna, self.anna.call("Packages.Install", "as", ["paint"]))
+        self.assertEqual([s[2] for s in self.ben.signals(2.5)].count("Changed"), 1)
+        subprocess.run([QUARRY, "--root", self.root, "-qy", "remove", "paint"], check=True)  # on the command line
+        self.assertEqual([s[2] for s in self.ben.signals(2.5)].count("Changed"), 1)
+
     def test_background_process(self):
         """An install script may leave something running that keeps quarry's standard error open."""
         self.wait(lambda: self.names("Packages.ListInstalled"))

@@ -25,6 +25,7 @@ typedef struct {
 static GPtrArray *pkgs;      /* sorted as quarry prints them */
 static GHashTable *by_name;
 static gboolean loading, load_again;
+static gboolean outside; /* this load is only to see whether somebody else has changed anything */
 static Debounce load_soon;
 static void load(void);
 
@@ -407,12 +408,19 @@ static void maybe_auto(void);
 
 static void loaded(gboolean ok, const char *out, const char *err, gpointer unused)
 {
+	static char *before;
 	loading = FALSE;
 	if (ok) {
-		parse_list(out);
-		emit("Packages", "Changed", NULL);
+		g_autofree char *sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, out, -1);
+		if (!outside || g_strcmp0(sum, before)) {
+			parse_list(out);
+			emit("Packages", "Changed", NULL);
+		}
+		g_free(before);
+		before = g_steal_pointer(&sum);
 		maybe_auto();
 	}
+	outside = FALSE;
 	if (load_again) {
 		load_again = FALSE;
 		load();
@@ -432,10 +440,16 @@ static void load(void)
 		RUN(NULL, loaded, NULL, "quarry", "--porcelain", "list");
 }
 
-static void outside_change(void) /* quarry on the command line */
+static void load_outside(void)
+{
+	outside |= !loading;
+	load();
+}
+
+static void outside_change(void) /* quarry on the command line, or the last files of our own job */
 {
 	if (g_queue_is_empty(&queue))
-		debounce(&load_soon, 1000, load);
+		debounce(&load_soon, 1000, load_outside);
 }
 
 /* "foo>=1.2" -> foo; free it */
