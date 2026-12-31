@@ -55,6 +55,8 @@ U
 }
 log() { echo "[$(date +%T)] $*" >>"$LOG"; }
 fail() { # message: end the installation
+	# Once failure cleanup begins, another interruption must not cut it short.
+	trap '' INT TERM
 	log "FAILED: $*"
 	cleanup
 	local shown=0
@@ -540,9 +542,19 @@ install_packages() {
 	: >"$T/etc/andesite/no-kernel-hook" || return 1
 	if [[ ${1-} == bg ]]; then
 		# In a session of its own so an interruption can stop quarry and the
-		# commands it runs before the target is unmounted.
+		# commands it runs before the target is unmounted. Prepare the target
+		# synchronously; there must be no target writes before setsid takes over.
 		log "+ ${quarry_cmd[*]}"
-		exec setsid "${quarry_cmd[@]}" >>"$LOG" 2>&1 </dev/null
+		# Defer cancellation only while starting and recording the worker.
+		# Do not ignore TERM here, or the child could inherit that disposition.
+		local interrupted=0
+		set +m # setsid must not fork away from the PID we record
+		trap 'interrupted=1' INT TERM
+		setsid "${quarry_cmd[@]}" >>"$LOG" 2>&1 </dev/null &
+		PACKAGES_PID=$!
+		trap 'fail "Interrupted."' INT TERM
+		((interrupted == 0)) || fail "Interrupted."
+		return 0
 	fi
 	run "${quarry_cmd[@]}"
 }
@@ -724,8 +736,7 @@ do_install() {
 	make_swap
 	progress 2 8
 	mount_kernel
-	install_packages bg &
-	PACKAGES_PID=$!
+	install_packages bg || fail "Cannot start package installation."
 	local pid=$PACKAGES_PID n total status
 	# Follow the size of /usr while quarry works.
 	while kill -0 $pid 2>/dev/null; do
