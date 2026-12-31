@@ -246,15 +246,45 @@ static void on_open_file(GSimpleAction *a, GVariant *p, gpointer data)
         g_action_group_activate_action(G_ACTION_GROUP(app), "show-file", p);
 }
 
+typedef struct { char *folder; } ShowFile;
+
+static void on_folder_launched(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GError) error = NULL;
+    g_app_info_launch_default_for_uri_finish(result, &error);
+}
+
+static void launch_folder(const char *folder)
+{
+    g_app_info_launch_default_for_uri_async(folder, NULL, NULL, on_folder_launched, NULL);
+}
+
+static void on_show_file_replied(GObject *source, GAsyncResult *result, gpointer data)
+{
+    ShowFile *show = data;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, NULL);
+    if (!reply)
+        launch_folder(show->folder);
+    g_free(show->folder);
+    g_free(show);
+}
+
 static void on_show_file(GSimpleAction *a, GVariant *p, gpointer data)
 {
     g_autoptr(GFile) file = g_file_new_for_path(g_variant_get_string(p, NULL)), dir = g_file_get_parent(file);
+    if (!dir)
+        return;
     g_autofree char *uri = g_file_get_uri(file), *folder = g_file_get_uri(dir);
     const char *const uris[] = { uri, NULL };
-    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(g_application_get_dbus_connection(G_APPLICATION(app)), "org.freedesktop.FileManager1",
-        "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1", "ShowItems", g_variant_new("(^ass)", uris, ""), NULL, G_DBUS_CALL_FLAGS_NONE, 3000, NULL, NULL);
-    if (!reply)
-        g_app_info_launch_default_for_uri(folder, NULL, NULL);
+    GDBusConnection *bus = g_application_get_dbus_connection(G_APPLICATION(app));
+    if (!bus) {
+        launch_folder(folder);
+        return;
+    }
+    ShowFile *show = g_new0(ShowFile, 1);
+    show->folder = g_strdup(folder);
+    g_dbus_connection_call(bus, "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1",
+                           "ShowItems", g_variant_new("(^ass)", uris, ""), NULL, G_DBUS_CALL_FLAGS_NONE, 3000, NULL, on_show_file_replied, show);
 }
 
 static void on_about(GSimpleAction *a, GVariant *p, gpointer data)
