@@ -1,6 +1,6 @@
 name=linux-firmware
 version=20261224
-release=4
+release=5
 summary="Firmware for wireless, Bluetooth, network, sound and storage devices"
 url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
 license="custom: redistributable, see WHENCE"
@@ -62,7 +62,7 @@ package() {
 		esac
 	done
 	# The kernel reads zstd-compressed firmware.
-	xargs -0 -P "$JOBS" -n 20 sh -c 'fw=$1; shift; for f; do zstd -q -19 "$f" -o "$fw/$f.zst"; done' sh "$fw" <"$work"
+	xargs -0 -P "$JOBS" -n 20 sh -ec 'fw=$1; shift; for f; do zstd -q -19 "$f" -o "$fw/$f.zst"; done' sh "$fw" <"$work"
 	# Drop links to files that were left out.
 	find "$fw" -xtype l -delete
 	find "$fw" -xtype l -delete
