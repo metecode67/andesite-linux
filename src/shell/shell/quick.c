@@ -318,7 +318,7 @@ static void connect_to(const char *ssid, const char *passphrase)
 static void on_passphrase(GtkWidget *entry, GtkWidget *row)
 {
     const char *text = gtk_editable_get_text(GTK_EDITABLE(entry));
-    if (strlen(text) < 8) {
+    if (strlen(text) < 8 || strlen(text) > 63) {
         gtk_widget_add_css_class(entry, "error");
         return;
     }
