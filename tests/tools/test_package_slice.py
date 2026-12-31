@@ -1,4 +1,4 @@
-"""Only a verified, seed-free package cache can skip a slice's source download."""
+"""Only a verified, seed-free cache can skip a package slice or proceed to images."""
 import os
 from pathlib import Path
 import subprocess
@@ -31,10 +31,18 @@ class PackageSlice(unittest.TestCase):
                        cwd=TOP, env=self.env, capture_output=True, check=True, timeout=15)
 
     def ready(self, expected, cwd=TOP):
-        p = subprocess.run(["bash", str(PROBE)], cwd=cwd, env=self.env,
-                           text=True, capture_output=True, timeout=15)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout, "ready=" + ("true" if expected else "false") + "\n", p.stderr)
+        output = "ready=" + ("true" if expected else "false") + "\n"
+        for required in (False, True):
+            with self.subTest(required=required):
+                args = ["bash", str(PROBE)] + (["--require-ready"] if required else [])
+                p = subprocess.run(args, cwd=cwd, env=self.env, text=True,
+                                   capture_output=True, timeout=15)
+                self.assertEqual(p.returncode, int(required and not expected), p.stderr)
+                if required:
+                    # The final check also logs the plan when the index and marker are valid.
+                    self.assertTrue(p.stdout.endswith(output), p.stdout)
+                else:
+                    self.assertEqual(p.stdout, output, p.stderr)
 
     def test_cold_then_complete_then_recipe_changed(self):
         self.ready(False)
@@ -72,6 +80,19 @@ class PackageSlice(unittest.TestCase):
         target.touch()
         marker.symlink_to(target)
         self.ready(False)
+
+    def test_index_must_be_a_regular_file_not_a_symlink(self):
+        self.build_cache()
+        db = self.build / "repo/andesite.db"
+        moved = self.root / "old-index"
+        db.rename(moved)
+        db.symlink_to(moved)
+        self.ready(False)
+
+    def test_unrecognised_mode_fails_closed(self):
+        p = subprocess.run(["bash", str(PROBE), "--require"], cwd=TOP, env=self.env,
+                           text=True, capture_output=True, timeout=15)
+        self.assertNotEqual(p.returncode, 0, p.stderr)
 
     def test_empty_mixed_or_failed_plan_never_skips(self):
         self.build_cache()
