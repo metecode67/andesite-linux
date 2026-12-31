@@ -126,6 +126,12 @@ static Check *check_of(uid_t by)
 
 static void check_start(Check *k);
 
+static gboolean check_next(gpointer k)
+{
+	check_start(k);
+	return G_SOURCE_REMOVE;
+}
+
 static void check_end(Check *k, PasswordResult r, guint wait)
 {
 	g_queue_remove(&checks, k);
@@ -135,8 +141,8 @@ static void check_end(Check *k, PasswordResult r, guint wait)
 	g_free(k->hash);
 	g_free(k->user);
 	g_free(k);
-	if (next)
-		check_start(next);
+	if (next) /* not from here: a long queue of refused ones would nest as deep */
+		g_idle_add(check_next, next);
 }
 
 static void check_thread(GTask *t, gpointer src, gpointer data, GCancellable *cancel)

@@ -116,18 +116,20 @@ class BootScripts(unittest.TestCase):
         (self.root / "etc/dinit.d/login.d/greeter").symlink_to("/usr/lib/dinit.d/greeter")
         (self.root / "dev/tty1").symlink_to("/dev/null")
         # Like the real one, it goes on after "started" and is ended by its own command
-        # after "stopped". The greeter is restarted once before it stops for good.
+        # after "stopped". The greeter starts late, and is restarted once before it stops for good.
         self.stub("dinit-monitor", f"echo monitor >>{self.log}\n"
                   "started= stopped= command=\nwhile [ $# -gt 1 ]; do\n"
                   "case $1 in --str-started) started=$2; shift ;; --str-stopped) stopped=$2; shift ;;\n"
                   "--command) command=$2; shift ;; esac; shift; done\n"
                   "${command%%%s*}$started${command#*%s} && sleep 0.3\n"
                   "${command%%%s*}$stopped${command#*%s}; sleep 10")
-        self.stub("dinitctl", f'echo "$*" >>{self.log}; [ "$(grep -c monitor {self.log})" = 1 ]')
+        self.stub("dinitctl", f'echo "$*" >>{self.log}; [ $1 = is-started ] || exit 1\n'
+                  f'case $(grep -c monitor {self.log}) in 0) [ "$(grep -c is-started {self.log})" = 2 ] ;; 1) ;; *) exit 1 ;; esac')
         self.stub("agetty", f'echo agetty >>{self.log}')
         self.run_script("boot/getty", "tty1")
         self.assertEqual(self.log.read_text().splitlines(),
-                         ["monitor", "is-started greeter", "monitor", "is-started greeter", "agetty"])
+                         ["is-started greeter", "is-failed greeter", "is-started greeter",
+                          "monitor", "is-started greeter", "monitor", "is-started greeter", "agetty"])
 
 
 if __name__ == "__main__":
