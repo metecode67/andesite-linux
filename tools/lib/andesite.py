@@ -965,16 +965,25 @@ def layer_for(info):
     """Unpack a package once into the layer cache; returns the layer's directory name."""
     lid = info["sha256"][0][:10]
     d = LAYERS / lid
+    archive = REPO / info["file"][0]
     with lock("layer." + lid):
         if not d.exists():
+            try:
+                st = archive.stat()
+                digest = sha256_file(archive)
+            except OSError as e:
+                raise Error(f"cannot read {archive.name}: {e}")
+            if not stat.S_ISREG(st.st_mode) or info.get("csize") != [str(st.st_size)] or \
+                    info.get("sha256") != [digest]:
+                raise Error(f"{archive.name} is damaged: its content changed since it was built")
             tmp = LAYERS / f".{lid}.{os.getpid()}"
             shutil.rmtree(tmp, ignore_errors=True)
             tmp.mkdir()
             r = subprocess.run(["tar", "-x", "-p", "--numeric-owner", "-I", "zstd -dq", "-C", str(tmp),
-                                "-f", str(REPO / info["file"][0])], capture_output=True, text=True)
+                                "-f", str(archive)], capture_output=True, text=True)
             if r.returncode:
                 shutil.rmtree(tmp, ignore_errors=True)
-                raise Error(f"cannot unpack {info['file'][0]}: {r.stderr.strip()}")
+                raise Error(f"cannot unpack {archive.name}: {r.stderr.strip()}")
             tmp.chmod(0o755)
             tmp.rename(d)
         else:
