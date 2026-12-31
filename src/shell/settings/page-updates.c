@@ -1,28 +1,47 @@
 #include "settings.h"
 
-typedef struct { GtkWidget *page, *status, *button, *bar, *icon; AdwPreferencesGroup *list, *restart; AndesiteJob *job; gboolean refresh_only; } Up;
+typedef struct {
+    GtkWidget *page, *status, *button, *bar, *icon;
+    AdwPreferencesGroup *list, *restart;
+    AndesiteJob *job;
+    GCancellable *start_cancel, *load_cancel;
+    guint load_serial;
+    gboolean refresh_only, starting;
+} Up;
 
-static void up_free(gpointer p) { Up *u = p; g_clear_object(&u->job); g_free(u); }
+static void up_free(gpointer p)
+{
+    Up *u = p;
+    if (u->start_cancel)
+        g_cancellable_cancel(u->start_cancel);
+    g_clear_object(&u->start_cancel);
+    if (u->load_cancel)
+        g_cancellable_cancel(u->load_cancel);
+    g_clear_object(&u->load_cancel);
+    g_clear_object(&u->job);
+    g_free(u);
+}
 
 static void update(gpointer data)
 {
     Up *u = data;
     gint64 n = andesite_get_int("Packages", "Updates", 0), last = andesite_get_int("Packages", "LastCheck", 0);
-    gboolean busy = u->job && !andesite_job_is_finished(u->job);
+    gboolean running = u->job && !andesite_job_is_finished(u->job);
+    gboolean busy = u->starting || running;
     g_autofree char *title = busy ? g_strdup(u->refresh_only ? "Looking for updates…" : "Updating…") : n > 1 ? g_strdup_printf("%d updates are ready", (int)n) : g_strdup(n ? "One update is ready" : last ? "Andesite is up to date" : "Updates have not been checked yet");
     g_autoptr(GDateTime) then = last ? g_date_time_new_from_unix_local(last) : NULL;
     g_autofree char *when = then ? g_date_time_format(then, "Last checked %e %B, %H:%M") : g_strdup("See if something newer is available");
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(u->status), title);
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(u->status), busy ? andesite_job_get_message(u->job) : when);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(u->status), u->starting ? "Waiting for the system service" : running ? andesite_job_get_message(u->job) : when);
     gtk_image_set_from_icon_name(GTK_IMAGE(u->icon), n || busy || !last ? "software-update-available-symbolic" : "object-select-symbolic");
-    gtk_button_set_label(GTK_BUTTON(u->button), busy ? "Cancel" : n ? "Update all" : "Check now");
+    gtk_button_set_label(GTK_BUTTON(u->button), u->starting ? "Starting…" : running ? "Cancel" : n ? "Update all" : "Check now");
     if (n && !busy)
         gtk_widget_add_css_class(u->button, "suggested-action");
     else
         gtk_widget_remove_css_class(u->button, "suggested-action");
-    gtk_widget_set_sensitive(u->button, andesite_system_available() && (busy || !andesite_get_bool("Packages", "Busy", FALSE)));
+    gtk_widget_set_sensitive(u->button, andesite_system_available() && !u->starting && (running || !andesite_get_bool("Packages", "Busy", FALSE)));
     gtk_widget_set_visible(u->bar, busy);
-    if (busy && andesite_job_get_percent(u->job) >= 0)
+    if (running && andesite_job_get_percent(u->job) >= 0)
         gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(u->bar), andesite_job_get_percent(u->job) / 100);
     else if (busy)
         gtk_progress_bar_pulse(GTK_PROGRESS_BAR(u->bar));
@@ -44,11 +63,55 @@ static void fill(GtkWidget *owner, GVariant *list)
     gtk_widget_set_visible(GTK_WIDGET(u->list), g_variant_n_children(list) > 0);
 }
 
-static void reload(GVariant *params, gpointer page) { load_list(page, "Packages", "ListUpdates", fill); }
+typedef struct { GWeakRef page; guint serial; } Load;
+
+static void on_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Load *load = data;
+    g_autoptr(GtkWidget) page = g_weak_ref_get(&load->page);
+    guint serial = load->serial;
+    g_weak_ref_clear(&load->page);
+    g_free(load);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!page)
+        return;
+    Up *u = g_object_get_data(G_OBJECT(page), "up");
+    if (!u || serial != u->load_serial)
+        return;
+    if (reply) {
+        g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
+        fill(page, list);
+    } else {
+        g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_array(G_VARIANT_TYPE_VARDICT, NULL, 0));
+        g_autofree char *text = andesite_error_text(error);
+        if (text)
+            g_message("%s", text);
+        fill(page, none);
+    }
+}
+
+static void reload(GVariant *params, gpointer page)
+{
+    Up *u = g_object_get_data(G_OBJECT(page), "up");
+    if (!u)
+        return;
+    u->load_serial++;
+    if (u->load_cancel)
+        g_cancellable_cancel(u->load_cancel);
+    g_clear_object(&u->load_cancel);
+    u->load_cancel = g_cancellable_new();
+    Load *load = g_new0(Load, 1);
+    g_weak_ref_init(&load->page, G_OBJECT(page));
+    load->serial = u->load_serial;
+    andesite_call("Packages", "ListUpdates", NULL, NULL, u->load_cancel, on_loaded, load);
+}
 
 static void on_finished(AndesiteJob *job, gboolean ok, const char *message, gpointer page)
 {
     Up *u = g_object_get_data(G_OBJECT(page), "up");
+    if (!u || job != u->job)
+        return;
     if (!ok)
         andesite_toast(page, "%s", *message ? message : "The update did not finish");
     else if (!u->refresh_only)
@@ -57,15 +120,28 @@ static void on_finished(AndesiteJob *job, gboolean ok, const char *message, gpoi
     reload(NULL, page);
 }
 
-static void on_progress(AndesiteJob *job, GParamSpec *pspec, gpointer page) { update(g_object_get_data(G_OBJECT(page), "up")); }
+static void on_progress(AndesiteJob *job, GParamSpec *pspec, gpointer page)
+{
+    Up *u = g_object_get_data(G_OBJECT(page), "up");
+    if (u && job == u->job)
+        update(u);
+}
 
 static void on_started(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GtkWidget) page = data;
+    GWeakRef *weak = data;
+    g_autoptr(GtkWidget) page = g_weak_ref_get(weak);
+    g_weak_ref_clear(weak);
+    g_free(weak);
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
     g_autofree char *text = andesite_error_text(error);
+    if (!page)
+        return;
     Up *u = g_object_get_data(G_OBJECT(page), "up");
+    if (!u)
+        return;
+    u->starting = FALSE;
     if (reply) {
         const char *path;
         g_variant_get(reply, "(&o)", &path);
@@ -81,15 +157,21 @@ static void on_started(GObject *source, GAsyncResult *result, gpointer data)
 
 static void on_button(GtkButton *button, Up *u)
 {
+    if (u->starting)
+        return;
     if (u->job && !andesite_job_is_finished(u->job)) {
         andesite_job_cancel(u->job);
         return;
     }
     u->refresh_only = andesite_get_int("Packages", "Updates", 0) == 0;
+    u->starting = TRUE;
+    update(u);
+    GWeakRef *weak = g_new0(GWeakRef, 1);
+    g_weak_ref_init(weak, G_OBJECT(u->page));
     if (u->refresh_only)
-        andesite_call("Packages", "Refresh", NULL, NULL, NULL, on_started, g_object_ref(u->page));
+        andesite_call("Packages", "Refresh", NULL, NULL, u->start_cancel, on_started, weak);
     else
-        andesite_call("Packages", "Upgrade", g_variant_new("(as)", NULL), "Install updates", NULL, on_started, g_object_ref(u->page));
+        andesite_call("Packages", "Upgrade", g_variant_new("(as)", NULL), "Install updates", u->start_cancel, on_started, weak);
 }
 
 static void on_restart(GtkButton *button, gpointer data) { andesite_shell_call("ShowPowerMenu", NULL); }
@@ -100,6 +182,8 @@ GtkWidget *page_updates_new(void)
     AdwPreferencesGroup *top = group_new(page, NULL, NULL);
     Up *u = g_new0(Up, 1);
     u->page = GTK_WIDGET(page);
+    u->start_cancel = g_cancellable_new();
+    u->load_cancel = g_cancellable_new();
     u->status = adw_action_row_new();
     u->button = flat_button("Check now", NULL, FALSE);
     u->bar = gtk_progress_bar_new();
