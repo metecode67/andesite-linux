@@ -1,6 +1,6 @@
 name=kmod
 version=34
-release=2
+release=3
 summary="Kernel module tools: modprobe, depmod, lsmod and libkmod"
 url="https://git.kernel.org/pub/scm/utils/kernel/kmod/kmod.git"
 license="LGPL-2.1-or-later AND GPL-2.0-or-later"

@@ -1,6 +1,6 @@
 name=tzdata
 version=2026f
-release=2
+release=3
 summary="Time zone data"
 url="https://www.iana.org/time-zones"
 license="Public-Domain AND BSD-3-Clause"

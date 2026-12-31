@@ -1,6 +1,6 @@
 name=lvm2
 version=2.03.44
-release=2
+release=3
 summary="Device mapper library and dmsetup"
 url="https://sourceware.org/lvm2/"
 license="GPL-2.0-only AND LGPL-2.1-only"

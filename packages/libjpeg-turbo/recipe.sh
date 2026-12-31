@@ -1,6 +1,6 @@
 name=libjpeg-turbo
 version=3.2.2
-release=1
+release=2
 summary="SIMD-accelerated JPEG codec"
 url="https://libjpeg-turbo.org/"
 license="IJG AND BSD-3-Clause AND Zlib"
