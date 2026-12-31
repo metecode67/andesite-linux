@@ -1,6 +1,6 @@
 name=libtasn1
 version=4.21.0
-release=1
+release=2
 summary="ASN.1 library"
 url="https://www.gnu.org/software/libtasn1/"
 license="LGPL-2.1-or-later"
@@ -10,7 +10,9 @@ depends=(musl)
 
 build() {
 	./configure --prefix=/usr --libdir=/usr/lib --disable-static --disable-doc
-	make -j"$JOBS"
+	# The src directory holds only GPL-3.0-or-later command line tools, which
+	# nothing in the image needs; the library is installed from lib/.
+	make -C lib -j"$JOBS"
 }
 
-package() { make DESTDIR="$PKG" install; }
+package() { make -C lib DESTDIR="$PKG" install; }

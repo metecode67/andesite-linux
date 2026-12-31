@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the result for everyone. Without the tick this only builds and tests
+        description: Publish the result for everyone, including live package updates. Leave off for a trial build
         type: boolean
-        default: true
+        default: false
       version:
         description: Name of the release
         default: 1.0-test2
@@ -127,19 +127,25 @@ jobs:
       - uses: ./.github/actions/prepare
       - uses: actions/cache/restore@v6
         with:
-          path: stage1.tar.zst
-          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf', 'packages/musl/*.patch') }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v6
-        with:
           path: build/repo
           key: ${{ env.KEY }}-${{ matrix.part }}
           restore-keys: |
             ${{ env.KEY }}-
             repo-
-      - uses: actions/download-artifact@v8
+      - name: Check whether this package slice needs a build
+        id: plan
+        run: bash .github/scripts/package-slice-ready.sh >> "$GITHUB_OUTPUT"
+      - if: steps.plan.outputs.ready != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: stage1.tar.zst
+          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf', 'packages/musl/*.patch') }}
+          fail-on-cache-miss: true
+      - if: steps.plan.outputs.ready != 'true'
+        uses: actions/download-artifact@v8
         with: { name: sources, path: build/sources }
       - name: Build packages
+        if: steps.plan.outputs.ready != 'true'
         # GitHub's machines compile at about half the speed of a desktop computer: LLVM needs two and a half
         # hours or more there, the web engine nearly four. Either may start just before the limit, and has to
         # be done before the job's time is over, or the work is lost.
@@ -197,8 +203,10 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
         run: .github/scripts/images.sh
       - name: Boot and install, the graphical image
+        id: boot_desktop
         run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh desktop
       - name: Boot and install, the text image
+        id: boot_standard
         # Even if graphical boot failed, collect independent text-boot evidence.
         if: ${{ !cancelled() && steps.build_images.outcome == 'success' }}
         run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh standard
@@ -215,6 +223,16 @@ jobs:
             build/test/boot-results/**/qemu.err
             build/test/boot-results/**/command
           retention-days: 14
+      # Keep failed trial ISOs separate from boot-verified release assets.
+      - name: Save unverified trial images for debugging
+        if: ${{ failure() && !cancelled() && !inputs.publish && steps.build_images.outcome == 'success' && (steps.boot_desktop.outcome == 'failure' || steps.boot_standard.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unverified-images-${{ github.run_attempt }}
+          path: build/images/*.iso
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: images

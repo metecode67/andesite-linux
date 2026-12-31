@@ -1,6 +1,6 @@
 name=linux-firmware
 version=20261224
-release=1
+release=2
 summary="Firmware for wireless, Bluetooth, network, sound and storage devices"
 url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
 license="custom: redistributable, see WHENCE"
@@ -38,7 +38,9 @@ package() {
 	: >"$work"
 	# WHENCE describes every file: "File: name", "RawFile: name" and
 	# "Link: name -> target".
-	sed -n 's/^\(File\|RawFile\|Link\): */\1\t/p' WHENCE | tr -d '"' | sed 's/\\ / /g' | sort -u |
+	# Upstream permits extra separator whitespace (not part of either filename).
+	sed -n 's/^\(File\|RawFile\|Link\): */\1\t/p' WHENCE | tr -d '"' |
+	sed -e 's/\\ / /g' -e '/^Link\t/s/[[:blank:]]\+->[[:blank:]]\+/ -> /' | sort -u |
 	while IFS=$'\t' read -r kind path; do
 		if [ "$kind" = Link ]; then target=${path#* -> } path=${path%% -> *}; fi
 		c=$(class "$path")

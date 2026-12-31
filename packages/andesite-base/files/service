@@ -72,8 +72,13 @@ do_enable() {
 	:
 }
 do_disable() {
-	for L in "$etc"/*.d/"$1"; do [ -L "$L" ] && rm -f "$L" && [ -t 1 ] && echo "$1 will not start at boot"; done
-	:
+	failed=0 removed=0
+	for L in "$etc"/*.d/"$1"; do
+		[ -L "$L" ] || continue
+		if rm -f "$L"; then removed=1; else failed=1; fi
+	done
+	[ "$failed" = 0 ] && [ "$removed" = 1 ] && [ -t 1 ] && echo "$1 will not start at boot"
+	return "$failed"
 }
 do_logs() {
 	f=; [ "${1-}" = -f ] && { f=1; shift; }
@@ -138,7 +143,11 @@ start|stop|restart|reload|enable|disable)
 			if dinitctl is-started "$s" >/dev/null 2>&1; then dinitctl restart "$s"; else dinitctl start "$s"; fi || rc=1 ;;
 		reload)	need_online; dinitctl signal HUP "$s" || rc=1 ;;
 		enable)	do_enable "$s"; [ -z "$now" ] || { need_online; dinitctl start "$s" || rc=1; } ;;
-		disable) do_disable "$s"; [ -z "$now" ] || { need_online; dinitctl stop "$s" || rc=1; } ;;
+		disable) if do_disable "$s"; then
+				[ -z "$now" ] || { need_online; dinitctl stop "$s" || rc=1; }
+			else
+				rc=1
+			fi ;;
 		esac
 	done
 	exit $rc ;;

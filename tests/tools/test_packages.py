@@ -291,6 +291,78 @@ print("verified")
         self.recipe("api")
         self.assertEqual(self.tool("buildall", "-n", "api"), "build api 1-1\n")
 
+    def test_plain_recipes_do_not_run_bash_per_recipe(self):
+        self.recipe("plain", "_extra=7 _other=8\nsubpackages=(plain-extra)\n"
+                             "summary_plain_extra=Extra\npackage() { :; }\n"
+                             "package_plain_extra() { :; }\ndepends_plain_extra=(plain)\n",
+                    version="2.1")
+        self.recipe("expanded", "version=2.3.4\n"
+                                "sources=(\"https://example.org/${version%.*}/x-$version.tar.gz\")\n"
+                                "sha256=(\"" + "0" * 64 + "\")\npackage() { :; }\n")
+        script = """
+import subprocess, sys
+sys.path.insert(0, "tools/lib")
+import andesite as a
+calls = []
+real = subprocess.Popen
+def counting(*args, **kwargs):
+    calls.append(args[0])
+    return real(*args, **kwargs)
+subprocess.Popen = counting
+plain, expanded = a.Recipe("plain"), a.Recipe("expanded")
+print(plain.fullversion, plain.has("package"), plain.has("package_plain_extra"),
+      plain.sub("depends", "plain-extra"), plain.vars["subpackages"])
+print(expanded.vars["sources"][0])
+print("bash", len(calls))
+"""
+        self.assertEqual(self.run_command(sys.executable, "-B", "-c", script),
+                         "2.1-1 True True ['plain'] ['plain-extra']\n"
+                         "https://example.org/2.3/x-2.3.4.tar.gz\n"
+                         "bash 0\n")
+
+    def test_recipe_fallback_and_errors_stay_with_bash(self):
+        self.recipe("complex", "sources=(\"c-$version.tar.gz::https://example.org/$(printf c)/$version.tar.gz\")\n"
+                               "sha256=(\"" + "0" * 64 + "\")\n"
+                               "package() {\n\tcat <<EOF\npackage() { :; }\nEOF\n}\n")
+        self.recipe("printy", "echo should not be printed\n")
+        self.recipe("broken", "package( { :; }\n")
+        alt = self.build / "alt"
+        (alt / "packages/versioned").mkdir(parents=True)
+        (alt / "distro.conf").write_text(
+            'DISTRO_NAME="Alt"\nDISTRO_VERSION=9.9\nDISTRO_TARGET=x86_64-alt-linux-musl\n')
+        (alt / "packages/versioned/recipe.sh").write_text(
+            "name=versioned\nversion=$DISTRO_VERSION\nrelease=1\nsummary=x\n"
+            "url=https://example.org/\nlicense=MIT\npackage() { :; }\n")
+        script = """
+from pathlib import Path
+import subprocess, sys
+sys.path.insert(0, "tools/lib")
+import andesite as a
+calls = []
+real = subprocess.Popen
+def counting(*args, **kwargs):
+    calls.append(args[0])
+    return real(*args, **kwargs)
+subprocess.Popen = counting
+r = a.Recipe("complex")
+print(r.vars["sources"][0], r.has("package"), len(calls))
+for name in ("printy", "broken"):
+    try:
+        a.Recipe(name)
+    except a.Error as e:
+        print(str(e).splitlines()[0])
+old_top, old_packages = a.TOP, a.PACKAGES
+a.TOP, a.PACKAGES = Path(sys.argv[1]), Path(sys.argv[1]) / "packages"
+print(a.Recipe("versioned").version)
+a.TOP, a.PACKAGES = old_top, old_packages
+print(len(calls))
+"""
+        self.assertEqual(self.run_command(sys.executable, "-B", "-c", script, str(alt)),
+                         "c-1.tar.gz::https://example.org/c/1.tar.gz True 1\n"
+                         "printy: recipe.sh must not print anything\n"
+                         "broken: cannot read recipe.sh:\n"
+                         "9.9\n3\n")
+
 
 if __name__ == "__main__":
     unittest.main()

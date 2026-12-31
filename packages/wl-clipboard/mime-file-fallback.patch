@@ -1,0 +1,26 @@
+diff --git a/data/wl-clipboard.1 b/data/wl-clipboard.1
+index 421c6be..0f16655 100644
+--- a/data/wl-clipboard.1
++++ b/data/wl-clipboard.1
+@@ -22,5 +22,6 @@ Although \fBwl-copy\fR and \fBwl-paste\fR are particularly optimized for plain
+ text and other textual content formats, they fully support content of arbitrary
+ MIME types. \fBwl-copy\fR automatically infers the type of the copied content by
+-running \fBxdg-mime\fR(1) on it. \fBwl-paste\fR tries its best to pick a type to
++running \fBxdg-mime\fR(1) on it, or \fBfile\fR(1) if \fBxdg-mime\fR is not
++installed. \fBwl-paste\fR tries its best to pick a type to
+ paste based on the list of offered MIME types and the extension of the file it's
+ pasting into. If you're not satisfied with the type they pick or don't want to
+diff --git a/src/util/files.c b/src/util/files.c
+index 078c051..96f4d2c 100644
+--- a/src/util/files.c
++++ b/src/util/files.c
+@@ -173,4 +173,9 @@ char *infer_mime_type_from_contents(const char *file_path) {
+         signal(SIGPIPE, SIG_DFL);
+         execlp("xdg-mime", "xdg-mime", "query", "filetype", file_path, NULL);
++        if (errno == ENOENT) {
++            /* Andesite ships file(1), but not xdg-utils. */
++            execlp("file", "file", "-E", "--brief", "--mime-type", "--",
++                   file_path, NULL);
++        }
+         exit(1);
+     }
