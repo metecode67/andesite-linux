@@ -90,6 +90,30 @@ static int add_hint(sd_bus_message *m, const struct hint *hint)
 	return sd_bus_message_append(m, "{sv}", hint->name, hint->signature, hint->value.number);
 }
 
+/* The D-Bus hints map must have unique keys. Explicit hints override -u,
+ * and the last repeated hint wins as in libnotify. All options are already
+ * validated; with MAX_HINTS entries, scanning for a later key is bounded. */
+static int append_hints(sd_bus_message *m, int urgency, const struct hint *hints, int n)
+{
+	int r = sd_bus_message_open_container(m, 'a', "{sv}");
+	if (r < 0)
+		return r;
+	int i;
+	for (i = 0; i < n; i++)
+		if (!strcmp(hints[i].name, "urgency"))
+			break;
+	if (i == n && (r = sd_bus_message_append(m, "{sv}", "urgency", "y", urgency)) < 0)
+		return r;
+	for (i = 0; i < n; i++) {
+		int j = i + 1;
+		while (j < n && strcmp(hints[i].name, hints[j].name))
+			j++;
+		if (j == n && (r = add_hint(m, &hints[i])) < 0)
+			return r;
+	}
+	return sd_bus_message_close_container(m);
+}
+
 int main(int argc, char **argv)
 {
 	static const struct option longs[] = {
@@ -146,13 +170,8 @@ int main(int argc, char **argv)
 	r = sd_bus_message_new_method_call(bus, &m, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
 	                                   "org.freedesktop.Notifications", "Notify");
 	if (r < 0 || (r = sd_bus_message_append(m, "susssas", app, id, icon, summary, body, 0)) < 0 ||
-	    (r = sd_bus_message_open_container(m, 'a', "{sv}")) < 0 ||
-	    (r = sd_bus_message_append(m, "{sv}", "urgency", "y", urgency)) < 0)
-		goto fail;
-	for (int i = 0; i < nhints; i++)
-		if ((r = add_hint(m, &hints[i])) < 0)
-			goto fail;
-	if ((r = sd_bus_message_close_container(m)) < 0 || (r = sd_bus_message_append(m, "i", timeout)) < 0 ||
+	    (r = append_hints(m, urgency, hints, nhints)) < 0 ||
+	    (r = sd_bus_message_append(m, "i", timeout)) < 0 ||
 	    (r = sd_bus_call(bus, m, 0, &err, &reply)) < 0 || (r = sd_bus_message_read(reply, "u", &id)) < 0)
 		goto fail;
 	if (print)
