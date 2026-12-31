@@ -264,11 +264,17 @@ static int verify_one(pkg *p)
 		if (dir < 0 || fstatat(dir, base, &st, AT_SYMLINK_NOFOLLOW))
 			what = errno == EACCES ? "cannot be read" : "missing";
 		else if (e->type == 'd') {
-			int fd = fs_open(e->path, O_PATH | O_DIRECTORY, 0);
-			if (fd < 0)
-				what = "not a directory";
-			else
-				close(fd);
+			if (S_ISDIR(st.st_mode)) {
+				if ((st.st_mode & 07777) != e->mode)
+					what = "mode differs";
+			} else {
+				/* An administrator may point a directory at another one. */
+				int fd = fs_open(e->path, O_PATH | O_DIRECTORY, 0);
+				if (fd < 0)
+					what = "not a directory";
+				else
+					close(fd);
+			}
 		} else if (e->type == 'l') {
 			char t[4096];
 			ssize_t n = S_ISLNK(st.st_mode) ? readlinkat(dir, base, t, sizeof t - 1) : -1;
