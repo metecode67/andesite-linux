@@ -107,6 +107,18 @@ def test_history(shell, tmp):
     assert texts[0] == "now" and texts[texts.index("Something else") - 1] == "5 min" and "Copying 1 of 9" not in texts, texts
 
 
+def test_picture(shell, tmp):
+    """A notification does not wait for its picture, and the rest of the desktop neither."""
+    from gi.repository import GLib
+    os.mkfifo(tmp / "picture")  # as slow as can be: whoever opens it waits until there is a writer
+    try:
+        shell.notify("With a picture", **{"image-path": GLib.Variant("s", str(tmp / "picture"))})
+        shell.wait("the notification", lambda: shell.shown("With a picture"))
+    finally:
+        os.close(os.open(tmp / "picture", os.O_RDWR | os.O_NONBLOCK))
+    shell.call("ToggleStart")
+
+
 def driver(program, tmp, names):
     sys.path.insert(0, str(TOP / "tests/accessibility"))
     tmp = Path(tmp)

@@ -2,7 +2,7 @@
 #include "shell.h"
 #include "notify-timeout.h"
 
-enum { MAX_POPUPS = 4, MAX_HISTORY = 100 };
+enum { MAX_POPUPS = 4, MAX_HISTORY = 100, PICTURE = 56 /* pixels of a picture on a card */ };
 
 struct _ShellNotification {
     GObject parent;
@@ -10,6 +10,7 @@ struct _ShellNotification {
     char *app_name, *app_id, *icon, *summary, *body, *tag, *sender;
     char **actions;               /* id, label, ... */
     GdkTexture *image;
+    GCancellable *loading;        /* while a thread reads the image */
     GDateTime *time;
     gboolean urgent, transient, resident, read;
     NotifyFunc fn;                /* for our own notifications */
@@ -27,6 +28,7 @@ static GtkWidget *popups;
 static Watchers watchers;
 static GDBusConnection *bus;
 static guint next_id = 1;
+static guint picture_signal;
 
 static void shell_notification_finalize(GObject *object)
 {
@@ -37,10 +39,15 @@ static void shell_notification_finalize(GObject *object)
     g_free(n->body); g_free(n->tag); g_free(n->sender);
     g_strfreev(n->actions);
     g_clear_object(&n->image);
+    g_clear_object(&n->loading);
     g_clear_pointer(&n->time, g_date_time_unref);
     G_OBJECT_CLASS(shell_notification_parent_class)->finalize(object);
 }
-static void shell_notification_class_init(ShellNotificationClass *class) { G_OBJECT_CLASS(class)->finalize = shell_notification_finalize; }
+static void shell_notification_class_init(ShellNotificationClass *class)
+{
+    G_OBJECT_CLASS(class)->finalize = shell_notification_finalize;
+    picture_signal = g_signal_new("picture", SHELL_TYPE_NOTIFICATION, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+}
 static void shell_notification_init(ShellNotification *n) { n->time = g_date_time_new_now_local(); }
 
 GListModel *notify_history(void) { return G_LIST_MODEL(history); }
@@ -161,6 +168,79 @@ static void activate(ShellNotification *n, const char *action)
     g_object_unref(n);
 }
 
+/* --- Pictures ------------------------------------------------------------- */
+
+typedef struct { GdkTexture *texture; char *files[2]; int size; } Picture; /* the pixels, or the files to try */
+
+static void picture_free(gpointer data)
+{
+    Picture *p = data;
+    g_clear_object(&p->texture);
+    g_free(p->files[0]);
+    g_free(p->files[1]);
+    g_free(p);
+}
+
+/* Programs send photos of any size, and the history keeps a hundred notifications. */
+static GdkTexture *shrink(GdkTexture *t, int size)
+{
+    int w = gdk_texture_get_width(t), h = gdk_texture_get_height(t);
+    if (w <= size && h <= size)
+        return g_object_ref(t);
+    g_autoptr(GdkTextureDownloader) d = gdk_texture_downloader_new(t);
+    gdk_texture_downloader_set_format(d, GDK_MEMORY_R8G8B8A8);
+    gsize stride;
+    g_autoptr(GBytes) bytes = gdk_texture_downloader_download_bytes(d, &stride);
+    g_autoptr(GdkPixbuf) full = gdk_pixbuf_new_from_bytes(bytes, GDK_COLORSPACE_RGB, TRUE, 8, w, h, (int)stride);
+    double scale = size / (double)MAX(w, h);
+    g_autoptr(GdkPixbuf) small = gdk_pixbuf_scale_simple(full, MAX((int)(w * scale), 1), MAX((int)(h * scale), 1), GDK_INTERP_BILINEAR);
+    g_autoptr(GBytes) pixels = gdk_pixbuf_read_pixel_bytes(small);
+    return gdk_memory_texture_new(gdk_pixbuf_get_width(small), gdk_pixbuf_get_height(small), GDK_MEMORY_R8G8B8A8, pixels,
+                                  gdk_pixbuf_get_rowstride(small));
+}
+
+static void picture_thread(GTask *task, gpointer source, gpointer data, GCancellable *c)
+{
+    Picture *p = data;
+    for (int i = 0; i < 2 && !p->texture; i++)
+        p->texture = p->files[i] ? gdk_texture_new_from_filename(p->files[i], NULL) : NULL;
+    g_task_return_pointer(task, p->texture ? shrink(p->texture, p->size) : NULL, g_object_unref);
+}
+
+static void on_picture(GObject *source, GAsyncResult *result, gpointer data)
+{
+    ShellNotification *n = SHELL_NOTIFICATION(source);
+    g_autoptr(GError) error = NULL;
+    GdkTexture *t = g_task_propagate_pointer(G_TASK(result), &error);
+    if (error)
+        return; /* replaced meanwhile */
+    g_clear_object(&n->loading);
+    n->image = t;
+    g_signal_emit(n, picture_signal, 0);
+}
+
+/* The card shows at once; its picture follows. */
+static void load_picture(ShellNotification *n, GdkTexture *texture, const char *file, const char *other)
+{
+    int size = PICTURE * gtk_widget_get_scale_factor(GTK_WIDGET(window));
+    if (n->loading)
+        g_cancellable_cancel(n->loading);
+    g_clear_object(&n->loading);
+    g_clear_object(&n->image);
+    if (texture && gdk_texture_get_width(texture) <= size && gdk_texture_get_height(texture) <= size) {
+        n->image = g_object_ref(texture);
+        return;
+    }
+    if (!texture && !file && !other)
+        return;
+    Picture *p = g_new0(Picture, 1);
+    *p = (Picture){ texture ? g_object_ref(texture) : NULL, { g_strdup(file), g_strdup(other) }, size };
+    n->loading = g_cancellable_new();
+    g_autoptr(GTask) task = g_task_new(n, n->loading, on_picture, NULL);
+    g_task_set_task_data(task, p, picture_free);
+    g_task_run_in_thread(task, picture_thread);
+}
+
 /* --- Cards ---------------------------------------------------------------- */
 
 static gboolean has_action(ShellNotification *n, const char *id)
@@ -216,6 +296,25 @@ static char *when(GDateTime *time)
     return g_date_time_format(time, "%-d %b");
 }
 
+static void set_picture(GtkImage *image, ShellNotification *n)
+{
+    if (n->image || n->loading) {
+        gtk_image_set_from_paintable(image, n->image ? GDK_PAINTABLE(n->image) : NULL);
+        gtk_image_set_pixel_size(image, PICTURE);
+        return;
+    }
+    GDesktopAppInfo *app = apps_for_window(n->app_id);
+    GtkIconTheme *theme = gtk_icon_theme_get_for_display(gdk_display_get_default());
+    gboolean own = n->icon && *n->icon && gtk_icon_theme_has_icon(theme, n->icon);
+    if (own) gtk_image_set_from_icon_name(image, n->icon);
+    else if (app) apps_set_image(image, app);
+    else gtk_image_set_from_icon_name(image, "preferences-system-notifications-symbolic");
+    gboolean symbolic = own && g_str_has_suffix(n->icon, "-symbolic");
+    gtk_image_set_pixel_size(image, symbolic || (!own && !app) ? 22 : 36);
+    if (symbolic || (!own && !app))
+        gtk_widget_add_css_class(GTK_WIDGET(image), "round-icon");
+}
+
 void notify_card_refresh(GtkWidget *card, ShellNotification *n)
 {
     g_autofree char *time = when(n->time);
@@ -232,21 +331,8 @@ GtkWidget *notify_card_new(ShellNotification *n, gboolean popup)
 
     GtkWidget *image = gtk_image_new();
     gtk_widget_set_valign(image, GTK_ALIGN_START);
-    if (n->image) {
-        gtk_image_set_from_paintable(GTK_IMAGE(image), GDK_PAINTABLE(n->image));
-        gtk_image_set_pixel_size(GTK_IMAGE(image), 56);
-    } else {
-        GDesktopAppInfo *app = apps_for_window(n->app_id);
-        GtkIconTheme *theme = gtk_icon_theme_get_for_display(gdk_display_get_default());
-        gboolean own = n->icon && *n->icon && gtk_icon_theme_has_icon(theme, n->icon);
-        if (own) gtk_image_set_from_icon_name(GTK_IMAGE(image), n->icon);
-        else if (app) apps_set_image(GTK_IMAGE(image), app);
-        else gtk_image_set_from_icon_name(GTK_IMAGE(image), "preferences-system-notifications-symbolic");
-        gboolean symbolic = own && g_str_has_suffix(n->icon, "-symbolic");
-        gtk_image_set_pixel_size(GTK_IMAGE(image), symbolic || (!own && !app) ? 22 : 36);
-        if (symbolic || (!own && !app))
-            gtk_widget_add_css_class(image, "round-icon");
-    }
+    set_picture(GTK_IMAGE(image), n);
+    g_signal_connect_object(n, "picture", G_CALLBACK(set_picture), image, G_CONNECT_SWAPPED);
     gtk_box_append(GTK_BOX(row), image);
 
     g_autofree char *time = when(n->time);
@@ -399,14 +485,13 @@ void notify_send(const char *tag, const char *icon, const char *summary, const c
     n->fn = fn;
     n->data = data;
     n->destroy = destroy;
-    if (icon && g_path_is_absolute(icon))
-        n->image = gdk_texture_new_from_filename(icon, NULL);
+    load_picture(n, NULL, icon && g_path_is_absolute(icon) ? icon : NULL, NULL);
     show(n);
 }
 
 /* --- D-Bus ---------------------------------------------------------------- */
 
-static GdkTexture *image_from_hint(GVariant *hints)
+static GdkTexture *image_from_hint(GVariant *hints, char **file)
 {
     static const char *const names[] = { "image-data", "image_data", "icon_data" };
     for (gsize i = 0; i < G_N_ELEMENTS(names); i++) {
@@ -426,8 +511,8 @@ static GdkTexture *image_from_hint(GVariant *hints)
     }
     g_autofree char *path = NULL;
     if (g_variant_lookup(hints, "image-path", "s", &path) || g_variant_lookup(hints, "image_path", "s", &path)) {
-        g_autoptr(GFile) file = g_str_has_prefix(path, "file:") ? g_file_new_for_uri(path) : g_path_is_absolute(path) ? g_file_new_for_path(path) : NULL;
-        return file ? gdk_texture_new_from_file(file, NULL) : NULL;
+        if (g_str_has_prefix(path, "file:")) *file = g_filename_from_uri(path, NULL, NULL);
+        else if (g_path_is_absolute(path)) *file = g_steal_pointer(&path);
     }
     return NULL;
 }
@@ -470,10 +555,9 @@ static guint notify_received(const char *sender, GVariant *params)
     g_variant_lookup(hints, "transient", "b", &n->transient);
     g_variant_lookup(hints, "resident", "b", &n->resident);
     n->timeout = notify_timeout_ms(n->urgent, timeout, urgency);
-    g_clear_object(&n->image);
-    n->image = image_from_hint(hints);
-    if (!n->image && g_path_is_absolute(icon))
-        n->image = gdk_texture_new_from_filename(icon, NULL);
+    g_autofree char *file = NULL;
+    g_autoptr(GdkTexture) image = image_from_hint(hints, &file);
+    load_picture(n, image, file, g_path_is_absolute(icon) ? icon : NULL);
     show(n);
     return n->id;
 }
