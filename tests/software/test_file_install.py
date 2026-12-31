@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 TOP = HERE.parents[1]
 
 
-def driver(result):
+def driver(result, check_enable=False):
     """Run on the private desktop: open a qpk, install it, and inspect the failure page."""
     sys.path.insert(0, str(TOP / "tests/accessibility"))
     from gi.repository import Gio, GLib  # noqa: F401 (atspi imports them)
@@ -53,6 +53,32 @@ def driver(result):
         Path(result).write_text(json.dumps(out))
         return 1
     try:
+        if check_enable:
+            # No optional package or network required. Never accept the prompt.
+            for step in ("open", "cancel", "back"):
+                end = time.monotonic() + 8
+                while time.monotonic() < end:
+                    try:
+                        tree = bus.tree(pid, seconds=3)
+                    except TimeoutError:
+                        continue
+                    other = button(tree, "Other Distributions")
+                    enable = button(tree, "Enable")
+                    cancel = button(tree, "Cancel")
+                    if step == "open" and other and not enable:
+                        bus.press(other)
+                        break
+                    if step == "cancel" and enable and cancel:
+                        bus.press(cancel)
+                        break
+                    if step == "back" and other and not enable:
+                        break
+                    time.sleep(0.1)
+                else:
+                    Path(result).write_text(json.dumps({"ok": False, "step": step}))
+                    return 1
+            Path(result).write_text(json.dumps({"ok": True}))
+            return 0
         tree = None
         end = time.time() + 10
         while time.time() < end:
@@ -104,7 +130,7 @@ def driver(result):
 
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--driver":
-        return driver(sys.argv[2])
+        return driver(sys.argv[2], "--check-enable" in sys.argv[3:])
     if len(sys.argv) != 2:
         print(__doc__.strip(), file=sys.stderr)
         return 2
@@ -134,6 +160,16 @@ def main():
         if not outcome["ok"]:
             print(f"failed: {outcome}\n{run.stdout}\n{run.stderr}", file=sys.stderr)
             return 1
+        if not Path("/usr/bin/andesite-cross").exists():
+            prompt = temp / "enable-result"
+            env["SHELL_CMD"] = f"{sys.executable} -B {Path(__file__).resolve()} --driver {prompt} --check-enable"
+            run = subprocess.run([str(TOP / "tests/mock/run"), str(build), str(app)],
+                                 cwd=TOP, env=env, text=True, capture_output=True, timeout=50)
+            if not prompt.exists() or not json.loads(prompt.read_text())["ok"]:
+                stage = prompt.read_text() if prompt.exists() else "no result"
+                print(f"compatibility prompt failed: {stage}\n{run.stdout}\n{run.stderr}", file=sys.stderr)
+                return 1
+            print("software compatibility opt-in and cancel passed")
     print("software file installation test passed")
     return 0
 
