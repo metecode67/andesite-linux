@@ -32,8 +32,8 @@ The same desktop with a menu bar and a dock, a click away in Settings:
 |-------------|---------------------|--------------------|--------|------------|--------|
 | Asus X543MA | Intel Celeron N4020 | Intel UHD Graphics | 4 GB   | 1.0-test1  | "Everything is working fine", by its user. Which parts were tried is not known. |
 
-No other computer has been tried. If you try one, tell how it went in an
-[issue](https://github.com/metecode67/andesite-linux/issues), with the model.
+No other computer has been tried. If you try one, share what worked, failed or
+was not tested in a [hardware report](https://github.com/metecode67/andesite-linux/issues/new?template=hardware-report.md).
 
 ## Check a fresh checkout
 
