@@ -540,13 +540,14 @@ def check_reader_output(vm, wav, start, prompt, *, discard=False):
     # wavcapture truncates the file and attaches to the selected audio backend.
     # The 8.2 QEMU in the build uses a 44-byte PCM header, finalized on stop.
     monitor(f"wavcapture {json.dumps(str(wav), ensure_ascii=False)} reader 44100 16 2")
+    probe_failed = False
     try:
         with wav.open("rb") as stream:
             if discard:
                 wav.unlink()  # Only our and QEMU's open descriptors can access it.
             stream.seek(44)
             quiet = time.monotonic()
-            end = quiet + 60 * SLOW
+            baseline_end = quiet + 60 * SLOW
             # Ignore queued output already in the audio pipeline. A peak in
             # this baseline can never satisfy the cue below.
             while True:
@@ -554,20 +555,31 @@ def check_reader_output(vm, wav, start, prompt, *, discard=False):
                 now = time.monotonic()
                 if audio_peak(stream) > 1000:
                     quiet = now
-                check(now < end, f"{vm.name}: audio did not settle before the reader action")
+                check(now < baseline_end, f"{vm.name}: audio did not settle before the reader action")
                 if now - quiet >= 2 * SLOW:
                     break
             start()
+            # A slow-to-settle baseline must not consume the response window.
+            response_end = time.monotonic() + 60 * SLOW
             while True:
                 peak = audio_peak(stream)
                 if peak > 1000:
                     say(f"{vm.name}: sound after reader action (PCM peak {peak})")
                     return
-                check(time.monotonic() < end, f"{vm.name}: no sound after the reader action")
+                check(time.monotonic() < response_end, f"{vm.name}: no sound after the reader action")
                 time.sleep(2)
                 prompt()
+    except BaseException:
+        probe_failed = True
+        raise
     finally:
-        monitor("stopcapture 0")  # the only capture in this test VM
+        try:
+            monitor("stopcapture 0")  # the only capture in this test VM
+        except Exception as e:
+            if not probe_failed:
+                raise
+            # Preserve the failure that actually caused the probe to stop.
+            say(f"{vm.name}: stopping reader capture also failed: {e}")
 
 
 @test("desktop")

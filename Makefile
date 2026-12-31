@@ -85,7 +85,12 @@ test-installer-repo: $(QUARRY)
 
 lint:
 	tools/lint
-	git ls-files -z | xargs -0 grep -lZE '^#!/bin/(ba)?sh|^#!/usr/bin/env (ba)?sh' | xargs -0r shellcheck -S warning -e SC1090
+	# A failed file listing or unreadable file must fail lint, not silently skip scripts.
+	# Prefix names so "-" is a filename; grep status 1 just means no matches.
+	set -o pipefail; git ls-files -z | \
+	  xargs -0r bash -c 'files=(); for f; do files+=("./$$f"); done; \
+	    grep -lZE "^#!/bin/(ba)?sh|^#!/usr/bin/env (ba)?sh" -- "$${files[@]}" || [ "$$?" -eq 1 ]' _ | \
+	  xargs -0r shellcheck -S warning -e SC1090 --
 	shellcheck -S warning packages/andesite-initramfs/init
 
 .PHONY: test-installer test-boot-tools test-initramfs
