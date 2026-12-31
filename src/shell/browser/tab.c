@@ -62,6 +62,8 @@ void browser_tab_set_blocking(BrowserTab *self, gboolean on)
     changed(self);
 }
 
+void browser_tab_refresh_filter(BrowserTab *self) { apply_blocking(self); }
+
 /* --- Start page ----------------------------------------------------------- */
 
 static void on_site(GtkButton *b, BrowserTab *self) { browser_tab_open(self, g_object_get_data(G_OBJECT(b), "uri")); }
@@ -283,8 +285,12 @@ static void answer(BrowserTab *self, gboolean allow, gboolean remember)
         return;
     if (allow) webkit_permission_request_allow(a->request);
     else webkit_permission_request_deny(a->request);
-    if (remember && !self->private)
-        store_set_site(a->origin, a->key, allow ? "allow" : "block");
+    if (remember && !self->private) {
+        if (a->key && g_str_equal(a->key, "screen"))
+            store_set_site(a->origin, a->key, allow ? NULL : "block");
+        else
+            store_set_site(a->origin, a->key, allow ? "allow" : "block");
+    }
     ask_free(a);
     show_ask(self);
 }

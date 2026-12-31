@@ -527,8 +527,9 @@ class PowerTest(Base):
     def test_suspend(self):
         self.ben.signals(0)
         self.ben.call("Power.Suspend")
-        self.assertEqual([s[2] for s in self.ben.signals() if s[1] == "Power"], ["AboutToSleep", "Resumed"])
-        self.assertTrue(self.read("sys/power/state").startswith("mem"))
+        self.assertFalse(self.read("sys/power/state").startswith("mem"))  # accepted, not yet asleep
+        self.wait(lambda: self.read("sys/power/state").startswith("mem"))
+        self.assertEqual([s[2] for s in self.ben.signals(1.5) if s[1] == "Power"], ["AboutToSleep", "Resumed"])
 
     def test_profiles_and_brightness(self):
         self.assertEqual((self.ben.get("Power.Profile"), self.ben.get("Power.Profiles")), ("balanced", ["power-saver", "balanced", "performance"]))
@@ -619,6 +620,8 @@ class NetworkTest(Base):
         self.ben.call("Network.ConnectWifi", "ss", "Café", "")
         self.denied("Unavailable", self.ben, "Network.ConnectWifi", "ss", "Uni", "whatever password")
         self.denied("Failed", self.ben, "Network.ConnectWifi", "ss", "Hidden", "some password")
+        self.ben.call("Network.ConnectWifi", "ss", "Hidden", "hidden password")
+        self.wait(lambda: self.ben.get("Network.Ssid") == "Hidden")
         self.denied("InvalidArgument", self.ben, "Network.ConnectWifi", "ss", "x" * 33, "")
         self.denied("InvalidArgument", self.ben, "Network.ForgetWifi", "s", "Unknown")
         self.ben.call("Network.ScanWifi")

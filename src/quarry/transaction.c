@@ -248,8 +248,16 @@ static void pending_add(const char *name, const char *fn, const char *arg)
 {
 	size_t n = 0;
 	char *old = read_at(state_fd, "pending", &n), *line = xasprintf("%s %s %s\n", name, fn, arg);
-	if (old && strstr(old, line))
-		return;
+	size_t line_len = strlen(line);
+	for (char *s = old; s && *s;) {
+		char *nl = strchr(s, '\n');
+		if (!nl)
+			break;
+		size_t len = (size_t)(nl - s) + 1;
+		if (len == line_len && !memcmp(s, line, len))
+			return;
+		s = nl + 1;
+	}
 	buf b = { 0 };
 	buf_add(&b, old, n);
 	buf_add(&b, line, strlen(line));
@@ -486,6 +494,56 @@ static void remove_old_files(const char *name, manifest *old, manifest *new, con
 	}
 }
 
+/* Undo directory creation and mode changes made while staging before journal/plan. */
+static void restore_staged_dirs(void)
+{
+	char *text = read_at(state_fd, "journal/dirs", NULL);
+	if (!text)
+		return;
+	list lines = { 0 };
+	for (char *s = text; *s;) {
+		char *nl = strchr(s, '\n');
+		if (!nl)
+			break;
+		list_add(&lines, xstrndup(s, (size_t)(nl - s)));
+		s = nl + 1;
+	}
+	for (size_t i = lines.n; i-- > 0;) {
+		char *line = lines.v[i], *path = strchr(line, '\t'), *mode_text = path ? strchr(path + 1, '\t') : NULL;
+		if (!path || !mode_text)
+			continue;
+		*path++ = 0;
+		*mode_text++ = 0;
+		mode_t mode = (mode_t)strtoul(mode_text, NULL, 8);
+		if (!strcmp(line, "M")) {
+			int fd = fs_open(path, O_RDONLY | O_DIRECTORY, 0);
+			if (fd >= 0) {
+				if (fchmod(fd, mode))
+					warn("cannot restore the mode of /%s: %s", path, strerror(errno));
+				close(fd);
+			}
+		} else if (!strcmp(line, "C")) {
+			const char *base;
+			int dir = fs_parent(path, false, &base);
+			if (dir >= 0)
+				unlinkat(dir, base, AT_REMOVEDIR);
+		}
+	}
+}
+
+static void load_stage_prefix(void)
+{
+	size_t len;
+	char *p = read_at(state_fd, "journal/stage", &len);
+	stage_prefix_reset();
+	if (p) {
+		if (strlen(p) != len)
+			die("bad staging prefix in /" STATE_DIR "/journal");
+		stage_prefix_set(p);
+		free(p);
+	}
+}
+
 /* Step 4. Repeatable: also used for recovery. */
 static void commit(const char *name)
 {
@@ -495,6 +553,7 @@ static void commit(const char *name)
 	manifest *m = manifest_parse(read_at(state_fd, "journal/files", NULL), name);
 	if (len != m->n)
 		die("the journal in /" STATE_DIR "/journal is damaged");
+	load_stage_prefix();
 	pkg *old = db_find(name);
 	note_changes(old ? db_files(old) : NULL, m);
 	for (size_t i = 0; i < m->n; i++) {
@@ -577,7 +636,12 @@ static void install_one(pkg *p)
 	if (p->install)
 		write_at(j, "install", p->install, strlen(p->install), false);
 	char *info = xasprintf("%sreason = %s\n", p->info, p->explicit_ ? "explicit" : "dependency");
+	/* Recovery treats a journal with info but no stage as legacy. Publish
+	 * the durable stage marker first so new journals never look legacy. */
+	stage_prefix_new();
+	write_at(j, "stage", stage_prefix_get(), strlen(stage_prefix_get()), true);
 	write_at(j, "info", info, strlen(info), true);
+	crash_point("journal-info");
 	crash_point("journal");
 	archive_stage(p);
 	crash_point("staged");
@@ -623,6 +687,7 @@ void transaction_recover(void)
 			commit(p->name);
 		} else {
 			if (files) {
+				load_stage_prefix();
 				manifest *m = manifest_parse(files, "journal");
 				const char *base;
 				for (size_t i = 0; i < m->n; i++) {
@@ -630,6 +695,7 @@ void transaction_recover(void)
 					if (dir >= 0)
 						unlinkat(dir, stage_name(i), 0);
 				}
+				restore_staged_dirs();
 			}
 			remove_tree_at(state_fd, "journal");
 		}

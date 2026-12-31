@@ -322,7 +322,16 @@ static void on_blocking(AdwSwitchRow *row, GParamSpec *spec, BrowserWindow *self
 static void on_permission_choice(AdwComboRow *row, GParamSpec *spec, char *origin)
 {
     static const char *const values[] = { NULL, "allow", "block" };
-    store_set_site(origin, g_object_get_data(G_OBJECT(row), "key"), values[adw_combo_row_get_selected(row)]);
+    const char *key = g_object_get_data(G_OBJECT(row), "key");
+    int selected = adw_combo_row_get_selected(row);
+    if (selected < 0)
+        return;
+    if (g_str_equal(key, "screen")) {
+        /* Screen sharing asks every time; only a refusal is remembered. */
+        store_set_site(origin, key, selected == 1 ? "block" : NULL);
+    } else if (selected < (int)G_N_ELEMENTS(values)) {
+        store_set_site(origin, key, values[selected]);
+    }
 }
 
 static void info_line(GtkWidget *group, const char *title, const char *value)
@@ -353,7 +362,7 @@ static void free_origin(gpointer data, GClosure *closure) { g_free(data); }
 static void show_info(BrowserWindow *self)
 {
     static const struct { const char *key, *title; } permissions[] = { { "camera", "Camera" }, { "microphone", "Microphone" },
-        { "location", "Location" }, { "notifications", "Notifications" } };
+        { "location", "Location" }, { "notifications", "Notifications" }, { "clipboard", "Clipboard" }, { "screen", "Screen sharing" } };
     BrowserTab *tab = front(self);
     if (!tab || browser_tab_is_start(tab))
         return;
@@ -393,12 +402,16 @@ static void show_info(BrowserWindow *self)
         adw_preferences_group_add(ADW_PREFERENCES_GROUP(site_group), block);
         for (gsize i = 0; i < G_N_ELEMENTS(permissions); i++) {
             static const char *const choices[] = { "Ask", "Allow", "Block", NULL };
+            static const char *const screen_choices[] = { "Ask", "Block", NULL };
+            gboolean screen = g_str_equal(permissions[i].key, "screen");
             GtkWidget *row = adw_combo_row_new();
-            g_autoptr(GtkStringList) model = gtk_string_list_new(choices);
+            g_autoptr(GtkStringList) model = gtk_string_list_new(screen ? screen_choices : choices);
             g_autofree char *value = store_site(origin, permissions[i].key);
             adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), permissions[i].title);
             adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(model));
-            adw_combo_row_set_selected(ADW_COMBO_ROW(row), g_str_equal(value, "allow") ? 1 : g_str_equal(value, "block") ? 2 : 0);
+            adw_combo_row_set_selected(ADW_COMBO_ROW(row), screen
+                ? (g_str_equal(value, "block") ? 1 : 0)
+                : g_str_equal(value, "allow") ? 1 : g_str_equal(value, "block") ? 2 : 0);
             g_object_set_data(G_OBJECT(row), "key", (gpointer)permissions[i].key);
             g_signal_connect_data(row, "notify::selected", G_CALLBACK(on_permission_choice), g_strdup(origin), free_origin, 0);
             adw_preferences_group_add(ADW_PREFERENCES_GROUP(site_group), row);
@@ -458,7 +471,10 @@ static void on_action(GSimpleAction *action, GVariant *param, gpointer data)
     BrowserTab *tab = front(self);
     WebKitWebView *v = tab ? browser_tab_view(tab) : NULL;
     if (g_str_equal(name, "new-tab")) browser_window_open(self, NULL, TRUE);
-    else if (g_str_equal(name, "address")) gtk_widget_grab_focus(self->entry);
+    else if (g_str_equal(name, "address")) {
+        gtk_widget_grab_focus(self->entry);
+        gtk_editable_select_region(GTK_EDITABLE(self->entry), 0, -1);
+    }
     else if (g_str_equal(name, "reopen") && self->closed) {
         g_autofree char *uri = self->closed->data;
         self->closed = g_slist_delete_link(self->closed, self->closed);

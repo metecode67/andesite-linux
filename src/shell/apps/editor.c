@@ -14,7 +14,7 @@ typedef struct {
   GtkSourceSearchContext *search;
   AdwTabPage *page;
   char *untitled;
-  gboolean loading, saving, close_after;
+  gboolean loading, saving, close_after, language_chosen;
   GFileMonitor *monitor;
 } Doc;
 
@@ -62,6 +62,17 @@ static char *doc_name(Doc *d)
 
 static gboolean modified(Doc *d) { return gtk_text_buffer_get_modified(GTK_TEXT_BUFFER(d->buffer)); }
 
+/* Shorten a folder inside the home directory to ~, but not a sibling whose
+ * name merely starts with the same characters (for example /home/alice2). */
+static char *short_directory(const char *dir)
+{
+  const char *home = g_get_home_dir();
+  size_t n = strlen(home);
+  if (g_str_has_prefix(dir, home) && (dir[n] == '\0' || dir[n] == '/' || (n == 1 && home[0] == '/')))
+    return g_strconcat("~", dir + n, NULL);
+  return g_strdup(dir);
+}
+
 static void update_position(Editor *e)
 {
   Doc *d = current(e);
@@ -93,9 +104,8 @@ static void update_title(Doc *d)
     return;
   Editor *e = d->editor;
   g_autofree char *title = g_strconcat(modified(d) ? "• " : "", name, NULL);
-  const char *home = g_get_home_dir();
   g_autofree char *dir = f && g_file_peek_path(f) ? g_path_get_dirname(g_file_peek_path(f)) : NULL;
-  g_autofree char *shown = !dir ? g_strdup(modified(d) ? "Not saved" : "") : g_str_has_prefix(dir, home) ? g_strconcat("~", dir + strlen(home), NULL) : g_strdup(dir);
+  g_autofree char *shown = !dir ? g_strdup(modified(d) ? "Not saved" : "") : short_directory(dir);
   gtk_window_set_title(GTK_WINDOW(e->window), title);
   adw_window_title_set_title(ADW_WINDOW_TITLE(e->title), title);
   adw_window_title_set_subtitle(ADW_WINDOW_TITLE(e->title), shown);
@@ -194,6 +204,7 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
   if (!d->page)
     return;
   adw_tab_page_set_loading(d->page, FALSE);
+  GtkSourceLanguage *chosen = NULL;
   if (incoming) {
     /* Reload into a separate buffer. A failed or partial read must leave
      * the text, undo history, selection and modified flag intact. */
@@ -202,6 +213,8 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
       show_error(d, "Cannot reload the file", e->message);
       return;
     }
+    if (d->language_chosen && gtk_source_buffer_get_language(d->buffer))
+      chosen = g_object_ref(gtk_source_buffer_get_language(d->buffer));
     g_signal_handlers_disconnect_by_data(d->buffer, d);
     g_signal_handlers_disconnect_by_data(d->search, d);
     g_clear_object(&d->search);
@@ -209,6 +222,8 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
     gtk_text_view_set_buffer(GTK_TEXT_VIEW(d->view), GTK_TEXT_BUFFER(d->buffer));
     connect_buffer(d);
     apply_scheme(d);
+    if (d->language_chosen)
+      gtk_source_buffer_set_language(d->buffer, chosen);
   }
   /* "conversion fallback" means that some bytes could not be decoded: saving would destroy them */
   gboolean lossy = g_error_matches(e, GTK_SOURCE_FILE_LOADER_ERROR, GTK_SOURCE_FILE_LOADER_ERROR_CONVERSION_FALLBACK);
@@ -227,10 +242,12 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
     return;
   }
   gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
+  g_clear_object(&chosen);
   GtkTextIter start;
   gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &start);
   gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &start);
-  guess_language(d);
+  if (!d->language_chosen)
+    guess_language(d);
   watch(d);
   if (lossy)
     adw_banner_set_revealed(ADW_BANNER(d->banner), TRUE);
@@ -323,7 +340,7 @@ static void on_saved(GObject *source, GAsyncResult *res, gpointer root)
     return;
   }
   gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
-  if (!gtk_source_buffer_get_language(d->buffer))
+  if (!d->language_chosen)
     guess_language(d);
   watch(d);
   update_title(d);
@@ -738,6 +755,7 @@ static void act_language(GSimpleAction *a, GVariant *p, gpointer e)
   const char *id = g_variant_get_string(p, NULL);
   if (!d)
     return;
+  d->language_chosen = TRUE;
   gtk_source_buffer_set_language(d->buffer, *id ? gtk_source_language_manager_get_language(gtk_source_language_manager_get_default(), id) : NULL);
   update_title(d);
 }

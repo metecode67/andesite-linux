@@ -372,7 +372,11 @@ static void go(Viewer *v, int by)
 {
   if (!v->files || !v->files->len)
     return;
-  v->index = (v->index + by + (int)v->files->len) % (int)v->files->len;
+  int n = (int)v->files->len;
+  if (v->index < 0 || v->index >= n)
+    v->index = by < 0 ? n - 1 : 0;
+  else
+    v->index = (v->index + by + n) % n;
   show(v, v->files->pdata[v->index]);
 }
 
@@ -501,9 +505,13 @@ static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
   stop(v);
   g_clear_object(&v->file);
   canvas_set_texture(v->canvas, NULL, TRUE);
+  adw_status_page_set_icon_name(ADW_STATUS_PAGE(v->status), "image-x-generic-symbolic");
+  adw_status_page_set_title(ADW_STATUS_PAGE(v->status), "No picture open");
+  adw_status_page_set_description(ADW_STATUS_PAGE(v->status), "Drop one here, or choose one");
   adw_window_title_set_title(ADW_WINDOW_TITLE(v->title), "Image Viewer");
   adw_window_title_set_subtitle(ADW_WINDOW_TITLE(v->title), NULL);
   gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "status");
+  update(v);
 }
 
 static gboolean on_drop(GtkDropTarget *t, const GValue *value, double x, double y, gpointer data)

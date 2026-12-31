@@ -64,6 +64,103 @@ class BuildDeadline(unittest.TestCase):
                 self.assertEqual(main(), status)
 
 
+class BuildCheck(unittest.TestCase):
+    def test_check_rebuilds_up_to_date_packages(self):
+        started = []
+
+        class Proc:
+            def __init__(self, cmd):
+                started.append(cmd)
+
+            def poll(self):
+                return 0
+
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+
+        def survey(_):
+            app = SimpleNamespace(hash="fixture", subpackages=[], fullversion="1-1")
+            return {"app": app}, {}, {}, ["app"], {"app": set()}, {"app"}
+
+        clock = SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None)
+        with mock.patch.dict(main.__globals__, time=clock, survey=survey,
+                             subprocess=SimpleNamespace(Popen=Proc)), \
+                mock.patch.object(sys, "argv", ["buildall", "--check"]), \
+                mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"):
+            self.assertEqual(main(), 0)
+        self.assertEqual(started, [[sys.executable, str(TOP / "tools/mkpkg"),
+                                    "--ignore-missing", "app", "--check"]])
+
+
+    def test_check_retry_rebuilds_invalidated_completed_package(self):
+        started = []
+        elapsed = 0
+
+        class Proc:
+            def __init__(self, cmd):
+                self.name = cmd[-2]
+                started.append(self.name)
+
+            def poll(self):
+                return int(self.name == "app" and started.count("app") == 1)
+
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+
+        def survey(_):
+            edited = "app" in started
+            seq = ["kept", "lib", "app"]
+            recipes = {n: SimpleNamespace(hash=f"{n}-{int(edited and n != 'kept')}",
+                                          subpackages=[]) for n in seq}
+            edges = {"kept": set(), "lib": set(), "app": {"kept", "lib"}}
+            built = {"kept"} if edited else set(seq)
+            return recipes, {}, {}, seq, edges, built
+
+        def sleep(_):
+            nonlocal elapsed
+            elapsed += 6
+
+        clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep)
+        with mock.patch.dict(main.__globals__, time=clock, survey=survey,
+                             changed=lambda n, _h: n == "app",
+                             subprocess=SimpleNamespace(Popen=Proc)), \
+                mock.patch.object(sys, "argv", ["buildall", "--check"]), \
+                mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"):
+            self.assertEqual(main(), 0)
+        self.assertEqual(started, ["kept", "lib", "app", "lib", "app"])
+
+    def test_self_host_rebuild_runs_check(self):
+        started = []
+
+        class Proc:
+            def __init__(self, cmd):
+                started.append(cmd)
+
+            def poll(self):
+                return 0
+
+        def run(cmd):
+            started.append(cmd)
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+
+        def survey(_):
+            app = SimpleNamespace(hash="fixture", subpackages=[], fullversion="1-1")
+            return {"app": app}, {}, {}, ["app"], {"app": set()}, {"app"}
+
+        clock = SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None)
+        with mock.patch.dict(main.__globals__, time=clock, survey=survey,
+                             subprocess=SimpleNamespace(Popen=Proc, run=run)), \
+                mock.patch.object(sys, "argv", ["buildall", "--check", "--self-host"]), \
+                mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
+                mock.patch.object(a, "seed_built", return_value=["app"]):
+            self.assertEqual(main(), 0)
+        self.assertEqual(started, [[sys.executable, str(TOP / "tools/mkpkg"),
+                                    "--ignore-missing", "app", "--check"],
+                                   [sys.executable, str(TOP / "tools/mkpkg"), "app", "--check"]])
+
 @unittest.skipUnless(os.geteuid() == 0 and (a.STAGE1 / "usr/bin/gcc").is_file(),
                      "native build test needs root and a stage1 seed")
 class NativeBuild(unittest.TestCase):

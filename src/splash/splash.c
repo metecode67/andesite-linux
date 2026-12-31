@@ -47,9 +47,14 @@
 #include "stb_truetype.h"
 #pragma GCC diagnostic pop
 
+#ifndef SOCKET_DIR
 #define SOCKET_DIR "/run/andesite"
+#endif
 #define SOCKET_NAME "splash"
 #define SOCKET SOCKET_DIR "/" SOCKET_NAME
+#ifndef DEV_DIR
+#define DEV_DIR "/dev"
+#endif
 #define EMBER 0xf0883e
 #define TEXT 0xd5dbe5
 #define MUTED 0x8893a6
@@ -154,13 +159,22 @@ static int utf8(const char **s)
 {
 	const unsigned char *p = (const unsigned char *)*s;
 	int n = *p < 0x80 ? 0 : (*p & 0xe0) == 0xc0 ? 1 : (*p & 0xf0) == 0xe0 ? 2 : (*p & 0xf8) == 0xf0 ? 3 : -1;
-	int cp = n <= 0 ? *p : *p & (0x3f >> n);
+	if (n < 0) {
+		*s = (const char *)(p + 1);
+		return '?';
+	}
+	int wanted = n, cp = n <= 0 ? *p : *p & (0x3f >> n);
 	p++;
-	if (n < 0)
-		cp = '?';
-	for (; n > 0 && (*p & 0xc0) == 0x80; n--)
+	while (n > 0 && (*p & 0xc0) == 0x80) {
 		cp = cp << 6 | (*p++ & 0x3f);
+		n--;
+	}
 	*s = (const char *)p;
+	/* A cut-off or overlong sequence, a surrogate, or a value past Unicode
+	 * becomes one replacement character instead of a bogus glyph. */
+	if (n > 0 || (wanted == 1 && cp < 0x80) || (wanted == 2 && (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff))) ||
+	    (wanted == 3 && (cp < 0x10000 || cp > 0x10ffff)))
+		return '?';
 	return cp;
 }
 
@@ -471,7 +485,7 @@ static void tty_open(void)
 static void tty_check(void)
 {
 	int mode;
-	if (tty >= 0 && ioctl(tty, KDGETMODE, &mode)) {
+	if (tty >= 0 && ioctl(tty, KDGETMODE, &mode) && errno != ENOTTY) {
 		close(tty);
 		tty_open();
 	}
@@ -673,7 +687,7 @@ static int daemon_main(void)
 		return 1;
 	/* The program outlives the initramfs: after switch_root its "/" is empty,
 	 * but these directories stay reachable through descriptors. */
-	dev_dir = open("/dev", O_PATH | O_DIRECTORY | O_CLOEXEC);
+	dev_dir = open(DEV_DIR, O_PATH | O_DIRECTORY | O_CLOEXEC);
 	run_dir = open(SOCKET_DIR, O_PATH | O_DIRECTORY | O_CLOEXEC);
 	struct sigaction bus = { .sa_sigaction = bus_error, .sa_flags = SA_SIGINFO };
 	sigaction(SIGBUS, &bus, NULL);
@@ -733,8 +747,11 @@ static int client(int argc, char **argv)
 	int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof a)) {
 		if (!strcmp(argv[0], "quit") && !unlink(SOCKET)) { /* it died: bring the text back in its place */
-			int t = open("/dev/tty1", O_RDWR | O_NOCTTY | O_CLOEXEC);
-			ioctl(t, KDSETMODE, KD_TEXT);
+			int t = open(DEV_DIR "/tty1", O_RDWR | O_NOCTTY | O_CLOEXEC);
+			if (t >= 0) {
+				ioctl(t, KDSETMODE, KD_TEXT);
+				close(t);
+			}
 		}
 		return 3; /* none is running */
 	}

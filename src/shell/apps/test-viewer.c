@@ -1,0 +1,155 @@
+/* Exercise the real Image Viewer loading, folder navigation and canvas state
+ * under the private display used by the desktop tests. */
+#define main viewer_main
+#include "viewer.c"
+#undef main
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#include <glib/gstdio.h>
+
+static void wait_load(Viewer *v)
+{
+  gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+  while (v->loading) {
+    if (!g_main_context_iteration(NULL, FALSE)) {
+      g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+      g_usleep(1000);
+    }
+  }
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+}
+
+static gboolean make_png(const char *path, int width, int height)
+{
+  GdkPixbuf *pix = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, width, height);
+  if (!pix)
+    return FALSE;
+  gdk_pixbuf_fill(pix, 0x336699ff);
+  GError *error = NULL;
+  gboolean ok = gdk_pixbuf_save(pix, path, "png", &error, NULL);
+  if (!ok)
+    g_warning("%s: %s", path, error->message);
+  g_clear_error(&error);
+  g_object_unref(pix);
+  return ok;
+}
+
+static void test_navigation(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewer", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *a = g_build_filename(dir, "a.png", NULL);
+  g_autofree char *b = g_build_filename(dir, "b.png", NULL);
+  g_autofree char *c = g_build_filename(dir, "c.png", NULL);
+  g_assert_true(make_png(a, 2, 3));
+  g_assert_true(make_png(b, 4, 5));
+  g_assert_true(make_png(c, 6, 7));
+
+  Viewer *v = viewer_new(GTK_APPLICATION(app));
+  gtk_window_present(GTK_WINDOW(v->window));
+  g_autoptr(GFile) fb = g_file_new_for_path(b);
+  open_file(v, fb);
+  wait_load(v);
+  g_assert_cmpuint(v->files->len, ==, 3);
+  g_assert_cmpint(v->index, ==, 1);
+  g_assert_nonnull(v->canvas->texture);
+  g_assert_cmpint(gdk_texture_get_width(v->canvas->texture), ==, 4);
+  g_assert_cmpint(gdk_texture_get_height(v->canvas->texture), ==, 5);
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "b.png");
+
+  go(v, 1);
+  wait_load(v);
+  g_assert_cmpint(v->index, ==, 2);
+  g_assert_cmpint(gdk_texture_get_width(v->canvas->texture), ==, 6);
+  g_assert_cmpint(gdk_texture_get_height(v->canvas->texture), ==, 7);
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "c.png");
+
+  go(v, 1);
+  wait_load(v);
+  g_assert_cmpint(v->index, ==, 0);
+  g_assert_cmpint(gdk_texture_get_width(v->canvas->texture), ==, 2);
+
+  go(v, -1);
+  wait_load(v);
+  g_assert_cmpint(v->index, ==, 2);
+
+  /* If the current picture is no longer in the folder listing, Previous and
+   * Next start from an end of the list rather than skipping an entry. */
+  v->index = -1;
+  go(v, -1);
+  wait_load(v);
+  g_assert_cmpint(v->index, ==, 2);
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "c.png");
+  v->index = -1;
+  go(v, 1);
+  wait_load(v);
+  g_assert_cmpint(v->index, ==, 0);
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "a.png");
+
+  act_in(NULL, NULL, v);
+  g_assert_cmpfloat(v->canvas->zoom, >, 1);
+  g_assert_cmpfloat(canvas_zoom(v->canvas), >, 1);
+  act_fit(NULL, NULL, v);
+  g_assert_cmpfloat(v->canvas->zoom, ==, 0);
+  act_full_size(NULL, NULL, v);
+  g_assert_cmpfloat(v->canvas->zoom, ==, 1);
+  act_right(NULL, NULL, v);
+  g_assert_cmpint(v->canvas->turns, ==, 1);
+  g_assert_cmpfloat(v->canvas->zoom, ==, 0);
+  act_left(NULL, NULL, v);
+  g_assert_cmpint(v->canvas->turns, ==, 0);
+
+  gtk_window_close(GTK_WINDOW(v->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_cmpint(g_unlink(a), ==, 0);
+  g_assert_cmpint(g_unlink(b), ==, 0);
+  g_assert_cmpint(g_unlink(c), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+static void test_broken_image(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerBroken", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-bad-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "broken.png", NULL);
+  g_assert_true(g_file_set_contents(path, "not a picture", -1, NULL));
+  Viewer *v = viewer_new(GTK_APPLICATION(app));
+  gtk_window_present(GTK_WINDOW(v->window));
+  g_autoptr(GFile) f = g_file_new_for_path(path);
+  open_file(v, f);
+  wait_load(v);
+  g_assert_null(v->canvas->texture);
+  g_assert_cmpstr(gtk_stack_get_visible_child_name(GTK_STACK(v->stack)), ==, "status");
+  g_assert_cmpstr(adw_status_page_get_title(ADW_STATUS_PAGE(v->status)), ==, "This picture cannot be shown");
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "broken.png");
+
+  /* Trashing the last (broken) picture returns to the empty state, not the old error text. */
+  act_trash(NULL, NULL, v);
+  g_assert_null(v->file);
+  g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+  g_assert_cmpstr(adw_status_page_get_title(ADW_STATUS_PAGE(v->status)), ==, "No picture open");
+  g_assert_cmpstr(adw_status_page_get_description(ADW_STATUS_PAGE(v->status)), ==, "Drop one here, or choose one");
+  g_assert_cmpstr(adw_status_page_get_icon_name(ADW_STATUS_PAGE(v->status)), ==, "image-x-generic-symbolic");
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "Image Viewer");
+  g_assert_cmpstr(gtk_stack_get_visible_child_name(GTK_STACK(v->stack)), ==, "status");
+
+  gtk_window_close(GTK_WINDOW(v->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_cmpint(g_unlink(path), !=, 0); /* already in the trash */
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+int main(int argc, char **argv)
+{
+  g_test_init(&argc, &argv, NULL);
+  adw_init();
+  g_test_add_func("/viewer/navigation", test_navigation);
+  g_test_add_func("/viewer/broken-image", test_broken_image);
+  return g_test_run();
+}

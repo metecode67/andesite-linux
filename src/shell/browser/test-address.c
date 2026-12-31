@@ -1,8 +1,38 @@
 #include <gio/gio.h>
+#include <glib/gstdio.h>
+#include <string.h>
+#include <unistd.h>
+
 char *address_from_input(const char *text, const char *search);
 char *address_for_display(const char *uri);
 gboolean address_is_web(const char *uri);
 char *address_file_name(const char *suggested);
+char *address_download_path(const char *dir, const char *name);
+
+static void expect_download_path(const char *dir, const char *suggested, const char *wanted)
+{
+    g_autofree char *got = address_download_path(dir, suggested);
+    g_autofree char *want = g_build_filename(dir, wanted, NULL);
+    if (g_strcmp0(got, want) != 0)
+        g_error("%s in %s: got %s, want %s", suggested, dir, got, want);
+}
+
+static void test_download_paths(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("address-download-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    g_autofree char *first = g_build_filename(dir, "a.pdf", NULL);
+    g_autofree char *second = g_build_filename(dir, "a (2).pdf", NULL);
+    expect_download_path(dir, "a.pdf", "a.pdf");
+    g_assert_true(g_file_set_contents(first, "x", 1, NULL));
+    expect_download_path(dir, "a.pdf", "a (2).pdf");
+    g_assert_cmpint(symlink("/nonexistent-target", second), ==, 0); /* dangling symlink is still occupied */
+    expect_download_path(dir, "a.pdf", "a (3).pdf");
+    expect_download_path(dir, "../../etc/passwd", "passwd");
+    g_remove(first);
+    g_remove(second);
+    g_rmdir(dir);
+}
 
 int main(void)
 {
@@ -41,8 +71,26 @@ int main(void)
         g_autofree char *r = address_file_name(names[i][0]);
         g_assert_cmpstr(r, ==, names[i][1]);
     }
+    g_autofree char *long_name = g_strconcat(g_strnfill(200, 'a'), ".pdf", NULL);
+    g_autofree char *long_safe = address_file_name(long_name);
+    g_assert_cmpuint(strlen(long_safe), ==, 180);
+    g_assert_cmpstr(long_safe + 176, ==, ".pdf");
+    g_autoptr(GString) unicode = g_string_new(NULL);
+    for (int i = 0; i < 100; i++)
+        g_string_append(unicode, "é");
+    g_string_append(unicode, ".txt");
+    g_autofree char *unicode_safe = address_file_name(unicode->str);
+    g_assert_cmpuint(strlen(unicode_safe), ==, 180);
+    g_assert_true(g_utf8_validate(unicode_safe, -1, NULL));
+    g_assert_true(g_str_has_suffix(unicode_safe, ".txt"));
+    g_assert_cmpint(g_utf8_strlen(unicode_safe, -1), ==, 92);
+    g_autofree char *long_ext = g_strconcat(g_strnfill(200, 'a'), ".abcdefghijklmnopqrstuvwxyz", NULL);
+    g_autofree char *ext_safe = address_file_name(long_ext);
+    g_assert_cmpuint(strlen(ext_safe), ==, 180);
+    g_assert_true(g_str_has_suffix(ext_safe, "aaa")); /* no short extension: cut on a character boundary */
     g_assert_true(address_is_web("https://a"));
     g_assert_false(address_is_web("mailto:a@b"));
     g_assert_false(address_is_web("javascript:1"));
+    test_download_paths();
     return 0;
 }

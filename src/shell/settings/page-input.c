@@ -164,11 +164,15 @@ static void on_add(GtkButton *button, gpointer data)
 static void on_shortcuts(GtkWidget *row, gpointer data)
 {
     static const char *const keys[][2] = {
-        { "Super", "Start and search" }, { "Super+A", "Quick settings" }, { "Super+N", "Notifications" }, { "Super+E", "Files" },
-        { "Super+I", "Settings" }, { "Super+Return", "Terminal" }, { "Super+L", "Lock" }, { "Super+D", "Show the desktop" },
-        { "Super+R", "Run a command" }, { "Super+Left", "Window to the left half" }, { "Super+Right", "Window to the right half" },
-        { "Super+Up", "Maximize" }, { "Super+Down", "Restore or minimize" }, { "Alt+Tab", "Next window" }, { "Alt+F4", "Close the window" },
-        { "Super+Ctrl+Left / Right", "Other workspace" }, { "Super+Ctrl+Shift+Left / Right", "Take the window to another workspace" },
+        { "Super", "Start and search" }, { "Super+A", "Quick settings" }, { "Super+N", "Notifications and calendar" },
+        { "Super+E", "Files" }, { "Super+I", "Settings" }, { "Super+B", "Web browser" }, { "Super+T, Super+Return", "Terminal" },
+        { "Super+R", "Run a command" }, { "Super+D", "Show the desktop" }, { "Super+L", "Lock the screen" },
+        { "Ctrl+Alt+Delete", "Power menu" }, { "Alt+Tab, Super+Tab", "Next window" }, { "Alt+F4, Super+Q", "Close the window" },
+        { "Super+Up", "Maximize" }, { "Super+Down", "Minimize" }, { "Super+Left / Right", "Window to the left or right half" },
+        { "Super+Shift+Left / Right", "Move the window to the next display" }, { "Super+Shift+Up / Down", "Window to the top or bottom half" },
+        { "Super+F", "Full screen" }, { "Super+Ctrl+Left / Right", "Other workspace" },
+        { "Super+Ctrl+Shift+Left / Right", "Take the window to another workspace" },
+        { "Super+1 … 9", "Workspace" }, { "Super+Shift+1 … 9", "Move the window to a workspace" },
         { "Super+Space", "Next keyboard layout" }, { "Print", "Picture of the screen" }, { "Alt+Print", "Picture of the window" },
         { "Super+Shift+S", "Picture of an area" }, { "Super+Alt+S", "Screen reader on or off" }, { "Ctrl+Shift+Esc", "System Monitor" },
     };
