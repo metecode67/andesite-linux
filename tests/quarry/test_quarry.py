@@ -468,6 +468,77 @@ class Basics(Base):
         self.assertEqual(self.installed(), {"ssl": "3.0-1", "app": "1.0-2"})
         self.assertFalse((self.root / "usr/lib/libssl.so.1").exists())
 
+    def test_targeted_upgrade_pulls_library_and_other_consumers(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        for name in ("app", "other"):
+            self.pkg(name, depend="ssl", needs="libssl.so.1")
+        self.install("app", "other")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        for name in ("app", "other"):
+            self.pkg(name, "1.0-2", depend="ssl", needs="libssl.so.3")
+        self.index()
+        self.assertEqual(self.r("--dry-run", "--porcelain", "upgrade", "app").splitlines(),
+                         ["upgrade\tssl\t1.0-1\t3.0-1", "upgrade\tapp\t1.0-1\t1.0-2", "upgrade\tother\t1.0-1\t1.0-2"])
+        self.assertEqual(self.installed()["ssl"], "1.0-1")
+        self.r("upgrade", "app")
+        self.assertEqual(self.installed(), {"ssl": "3.0-1", "app": "1.0-2", "other": "1.0-2"})
+        self.assertNotIn("ssl", self.q("list", "-e"))
+        self.assert_clean()
+
+    def test_install_pulls_library_through_dependency(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.install("ssl")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("helper", depend="ssl")
+        self.pkg("app", depend="helper", needs="libssl.so.3")
+        self.install("app")
+        self.assertEqual(self.installed()["ssl"], "3.0-1")
+        self.assertIn("ssl", self.q("list", "-e"))
+        self.assert_clean()
+
+    def test_library_upgrade_respects_requested_version(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.install("ssl")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("app", depend="ssl", needs="libssl.so.3")
+        self.index()
+        for args in (("ssl<2", "app"), ("app", "ssl<2")):
+            self.assertIn("ssl<2", self.r("install", *args, ok=False))
+        self.assertEqual(self.installed(), {"ssl": "1.0-1"})
+        self.assert_clean()
+
+    def test_missing_library_does_not_upgrade_unrelated_package(self):
+        self.pkg("extra")
+        self.install("extra")
+        self.pkg("extra", "2.0-1", soname="libssl.so.3")
+        self.pkg("app", needs="libssl.so.3")
+        self.assertIn("libssl.so.3", self.install("app", ok=False))
+        self.assertEqual(self.installed(), {"extra": "1.0-1"})
+        self.r("install", "app", "extra")
+        self.assert_clean()
+
+    def test_new_version_still_needs_old_library(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.pkg("app", depend="ssl", needs="libssl.so.1")
+        self.install("app")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("app", "1.0-2", depend="ssl", needs="libssl.so.1")
+        self.index()
+        self.assertIn("app 1.0-2 needs libssl.so.1", self.r("upgrade", ok=False))
+        self.assertEqual(self.installed(), {"ssl": "1.0-1", "app": "1.0-1"})
+        self.assert_clean()
+
+    def test_library_change_does_not_downgrade_consumer(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.pkg("app", "2.0-1", depend="ssl", needs="libssl.so.1")
+        self.install("app")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("app", "1.0-1", depend="ssl", needs="libssl.so.3")
+        self.index()
+        self.assertIn("libssl.so.1", self.r("upgrade", "ssl", ok=False))
+        self.assertEqual(self.installed(), {"ssl": "1.0-1", "app": "2.0-1"})
+        self.assert_clean()
+
     def test_local_file(self):
         self.pkg("lib")
         p = make_qpk(self.t / "l.qpk", "loc", "1-1", {"usr/bin/loc": F("x")}, depend="lib")
