@@ -126,6 +126,85 @@ class ReaderOutput(unittest.TestCase):
         self.assertEqual(boot["audio_peak"](data), 4095)
         self.assertEqual(boot["audio_peak"](data), 0)  # no rescanning old audio
 
+    def test_late_quiet_baseline_still_gets_a_full_response_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            events, clock, cue = [], 0.0, []
+            vm = Guest(Path(tmp), "probe", events, False)
+            responded = False
+
+            def sleep(delay):
+                nonlocal clock, responded
+                clock += delay
+                # Sound queued before the cue takes a while to settle.
+                if not cue and clock <= 56:
+                    vm.out.write(struct.pack("<h", 24000))
+                    vm.out.flush()
+                # The reader does respond, but not within what is left of the
+                # baseline's original 60-second deadline.
+                if cue and clock >= cue[0] + 6 and not responded:
+                    vm.out.write(struct.pack("<h", 4096))
+                    vm.out.flush()
+                    responded = True
+
+            with patch.dict(g, {"SLOW": 1, "time": SimpleNamespace(monotonic=lambda: clock, sleep=sleep),
+                                "say": Mock()}):
+                boot["check_reader_output"](vm, Path(tmp) / "probe.wav",
+                                            lambda: cue.append(clock), lambda: None, discard=True)
+            self.assertEqual(cue, [58])
+            self.assertTrue(responded)
+            self.assertIn(("stop", "probe"), events)
+            self.assertIn(("retained", "probe", False), events)
+
+    def test_baseline_that_never_settles_has_its_own_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clock, events = 0.0, []
+            vm = Guest(Path(tmp), "probe", events, False)
+            start = Mock()
+
+            def sleep(delay):
+                nonlocal clock
+                clock += delay
+                vm.out.write(struct.pack("<h", 24000))
+                vm.out.flush()
+
+            with patch.dict(g, {"SLOW": 1, "time": SimpleNamespace(monotonic=lambda: clock, sleep=sleep),
+                                "say": Mock()}):
+                with self.assertRaisesRegex(boot["Failure"], "audio did not settle"):
+                    boot["check_reader_output"](vm, Path(tmp) / "probe.wav", start, Mock(), discard=True)
+            start.assert_not_called()
+            self.assertEqual(clock, 60)
+            self.assertIn(("stop", "probe"), events)
+
+    def test_capture_stop_failure_does_not_mask_original_probe_failure(self):
+        class StopFailure(Guest):
+            def command(self, name, **args):
+                reply = super().command(name, **args)
+                if args["command-line"] == "stopcapture 0":
+                    return "fixture failed to stop capture"
+                return reply
+
+        for audible in (False, True):
+            with self.subTest(audible=audible), tempfile.TemporaryDirectory() as tmp:
+                clock, events = 0.0, []
+                vm = StopFailure(Path(tmp), "probe", events, audible)
+
+                def sleep(delay):
+                    nonlocal clock
+                    clock += delay
+
+                report = Mock()
+                with patch.dict(g, {"SLOW": 1, "time": SimpleNamespace(monotonic=lambda: clock, sleep=sleep),
+                                    "say": report}):
+                    expected = "fixture failed to stop capture" if audible else "no sound after the reader action"
+                    with self.assertRaisesRegex(boot["Failure"], expected):
+                        boot["check_reader_output"](vm, Path(tmp) / "probe.wav",
+                                                    lambda: vm.key("tab"), lambda: None, discard=True)
+                self.assertIn(("stop", "probe"), events)
+                self.assertIn(("retained", "probe", False), events)
+                if not audible:
+                    self.assertTrue(any("fixture failed to stop capture" in call.args[0]
+                                        for call in report.call_args_list))
+
 
 if __name__ == "__main__":
     unittest.main()
