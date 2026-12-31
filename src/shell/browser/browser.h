@@ -10,7 +10,8 @@ char *address_from_input(const char *text, const char *search);
 /* An address as people should see it: no "https://", no trailing slash, no control characters. */
 char *address_for_display(const char *uri);
 gboolean address_is_web(const char *uri);        /* http, https, file, about, blob, data */
-char *address_file_name(const char *suggested);  /* safe name for a download */
+char *address_file_name(const char *suggested);
+char *address_download_path(const char *dir, const char *suggested);  /* free name, never a dangling symlink */
 
 /* --- main.c --------------------------------------------------------------- */
 GtkApplication *browser_app(void);

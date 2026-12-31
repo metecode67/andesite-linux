@@ -131,6 +131,21 @@ char *address_for_display(const char *uri)
     return g_string_free(g_steal_pointer(&out), FALSE);
 }
 
+char *address_download_path(const char *dir, const char *suggested)
+{
+    g_autofree char *name = address_file_name(suggested);
+    const char *dot = strrchr(name, '.');
+    size_t stem = dot && dot != name ? (size_t)(dot - name) : strlen(name);
+    char *path = g_build_filename(dir, name, NULL);
+    /* A dangling symlink is still a name that is taken; following it would fail or overwrite its target. */
+    for (unsigned n = 2; g_file_test(path, G_FILE_TEST_EXISTS) || g_file_test(path, G_FILE_TEST_IS_SYMLINK); n++) {
+        g_autofree char *other = g_strdup_printf("%.*s (%u)%s", (int)stem, name, n, name + stem);
+        g_free(path);
+        path = g_build_filename(dir, other, NULL);
+    }
+    return path;
+}
+
 char *address_file_name(const char *suggested)
 {
     enum { LIMIT = 180, EXT_MAX = 20 };
