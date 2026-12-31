@@ -1,0 +1,30 @@
+Andesite: bound FAT labels by converted characters, not UTF-8 input bytes.
+
+--- a/src/charconv.c
++++ b/src/charconv.c
+@@ -143,17 +143,20 @@
+ {
+     int ret;
+     wchar_t *wcs;
+-    if (strlen(in) >= out_size) {
+-        fprintf(stderr, "Cannot convert input string '%s' to 'CP850': String is too long\n", in);
+-        return 0;
+-    }
++    size_t len;
+     wcs = calloc(out_size, sizeof(wchar_t));
+     if (!wcs) {
+         fprintf(stderr, "Cannot convert input string '%s' to 'CP850': %s\n", in, strerror(ENOMEM));
+         return 0;
+     }
+-    if (mbstowcs(wcs, in, out_size) == (size_t)-1) {
++    len = mbstowcs(wcs, in, out_size);
++    if (len == (size_t)-1) {
+         fprintf(stderr, "Cannot convert input string '%s' to 'CP850': %s\n", in, strerror(errno));
++        free(wcs);
++        return 0;
++    }
++    if (len == out_size) {
++        fprintf(stderr, "Cannot convert input string '%s' to 'CP850': String is too long\n", in);
+         free(wcs);
+         return 0;
+     }
