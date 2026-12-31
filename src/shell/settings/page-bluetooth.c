@@ -91,13 +91,22 @@ static void close_question(Bt *bt)
     adw_dialog_force_close(open);
 }
 
+static gboolean reject_if_unanswered(gpointer data)
+{
+    AdwDialog *dialog = data;
+    GDBusMethodInvocation *invocation = g_object_steal_data(G_OBJECT(dialog), "invocation");
+    if (invocation) /* closed without a response */
+        reject(invocation);
+    return G_SOURCE_REMOVE;
+}
+
 static void on_question_closed(AdwDialog *dialog, gpointer page)
 {
     if (g_object_get_data(page, "question") == dialog)
         g_object_set_data(page, "question", NULL);
-    GDBusMethodInvocation *invocation = g_object_steal_data(G_OBJECT(dialog), "invocation");
-    if (invocation) /* closed without a response */
-        reject(invocation);
+    /* AdwAlertDialog emits response from its closed class handler, after this handler runs.
+     * Let that response take the invocation first; if none comes, reject it from idle. */
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, reject_if_unanswered, g_object_ref(dialog), g_object_unref);
 }
 
 static void ask(Bt *bt, GDBusMethodInvocation *invocation, const char *title, const char *body, gboolean with_entry, const char *yes)
@@ -109,10 +118,10 @@ static void ask(Bt *bt, GDBusMethodInvocation *invocation, const char *title, co
     if (invocation) {
         adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "yes", yes);
         adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "yes", ADW_RESPONSE_SUGGESTED);
-        adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "yes");
         g_object_set_data(G_OBJECT(dialog), "invocation", invocation);
         g_signal_connect(dialog, "response", G_CALLBACK(on_answer), NULL);
     }
+    adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), invocation ? "yes" : "no");
     adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "no");
     if (with_entry) {
         GtkWidget *entry = gtk_entry_new();
