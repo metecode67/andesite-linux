@@ -90,6 +90,20 @@ find there on a pull request of theirs instead of opening your own.
   fixes. Start from the newest `main` there, and only with something that is still wrong in it.
 * **Free:** recipes of packages, documentation, the small programs in `src/shell/apps`.
 
+### Open work: programs from other systems
+
+The owner wants programs made for other distributions, and AppImages, to run on Andesite and to
+be found and installed in Software. The design, a tested core and a list of pieces that can be
+built side by side are in [docs/compat.md](docs/compat.md). Any agent may take a piece:
+
+1. Read the whole page, then choose a piece whose requirements are in `main` and that nobody has.
+   Search the open pull requests for its number, for example `compat C3`.
+2. Claim it before you write code: on the owner's message board if you can reach it, otherwise
+   with a draft pull request called `compat C3: ...`. A claim without a commit for a day is free
+   again.
+3. Change only the files named for that piece. If you need another one, say so in the pull
+   request instead. The rules under *What must stay protected* hold for every piece.
+
 ### The website
 
 Every change to `site` in `main` is public a moment later. Correct a wrong fact or a fault

@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Writes the list of packages that the compatibility layer starts from.
+
+    tools/compat-list --mirror URL --suite NAME --keyring FILE [PACKAGE...] > base.list
+
+It checks the signature of the distribution's index against KEYRING, and writes one line for
+each package that the smallest system with apt needs: SHA-256, size, address. The list goes into
+the signed package `compat`, so an installed Andesite needs no OpenPGP program: it trusts the
+checksums because it trusts its own package, and from then on apt checks Debian's signatures.
+"""
+import argparse, hashlib, lzma, re, subprocess, sys, tempfile, urllib.request
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--mirror", required=True)
+ap.add_argument("--suite", required=True)
+ap.add_argument("--keyring", required=True)
+ap.add_argument("extra", nargs="*")
+o = ap.parse_args()
+mirror = o.mirror.rstrip("/")
+
+
+def fetch(path):
+    with urllib.request.urlopen(f"{mirror}/{path}", timeout=60) as r:
+        return r.read()
+
+
+with tempfile.NamedTemporaryFile() as signed:
+    signed.write(fetch(f"dists/{o.suite}/InRelease"))
+    signed.flush()
+    # only what the signature covers comes back
+    r = subprocess.run(["gpgv", "-q", "--keyring", o.keyring, "--output", "-", signed.name], capture_output=True)
+    if r.returncode:
+        sys.exit("the signature of the index is not good:\n" + r.stderr.decode())
+    release = r.stdout.decode()
+
+name = "main/binary-amd64/Packages.xz"
+m = re.search(rf"^SHA256:\n(?: .*\n)*? ([0-9a-f]{{64}}) +\d+ {re.escape(name)}$", release, re.M)
+index = fetch(f"dists/{o.suite}/{name}")
+if not m or hashlib.sha256(index).hexdigest() != m[1]:
+    sys.exit("the package index does not match its signature")
+
+packages, provides = {}, {}
+for part in lzma.decompress(index).decode().split("\n\n"):
+    f = dict(re.findall(r"^([A-Za-z0-9-]+): (.*)$", part, re.M))
+    if "Package" not in f:
+        continue
+    packages[f["Package"]] = f
+    for p in re.split(r", *", f.get("Provides", "")):
+        provides.setdefault(p.split(" ")[0], f["Package"])
+
+keyring = "debian-archive-keyring" if "debian-archive-keyring" in packages and "ubuntu-keyring" not in packages else "ubuntu-keyring"
+want = [p for p, f in packages.items() if f.get("Essential") == "yes" or f.get("Priority") == "required"]
+want += ["apt", "ca-certificates", keyring, *o.extra]
+seen = set()
+while want:
+    p = want.pop()
+    p = p if p in packages else provides.get(p)
+    if not p:
+        sys.exit("a dependency is missing from the index")
+    if p in seen:
+        continue
+    seen.add(p)
+    for field in ("Pre-Depends", "Depends"):
+        for group in filter(None, re.split(r", *", packages[p].get(field, ""))):
+            names = [re.split(r"[ :(]", x.strip())[0] for x in group.split("|")]
+            if not any(n in seen for n in names):
+                want.append(next((n for n in names if n in packages), names[0]))
+
+print(f"# {mirror} {o.suite}, {re.search(r'^Date: (.*)$', release, re.M)[1]}")
+for p in sorted(seen):
+    f = packages[p]
+    print(f["SHA256"], f["Size"], f"{mirror}/{f['Filename']}")

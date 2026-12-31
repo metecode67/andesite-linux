@@ -1,0 +1,71 @@
+#!/usr/bin/bash
+# Sets up the compatibility layer in the user's own folder: downloads the packages that are named
+# in base.list, checks them, and lets them configure themselves with no network and without
+# seeing the user's files. Can be stopped at any time: the layer appears when it is complete.
+set -euo pipefail
+umask 022
+
+list=${ANDESITE_COMPAT_LIST:-/usr/share/andesite/compat/base.list}
+runner=${ANDESITE_COMPAT_RUNNER:-/usr/bin/andesite-compat}
+top=${XDG_DATA_HOME:-$HOME/.local/share}/andesite/compat
+[ ! -e "$top/root" ] || { echo "The layer is set up already."; exit 0; }
+mkdir -p "$top/debs"
+exec 9> "$top/lock"
+flock -n 9 || { echo "The layer is being set up already." >&2; exit 1; }
+
+read -r _ mirror suite _ < "$list"
+suite=${suite%,}
+new=$top/root.new
+debs=$top/debs
+# a layer that was left half done holds nothing of the user's
+[ ! -e "$new" ] || { chmod -R u+rwX "$new"; rm -rf "$new"; }
+mkdir -p "$new"
+
+echo "Downloading ..."
+while read -r sum size url; do
+	[ "$sum" = "#" ] && continue
+	file=$debs/${url##*/}
+	echo "$sum  $file" >&3
+	[ -e "$file" ] || printf 'url = "%s"\noutput = "%s.part"\n' "$url" "$file" >&4
+done < "$list" 3> "$debs/sums" 4> "$debs/fetch"
+[ ! -s "$debs/fetch" ] || curl -fsSL --retry 3 -Z --parallel-max 8 -K "$debs/fetch"
+for part in "$debs"/*.part; do
+	[ ! -e "$part" ] || mv "$part" "${part%.part}"
+done
+sha256sum --quiet -c "$debs/sums" || { rm -f "$debs"/*.deb; echo "A download does not match its checksum." >&2; exit 1; }
+
+echo "Unpacking ..."
+mkdir -p "$new"/usr/{bin,sbin,lib,lib64} "$new"/{etc,var}
+for d in bin sbin lib lib64; do ln -s "usr/$d" "$new/$d"; done
+sed 's/^[0-9a-f]*  //' "$debs/sums" | tr '\n' '\0' | xargs -0 "$runner" unpack "$new"
+mkdir -p "$new"/var/lib/dpkg/{info,updates,triggers} "$new"/var/cache/apt/archives "$new"/usr/local/share/{fonts,icons,themes} "$new"/usr/local/bin
+touch "$new"/var/lib/dpkg/{status,available} "$new"/etc/{resolv.conf,hosts,localtime,machine-id}
+printf '%s\n' root:x:0:0:root:/root:/bin/sh > "$new/etc/passwd"
+printf '%s\n' root:x:0: mail:x:8: utmp:x:43: > "$new/etc/group"
+cp "$debs"/*.deb "$new/var/cache/apt/archives/"
+
+echo "Configuring ..."
+admin() { ANDESITE_COMPAT_ROOT=$new "$runner" admin "$@"; }
+cat > "$new/etc/apt/apt.conf.d/90andesite" <<-'EOF'
+	APT::Sandbox::User "root";
+	APT::Install-Recommends "false";
+	Acquire::Languages "none";
+	Dpkg::Use-Pty "false";
+	Dpkg::Options { "--force-confold"; "--force-unsafe-io"; };
+EOF
+# there is no service manager in the layer, and nothing may start by itself
+printf '#!/bin/sh\nexit 101\n' > "$new/usr/sbin/policy-rc.d"
+chmod 755 "$new/usr/sbin/policy-rc.d"
+admin --offline sh -c 'cd /var/cache/apt/archives && dpkg --force-depends --force-confold --install base-passwd_*.deb && dpkg --force-depends --force-confold --force-unsafe-io --unpack *.deb >/dev/null && dpkg --configure -a' > "$top/setup.log" 2>&1 ||
+	{ tail -5 "$top/setup.log" >&2; exit 1; }
+rm -f "$new"/var/cache/apt/archives/*.deb
+rm -f "$new"/etc/apt/sources.list.d/* "$new/etc/apt/sources.list"
+for keyring in "$new"/usr/share/keyrings/{debian,ubuntu}-archive-keyring.{pgp,gpg}; do
+	[ ! -e "$keyring" ] || break
+done
+printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main%s\nSigned-By: %s\n' "$mirror" "$suite" \
+	"$([[ $mirror != *ubuntu* ]] || echo ' universe')" "${keyring#"$new"}" > "$new/etc/apt/sources.list.d/base.sources"
+
+mv "$new" "$top/root"
+rm -rf "$debs"
+echo "Ready."

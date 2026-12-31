@@ -1,0 +1,66 @@
+#!/usr/bin/bash
+# Tests the compatibility layer (docs/compat.md) with a real distribution. As a normal user, with
+# bubblewrap, gpgv, curl and squashfs-tools, and a network:
+#
+#   tests/compat/run [MIRROR SUITE KEYRING]
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+mirror=${1:-http://deb.debian.org/debian} suite=${2:-trixie} keyring=${3:-/usr/share/keyrings/debian-archive-keyring.gpg}
+[ "$(id -u)" != 0 ] || { echo "Run this as a normal user." >&2; exit 2; }
+
+work=$(mktemp -d)
+trap 'chmod -R u+rwX "$work"; rm -rf "$work"' EXIT
+failed=0
+ok() { if "${@:2}"; then echo "ok    $1"; else echo "FAIL  $1"; failed=1; fi; }
+not() { ! "$@"; }
+same() { [ "$1" = "$2" ] || { printf '      wanted: %s\n      got:    %s\n' "$1" "$2"; false; }; }
+
+export HOME=$work/home XDG_DATA_HOME=$work/home/data XDG_CACHE_HOME=$work/home/cache
+mkdir -p "$HOME"
+cp -r src/compat "$work/src"
+bin=$work/src/andesite-compat
+make -s -C "$work/src" CC="${CC:-cc}" RUNNER="$bin" clean all
+
+# A program whose loader is the stub, as every glibc program is on Andesite
+echo 'int puts(const char *); int main(int c, char **v) { puts(v[0]); puts(c > 1 ? v[1] : "-"); return 7; }' > "$work/p.c"
+cc -o "$HOME/foreign" "$work/p.c" -Wl,--dynamic-linker="$work/src/ld-linux-x86-64.so.2"
+code=0; out=$("$HOME/foreign" 2>&1) || code=$?
+ok "without the layer a program says what is missing" same 127 "$code"
+ok "... in words" grep -q "not set up yet" <<< "$out"
+
+tools/compat-list --mirror "$mirror" --suite "$suite" --keyring "$keyring" > "$work/base.list"
+export ANDESITE_COMPAT_LIST=$work/base.list ANDESITE_COMPAT_RUNNER=$bin
+sed '2s/^..../0000/' "$work/base.list" > "$work/bad.list"
+ok "a wrong checksum stops the set-up" not env ANDESITE_COMPAT_LIST="$work/bad.list" src/compat/andesite-compat-setup 2> "$work/err"
+ok "... and leaves no layer" test ! -e "$XDG_DATA_HOME/andesite/compat/root"
+ok "set-up" src/compat/andesite-compat-setup
+[ "$failed" = 0 ] || exit 1 # without a layer the tests below say nothing
+root=$XDG_DATA_HOME/andesite/compat/root
+admin() { "$bin" admin "$@"; }
+
+cc -o "$HOME/foreign" "$work/p.c" # the real loader now, as it is in the layer
+ok "a program from a file: name, arguments, exit code" same "$(printf 'other\nx y\n7')" "$("$bin" exec other "$HOME/foreign" "x y"; echo $?)"
+ok "programs cannot write to the layer" not "$bin" run sh -c "touch /usr/x || touch /etc/x || touch '$root/usr/x'" 2> /dev/null
+ok "programs see the user's files" "$bin" run test -e "$HOME/foreign"
+ok "install scripts do not see the user's files" not admin test -e "$HOME/foreign"
+ok "... and have no network when they are offline" same 1 "$(admin --offline sh -c 'ls /sys/class/net 2>/dev/null; wc -l < /proc/net/dev' | awk '{ print ($1 <= 3) }')"
+admin apt-get -qq update
+ok "apt trusts only signed indexes" not grep -rqi 'trusted *[:=] *yes' "$root/etc/apt"
+# cron gives a file to a group that only an administrator could give it to
+install() { admin apt-get install -qq cron jq > "$work/log" 2>&1 || { tail -5 "$work/log"; false; }; }
+ok "packages with files of other groups" install
+ok "nothing is left half installed" same "" "$(admin dpkg --audit)"
+ok "a command of the layer" same '[1,2]' "$(echo '{"a":[1,2]}' | "$bin" run jq -c .a)"
+
+if [ -x /usr/bin/mksquashfs ] && [ -x /usr/bin/unsquashfs ]; then
+	mkdir "$work/app"
+	printf '#!/bin/sh\necho "$APPDIR" "$1"; test -n "$APPIMAGE"\n' > "$work/app/AppRun"
+	chmod 755 "$work/app/AppRun"
+	mksquashfs "$work/app" "$work/fs" -quiet -no-progress > /dev/null
+	cp "$HOME/foreign" "$HOME/test.AppImage"
+	strip "$HOME/test.AppImage"
+	printf 'AI\2' | dd of="$HOME/test.AppImage" bs=1 seek=8 conv=notrunc status=none
+	cat "$work/fs" >> "$HOME/test.AppImage"
+	ok "an AppImage" grep -q "^$XDG_CACHE_HOME/andesite/appimage-.* hello\$" <<< "$("$bin" run "$HOME/test.AppImage" hello)"
+fi
+exit "$failed"

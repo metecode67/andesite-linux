@@ -1,0 +1,19 @@
+# Tests the layer for programs from other systems with Debian's real packages (docs/compat.md)
+name: Compatibility layer
+on:
+  pull_request:
+    paths: [src/compat/**, tests/compat/**, tools/compat-list, packages/compat/**, .github/workflows/compat.yml]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq bubblewrap debian-archive-keyring gpgv squashfs-tools
+          # Ubuntu forbids user namespaces to programs without a profile; Andesite does not
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: tests/compat/run
