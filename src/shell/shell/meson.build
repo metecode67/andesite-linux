@@ -36,4 +36,6 @@ install_data('data/xdg-open', install_dir: get_option('bindir'), install_mode: '
 if desktop_tests
   query_test = executable('test-start-query', 'test-start-query.c', 'start-query.c', dependencies: gtk)
   test('start-query', test_session, args: [query_test])
+  wifi_form_test = executable('test-wifi-form', 'test-wifi-form.c', dependencies: gtk)
+  test('wifi-form', test_session, args: [wifi_form_test])
 endif
