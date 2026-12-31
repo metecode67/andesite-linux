@@ -234,16 +234,58 @@ static void on_new_window(GSimpleAction *a, GVariant *p, gpointer data)
 }
 static void on_private(GSimpleAction *a, GVariant *p, gpointer data) { new_window(TRUE); }
 
+typedef struct { char *path, *uri; } OpenFile;
+
+static void show_in_files(const char *path)
+{
+    g_autoptr(GVariant) target = g_variant_ref_sink(g_variant_new_string(path));
+    g_action_group_activate_action(G_ACTION_GROUP(app), "show-file", target);
+}
+
+static void open_file_free(OpenFile *f)
+{
+    g_free(f->path);
+    g_free(f->uri);
+    g_free(f);
+}
+
+static void on_open_file_launched(GObject *source, GAsyncResult *result, gpointer data)
+{
+    OpenFile *f = data;
+    g_autoptr(GError) error = NULL;
+    if (!g_app_info_launch_default_for_uri_finish(result, &error))
+        show_in_files(f->path);
+    open_file_free(f);
+}
+
+static void on_open_file_type(GObject *source, GAsyncResult *result, gpointer data)
+{
+    OpenFile *f = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFileInfo) info = g_file_query_info_finish(G_FILE(source), result, &error);
+    const char *type = info ? g_file_info_get_content_type(info) : NULL;
+    /* A program that came from the web is shown in its folder, never started. */
+    if (type && g_content_type_can_be_executable(type) && !g_content_type_is_a(type, "text/plain")) {
+        show_in_files(f->path);
+        open_file_free(f);
+        return;
+    }
+    g_app_info_launch_default_for_uri_async(f->uri, NULL, NULL, on_open_file_launched, f);
+}
+
 static void on_open_file(GSimpleAction *a, GVariant *p, gpointer data)
 {
-    g_autoptr(GFile) file = g_file_new_for_path(g_variant_get_string(p, NULL));
-    g_autofree char *uri = g_file_get_uri(file);
-    g_autoptr(GError) error = NULL;
-    /* A program that came from the web is shown in its folder, never started. */
-    g_autoptr(GFileInfo) info = g_file_query_info(file, "standard::content-type", 0, NULL, NULL);
-    const char *type = info ? g_file_info_get_content_type(info) : NULL;
-    if ((type && g_content_type_can_be_executable(type) && !g_content_type_is_a(type, "text/plain")) || !g_app_info_launch_default_for_uri(uri, NULL, &error))
-        g_action_group_activate_action(G_ACTION_GROUP(app), "show-file", p);
+    OpenFile *f = g_new0(OpenFile, 1);
+    f->path = g_strdup(g_variant_get_string(p, NULL));
+    g_autoptr(GFile) file = g_file_new_for_path(f->path);
+    f->uri = g_file_get_uri(file);
+    if (!f->uri) {
+        show_in_files(f->path);
+        open_file_free(f);
+        return;
+    }
+    g_file_query_info_async(file, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE, G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT, NULL,
+                            on_open_file_type, f);
 }
 
 typedef struct { char *folder; } ShowFile;
@@ -329,6 +371,59 @@ static BrowserWindow *current(void)
     return NULL;
 }
 
+typedef struct { GFile *file; char *arg; } OpenArg;
+
+typedef struct {
+    BrowserWindow *window;
+    GPtrArray *args;
+    guint next;
+} OpenArgs;
+
+static void open_arg_free(gpointer p)
+{
+    OpenArg *arg = p;
+    g_object_unref(arg->file);
+    g_free(arg->arg);
+    g_free(arg);
+}
+
+static void open_next_arg(OpenArgs *o);
+
+static void on_arg_queried(GObject *source, GAsyncResult *result, gpointer data)
+{
+    OpenArgs *o = data;
+    OpenArg *arg = g_ptr_array_index(o->args, o->next);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFileInfo) info = g_file_query_info_finish(G_FILE(source), result, &error);
+    g_autofree char *uri = info ? g_file_get_uri(arg->file) : NULL;
+    if (!uri)
+        uri = address_from_input(arg->arg, browser_search_url());
+    if (uri && o->window)
+        browser_window_open(o->window, uri, TRUE);
+    o->next++;
+    open_next_arg(o);
+}
+
+static void open_next_arg(OpenArgs *o)
+{
+    while (o->next < o->args->len) {
+        OpenArg *arg = g_ptr_array_index(o->args, o->next);
+        if (!g_file_is_native(arg->file)) {
+            g_autofree char *uri = address_from_input(arg->arg, browser_search_url());
+            if (uri && o->window)
+                browser_window_open(o->window, uri, TRUE);
+            o->next++;
+            continue;
+        }
+        g_file_query_info_async(arg->file, G_FILE_ATTRIBUTE_STANDARD_TYPE, G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT, NULL,
+                                on_arg_queried, o);
+        return;
+    }
+    g_clear_object(&o->window);
+    g_ptr_array_unref(o->args);
+    g_free(o);
+}
+
 static int on_command_line(GApplication *a, GApplicationCommandLine *line, gpointer data)
 {
     GVariantDict *options = g_application_command_line_get_options_dict(line);
@@ -340,16 +435,21 @@ static int on_command_line(GApplication *a, GApplicationCommandLine *line, gpoin
     BrowserWindow *w = private ? NULL : current();
     if (private || !w || force_new)
         w = new_window(private);
+    gtk_window_present(GTK_WINDOW(w));
     g_autofree const char **args = NULL;
     g_variant_dict_lookup(options, G_OPTION_REMAINING, "^a&ay", &args);
-    for (int i = 0; args && args[i]; i++) {
-        g_autoptr(GFile) file = g_application_command_line_create_file_for_arg(line, args[i]);
-        g_autofree char *local = g_file_is_native(file) && g_file_query_exists(file, NULL) ? g_file_get_uri(file) : NULL;
-        g_autofree char *uri = local ? g_strdup(local) : address_from_input(args[i], browser_search_url());
-        if (uri)
-            browser_window_open(w, uri, TRUE);
+    if (!args || !args[0])
+        return 0;
+    OpenArgs *o = g_new0(OpenArgs, 1);
+    o->window = g_object_ref(w);
+    o->args = g_ptr_array_new_with_free_func(open_arg_free);
+    for (int i = 0; args[i]; i++) {
+        OpenArg *arg = g_new0(OpenArg, 1);
+        arg->file = g_application_command_line_create_file_for_arg(line, args[i]);
+        arg->arg = g_strdup(args[i]);
+        g_ptr_array_add(o->args, arg);
     }
-    gtk_window_present(GTK_WINDOW(w));
+    open_next_arg(o);
     return 0;
 }
 
