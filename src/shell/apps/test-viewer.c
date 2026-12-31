@@ -95,11 +95,14 @@ static void test_navigation(void)
   g_assert_cmpfloat(v->canvas->zoom, ==, 0);
   act_full_size(NULL, NULL, v);
   g_assert_cmpfloat(v->canvas->zoom, ==, 1);
+  g_assert_nonnull(strstr(adw_window_title_get_subtitle(ADW_WINDOW_TITLE(v->title)), "2 × 3"));
   act_right(NULL, NULL, v);
   g_assert_cmpint(v->canvas->turns, ==, 1);
   g_assert_cmpfloat(v->canvas->zoom, ==, 0);
+  g_assert_nonnull(strstr(adw_window_title_get_subtitle(ADW_WINDOW_TITLE(v->title)), "3 × 2"));
   act_left(NULL, NULL, v);
   g_assert_cmpint(v->canvas->turns, ==, 0);
+  g_assert_nonnull(strstr(adw_window_title_get_subtitle(ADW_WINDOW_TITLE(v->title)), "2 × 3"));
 
   gtk_window_close(GTK_WINDOW(v->window));
   while (g_main_context_iteration(NULL, FALSE))

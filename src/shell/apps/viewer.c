@@ -221,7 +221,13 @@ static void update(gpointer data)
   if (!v->file || !c->texture)
     return;
   g_autofree char *name = g_file_get_basename(v->file), *shown = g_filename_display_name(name);
-  g_autofree char *info = g_strdup_printf("%d × %d, %.0f %%", gdk_texture_get_width(c->texture), gdk_texture_get_height(c->texture), canvas_zoom(c) * 100);
+  int width = gdk_texture_get_width(c->texture), height = gdk_texture_get_height(c->texture);
+  if (c->turns & 1) {
+    int swapped = width;
+    width = height;
+    height = swapped;
+  }
+  g_autofree char *info = g_strdup_printf("%d × %d, %.0f %%", width, height, canvas_zoom(c) * 100);
   g_autofree char *place = many && v->index >= 0 ? g_strdup_printf("%s, %d of %u", info, v->index + 1, v->files->len) : g_strdup(info);
   adw_window_title_set_title(ADW_WINDOW_TITLE(v->title), shown);
   adw_window_title_set_subtitle(ADW_WINDOW_TITLE(v->title), place);
