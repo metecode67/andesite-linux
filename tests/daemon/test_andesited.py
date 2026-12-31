@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -214,6 +215,18 @@ class Base(unittest.TestCase):
         self.assertEqual(e.exception.name, name, e.exception.text)
         return e.exception.text
 
+    def meanwhile(self, slow, other):
+        """Do something slow. How long it took, and the longest that another caller waited for an answer until then."""
+        waits, start = [0], time.time()
+        t = threading.Thread(target=slow)
+        t.start()
+        while t.is_alive():
+            before = time.time()
+            other.get("Host.OsName")
+            waits.append(time.time() - before)
+        t.join()
+        return time.time() - start, max(waits)
+
     def unlock(self, client, admin="anna", password="secret"):
         return client.call("Auth.UnlockFor", "sss", client.name, admin, password)
 
@@ -291,25 +304,36 @@ class Permissions(Base):
         self.assertNotIn("guess", log)
         self.assertNotIn("secret", log)
 
+    def test_guessing_at_once(self):
+        """Guesses that arrive together are counted one after the other."""
+        r = self.many(BEN, 20, "Auth", "CheckPassword", "guess")
+        self.assertEqual((r.count("False"), sum("Busy" in x for x in r)), (3, 17))
+        self.assertTrue(self.anna.call("Auth.CheckPassword", "s", "secret"))
+
+    def many(self, uid, n, iface, method, arg):
+        """Send the same call n times without waiting: the answers."""
+        r = subprocess.run(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-Ic", """
+import sys, gi
+from gi.repository import Gio, GLib
+address, n, iface, method, arg = sys.argv[1:]
+b = Gio.DBusConnection.new_for_address_sync(address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+loop, left = GLib.MainLoop(), [int(n)]
+def done(c, r):
+    try: print(*c.call_finish(r).unpack())
+    except GLib.Error as e: print(e.message)
+    left[0] -= 1
+    left[0] or loop.quit()
+for i in range(int(n)):
+    b.call("org.andesite.System1", "/org/andesite/System1", "org.andesite.System1." + iface, method, GLib.Variant("(s)", (arg,)), None, 0, 30000, None, done)
+loop.run()
+""", self.address, str(n), iface, method, arg], capture_output=True, text=True, check=True)
+        return r.stdout.splitlines()
+
     def test_flood(self):
         """One user cannot start programs without end, and does not get in the way of another."""
         self.fake("quarry", "sleep 2")
-        r = subprocess.run(["setpriv", f"--reuid={BEN}", f"--regid={BEN}", "--clear-groups", PY, "-Ic", """
-import sys, gi
-from gi.repository import Gio, GLib
-b = Gio.DBusConnection.new_for_address_sync(sys.argv[1], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
-loop, left, busy = GLib.MainLoop(), [120], [0]
-def done(c, r):
-    try: c.call_finish(r)
-    except GLib.Error as e: busy[0] += "Error.Busy" in e.message
-    left[0] -= 1
-    left[0] or loop.quit()
-for i in range(120):
-    b.call("org.andesite.System1", "/org/andesite/System1", "org.andesite.System1.Packages", "OwnerOf", GLib.Variant("(s)", ("/x",)), None, 0, 30000, None, done)
-loop.run()
-print(busy[0])
-""", self.address], capture_output=True, text=True, check=True)
-        self.assertEqual(int(r.stdout), 120 - 64)
+        r = self.many(BEN, 120, "Packages", "OwnerOf", "/x")
+        self.assertEqual(sum("Error.Busy" in x for x in r), 120 - 64)
         self.anna.call("Users.ListUsers")
         self.ben.call("Users.ListUsers")
 
@@ -465,6 +489,16 @@ class Users(Base):
         log = (self.t / "log").read_text()
         for word in ("reset", "hunter2"):
             self.assertNotIn(word, log)
+
+    def test_password_keeps_nobody_waiting(self):
+        """useradd or passwd may hold the lock of the password file for a while."""
+        lock = self.put("etc/shadow.lock", str(os.getpid()))
+        took, waited = self.meanwhile(lambda: self.denied("Failed", self.ben, "Users.SetPassword", "sss", "ben", "hunter2", "new one"), self.anna)
+        self.assertGreater(took, 0.9)
+        self.assertLess(waited, took / 2)
+        lock.write_text(str(self.d.pid))  # left over from before a restart: nobody else can have this PID
+        self.ben.call("Users.SetPassword", "sss", "ben", "hunter2", "new one")
+        self.assertTrue(self.ben.call("Auth.CheckPassword", "s", "new one"))
 
     def test_names_and_admin(self):
         self.ben.signals(0)

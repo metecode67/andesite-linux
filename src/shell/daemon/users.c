@@ -143,8 +143,9 @@ static char *shadow_lock(void)
 			if (ok)
 				return lock;
 			g_autofree char *who = NULL;
-			if (g_file_get_contents(lock, &who, NULL, NULL) && atoi(who) > 0 && kill(atoi(who), 0) && errno == ESRCH)
-				unlink(lock); /* its owner is gone */
+			int owner = g_file_get_contents(lock, &who, NULL, NULL) ? atoi(who) : 0;
+			if (owner == getpid() || (owner > 0 && kill(owner, 0) && errno == ESRCH))
+				unlink(lock); /* its owner is gone; we are here only once, so our own PID is one from before a restart */
 		}
 		g_usleep(50000);
 	}
@@ -208,20 +209,75 @@ static gboolean store_password(const char *user, const char *password, GError **
 	return ok;
 }
 
+/* Hashing, waiting for the lock and writing to the disk take long enough for others to
+ * notice. One thread does it, so that two never want the lock under the same PID. */
+typedef struct { char *user, *password; } NewPassword;
+
+static void new_password_free(gpointer p)
+{
+	NewPassword *n = p;
+	wipe(n->password);
+	g_free(n->password);
+	g_free(n->user);
+	g_free(n);
+}
+
+static void store_thread(gpointer task, gpointer unused)
+{
+	g_autoptr(GTask) t = task;
+	NewPassword *n = g_task_get_task_data(t);
+	g_autoptr(GError) error = NULL;
+	if (store_password(n->user, n->password, &error))
+		g_task_return_boolean(t, TRUE);
+	else if (error)
+		g_task_return_error(t, g_steal_pointer(&error));
+	else
+		g_task_return_new_error(t, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot store the password");
+}
+
+static void store_password_async(const char *user, const char *password, GAsyncReadyCallback done_cb, gpointer data)
+{
+	static GThreadPool *pool;
+	if (!pool)
+		pool = g_thread_pool_new(store_thread, NULL, 1, FALSE, NULL);
+	NewPassword *n = g_new0(NewPassword, 1);
+	n->user = g_strdup(user);
+	n->password = g_strdup(password);
+	GTask *t = g_task_new(NULL, NULL, done_cb, data);
+	g_task_set_task_data(t, n, new_password_free);
+	g_thread_pool_push(pool, t, NULL);
+}
+
 typedef struct { Call *c; char *name, *password; } Creation;
 
-static void created(gboolean ok, const char *out, const char *err, gpointer user)
+static void creation_free(Creation *n)
 {
-	Creation *n = user;
-	g_autoptr(GError) error = NULL;
-	if (ok && *n->password)
-		ok = store_password(n->name, n->password, &error);
-	changed();
-	run_answers_call(ok, "", error ? error->message : err, n->c);
 	wipe(n->password);
 	g_free(n->password);
 	g_free(n->name);
 	g_free(n);
+}
+
+static void creation_stored(GObject *o, GAsyncResult *res, gpointer user)
+{
+	Creation *n = user;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = g_task_propagate_boolean(G_TASK(res), &error);
+	changed();
+	run_answers_call(ok, "", ok ? "" : error->message, n->c);
+	creation_free(n);
+}
+
+static void created(gboolean ok, const char *out, const char *err, gpointer user)
+{
+	Creation *n = user;
+	if (ok && *n->password) {
+		store_password_async(n->name, n->password, creation_stored, n);
+		return;
+	}
+	changed();
+	run_answers_call(ok, "", err, n->c);
+	creation_free(n);
 }
 
 static void create_user(Call *c)
@@ -305,33 +361,52 @@ static void delete_user(Call *c)
 	run((const char *const *)av->pdata, NULL, done, c);
 }
 
+static void password_stored(GObject *o, GAsyncResult *res, gpointer user)
+{
+	Call *c = user;
+	const char *name;
+	g_autoptr(GError) error = NULL;
+	g_variant_get(c->args, "(&s&s&s)", &name, NULL, NULL);
+	if (!g_task_propagate_boolean(G_TASK(res), &error)) {
+		call_fail(c, ERR_FAILED, "%s", error->message);
+		return;
+	}
+	g_message("uid %u changed the password of %s", c->uid, name);
+	changed();
+	call_return(c, NULL);
+}
+
+static void store_new(Call *c)
+{
+	const char *name, *new;
+	g_variant_get(c->args, "(&s&s&s)", &name, NULL, &new);
+	if (!valid_password(new))
+		call_fail(c, ERR_INVALID, *new ? "The new password has characters that are not allowed" : "The new password is empty");
+	else
+		store_password_async(name, new, password_stored, c);
+}
+
+static void old_checked(PasswordResult r, guint wait, gpointer call)
+{
+	switch (r) {
+	case PW_WAIT: call_fail(call, ERR_BUSY, "Too many wrong passwords. Try again in %u seconds", wait); break;
+	case PW_BAD: call_fail(call, ERR_AUTH_FAILED, "The old password is not right"); break;
+	case PW_OK: store_new(call); break;
+	}
+}
+
 static void set_password(Call *c)
 {
-	const char *name, *old, *new;
-	g_autoptr(GError) error = NULL;
-	guint wait = 0;
-	g_variant_get(c->args, "(&s&s&s)", &name, &old, &new);
+	const char *name, *old;
+	g_variant_get(c->args, "(&s&s&s)", &name, &old, NULL);
 	g_autoptr(User) u = person_arg(c, name);
 	if (!u)
 		return;
 	/* Your own account: the old password is the permission, even when unlocked. */
-	if (u->uid == c->uid) {
-		switch (auth_check(c->uid, name, old, &wait)) {
-		case PW_WAIT: call_fail(c, ERR_BUSY, "Too many wrong passwords. Try again in %u seconds", wait); return;
-		case PW_BAD: call_fail(c, ERR_AUTH_FAILED, "The old password is not right"); return;
-		case PW_OK: break;
-		}
-	} else if (!call_admin(c))
-		return;
-	if (!valid_password(new))
-		call_fail(c, ERR_INVALID, *new ? "The new password has characters that are not allowed" : "The new password is empty");
-	else if (!store_password(name, new, &error))
-		call_fail(c, ERR_FAILED, "%s", error ? error->message : "Cannot store the password");
-	else {
-		g_message("uid %u changed the password of %s", c->uid, name);
-		changed();
-		call_return(c, NULL);
-	}
+	if (u->uid == c->uid)
+		auth_check(c->uid, name, old, old_checked, c);
+	else if (call_admin(c))
+		store_new(c);
 }
 
 static void set_full_name(Call *c)
