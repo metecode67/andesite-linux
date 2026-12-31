@@ -1360,6 +1360,28 @@ class Interruptions(Base):
         self.assertEqual(self.installed(), {})
         self.assert_clean()
 
+    def test_replaced_package_goes_after_a_crash(self):
+        self.pkg("old", files={"usr/bin/x": F("1"), "usr/lib/old": F("1")})
+        self.pkg("m")
+        self.install("old", "m")
+        self.pkg("new", files={"usr/bin/x": F("2")}, replace="old")
+        self.pkg("m", "2-1")
+        for point in ("staged", "recorded", "removing"):  # m comes first, then new; then old is removed
+            with self.subTest(point=point):
+                self.pkg("m", f"{len(point)}-1")
+                self.index()
+                self.r("upgrade", ok=None, env={"QUARRY_CRASH": point})
+                self.r("upgrade")
+                self.assertEqual(sorted(self.installed()), ["m", "new"])
+                self.assertFalse((self.root / "usr/lib/old").exists())
+                self.assertEqual(self.read("usr/bin/x"), "2")
+                self.assertFalse((self.root / "var/lib/quarry/removing").exists())
+                self.assert_clean()
+                self.pkg("old", "1.1-1", files={"usr/lib/old": F("1")})
+                self.index()
+                self.q("remove", "new")
+                self.r("install", "old")
+
     def test_failure_while_unpacking_leaves_nothing(self):
         def damage(members, manifest):
             members[-1] = tar_member("usr/lib/z", data=b"wrong")
@@ -1390,6 +1412,12 @@ class Interruptions(Base):
         self.q("remove", "a", ok=False, env={"QUARRY_CRASH": "removing"})
         self.assertEqual(self.installed(), {"a": "1.0-1"})
         self.q("remove", "a")
+        self.assertEqual(self.installed(), {})
+        self.pkg("b")
+        self.install("a", "b")
+        self.q("remove", "a", "b", ok=False, env={"QUARRY_CRASH": "removing"})
+        self.assertEqual(len(self.installed()), 2)
+        self.q("clean")  # half of it is gone: the rest follows
         self.assertEqual(self.installed(), {})
 
     def test_concurrent_runs_wait(self):

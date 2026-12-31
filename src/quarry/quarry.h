@@ -106,6 +106,7 @@ typedef struct pkg {
 	repo *repo;
 	char *archive;      /* path of the .qpk on the running system */
 	manifest *files;
+	struct pkg *successor; /* the package that takes the place of this one, which goes */
 	char *info, *files_text, *install;
 	int mark;
 } pkg;
@@ -178,6 +179,7 @@ plan resolve_autoremove(void);
 /* --- transaction.c --- */
 int transaction_run(plan *t);
 void transaction_recover(void);
+extern list removed_late; /* by the recovery of an interrupted operation */
 
 #ifdef QUARRY_TEST
 void crash_point(const char *name);

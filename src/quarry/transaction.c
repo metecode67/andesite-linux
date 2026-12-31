@@ -810,6 +810,80 @@ static void remove_one(pkg *p)
 		run_script(p->name, script, "post_remove", p->version);
 }
 
+/* --- removals that must not be forgotten ---
+ * A package that lost some of its files, or whose successor is there, has to go even if quarry stops.
+ * `removing` has lines "name", or "name successor version". */
+
+list removed_late;
+
+static void removing_save(const plan *t)
+{
+	size_t n = 0;
+	buf b = { 0 };
+	char *old = read_at(state_fd, "removing", &n);
+	buf_add(&b, old, n);
+	for (size_t i = 0; i < t->ndel; i++) {
+		pkg *p = t->del[i], *by = p->successor;
+		buf_printf(&b, "%s%s%s%s%s\n", p->name, by ? " " : "", by ? by->name : "", by ? " " : "", by ? by->version : "");
+	}
+	if (t->ndel)
+		write_at(state_fd, "removing", b.p, b.n, true);
+}
+
+static pkg *find_installed(const char *name)
+{
+	for (size_t i = 0; i < ninstalled; i++)
+		if (!strcmp(installed[i]->name, name))
+			return installed[i];
+	return NULL;
+}
+
+static bool still_needed(const pkg *p)
+{
+	for (size_t i = 0; i < ninstalled; i++)
+		for (size_t j = 0; j < installed[i]->depend.n; j++) {
+			dep d;
+			bool other = installed[i] == p;
+			if (!dep_parse(installed[i]->depend.v[j], &d) || !pkg_satisfies(p, &d))
+				continue;
+			for (size_t k = 0; k < ninstalled && !other; k++)
+				other = installed[k] != p && pkg_satisfies(installed[k], &d);
+			if (!other)
+				return true;
+		}
+	return false;
+}
+
+static void removing_finish(void)
+{
+	char *line = read_at(state_fd, "removing", NULL);
+	buf left = { 0 };
+	if (!line)
+		return;
+	for (char *next; (next = strchr(line, '\n')); line = next) {
+		*next++ = 0;
+		char *by = strchr(line, ' '), *version = by ? strchr(by + 1, ' ') : NULL;
+		if (by)
+			*by++ = 0;
+		if (version)
+			*version++ = 0;
+		pkg *p = find_installed(line), *s = version ? find_installed(by) : NULL;
+		if (!p || (version ? !s || vercmp(s->version, version) < 0 : interrupted))
+			continue; /* gone, or its turn did not come */
+		if (version && still_needed(p)) { /* by one that was not upgraded yet */
+			buf_printf(&left, "%s %s %s\n", line, by, version);
+			continue;
+		}
+		note("finishing the removal of %s %s", p->name, p->version);
+		list_add(&removed_late, p->name);
+		remove_one(p);
+	}
+	if (left.n)
+		write_at(state_fd, "removing", left.p, left.n, true);
+	else
+		unlinkat(state_fd, "removing", 0);
+}
+
 void transaction_recover(void)
 {
 	size_t n;
@@ -833,6 +907,12 @@ void transaction_recover(void)
 	/* The record moved but its plan file was not yet deleted. */
 	for (size_t i = 0; i < ninstalled; i++)
 		unlinkat(state_fd, xasprintf("installed/%s/plan", installed[i]->name), 0);
+	removing_finish();
+	if (removed_late.n) {
+		db_reload();
+		owners = (map){ 0 };
+		owners_ready = false;
+	}
 	if (!faccessat(state_fd, "pending", F_OK, 0) || !faccessat(state_fd, "changed", F_OK, 0)) {
 		note("running the install scripts of an interrupted operation");
 		pending_run();
@@ -952,6 +1032,7 @@ int transaction_run(plan *t)
 		die("file conflicts; nothing was changed%s", opt.overwrite ? "" : " (--overwrite takes over files that belong to no package)");
 
 	moving_save();
+	removing_save(t);
 	progress(start, false, "Installing");
 	/* From here on, stop only between packages. */
 	struct sigaction sa = { .sa_handler = on_signal };
@@ -974,6 +1055,7 @@ int transaction_run(plan *t)
 		sofar += 100000;
 		remove_one(t->del[i]);
 	}
+	removing_finish();
 	if (!interrupted)
 		promote_requested(t);
 	progress(99, false, "Finishing");
