@@ -48,6 +48,32 @@ class BootScripts(unittest.TestCase):
     def mode(self, path):
         return stat.S_IMODE((self.root / path).stat().st_mode)
 
+    def test_nodes_of_unloaded_modules_keep_what_udevd_gave_them(self):
+        self.stub("mount", ":")
+        self.stub("mountpoint", ":")
+        self.stub("uname", "echo 6.18")
+        self.stub("mknod", '[ "$1" = -m ]; : >"$3"; chmod "$2" "$3"')
+        nodes = self.root / "nodes"
+        nodes.write_text(f"c! {self.root}/dev/fuse 0600 - - - 10:229\nd {self.root}/dev/net 0755 - - -\n"
+                         f"c! {self.root}/dev/net/tun 0600 - - - 10:200\n")
+        self.stub("kmod", f'for o; do :; done; cp {nodes} "${{o#--output=}}"')
+        modules = self.root / "usr/lib/modules/6.18"
+        modules.mkdir(parents=True)
+        (modules / "modules.devname").touch()
+
+        # udevd needs nothing but early-fs, and looks for the nodes when it starts.
+        udevd = (INIT.parent / "eudev/udevd").read_text()
+        self.assertEqual(re.findall(r"^(?:depends|waits)\S*: (\S+)", udevd, re.M), ["early-fs"])
+        self.run_script("boot/early-fs", "start")
+        for node in ("dev/fuse", "dev/net/tun"):
+            self.assertEqual(self.mode(node), 0o600)
+            (self.root / node).chmod(0o666)
+
+        self.run_script("boot/modules", "start")
+        self.run_script("tmpfiles")
+        for node in ("dev/fuse", "dev/net/tun"):
+            self.assertEqual(self.mode(node), 0o666)
+
     def test_tmpfiles_starts_few_processes(self):
         for name in ("cat", "chmod", "chown", "mkdir", "sed", "tr"):
             self.stub(name, f'echo {name} >>{self.log}; exec {shutil.which(name)} "$@"')
