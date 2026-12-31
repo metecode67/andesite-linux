@@ -471,7 +471,10 @@ static void on_action(GSimpleAction *action, GVariant *param, gpointer data)
     BrowserTab *tab = front(self);
     WebKitWebView *v = tab ? browser_tab_view(tab) : NULL;
     if (g_str_equal(name, "new-tab")) browser_window_open(self, NULL, TRUE);
-    else if (g_str_equal(name, "address")) gtk_widget_grab_focus(self->entry);
+    else if (g_str_equal(name, "address")) {
+        gtk_widget_grab_focus(self->entry);
+        gtk_editable_select_region(GTK_EDITABLE(self->entry), 0, -1);
+    }
     else if (g_str_equal(name, "reopen") && self->closed) {
         g_autofree char *uri = self->closed->data;
         self->closed = g_slist_delete_link(self->closed, self->closed);

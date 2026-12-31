@@ -41,6 +41,23 @@ int main(void)
         g_autofree char *r = address_file_name(names[i][0]);
         g_assert_cmpstr(r, ==, names[i][1]);
     }
+    g_autofree char *long_name = g_strconcat(g_strnfill(200, 'a'), ".pdf", NULL);
+    g_autofree char *long_safe = address_file_name(long_name);
+    g_assert_cmpuint(strlen(long_safe), ==, 180);
+    g_assert_cmpstr(long_safe + 176, ==, ".pdf");
+    g_autoptr(GString) unicode = g_string_new(NULL);
+    for (int i = 0; i < 100; i++)
+        g_string_append(unicode, "é");
+    g_string_append(unicode, ".txt");
+    g_autofree char *unicode_safe = address_file_name(unicode->str);
+    g_assert_cmpuint(strlen(unicode_safe), ==, 180);
+    g_assert_true(g_utf8_validate(unicode_safe, -1, NULL));
+    g_assert_true(g_str_has_suffix(unicode_safe, ".txt"));
+    g_assert_cmpint(g_utf8_strlen(unicode_safe, -1), ==, 92);
+    g_autofree char *long_ext = g_strconcat(g_strnfill(200, 'a'), ".abcdefghijklmnopqrstuvwxyz", NULL);
+    g_autofree char *ext_safe = address_file_name(long_ext);
+    g_assert_cmpuint(strlen(ext_safe), ==, 180);
+    g_assert_true(g_str_has_suffix(ext_safe, "aaa")); /* no short extension: cut on a character boundary */
     g_assert_true(address_is_web("https://a"));
     g_assert_false(address_is_web("mailto:a@b"));
     g_assert_false(address_is_web("javascript:1"));
