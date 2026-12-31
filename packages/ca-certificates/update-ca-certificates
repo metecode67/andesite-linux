@@ -6,19 +6,57 @@ dir=/etc/ssl/certs
 out=$dir/ca-certificates.crt
 umask 022
 mkdir -p "$dir"
-# Each writer stages its own complete bundle on the destination filesystem.
-tmp=$(mktemp "$dir/.ca-certificates.XXXXXXXX")
-trap 'rm -f "$tmp"' EXIT
+# Keep each writer's inputs and incomplete output private until the rename.
+work=$(mktemp -d "$dir/.ca-certificates.XXXXXXXX")
+tmp=$work/bundle
+trap 'rm -f "$work/object" "$work/anchors" "$tmp"; rmdir "$work"' EXIT
 trap 'exit 1' HUP INT TERM
+
+# Read one complete PEM object. Never pass adjacent objects to the decoder.
+read_object() {
+	printf '%s\n' "$1" || return 2
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in -----*) line=${line%"${line##*[![:space:]]}"} ;; esac
+		if [ "$line" = "$2" ]; then
+			printf '%s\n' "$line" || return 2
+			return 0
+		fi
+		case "$line" in *-----*) return 1 ;; esac
+		printf '%s\n' "$line" || return 2
+	done
+	return 1
+}
+
+# A .crt can contain a chain and surrounding material not meant for a public
+# file. Emit the parsed certificates, not the input bytes. Preserve OpenSSL
+# trust/reject attributes on trusted objects in a chain; as previously, a
+# local file must contain at least one ordinary CERTIFICATE to be imported.
+local_anchors() {
+	plain=
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in -----*) line=${line%"${line##*[![:space:]]}"} ;; esac
+		case "$line" in
+		'-----BEGIN CERTIFICATE-----') end='-----END CERTIFICATE-----'; set --; plain=yes ;;
+		'-----BEGIN TRUSTED CERTIFICATE-----') end='-----END TRUSTED CERTIFICATE-----'; set -- -trustout ;;
+		*) continue ;;
+		esac
+		read_object "$line" "$end" >"$work/object" || return "$?"
+		openssl x509 -inform PEM -passin pass: -in "$work/object" "$@" </dev/null || return 1
+	done
+	[ -n "$plain" ]
+}
+
 cat /usr/share/ca-certificates/mozilla.pem >"$tmp"
 for crt in /etc/ca-certificates/*.crt; do
 	[ -f "$crt" ] || continue
-	if ! grep -q -e '-----BEGIN CERTIFICATE-----' "$crt"; then
-		echo "update-ca-certificates: $crt is not a PEM certificate, skipped" >&2
-		continue
+	if local_anchors <"$crt" >"$work/anchors"; then
+		printf '\n' >>"$tmp"
+		cat "$work/anchors" >>"$tmp"
+	else
+		status=$?
+		[ "$status" -eq 1 ] || exit "$status"
+		echo "update-ca-certificates: $crt has no usable certificate chain, skipped" >&2
 	fi
-	{ printf '\n# %s\n' "$crt"; cat "$crt"; echo; } >>"$tmp"
 done
 chmod 0644 "$tmp"
 mv -fT "$tmp" "$out"
-trap - EXIT
