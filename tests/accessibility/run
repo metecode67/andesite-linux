@@ -198,6 +198,10 @@ def dock(d):
 
 
 def shell(d):
+    apps = d.home / ".local/share/applications"
+    apps.mkdir(parents=True)
+    (apps / "cedar-test.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Cedar Test App\nExec=/bin/true\n")
     p = d.start("shell/andesite-shell")
 
     def tell(method, *a):
@@ -214,6 +218,15 @@ def shell(d):
         tell(method)
         yield name, p
         if name == "start menu":
+            # The all-apps page is filled when it is opened, a few rows at a time.
+            d.bus.press(d.bus.tree(p.pid).find("button", "All apps"))
+            found = False
+            for _ in range(6):
+                time.sleep(0.1)
+                found = any(n.role == "button" and n.name == "Cedar Test App" for n in d.bus.tree(p.pid).walk())
+                if found:
+                    break
+            yield "start menu: All apps shows the installed programs", found
             d.bus.said = []
             d.bus.type(d.bus.tree(p.pid).find("search box", "Search"), "storage")
             yield "start menu: what Enter opens is announced", d.bus.hears("Storage")
