@@ -125,11 +125,23 @@ static void test_broken_image(void)
   wait_load(v);
   g_assert_null(v->canvas->texture);
   g_assert_cmpstr(gtk_stack_get_visible_child_name(GTK_STACK(v->stack)), ==, "status");
+  g_assert_cmpstr(adw_status_page_get_title(ADW_STATUS_PAGE(v->status)), ==, "This picture cannot be shown");
   g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "broken.png");
+
+  /* Trashing the last (broken) picture returns to the empty state, not the old error text. */
+  act_trash(NULL, NULL, v);
+  g_assert_null(v->file);
+  g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+  g_assert_cmpstr(adw_status_page_get_title(ADW_STATUS_PAGE(v->status)), ==, "No picture open");
+  g_assert_cmpstr(adw_status_page_get_description(ADW_STATUS_PAGE(v->status)), ==, "Drop one here, or choose one");
+  g_assert_cmpstr(adw_status_page_get_icon_name(ADW_STATUS_PAGE(v->status)), ==, "image-x-generic-symbolic");
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "Image Viewer");
+  g_assert_cmpstr(gtk_stack_get_visible_child_name(GTK_STACK(v->stack)), ==, "status");
+
   gtk_window_close(GTK_WINDOW(v->window));
   while (g_main_context_iteration(NULL, FALSE))
     ;
-  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_unlink(path), !=, 0); /* already in the trash */
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 

@@ -147,6 +147,26 @@ static void test_save_as(void)
   gtk_window_close(GTK_WINDOW(e->window));
 }
 
+static void test_replace(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorReplace", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "one two one two", -1);
+  gtk_editable_set_text(GTK_EDITABLE(e->search), "one");
+  on_search_text(GTK_SEARCH_ENTRY(e->search), e);
+  gtk_editable_set_text(GTK_EDITABLE(e->replace), "1");
+  act_replace_one(NULL, NULL, e);
+  check_text(d, "1 two one two");
+  act_replace_all(NULL, NULL, e);
+  check_text(d, "1 two 1 two");
+  AdwDialog *toast = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  (void)toast;
+  gtk_window_close(GTK_WINDOW(e->window));
+}
+
 static void test_language(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorLanguage", G_APPLICATION_NON_UNIQUE);
@@ -224,6 +244,7 @@ int main(int argc, char **argv)
   g_test_add_func("/editor/reload", test_reload);
   g_test_add_func("/editor/home-directory", test_home_directory);
   g_test_add_func("/editor/language", test_language);
+  g_test_add_func("/editor/replace", test_replace);
   g_test_add_func("/editor/save-as", test_save_as);
   return g_test_run();
 }
