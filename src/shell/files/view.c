@@ -974,14 +974,22 @@ static void on_paste_files(GObject *source, GAsyncResult *res, gpointer data)
 static void on_paste_image(GObject *source, GAsyncResult *res, gpointer data)
 {
   Paste *p = data;
-  g_autoptr(GdkTexture) t = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), res, NULL);
   g_autoptr(GError) e = NULL;
-  g_autofree char *path = t ? ops_create(p->dest, "Pasted image.png", FALSE, &e) : NULL;
-  if (path && gdk_texture_save_to_png(t, path)) {
+  g_autoptr(GdkTexture) t = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), res, &e);
+  if (!t) {
+    andesite_toast(GTK_WIDGET(p->view), "%s", e ? e->message : "Cannot paste the image");
+    paste_free(p);
+    return;
+  }
+  g_autofree char *path = ops_create(p->dest, "Pasted image.png", FALSE, &e);
+  if (!path) {
+    andesite_toast(GTK_WIDGET(p->view), "%s", e->message);
+  } else if (!gdk_texture_save_to_png(t, path)) {
+    unlink(path);
+    andesite_toast(GTK_WIDGET(p->view), "Cannot save the pasted image");
+  } else {
     files_undo_push_created(path);
     files_view_select(p->view, path);
-  } else if (e) {
-    andesite_toast(GTK_WIDGET(p->view), "%s", e->message);
   }
   paste_free(p);
 }

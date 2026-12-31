@@ -264,6 +264,10 @@ static void act_bookmark(GSimpleAction *a, GVariant *p, gpointer w)
   if (!strcmp(loc, FILES_TRASH))
     return;
   g_autofree char *uri = g_filename_to_uri(loc, NULL, NULL), *file = bookmarks_file(), *text = NULL;
+  if (!uri) {
+    andesite_toast(w, "This folder cannot be bookmarked because its name is not valid Unicode");
+    return;
+  }
   g_file_get_contents(file, &text, NULL, NULL);
   g_auto(GStrv) lines = g_strsplit(text ? text : "", "\n", -1);
   for (int i = 0; lines[i]; i++)
@@ -480,9 +484,10 @@ static void on_entry(GtkEntry *e, gpointer data)
   const char *text = gtk_editable_get_text(GTK_EDITABLE(e));
   if (!v || !*text)
     return;
+  const char *here = !strcmp(files_view_get_location(v), FILES_TRASH) ? g_get_home_dir() : files_view_get_location(v);
   g_autofree char *path = *text == '~' && (text[1] == '/' || !text[1]) ? g_build_filename(g_get_home_dir(), text + 1, NULL)
     : g_str_has_prefix(text, "file:") ? g_filename_from_uri(text, NULL, NULL)
-    : strcmp(text, FILES_TRASH) ? g_canonicalize_filename(text, files_view_get_location(v)) : g_strdup(text);
+    : strcmp(text, FILES_TRASH) ? g_canonicalize_filename(text, here) : g_strdup(text);
   if (path && strcmp(path, FILES_TRASH) && g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
     g_autofree char *dir = g_path_get_dirname(path);
     files_view_select(v, path);
@@ -494,6 +499,7 @@ static void on_entry(GtkEntry *e, gpointer data)
     andesite_toast(GTK_WIDGET(w), "There is no such folder");
     return;
   }
+  gtk_widget_remove_css_class(GTK_WIDGET(e), "error");
   gtk_stack_set_visible_child_name(GTK_STACK(w->path_stack), "crumbs");
   files_view_focus(v);
 }
