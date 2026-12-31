@@ -207,7 +207,13 @@ the packages during installation, so keep the network connected.
 
 For a computer without a screen, add `sshd=PASSWORD` to the kernel command line of
 the live system: it sets the password of the user `live` and starts the SSH
-server.
+server. Use a long, random, one-time password made of letters and digits, and
+never reuse a password from another account.
+
+**Use this only on a trusted network.** The password stays in clear text in
+`/proc/cmdline`, which other local users can read. Anyone who logs in as `live`
+can run commands as root with `doas` without another password. Shut down the
+live system when you are finished.
 
 ## Afterwards
 
