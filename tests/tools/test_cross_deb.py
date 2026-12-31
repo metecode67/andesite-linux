@@ -33,13 +33,37 @@ class DebianTest(unittest.TestCase):
                 check_release(self.path, "keys", "Debian", "trixie", "stable", 120)
 
     def test_bad_hash_size_and_transport(self):
-        for size, digest in [(1, "0" * 64), (2, hashlib.sha256(b"x").hexdigest())]:
+        for size, digest in [(1, "0" * 64), (2, hashlib.sha256(b"x").hexdigest()),
+                             (1, ""), (1, None)]:
             response = io.BytesIO(b"x")
             response.geturl = lambda: "https://example.org/a"
-            with patch("deb.urlopen", return_value=response), self.assertRaises(ValueError):
+            with self.subTest(digest=digest), patch("deb.urlopen", return_value=response), self.assertRaises(ValueError):
                 download("https://example.org/a", self.path, size, digest)
         with self.assertRaises(ValueError):
-            download("http://example.org/a", self.path, 1024)
+            download("http://example.org/a", self.path, 1024, "0" * 64)
+
+    @patch("packages.os.geteuid", return_value=1000)
+    def test_service_dependency_cannot_be_promoted_to_application(self, _uid):
+        store = Store(self.path.parent / "private")
+        data = {p: {"Version": "1", "SHA256": p} for p in ("app", "svc", "libc6")}
+        data["app"]["Depends"] = "svc"
+
+        def fake_fetch(work, pkg, rec):
+            name = "usr/lib/systemd/system/test.service" if pkg == "svc" else "bin/" + pkg
+            path = work / pkg
+            path.write_bytes(payload((name, b"test")).read())
+            return path
+
+        with patch("packages.fetch", side_effect=fake_fetch), patch(
+                "packages.data_member", side_effect=lambda path: path.open("rb")):
+            with self.assertRaisesRegex(ValueError, "system service"):
+                change(store, "install", "svc", data)
+            original = change(store, "install", "app", data)
+            with self.assertRaisesRegex(ValueError, "system service"):
+                change(store, "install", "svc", data)
+            self.assertEqual(store.read(), original)
+            change(store, "remove", "app")
+            self.assertFalse(store.path.exists())
 
     def test_only_data_member(self):
         def member(name, data):

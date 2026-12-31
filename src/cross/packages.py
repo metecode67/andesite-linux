@@ -8,6 +8,8 @@ import tempfile
 from deb import NAME, compare, data_member, download, resolve
 from store import relative, target, unpack
 
+SERVICE_DIRS = ("usr/lib/systemd/system/", "lib/systemd/system/", "etc/systemd/system/", "etc/init.d/")
+
 
 def reuse(previous, root, paths):
     for name in paths:
@@ -84,12 +86,17 @@ def change(store, action, name, index=None, exports=None):
                     with data_member(archive) as stream:
                         files = unpack(stream, root)
                     archive.unlink()
-                    if p in requests and any(f.startswith(("usr/lib/systemd/system/", "lib/systemd/system/",
-                                                           "etc/init.d/")) for f in files):
-                        raise ValueError(f"{p} ships a system service")
                     rec = selected[p]
                     state["packages"][p] = {"Version": rec["Version"], "SHA256": rec["SHA256"],
                                             "files": files}
+        # A dependency can become an explicit request without another download.
+        # Check the complete staged selection and always allow offline removal.
+        if action != "remove":
+            for app in requests:
+                if app not in state["packages"]:
+                    raise ValueError(f"Select a concrete package for {app}")
+                if any(f.startswith(SERVICE_DIRS) for f in state["packages"][app]["files"]):
+                    raise ValueError(f"{app} ships a system service")
         if exports:
             exports.prepare(root, old, state)
         return state
