@@ -451,9 +451,38 @@ class Users(Base):
         self.assertEqual((a["full_name"], a["uid"], a["admin"], a["has_password"], a["autologin"]), ("Anna Berg", 1000, True, True, False))
         self.assertFalse(self.user("nopw")["has_password"])
 
+    def test_create_rejects_group_only_name(self):
+        self.unlock(self.anna)
+        name = "andesiteqa"
+        self.put("etc/group", self.read("etc/group") + f"{name}:x:2000:\n")
+        self.put("etc/gshadow", self.read("etc/gshadow") + f"{name}:!::\n", 0o600)
+        dbs = [self.root / "etc" / db for db in ("passwd", "shadow", "group", "gshadow")]
+        before = [db.read_bytes() for db in dbs]
+        defs = self.read("etc/login.defs")
+        for policy in ("yes", "no"):
+            with self.subTest(USERGROUPS_ENAB=policy):
+                self.put("etc/login.defs", defs.replace("USERGROUPS_ENAB yes", f"USERGROUPS_ENAB {policy}"))
+                self.denied("InvalidArgument", self.anna, "Users.CreateUser", "ssbs", name, "", False, "x")
+                self.assertEqual([db.read_bytes() for db in dbs], before)
+                self.assertFalse((self.root / "home" / name).exists())
+
+    def test_create_needs_readable_group_database(self):
+        self.unlock(self.anna)
+        (self.root / "etc/group").unlink()
+        (self.bin / "useradd").unlink()
+        self.fake("useradd", "exit 1")
+        before = self.read("etc/passwd")
+        self.denied("Failed", self.anna, "Users.CreateUser", "ssbs", "carl", "", False, "x")
+        self.assertEqual(self.read("etc/passwd"), before)
+        self.assertFalse((self.root / "home/carl").exists())
+        self.assertFalse(any(cmd.startswith("useradd ") for cmd in self.ran()))
+
     def test_create_and_delete(self):
         self.unlock(self.anna)
         self.anna.call("Users.CreateUser", "ssbs", "carl", "Carl Größe", True, "p:a ss$'\"\\")
+        gid = next(row.split(":")[3] for row in self.read("etc/passwd").splitlines() if row.startswith("carl:"))
+        private_group = next(row for row in self.read("etc/group").splitlines() if row.startswith("carl:"))
+        self.assertEqual(gid, private_group.split(":")[2])
         c = self.user("carl")
         self.assertEqual((c["full_name"], c["admin"], c["has_password"]), ("Carl Größe", True, True))
         self.assertTrue((self.root / "home/carl").is_dir())
