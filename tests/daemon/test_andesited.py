@@ -913,6 +913,22 @@ class PackagesTest(Base):
         state, text = self.finish(self.anna, self.anna.call("Packages.Install", "as", [str(self.root / "junk")]))
         self.assertEqual(state, "failed")
 
+    def test_failure_reason_after_long_output(self):
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        (self.bin / "quarry").unlink()
+        self.fake("quarry", r'''case " $* " in
+*" install "*)
+  i=0; while [ "$i" -lt 1200 ]; do
+    echo "warning: noise $i xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" >&2
+    i=$((i+1))
+  done
+  echo "error: the real reason" >&2
+  exit 1;;
+*) exit 0;;
+esac''')
+        self.unlock(self.anna)
+        self.assertEqual(self.finish(self.anna, self.anna.call("Packages.Install", "as", ["paint"])), ("failed", "the real reason"))
+
     def test_copying_a_file_keeps_nobody_waiting(self):
         self.unlock(self.anna)
         f = self.t / "big.qpk"
