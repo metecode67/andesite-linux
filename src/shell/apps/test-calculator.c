@@ -1,0 +1,88 @@
+/* Exercise Calculator's editing behaviour after a result is shown. */
+#define main calculator_main
+#include "calculator.c"
+#undef main
+
+typedef struct { AdwApplication *app; Calc *calc; } Fixture;
+
+static Fixture open_calculator(const char *id)
+{
+  Fixture f = { 0 };
+  f.app = adw_application_new(id, G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(f.app), NULL, NULL));
+  on_activate(G_APPLICATION(f.app), NULL);
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  GtkWindow *window = gtk_application_get_active_window(GTK_APPLICATION(f.app));
+  if (!window) {
+    GList *windows = gtk_application_get_windows(GTK_APPLICATION(f.app));
+    window = windows ? windows->data : NULL;
+  }
+  g_assert_nonnull(window);
+  f.calc = g_object_get_data(G_OBJECT(window), "calc");
+  g_assert_nonnull(f.calc);
+  return f;
+}
+
+static void close_calculator(Fixture *f)
+{
+  gtk_window_close(GTK_WINDOW(f->calc->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_clear_object(&f->app);
+}
+
+static void press(Calc *c, guint key) { on_key(NULL, key, 0, 0, c); }
+static const char *entry_text(Calc *c) { return gtk_editable_get_text(GTK_EDITABLE(c->entry)); }
+
+static void test_edit_after_result(void)
+{
+  Fixture f = open_calculator("org.andesite.TestCalculator");
+  Calc *c = f.calc;
+
+  /* A digit after = starts a new calculation. */
+  set_text(c, "12");
+  equals(c);
+  g_assert_true(c->fresh);
+  g_assert_cmpstr(entry_text(c), ==, "12");
+  press(c, GDK_KEY_7);
+  g_assert_cmpstr(entry_text(c), ==, "7");
+
+  /* An operator continues with the result. */
+  set_text(c, "2+3");
+  equals(c);
+  g_assert_cmpstr(entry_text(c), ==, "5");
+  press(c, GDK_KEY_plus);
+  press(c, GDK_KEY_1);
+  g_assert_cmpstr(entry_text(c), ==, "5+1");
+  equals(c);
+  g_assert_cmpstr(entry_text(c), ==, "6");
+
+  /* Moving into the result and typing edits it in place. */
+  set_text(c, "123");
+  equals(c);
+  g_assert_true(c->fresh);
+  gtk_editable_set_position(GTK_EDITABLE(c->entry), 0);
+  g_assert_false(c->fresh);
+  press(c, GDK_KEY_4);
+  g_assert_cmpstr(entry_text(c), ==, "4123");
+
+  /* Selecting part of a result and typing replaces just that part. */
+  set_text(c, "123");
+  equals(c);
+  g_assert_true(c->fresh);
+  gtk_editable_select_region(GTK_EDITABLE(c->entry), 0, 1);
+  g_assert_false(c->fresh);
+  press(c, GDK_KEY_4);
+  g_assert_cmpstr(entry_text(c), ==, "423");
+
+  close_calculator(&f);
+}
+
+int main(int argc, char **argv)
+{
+  g_test_init(&argc, &argv, NULL);
+  adw_init();
+  g_test_add_func("/calculator/edit-after-result", test_edit_after_result);
+  return g_test_run();
+}
