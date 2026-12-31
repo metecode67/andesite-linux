@@ -1,6 +1,7 @@
 """Overlay checks plus a native integration test when the seed is available."""
 import os
 from pathlib import Path
+import runpy
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -38,6 +39,29 @@ class Overlay(unittest.TestCase):
                     self.assertEqual(b.writable.parent, overlay)
                     self.assertEqual(b.writable.exists(), keep)
                     self.assertEqual(b.w.exists(), keep)
+
+
+class BuildDeadline(unittest.TestCase):
+    def test_cache_survey_can_exhaust_either_build_phase(self):
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        for cached, seeded, status in ((False, False, 3), (True, True, 3), (True, False, 0)):
+            elapsed = 0
+
+            def survey(_):
+                nonlocal elapsed
+                # The complete minute is spent planning, before a package starts.
+                elapsed = 60
+                built = {"demo"} if cached else set()
+                return {"demo": SimpleNamespace(hash="fixture")}, {}, {}, ["demo"], {"demo": set()}, built
+
+            clock = SimpleNamespace(monotonic=lambda: elapsed, time=lambda: 0)
+            with self.subTest(cached=cached, seeded=seeded), mock.patch.dict(main.__globals__, time=clock, survey=survey), \
+                    mock.patch.object(sys, "argv", ["buildall", "--time-limit", "1", "--self-host"]), \
+                    mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
+                    mock.patch.object(a, "seed_built", return_value=["demo"] if seeded else []), \
+                    mock.patch("subprocess.Popen", side_effect=AssertionError("started after deadline")):
+                self.assertEqual(main(), status)
 
 
 @unittest.skipUnless(os.geteuid() == 0 and (a.STAGE1 / "usr/bin/gcc").is_file(),

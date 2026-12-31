@@ -146,8 +146,10 @@ jobs:
         run: |
           sudo tar -C build -I zstd -xf stage1.tar.zst && rm stage1.tar.zst
           build() {
-            local left=$((110 - SECONDS / 60))
-            sudo --preserve-env=ANDESITE_UNSIGNED,ANDESITE_JOBS tools/buildall --time-limit $((left > 0 ? left : 1)) "$@"
+            # Round down so neither pass starts work after the shared cutoff.
+            local left=$(((110 * 60 - SECONDS) / 60))
+            (( left > 0 )) || return 3
+            sudo --preserve-env=ANDESITE_UNSIGNED,ANDESITE_JOBS tools/buildall --time-limit "$left" "$@"
           }
           rc=0
           # The compiler and its tools first: only what is built before them has to be built twice.
