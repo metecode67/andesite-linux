@@ -15,6 +15,7 @@ static const struct { const char *nick, *bg, *on_dark, *on_light; } accents[] = 
 };
 
 static GtkCssProvider *colors, *dock;
+static guint scheme_timer;
 
 static int accent_index(void)
 {
@@ -79,12 +80,35 @@ static void update_scheme(void)
                                        want_dark() ? ADW_COLOR_SCHEME_FORCE_DARK : ADW_COLOR_SCHEME_FORCE_LIGHT);
 }
 
-static gboolean on_minute(gpointer data)
+/* Seconds until the next 07:00 or 19:00 change, rechecked at least hourly so a
+ * clock that was set or came back from suspend is followed. */
+guint andesite_scheme_wait_seconds(gint hour, gint minute, gint second)
 {
+    gint now = hour * 3600 + minute * 60 + second;
+    gint next = now < 7 * 3600 ? 7 * 3600 : now < 19 * 3600 ? 19 * 3600 : 7 * 3600 + 24 * 3600;
+    return MIN((guint)(next - now), 3600u);
+}
+
+static void update_scheme_timer(void);
+
+static gboolean on_scheme_timer(gpointer data)
+{
+    scheme_timer = 0;
+    update_scheme();
+    update_scheme_timer();
+    return G_SOURCE_REMOVE;
+}
+
+static void update_scheme_timer(void)
+{
+    g_clear_handle_id(&scheme_timer, g_source_remove);
     g_autofree char *scheme = g_settings_get_string(andesite_settings(), "color-scheme");
-    if (g_str_equal(scheme, "auto"))
-        update_scheme();
-    return G_SOURCE_CONTINUE;
+    if (!g_str_equal(scheme, "auto"))
+        return;
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
+    guint wait = now ? andesite_scheme_wait_seconds(g_date_time_get_hour(now), g_date_time_get_minute(now),
+                                                   g_date_time_get_second(now)) : 3600;
+    scheme_timer = g_timeout_add_seconds(wait, on_scheme_timer, NULL);
 }
 
 static void update_gtk(void)
@@ -116,9 +140,10 @@ static void on_setting(GSettings *s, const char *key, gpointer data)
         update_gtk();
     } else if (g_str_equal(key, "accent"))
         update_colors();
-    else if (g_str_equal(key, "color-scheme"))
+    else if (g_str_equal(key, "color-scheme")) {
         update_scheme();
-    else if (g_str_equal(key, "text-scale") || g_str_equal(key, "animations") || g_str_equal(key, "cursor-size"))
+        update_scheme_timer();
+    } else if (g_str_equal(key, "text-scale") || g_str_equal(key, "animations") || g_str_equal(key, "cursor-size"))
         update_gtk();
 }
 
@@ -147,5 +172,5 @@ void andesite_init(void)
     update_gtk();
     update_dock();
     update_colors();
-    g_timeout_add_seconds(60, on_minute, NULL);
+    update_scheme_timer();
 }
