@@ -196,13 +196,19 @@ def main():
                 hashes[n] = recipes[n].hash
                 if deadline is not None and time.monotonic() >= deadline:
                     break
-                pending.remove(n)
                 andesite.say(f"[{len(done) + len(failed) + len(skipped) + len(running) + 1}/{len(seq)}] building {n}")
                 cmd = [sys.executable, os.path.join(HERE, "mkpkg"), "--ignore-missing"]
                 if not a.check:
                     cmd.append("--if-needed")
                 cmd.append(n)
-                running[n] = subprocess.Popen(cmd + (["--check"] if a.check else []))
+                if a.check:
+                    cmd.append("--check")
+                # Logging can block; do not dequeue a package until its launch is permitted.
+                if deadline is not None and time.monotonic() >= deadline:
+                    andesite.say(f"not started {n}: launch deadline reached")
+                    break
+                running[n] = subprocess.Popen(cmd)
+                pending.remove(n)
             if running:
                 if throttled or broken_recipe:
                     # Load can fall or a failed recipe can change while a build runs.
@@ -236,6 +242,9 @@ def rebuild_seeded(deadline, recipes, check=False):
             return 3
         andesite.say(f"[{i}/{len(names)}] building {n} again, without the seed")
         cmd = [sys.executable, os.path.join(HERE, "mkpkg"), n] + (["--check"] if check else [])
+        if deadline is not None and time.monotonic() >= deadline:
+            andesite.say(f"not started {n}: launch deadline reached")
+            return 3
         if subprocess.run(cmd).returncode:
             print(f"FAILED  {n}: see build/logs/{n}.log")
             return 1
