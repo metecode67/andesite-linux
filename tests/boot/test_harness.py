@@ -10,6 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import vm as vm_module
 from vm import Failure, VM
 
 HERE = Path(__file__).resolve().parent
@@ -31,6 +32,83 @@ class Harness(unittest.TestCase):
         with patch("subprocess.run", return_value=SimpleNamespace(returncode=1, stderr="bad image")):
             with self.assertRaisesRegex(Failure, "bad image"):
                 boot["Context"]("broken.iso", 1234)
+
+    @patch("time.sleep")
+    def test_only_a_temporary_chrony_client_can_delay_the_port_check(self, sleep):
+        vm = Mock()
+        vm.name = "installed"
+        normal = ("udp UNCONN 0 0 127.0.0.1:323 0.0.0.0:*\n"
+                  "udp UNCONN 0 0 [::1]:323 [::]:*\n"
+                  "udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:*\n"
+                  "udp UNCONN 0 0 *:546 *:*\n")
+        client = 'udp UNCONN 0 0 0.0.0.0:58148 0.0.0.0:* users:(("chronyd",pid=341,fd=9))'
+        vm.run.side_effect = [normal]
+        boot["check_ports"](vm)
+        sleep.assert_not_called()
+        for transient in (client, client.replace("0.0.0.0", "[::]")):
+            with self.subTest(transient=transient):
+                sleep.reset_mock()
+                vm.run.side_effect = [normal + transient, normal]
+                boot["check_ports"](vm)
+                sleep.assert_called_once_with(2)
+        sleep.reset_mock()
+        vm.run.side_effect = [client] * 4
+        with self.assertRaisesRegex(Failure, "58148"):
+            boot["check_ports"](vm)
+        self.assertEqual(sleep.call_count, 3)
+        for line in (client.replace("58148", "123"), client.replace("chronyd", "other"),
+                     client.replace("fd=9))", 'fd=9),("other",pid=342,fd=3))'),
+                     client.replace("0.0.0.0:*", "192.0.2.10:123"),
+                     client.replace("58148", "99999"),
+                     client.split(" users:")[0],
+                     "tcp LISTEN 0 5 0.0.0.0:68 0.0.0.0:*",
+                     "tcp LISTEN 0 5 [::]:546 [::]:*"):
+            sleep.reset_mock()
+            vm.run.side_effect = [normal + client + "\n" + line]
+            with self.subTest(line=line), self.assertRaisesRegex(Failure, "open port"):
+                boot["check_ports"](vm)
+            sleep.assert_not_called()
+
+    def test_boot_defaults_require_a_successful_package_check(self):
+        vm = Mock()
+        vm.name = "live"
+        modes = "\n".join(f"{mode} root file" for mode in ("600", "600", "600", "750", "640", "640"))
+        summary = ":: 101 packages checked, 0 problems"
+        failed_command = None
+
+        def run(cmd, *args, check=True, **kwargs):
+            if cmd == failed_command and check:
+                raise Failure("guest command failed")
+            if cmd.startswith("doas stat"):
+                return modes
+            if cmd == "man -k reboot":
+                return "reboot(8)"
+            if cmd.startswith("doas quarry verify"):
+                return summary
+            return ""
+
+        vm.run.side_effect = run
+        for summary in (":: 101 packages checked, 10 problems", ":: 0 packages checked, 0 problems", "",
+                        "not a verification summary: :: 101 packages checked, 0 problems",
+                        ":: -1 packages checked, 0 problems"):
+            with self.subTest(summary=summary), self.assertRaises(Failure):
+                boot["check_defaults"](vm)
+        summary = "base: /etc/hosts: contents differ (configuration file)\n:: 101 packages checked, 0 problems"
+        vm.run.reset_mock(side_effect=False)
+        boot["check_defaults"](vm)
+        commands = [call.args[0] for call in vm.run.call_args_list]
+        self.assertIn("&& doas find /usr /etc", commands[0])
+        self.assertTrue(any("set -o pipefail; man 1 ls" in cmd for cmd in commands))
+        self.assertTrue(any("set -o pipefail; bash -lic 'alias ls'" in cmd for cmd in commands))
+        self.assertIn('command -v "$EDITOR"', commands)
+        self.assertIn("doas quarry verify", commands)
+        # All checks, including an apparently good Quarry summary paired with a
+        # failed exit status, must reject the failed command immediately.
+        for failed_command in commands:
+            with self.subTest(command=failed_command):
+                subprocess.run(["bash", "-n", "-c", failed_command], check=True)
+                with self.assertRaisesRegex(Failure, "guest command failed"):
+                    boot["check_defaults"](vm)
 
     def test_network_package(self):
         ctx = SimpleNamespace(package="bc", port=1234)
@@ -74,6 +152,35 @@ class Harness(unittest.TestCase):
                               ("screen-reader=true", "screen-reader=false"), ("screen-reader=true", "")):
             with self.subTest(before=before), self.assertRaises(Failure):
                 check_session(output.replace(before, after))
+
+    def test_connect_waits_without_kvm_and_reports_qemu_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vm = VM.__new__(VM)
+            vm.name = "slow"
+            vm.dir = Path(tmp)
+            (vm.dir / "qemu.err").write_text("qemu: display could not start\n")
+            vm.proc = SimpleNamespace(poll=lambda: None)
+            elapsed = 0.0
+
+            class RefusingSocket:
+                def connect(self, path):
+                    raise OSError("not ready")
+
+                def close(self):
+                    pass
+
+            def sleep(seconds):
+                nonlocal elapsed
+                elapsed += seconds
+
+            with patch.object(vm_module, "SLOW", 6), \
+                    patch.object(vm_module.socket, "socket", return_value=RefusingSocket()), \
+                    patch.object(vm_module.time, "sleep", side_effect=sleep), \
+                    patch.object(vm_module.time, "time", side_effect=lambda: elapsed):
+                with self.assertRaisesRegex(Failure, "no connection to qemu") as caught:
+                    vm._connect(Path(tmp) / "monitor.sock")
+            self.assertGreaterEqual(elapsed, 60)
+            self.assertIn("display could not start", str(caught.exception))
 
     def test_failed_qemu_startup_releases_resources(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.Popen") as popen:

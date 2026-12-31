@@ -4,17 +4,21 @@ import hashlib
 import io
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 TOP = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(TOP / "tools/lib"))
+import andesite  # noqa: E402
 SHARED = "usr/bin/shared"
 
 
-class FileConflicts(unittest.TestCase):
+class Repository(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="andesite-mkrepo.")
         self.addCleanup(tmp.cleanup)
@@ -48,14 +52,68 @@ class FileConflicts(unittest.TestCase):
         with (self.repo / f"{name}-{version}.x86_64.qpk").open("wb") as out:
             subprocess.run(["zstd", "-qc"], input=raw.getvalue(), stdout=out, check=True)
 
+    def run_mkrepo(self):
+        return subprocess.run([str(TOP / "tools/mkrepo"), "--check", str(self.repo)],
+                              env=dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_UNSIGNED="1"),
+                              text=True, capture_output=True, timeout=30)
+
     def check_repo(self, ok):
-        run = subprocess.run([str(TOP / "tools/mkrepo"), "--check", str(self.repo)],
-                             env=dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_UNSIGNED="1"),
-                             text=True, capture_output=True, timeout=30)
+        run = self.run_mkrepo()
         self.assertEqual(run.returncode, 0 if ok else 1, run.stdout + run.stderr)
         if not ok:
             self.assertIn(f"/{SHARED}", run.stdout)
         return run.stdout
+
+    def test_serial_survives_a_clock_correction(self):
+        db = self.repo / "andesite.db"
+        future = 1 << 40
+        db.write_text(f"serial = {future}\n\n")
+        self.pkg("a")
+        self.check_repo(True)
+        first = db.read_bytes()
+        self.assertEqual(first.splitlines()[0], f"serial = {future + 1}".encode())
+        self.check_repo(True)
+        self.assertEqual(db.read_bytes(), first)
+
+        # A second change still has to advance while the clock is behind.
+        self.pkg("a", version="2-1")
+        self.check_repo(True)
+        self.assertEqual(db.read_text().splitlines()[0], f"serial = {future + 2}")
+
+    def test_two_writes_in_one_second(self):
+        db = self.repo / "andesite.db"
+        with patch.dict(os.environ, ANDESITE_UNSIGNED="1"), patch.object(andesite.time, "time", return_value=1234):
+            andesite.update_index(self.repo)
+            self.assertEqual(db.read_text(), "serial = 1234\n\n")
+            self.pkg("a")
+            andesite.update_index(self.repo)
+            self.assertEqual(db.read_text().splitlines()[0], "serial = 1235")
+        unchanged = db.read_bytes()
+        self.check_repo(True)
+        self.assertEqual(db.read_bytes(), unchanged)
+
+    def test_exhausted_serial_preserves_the_previous_index(self):
+        db = self.repo / "andesite.db"
+        original = f"serial = {2**64 - 1}\n\n"
+        db.write_text(original)
+        self.check_repo(True)  # No change, no need for a new serial.
+        self.pkg("a")
+        run = self.run_mkrepo()
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("serial", run.stderr)
+        self.assertEqual(db.read_text(), original)
+
+    def test_invalid_serial_is_not_silently_reset(self):
+        db = self.repo / "andesite.db"
+        self.pkg("a")
+        for serial in ("unknown", str(2**64)):
+            with self.subTest(serial=serial):
+                original = f"serial = {serial}\n\n"
+                db.write_text(original)
+                run = self.run_mkrepo()
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn("invalid repository index serial", run.stderr)
+                self.assertEqual(db.read_text(), original)
 
     def test_every_pair_of_file_owners(self):
         self.pkg("a", conflicts=("b", "c"))

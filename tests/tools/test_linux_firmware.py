@@ -48,6 +48,38 @@ class Firmware(unittest.TestCase):
                         subprocess.check_output(["zstd", "-qdc", str(link.resolve(strict=True))]),
                         source.read_bytes())
 
+    def test_ti_audio_firmware_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src, pkg = root / "src", root / "pkg"
+            source = src / "ti/audio/tas2781/TAS2XXX0C94.bin"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"amplifier firmware")
+            arm = src / "ti/vpdma-1b8.bin"
+            arm.write_bytes(b"arm board firmware")
+            (src / "WHENCE").write_text(
+                "File: ti/audio/tas2781/TAS2XXX0C94.bin\n"
+                "Link: TAS2XXX0C94.bin -> ti/audio/tas2781/TAS2XXX0C94.bin\n"
+                "File: ti/vpdma-1b8.bin\n"
+            )
+            (src / "LICENSE").touch()
+            (src / "LICENSES").mkdir()
+            (src / "LICENSES/fixture").touch()
+            env = dict(os.environ, SRC=str(src), PKG=str(pkg), JOBS="2")
+            subprocess.run(
+                ["bash", "-ec", '. "$1"; package', "firmware", str(RECIPE)],
+                env=env, cwd=src, check=True, timeout=15)
+            firmware = pkg / "usr/lib/firmware"
+            target = firmware / "ti/audio/tas2781/TAS2XXX0C94.bin.zst"
+            self.assertTrue(target.is_file())
+            link = firmware / "TAS2XXX0C94.bin.zst"
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve(strict=True), target)
+            self.assertEqual(
+                subprocess.check_output(["zstd", "-qdc", str(target)]),
+                source.read_bytes())
+            self.assertFalse((firmware / "ti/vpdma-1b8.bin.zst").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
