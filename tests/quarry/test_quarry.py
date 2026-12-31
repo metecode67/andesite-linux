@@ -557,6 +557,32 @@ class Basics(Base):
         self.assertIn("missing", self.out)
         self.assertIn("points elsewhere", self.out)
 
+    def test_installed_database_must_be_readable(self):
+        # An uninitialised root is empty, but an invalid inventory is not.
+        record_dir = self.root / "var/lib/quarry/installed"
+        self.assertIn("0 packages checked", self.q("verify"))
+        self.assertFalse(record_dir.exists())
+        record_dir.parent.mkdir(parents=True, exist_ok=True)
+        record_dir.write_text("not a directory")
+        self.assertIn("/var/lib/quarry/installed", self.q("verify", ok=False))
+        self.assertIn("/var/lib/quarry/installed", self.q("list", ok=False))
+        self.assertEqual(record_dir.read_text(), "not a directory")
+        record_dir.unlink()
+        record_dir.symlink_to("offline-inventory")
+        self.assertIn("/var/lib/quarry/installed", self.q("verify", ok=False))
+        self.assertTrue(record_dir.is_symlink())
+
+    def test_unreadable_inventory_stops_before_install(self):
+        record_dir = self.root / "var/lib/quarry/installed"
+        record_dir.parent.mkdir(parents=True)
+        record_dir.write_text("not a directory")
+        self.pkg("app")
+        self.index()
+        self.r("install", "app", ok=False)
+        self.assertFalse((self.root / "usr/bin/app").exists())
+        self.assertFalse((record_dir.parent / "journal").exists())
+        self.assertEqual(record_dir.read_text(), "not a directory")
+
     def test_long_names(self):
         long = "usr/share/" + "d" * 120 + "/" + "f" * 200
         self.pkg("a", files={long: F("x"), "usr/l": L("t" * 300)})
