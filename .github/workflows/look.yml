@@ -7,7 +7,7 @@ jobs:
   look:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy: { fail-fast: false, matrix: { from: [ "repo-", "repo-52847565456-", "repo-52917333719-", "repo-52928411394-", "repo-52934930439-" ] } }
+    strategy: { fail-fast: false, matrix: { from: [ "repo-52935457171-" ] } }
     name: ${{ matrix.from }}
     steps:
       - id: c
@@ -18,4 +18,5 @@ jobs:
           n=$(ls build/repo/*.qpk 2>/dev/null | wc -l); s=$(du -sm build/repo 2>/dev/null | cut -f1)
           big=$(ls build/repo 2>/dev/null | grep -E '^(llvm|clang|webkitgtk|gcc|linux|mesa|rust|orca|gtk4)[-_0-9]' | tr '\n' ' ')
           seed=$(grep -c . build/repo/.seed-built 2>/dev/null)
-          echo "::notice title=$FROM::matched ${KEY:-nothing}: $n package files, ${s:-0} MB, seed-built ${seed:-0}. $big"
+          left=$(tr "\n" " " < build/repo/.seed-built)
+          echo "::notice title=$FROM::matched ${KEY:-nothing}: $n package files, ${s:-0} MB, seed-built ${seed:-0}: $left"
