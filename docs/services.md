@@ -39,6 +39,21 @@ setting changes that have already succeeded. After a failed command, use
 `service list` to check the **AT BOOT** column before retrying. The name-first
 form also works, for example `doas service sshd restart`.
 
+### Check the firewall before changing it
+
+Installing or upgrading `nftables` does not change whether its service starts
+at boot. Use `doas service list` to check **AT BOOT**. Its **STATE** can be
+`done`: this is a scripted service that loads rules and exits, not a running
+daemon. To inspect the rules the kernel is using now, including any loaded
+separately, run `doas nft list ruleset`.
+
+Read `/etc/nftables.conf` before starting or restarting the service. The
+shipped file replaces the whole ruleset and does not allow new incoming SSH
+connections from other computers. Stopping the service flushes the entire
+ruleset, including rules loaded separately. If you manage the machine over
+SSH, arrange console access before changing the rules or rebooting with a
+changed configuration.
+
 ## How the system starts
 
 1. The boot loader loads the kernel and the initramfs, which shows the splash,
