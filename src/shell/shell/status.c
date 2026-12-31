@@ -90,11 +90,14 @@ static gboolean on_clock(gpointer data)
     if (!g_settings_get_boolean(andesite_settings(), "clock-seconds"))
         ms += (59 - g_date_time_get_second(now)) * 1000;
     static guint id;
-    if (data) /* called for a changed setting: replace the pending timer */
+    if (data) /* called for a changed setting or after sleep: replace the pending timer */
         g_clear_handle_id(&id, g_source_remove);
     id = g_timeout_add(MIN(ms, 60000), on_clock, NULL);
     return G_SOURCE_REMOVE;
 }
+
+/* Timers stand still while the computer sleeps; the time does not. */
+static void on_resumed(GVariant *params, gpointer data) { on_clock(all); }
 
 static void on_clock_setting(GSettings *settings, const char *key, gpointer data)
 {
@@ -150,6 +153,7 @@ GtkWidget *status_new(GdkMonitor *monitor, gboolean compact)
     if (!all) {
         all = g_ptr_array_new_with_free_func(g_free);
         g_signal_connect(andesite_settings(), "changed", G_CALLBACK(on_clock_setting), NULL);
+        andesite_on_signal("Power", "Resumed", shell_app(), on_resumed, NULL);
         on_clock(NULL);
     }
     Status *s = g_new0(Status, 1);

@@ -189,11 +189,24 @@ Panel *panel_new(const char *name, const char *title, GtkWidget *content, GtkAli
     return p;
 }
 
+/* Its monitor was unplugged while the card was open: without this it would count as open for ever,
+ * and the next click on its button would close what nobody sees. */
+static void on_window_destroy(GtkWidget *window, Panel *p)
+{
+    if (!p->open)
+        return;
+    p->open = FALSE;
+    if (p->closed)
+        p->closed(p);
+    watchers_notify(&panel_watchers);
+}
+
 /* The window covers the free part of the screen, so that a click anywhere closes the card. */
 static void panel_build(Panel *p, GdkMonitor *monitor)
 {
     p->window = layer_window_new(p->name, p->title, GTK_LAYER_SHELL_LAYER_TOP, monitor);
     g_object_add_weak_pointer(G_OBJECT(p->window), (gpointer *)&p->window);
+    g_signal_connect(p->window, "destroy", G_CALLBACK(on_window_destroy), p);
     gtk_widget_add_css_class(GTK_WIDGET(p->window), "panel");
     for (int e = 0; e < GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; e++)
         gtk_layer_set_anchor(p->window, e, TRUE);

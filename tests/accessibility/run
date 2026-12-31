@@ -290,7 +290,7 @@ def screenshots(d):
     tools = d.t / "screenshot-tools"
     tools.mkdir()
     grim = tools / "grim"
-    grim.write_text('#!/bin/sh\ncase "$1" in -) cat "$HOME/frame.png";; *) cat "$HOME/frame.png" > "$1";; esac\n'
+    grim.write_text('#!/bin/sh\ncase " $* " in *" - "*) cat "$HOME/frame.png";; *) cat "$HOME/frame.png" > "$1";; esac\n'
                     'test ! -e "$HOME/fail-grim"\n')
     grim.chmod(0o755)
     frame = d.home / "frame.png"

@@ -94,12 +94,15 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer da
     cairo_stroke(cr);
 }
 
-static void crop(Shot *s, double x, double y, double w, double h, double shown_w, double shown_h)
+typedef struct { Shot *s; int x, y, w, h; } Crop; /* in pixels of the picture */
+
+/* Packing a large picture as PNG takes a second. */
+static void crop_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
 {
+    Crop *c = data;
+    Shot *s = c->s;
     int tw = gdk_texture_get_width(s->full), th = gdk_texture_get_height(s->full);
-    double sx = tw / shown_w, sy = th / shown_h;
-    int px = CLAMP((int)(x * sx), 0, tw - 1), py = CLAMP((int)(y * sy), 0, th - 1);
-    int pw = CLAMP((int)(w * sx + 0.5), 1, tw - px), ph = CLAMP((int)(h * sy + 0.5), 1, th - py);
+    int px = c->x, py = c->y, pw = c->w, ph = c->h;
     gsize stride = (gsize)tw * 4;
     guchar *pixels = g_malloc(stride * th);
     gdk_texture_download(s->full, pixels, stride);
@@ -111,13 +114,13 @@ static void crop(Shot *s, double x, double y, double w, double h, double shown_w
     g_autoptr(GdkTexture) out = gdk_memory_texture_new(pw, ph, GDK_MEMORY_DEFAULT, bytes, (gsize)pw * 4);
     g_autoptr(GBytes) png = gdk_texture_save_to_png_bytes(out);
     if (!png) {
-        failed(s, "The picture could not be encoded.");
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "The picture could not be encoded.");
         return;
     }
-    g_autoptr(GError) error = NULL;
+    GError *error = NULL;
     int fd = open_output(s, &error);
     if (fd < 0) {
-        failed(s, error->message);
+        g_task_return_error(task, error);
         return;
     }
     g_autoptr(GOutputStream) stream = g_unix_output_stream_new(fd, TRUE);
@@ -125,9 +128,31 @@ static void crop(Shot *s, double x, double y, double w, double h, double shown_w
     const void *encoded = g_bytes_get_data(png, &size);
     if (!g_output_stream_write_all(stream, encoded, size, NULL, NULL, &error) ||
         !g_output_stream_close(stream, NULL, &error))
-        failed(s, error->message);
+        g_task_return_error(task, error);
     else
-        saved(s);
+        g_task_return_boolean(task, TRUE);
+}
+
+static void on_cropped(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GError) error = NULL;
+    if (g_task_propagate_boolean(G_TASK(result), &error)) saved(data);
+    else failed(data, error->message);
+}
+
+static void crop(Shot *s, double x, double y, double w, double h, double shown_w, double shown_h)
+{
+    int tw = gdk_texture_get_width(s->full), th = gdk_texture_get_height(s->full);
+    double sx = tw / shown_w, sy = th / shown_h;
+    Crop *c = g_new0(Crop, 1);
+    c->s = s;
+    c->x = CLAMP((int)(x * sx), 0, tw - 1);
+    c->y = CLAMP((int)(y * sy), 0, th - 1);
+    c->w = CLAMP((int)(w * sx + 0.5), 1, tw - c->x);
+    c->h = CLAMP((int)(h * sy + 0.5), 1, th - c->y);
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, on_cropped, s);
+    g_task_set_task_data(task, c, g_free);
+    g_task_run_in_thread(task, crop_thread);
 }
 
 static void drag_begin(GtkGestureDrag *g, double x, double y, GtkWidget *area)
@@ -226,6 +251,51 @@ static void on_grim(GObject *source, GAsyncResult *result, gpointer data)
         saved(s);
 }
 
+GdkTexture *texture_shrink(GdkTexture *t, int size)
+{
+    int w = gdk_texture_get_width(t), h = gdk_texture_get_height(t);
+    if (w <= size && h <= size)
+        return g_object_ref(t);
+    g_autoptr(GdkTextureDownloader) d = gdk_texture_downloader_new(t);
+    gdk_texture_downloader_set_format(d, GDK_MEMORY_R8G8B8A8);
+    gsize stride;
+    g_autoptr(GBytes) bytes = gdk_texture_downloader_download_bytes(d, &stride);
+    g_autoptr(GdkPixbuf) full = gdk_pixbuf_new_from_bytes(bytes, GDK_COLORSPACE_RGB, TRUE, 8, w, h, (int)stride);
+    double scale = size / (double)MAX(w, h);
+    g_autoptr(GdkPixbuf) small = gdk_pixbuf_scale_simple(full, MAX((int)(w * scale), 1), MAX((int)(h * scale), 1), GDK_INTERP_BILINEAR);
+    g_autoptr(GBytes) pixels = gdk_pixbuf_read_pixel_bytes(small);
+    return gdk_memory_texture_new(gdk_pixbuf_get_width(small), gdk_pixbuf_get_height(small), GDK_MEMORY_R8G8B8A8, pixels,
+                                  gdk_pixbuf_get_rowstride(small));
+}
+
+static void decode_thread(GTask *task, gpointer source, gpointer png, GCancellable *cancellable)
+{
+    int size = GPOINTER_TO_INT(g_task_get_source_tag(task));
+    GError *error = NULL;
+    g_autoptr(GdkTexture) t = gdk_texture_new_from_bytes(png, &error);
+    if (t) g_task_return_pointer(task, size ? texture_shrink(t, size) : g_object_ref(t), g_object_unref);
+    else g_task_return_error(task, error);
+}
+
+/* `png` goes to a thread; `fn` gets the texture, at most `size` pixels wide and high, or as it is with 0. */
+static void decode(GBytes *png, int size, GCancellable *cancellable, GAsyncReadyCallback fn, gpointer data)
+{
+    g_autoptr(GTask) task = g_task_new(NULL, cancellable, fn, data);
+    g_task_set_source_tag(task, GINT_TO_POINTER(size));
+    g_task_set_task_data(task, g_bytes_ref(png), (GDestroyNotify)g_bytes_unref);
+    g_task_run_in_thread(task, decode_thread);
+}
+
+static void on_area_decoded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Shot *s = data;
+    g_autoptr(GError) error = NULL;
+    s->full = g_task_propagate_pointer(G_TASK(result), &error);
+    if (!s->full) failed(s, error->message);
+    else if (chooser) shot_finish(s, FALSE);
+    else choose(s);
+}
+
 static void on_area(GObject *source, GAsyncResult *result, gpointer data)
 {
     Shot *s = data;
@@ -236,10 +306,7 @@ static void on_area(GObject *source, GAsyncResult *result, gpointer data)
         failed(s, error->message);
         return;
     }
-    s->full = gdk_texture_new_from_bytes(png, &error);
-    if (!s->full) failed(s, error->message);
-    else if (chooser) shot_finish(s, FALSE);
-    else choose(s);
+    decode(png, 0, NULL, on_area_decoded, s);
 }
 
 void screenshot_take(const char *mode, ShotFunc done, gpointer data)
@@ -277,6 +344,7 @@ void screenshot_take(const char *mode, ShotFunc done, gpointer data)
     }
     g_autoptr(GSubprocess) p = window
         ? g_subprocess_launcher_spawn(launcher, &error, "grim", "-T", window, "-", NULL)
+        : area ? g_subprocess_launcher_spawn(launcher, &error, "grim", "-l", "0", "-", NULL) /* nobody keeps this one: do not pack it */
         : g_subprocess_launcher_spawn(launcher, &error, "grim", "-", NULL);
     if (!p) {
         failed(s, error->message);
@@ -288,11 +356,27 @@ void screenshot_take(const char *mode, ShotFunc done, gpointer data)
         g_subprocess_wait_check_async(p, NULL, on_grim, s);
 }
 
-typedef struct { ThumbnailFunc fn; gpointer data; } Thumb;
+typedef struct { ThumbnailFunc fn; gpointer data; GCancellable *cancellable; int size; } Thumb;
+
+static void thumb_free(Thumb *t)
+{
+    g_clear_object(&t->cancellable);
+    g_free(t);
+}
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(Thumb, thumb_free)
+
+static void on_thumb_decoded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(Thumb) t = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GdkTexture) texture = g_task_propagate_pointer(G_TASK(result), &error);
+    if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        t->fn(texture, t->data);
+}
 
 static void on_thumb(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autofree Thumb *t = data;
+    g_autoptr(Thumb) t = data;
     g_autoptr(GBytes) out = NULL;
     g_autoptr(GError) error = NULL;
     gboolean ok = g_subprocess_communicate_finish(G_SUBPROCESS(source), result, &out, NULL, &error);
@@ -300,11 +384,15 @@ static void on_thumb(GObject *source, GAsyncResult *result, gpointer data)
         g_subprocess_force_exit(G_SUBPROCESS(source));
         return; /* the receiver is gone */
     }
-    g_autoptr(GdkTexture) texture = ok && out && g_bytes_get_size(out) ? gdk_texture_new_from_bytes(out, NULL) : NULL;
-    t->fn(texture, t->data);
+    if (ok && out && g_bytes_get_size(out)) {
+        decode(out, t->size, t->cancellable, on_thumb_decoded, t);
+        g_steal_pointer(&t);
+    } else {
+        t->fn(NULL, t->data);
+    }
 }
 
-void screenshot_window(ShellWindow *window, GCancellable *cancellable, ThumbnailFunc fn, gpointer data)
+void screenshot_window(ShellWindow *window, int size, GCancellable *cancellable, ThumbnailFunc fn, gpointer data)
 {
     const char *id = shell_window_identifier(window);
     g_autoptr(GSubprocess) p = id && !shell_window_is_minimized(window)
@@ -314,6 +402,6 @@ void screenshot_window(ShellWindow *window, GCancellable *cancellable, Thumbnail
         return;
     }
     Thumb *t = g_new0(Thumb, 1);
-    *t = (Thumb){ fn, data };
+    *t = (Thumb){ fn, data, cancellable ? g_object_ref(cancellable) : NULL, size };
     g_subprocess_communicate_async(p, NULL, cancellable, on_thumb, t);
 }

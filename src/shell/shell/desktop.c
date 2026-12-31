@@ -13,6 +13,7 @@ G_DEFINE_FINAL_TYPE(ShellWallpaper, shell_wallpaper, GTK_TYPE_WIDGET)
 
 static GdkTexture *texture;
 static char *texture_path;
+static gboolean loading;       /* the texture is not the one of texture_path yet */
 static GSList *widgets;
 
 static void wallpaper_snapshot(GtkWidget *w, GtkSnapshot *s)
@@ -46,7 +47,7 @@ static void shell_wallpaper_init(ShellWallpaper *self) {}
 
 /* --- Which picture --------------------------------------------------------- */
 
-char *desktop_wallpaper(gboolean dim)
+static char *desktop_wallpaper(gboolean dim)
 {
     g_autofree char *own = g_settings_get_string(andesite_settings(), "wallpaper");
     gboolean dark = adw_style_manager_get_dark(adw_style_manager_get_default());
@@ -75,6 +76,7 @@ static void on_loaded(GObject *source, GAsyncResult *result, gpointer data)
     }
     if (error)
         g_message("wallpaper: %s", error->message);
+    loading = FALSE;
     g_clear_object(&texture);
     texture = t;
     redraw();
@@ -88,15 +90,37 @@ static void load_thread(GTask *task, gpointer source, gpointer path, GCancellabl
     else g_task_return_error(task, error);
 }
 
+static void load_file(const char *path, GAsyncReadyCallback fn, gpointer data)
+{
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, fn, data);
+    g_task_set_task_data(task, g_strdup(path), g_free);
+    g_task_run_in_thread(task, load_thread);
+}
+
 static void load(void)
 {
     g_autofree char *path = desktop_wallpaper(FALSE);
     if (g_strcmp0(path, texture_path) == 0)
         return;
     g_set_str(&texture_path, path);
-    g_autoptr(GTask) task = g_task_new(NULL, NULL, on_loaded, NULL);
-    g_task_set_task_data(task, g_strdup(path), g_free);
-    g_task_run_in_thread(task, load_thread);
+    loading = TRUE;
+    load_file(path, on_loaded, NULL);
+}
+
+static void on_dimmed(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GtkPicture) picture = data;
+    g_autoptr(GdkTexture) t = g_task_propagate_pointer(G_TASK(result), NULL);
+    gtk_picture_set_paintable(picture, GDK_PAINTABLE(t));
+}
+
+void desktop_show_dimmed(GtkPicture *picture)
+{
+    g_autofree char *path = desktop_wallpaper(TRUE);
+    if (texture && !loading && g_strcmp0(path, texture_path) == 0)
+        gtk_picture_set_paintable(picture, GDK_PAINTABLE(texture));
+    else
+        load_file(path, on_dimmed, g_object_ref(picture));
 }
 
 static void on_setting(GSettings *s, const char *key, gpointer data)
