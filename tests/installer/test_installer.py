@@ -1,8 +1,10 @@
 """Exercise the installer's storage plan without root or real block devices."""
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -433,6 +435,57 @@ install_boot
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("Cannot write /etc/mkinitramfs.conf", r.stderr)
         self.assertNotIn("in_target", r.stdout)
+
+
+class InterruptedInstall(unittest.TestCase):
+    def test_interrupt_stops_package_job_and_its_child_before_unmounting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m = Path(tmp)
+            bin_dir = m / "bin"
+            bin_dir.mkdir()
+            quarry = bin_dir / "quarry"
+            quarry.write_text(r'''#!/bin/bash
+printf 'started\n' >> "$MARK/events"
+trap 'printf "term\n" >> "$MARK/events"; exit 0' TERM
+( trap '' TERM; command sleep 0.5; printf 'late\n' >> "$MARK/events" ) &
+wait
+''')
+            quarry.chmod(0o755)
+            harness = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LOG=$MARK/install.log
+T=$MARK/target
+mkdir -p "$T"
+MODE=manual PROFILE=standard BOOT_DISK=none
+prepare_packages() { :; }
+validate_layout() { :; }
+mountpoint() { return 1; }
+mount_manual() { :; }
+make_swap() { :; }
+mount_kernel() { :; }
+progress() { :; }
+sleep() { command sleep 0.05; }
+do_install
+'''
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
+                       PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+            p = subprocess.Popen(["bash", "-c", harness], env=env, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            events = m / "events"
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and p.poll() is None:
+                if events.exists() and "started" in events.read_text():
+                    break
+                time.sleep(0.02)
+            if not (events.exists() and "started" in events.read_text()):
+                out, err = p.communicate(timeout=5)
+                self.fail(f"package job did not start: {out} {err}")
+            p.send_signal(signal.SIGTERM)
+            out, err = p.communicate(timeout=5)
+            self.assertEqual(p.returncode, 1, (out, err))
+            self.assertIn("Interrupted.", err)
+            time.sleep(0.8)
+            self.assertNotIn("late", events.read_text())
 
 
 if __name__ == "__main__":

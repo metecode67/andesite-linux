@@ -71,6 +71,7 @@ static void create_window(GtkApplication *app)
     gtk_widget_set_tooltip_text(ui.button, "Search");
     adw_header_bar_pack_start(ADW_HEADER_BAR(header), ui.button);
     ui.entry = gtk_search_entry_new();
+    gtk_search_entry_set_search_delay(GTK_SEARCH_ENTRY(ui.entry), 0); /* search_set_text debounces */
     gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(ui.entry), "Search apps and other software");
     andesite_label(ui.entry, "Search apps and other software");
     gtk_widget_set_hexpand(ui.entry, TRUE);
