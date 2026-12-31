@@ -5,10 +5,20 @@ G_DECLARE_FINAL_TYPE(DownloadItem, download_item, DOWNLOAD, ITEM, GObject)
 struct _DownloadItem { GObject parent; WebKitDownload *download; char *path, *state; double done; gboolean active, ok, private; };
 G_DEFINE_FINAL_TYPE(DownloadItem, download_item, G_TYPE_OBJECT)
 static guint item_changed;
+static GHashTable *reserved_paths; /* destinations chosen for active downloads */
+
+static GHashTable *reserved(void)
+{
+    if (!reserved_paths)
+        reserved_paths = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    return reserved_paths;
+}
 
 static void download_item_finalize(GObject *o)
 {
     DownloadItem *i = DOWNLOAD_ITEM(o);
+    if (reserved_paths && i->path)
+        g_hash_table_remove(reserved_paths, i->path);
     g_clear_object(&i->download);
     g_free(i->path);
     g_free(i->state);
@@ -38,11 +48,15 @@ static gboolean on_destination(WebKitDownload *d, const char *suggested, Downloa
     const char *special = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
     g_autofree char *dir = special ? g_strdup(special) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
     g_mkdir_with_parents(dir, 0755);
-    char *path = address_download_path(dir, suggested);
+    GHashTable *taken = reserved();
+    if (i->path)
+        g_hash_table_remove(taken, i->path);
+    char *path = address_download_path_available(dir, suggested, taken);
     webkit_download_set_allow_overwrite(d, FALSE);
-    webkit_download_set_destination(d, path);
     g_free(i->path);
     i->path = path;
+    g_hash_table_add(taken, g_strdup(path));
+    webkit_download_set_destination(d, path);
     g_signal_emit(i, item_changed, 0);
     return TRUE;
 }
@@ -91,6 +105,8 @@ static void finish(DownloadItem *i, gboolean ok, const char *why)
         return;
     i->active = FALSE;
     i->ok = ok;
+    if (reserved_paths && i->path)
+        g_hash_table_remove(reserved_paths, i->path);
     set_state(i, ok ? g_format_size(webkit_download_get_received_data_length(i->download)) : g_strdup(why ? why : "Cancelled"));
     if (ok || why)
         notify_finished(i, why);
