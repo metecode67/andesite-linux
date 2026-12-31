@@ -159,7 +159,7 @@ follow the rules on the main loop in [AGENTS.md](../AGENTS.md). Numbers in *Need
 
 ## Tests
 
-    tests/compat/run        # as a normal user, with network; about 40 s
+    tests/compat/run        # as a normal user, with network
 
 It sets up a real layer and checks the stub, the checksums, what programs and install scripts can
 see, packages with special owners, and AppImages. The arguments choose another distribution:

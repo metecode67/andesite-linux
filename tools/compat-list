@@ -27,10 +27,12 @@ def fetch(path):
 with tempfile.NamedTemporaryFile() as signed:
     signed.write(fetch(f"dists/{o.suite}/InRelease"))
     signed.flush()
-    # only what the signature covers comes back
-    r = subprocess.run(["gpgv", "-q", "--keyring", o.keyring, "--output", "-", signed.name], capture_output=True)
-    if r.returncode:
-        sys.exit("the signature of the index is not good:\n" + r.stderr.decode())
+    # Only what the signature covers comes back. Debian signs with the keys of several releases, and
+    # gpgv fails when it lacks one of them: as in apt, one good signature is enough, a bad one is not.
+    r = subprocess.run(["gpgv", "--status-fd", "2", "--keyring", o.keyring, "--output", "-", signed.name], capture_output=True)
+    states = re.findall(r"^\[GNUPG:\] (\w+)", r.stderr.decode(errors="replace"), re.M)
+    if "GOODSIG" not in states or {"BADSIG", "REVKEYSIG"} & set(states):
+        sys.exit("the signature of the index is not good:\n" + r.stderr.decode(errors="replace"))
     release = r.stdout.decode()
 
 name = "main/binary-amd64/Packages.xz"
