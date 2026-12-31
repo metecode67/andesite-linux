@@ -527,8 +527,9 @@ class PowerTest(Base):
     def test_suspend(self):
         self.ben.signals(0)
         self.ben.call("Power.Suspend")
-        self.assertEqual([s[2] for s in self.ben.signals() if s[1] == "Power"], ["AboutToSleep", "Resumed"])
-        self.assertTrue(self.read("sys/power/state").startswith("mem"))
+        self.assertFalse(self.read("sys/power/state").startswith("mem"))  # accepted, not yet asleep
+        self.wait(lambda: self.read("sys/power/state").startswith("mem"))
+        self.assertEqual([s[2] for s in self.ben.signals(1.5) if s[1] == "Power"], ["AboutToSleep", "Resumed"])
 
     def test_profiles_and_brightness(self):
         self.assertEqual((self.ben.get("Power.Profile"), self.ben.get("Power.Profiles")), ("balanced", ["power-saver", "balanced", "performance"]))
