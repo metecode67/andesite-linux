@@ -38,6 +38,7 @@ gboolean browser_tab_is_start(BrowserTab *self);
 gboolean browser_tab_has_problem(BrowserTab *self);         /* an error is shown instead of the page */
 void browser_tab_show_find(BrowserTab *self);
 void browser_tab_set_blocking(BrowserTab *self, gboolean on);
+void browser_tab_refresh_filter(BrowserTab *self);            /* after the shared filter finishes compiling */
 gboolean browser_tab_blocking(BrowserTab *self);
 
 /* --- window.c ------------------------------------------------------------- */
