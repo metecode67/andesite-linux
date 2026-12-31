@@ -18,7 +18,7 @@ help:
 	@echo '  make test        lint, image planning, installer, initramfs, VM tools and quarry'
 	@echo '                   also boot tests if there is an image and daemon tests as root'
 	@echo '  Quick checks without root or an ISO'
-	@echo '  make test-image test-installer test-installer-ui test-initramfs test-boot-tools test-sysuser test-service'
+	@echo '  make test-image test-installer test-installer-ui test-initramfs test-boot-tools test-sysuser test-service test-splash'
 	@echo '  make clean       remove work directories and images; keeps sources, seed and packages'
 	@echo '  make distclean   remove build/ altogether'
 	@echo
@@ -50,7 +50,7 @@ iso: $(QUARRY)
 test-image:
 	python3 tests/image/test_plan.py
 
-test: test-image test-tools test-sysuser test-service
+test: test-image test-tools test-sysuser test-service test-splash
 
 .PHONY: test-tools
 test-tools:
@@ -63,6 +63,10 @@ test-sysuser:
 .PHONY: test-service
 test-service:
 	python3 -B tests/service/test_service.py
+
+.PHONY: test-splash
+test-splash:
+	$(MAKE) -C src/splash check
 
 run:
 	image/run
