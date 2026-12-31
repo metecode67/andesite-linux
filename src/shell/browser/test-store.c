@@ -79,6 +79,58 @@ static void test_async_suggestions(void)
     store_close();
 }
 
+typedef struct {
+    GMainLoop *loop;
+    GPtrArray *result;
+    gboolean cancelled;
+    int which; /* 0: history, 1: bookmarks */
+} SearchWait;
+
+static void on_search_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    SearchWait *wait = data;
+    g_autoptr(GError) error = NULL;
+    wait->result = wait->which ? store_bookmarks_finish(result, &error) : store_history_finish(result, &error);
+    wait->cancelled = !wait->result && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_main_loop_quit(wait->loop);
+}
+
+static void test_async_searches(void)
+{
+    store_init();
+    store_visit("https://example.org/one", "Example one");
+    store_visit("https://other.test/two", "Other two");
+    store_set_bookmark("https://saved.test/item", "Saved example", TRUE);
+    SearchWait wait = { .loop = g_main_loop_new(NULL, FALSE) };
+
+    store_history_async("example", 400, NULL, on_search_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_nonnull(wait.result);
+    g_assert_cmpuint(wait.result->len, ==, 1);
+    g_assert_cmpstr(((Entry *)wait.result->pdata[0])->uri, ==, "https://example.org/one");
+    g_clear_pointer(&wait.result, g_ptr_array_unref);
+
+    wait.which = 1;
+    store_bookmarks_async("example", NULL, on_search_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_nonnull(wait.result);
+    g_assert_cmpuint(wait.result->len, ==, 1);
+    g_assert_cmpstr(((Entry *)wait.result->pdata[0])->uri, ==, "https://saved.test/item");
+    g_clear_pointer(&wait.result, g_ptr_array_unref);
+
+    wait.which = 0;
+    wait.cancelled = FALSE;
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    g_cancellable_cancel(cancel);
+    store_history_async("example", 400, cancel, on_search_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_null(wait.result);
+    g_assert_true(wait.cancelled);
+
+    g_main_loop_unref(wait.loop);
+    store_close();
+}
+
 static void test_forgetting(void)
 {
     store_init();
@@ -203,6 +255,7 @@ int main(int argc, char **argv)
     g_test_add_func("/browser/restore", test_restore);
     g_test_add_func("/browser/suggestions", test_suggestions);
     g_test_add_func("/browser/async-suggestions", test_async_suggestions);
+    g_test_add_func("/browser/async-searches", test_async_searches);
     g_test_add_func("/browser/origins", test_origins);
     g_test_add_func("/browser/site-settings", test_site_settings);
     g_test_add_func("/browser/site-permissions", test_site_permissions);
