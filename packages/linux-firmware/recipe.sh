@@ -1,6 +1,6 @@
 name=linux-firmware
 version=20261224
-release=5
+release=6
 summary="Firmware for wireless, Bluetooth, network, sound and storage devices"
 url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
 license="custom: redistributable, see WHENCE"
@@ -13,6 +13,26 @@ summary_linux_firmware_intel="Firmware for Intel graphics (i915, xe) and cameras
 summary_linux_firmware_nvidia="Firmware for NVIDIA graphics (nouveau)"
 summary_linux_firmware_server="Firmware for server network and storage adapters"
 options=(nostrip)
+
+# Resolve a WHENCE link target relative to the link's path, without touching
+# the file system: "intel/ipu3-fw.bin" + "ipu/x.bin" -> "intel/ipu/x.bin".
+resolve_link() { # link-path target
+	local link=$1 target=$2 path part
+	local -a parts=()
+	case $target in
+		/*) path=${target#/} ;;
+		*) if [[ $link == */* ]]; then path="${link%/*}/$target"; else path=$target; fi ;;
+	esac
+	local IFS=/
+	for part in $path; do
+		case $part in
+			''|.) ;;
+			..) if ((${#parts[@]})); then unset 'parts[${#parts[@]}-1]'; fi ;;
+			*) parts+=("$part") ;;
+		esac
+	done
+	printf '%s\n' "${parts[*]}"
+}
 
 # Which package a file belongs to. Firmware for boards that a PC cannot have
 # (Arm and network switch chips) is left out.
@@ -47,7 +67,10 @@ package() {
 	sed -n 's/^\(File\|RawFile\|Link\): */\1\t/p' WHENCE | tr -d '"' |
 	sed -e 's/\\ / /g' -e '/^Link\t/s/[[:blank:]]\+->[[:blank:]]\+/ -> /' | sort -u |
 	while IFS=$'\t' read -r kind path; do
-		if [ "$kind" = Link ]; then target=${path#* -> } path=${path%% -> *}; fi
+		if [ "$kind" = Link ]; then
+			target=${path#* -> } path=${path%% -> *}
+			[ "$(class "$(resolve_link "$path" "$target")")" != skip ] || continue
+		fi
 		c=$(class "$path")
 		[ "$c" != skip ] || continue
 		[ "$kind" = Link ] || [ -f "$path" ] || continue
@@ -71,10 +94,16 @@ package() {
 }
 
 move() { # package class
-	local f p from="$PKG/usr/lib/firmware" to="$SUBPKG/usr/lib/firmware"
+	local f p c target from="$PKG/usr/lib/firmware" to="$SUBPKG/usr/lib/firmware"
 	(cd "$from" && find . ! -type d) | while IFS= read -r f; do
 		p=${f#./}
-		[ "$(class "${p%.zst}")" = "$1" ] || continue
+		if [ -L "$from/$p" ]; then
+			target=$(readlink "$from/$p") || continue
+			c=$(class "$(resolve_link "${p%.zst}" "${target%.zst}")")
+		else
+			c=$(class "${p%.zst}")
+		fi
+		[ "$c" = "$1" ] || continue
 		mkdir -p "$to/$(dirname "$p")"
 		mv "$from/$p" "$to/$p"
 	done
