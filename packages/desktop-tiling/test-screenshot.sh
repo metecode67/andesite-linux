@@ -32,11 +32,15 @@ stub wl-copy 'cat >/dev/null'
 stub notify-send 'exit 0'
 
 check_captures() {
-	set -- "$XDG_PICTURES_DIR"/*.png
+	dir=$XDG_PICTURES_DIR/Screenshots
+	set -- "$dir"/*.png
 	if [ "$#" -ne 3 ] || [ "$(LC_ALL=C sort "$@")" != "$(printf '%s\n' region screen window)" ]; then
-		echo "expected three distinct, intact screenshots from the same second" >&2
+		echo "expected three distinct, intact screenshots in $dir from the same second" >&2
 		exit 1
 	fi
+	for f in "$XDG_PICTURES_DIR"/*.png; do
+		[ ! -e "$f" ] || { echo "screenshot saved outside Screenshots: $f" >&2; exit 1; }
+	done
 }
 
 if [ -n "${FOCUSED-}" ]; then
