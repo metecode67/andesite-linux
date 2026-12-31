@@ -131,6 +131,8 @@ jobs:
           ninja -C /tmp/shell
           test -x /tmp/shell/browser/andesite-browser
           meson test -C /tmp/shell --print-errorlogs
+      - name: Test Software file installation recovery
+        run: python3 -B tests/software/test_file_install.py /tmp/shell
       - name: Test graphical installer recovery
         run: xvfb-run -a dbus-run-session -- python3 -B tests/installer/check-frontend.py /tmp/shell
       - name: Desktop for screen readers

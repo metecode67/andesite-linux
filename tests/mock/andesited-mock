@@ -16,6 +16,7 @@ TOP = Path(__file__).resolve().parents[2]
 NAME, PATH = "org.andesite.System1", "/org/andesite/System1"
 XML = TOP / "src/shell/data/dbus"
 LIVE = os.environ.get("MOCK_LIVE") == "1"
+FAIL = os.environ.get("MOCK_FAIL") == "1"
 BATTERY = os.environ.get("MOCK_NO_BATTERY") != "1"
 WIFI = os.environ.get("MOCK_NO_WIFI") != "1"
 GIB = 1 << 30
@@ -130,8 +131,11 @@ def job(kind, names, done):
             return False
         pct = st["Percent"] + 4
         if pct >= 100:
-            done()
-            end(True, "Finished")
+            if FAIL:
+                end(False, "Simulated failure")
+            else:
+                done()
+                end(True, "Finished")
             return False
         what = names[0] if names else "the package list"
         put(Percent=pct, Message=("Downloading " if pct < 60 else "Installing ") + what)
