@@ -137,8 +137,8 @@ Everything is downloaded and checked, and file conflicts are detected, before
 the first change. Then, package by package:
 
 1. The new record is written to `/var/lib/quarry/journal/`.
-2. All files are unpacked under temporary names (`.quarry~N`) beside their
-   destinations. The running system does not notice.
+2. All files are unpacked under unpredictable temporary names
+   (`.quarry-…~N`) beside their destinations. The running system does not notice.
 3. The disk is synced and `journal/plan` is written. This is the point of no return.
 4. Files are renamed into place, files of the old version removed, and the
    record moves to `/var/lib/quarry/installed/<name>/`.

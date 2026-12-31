@@ -156,7 +156,7 @@ class Base(unittest.TestCase):
         return {x.split()[0]: x.split()[1] for x in self.q("list").splitlines() if x and not x.startswith("warning")}
 
     def assert_clean(self):
-        left = [p for p in self.root.rglob("*") if ".quarry~" in p.name or p.name == "journal" or p.name.endswith(".tmp~")]
+        left = [p for p in self.root.rglob("*") if p.name.startswith(".quarry") or p.name == "journal" or p.name.endswith(".tmp~")]
         self.assertEqual(left, [])
         self.q("verify")
 
@@ -1073,6 +1073,21 @@ class Malicious(Base):
         for link in ("../outside/f", "/etc/passwd", "usr/later"):
             self.attack(tamper=lambda m, f, link=link: (m + [tar_member("usr/h", tarfile.LNKTYPE, link=link)],
                                                         f + [f"f\t0644\t1\t{sha(b'x')}\tusr/h"]), expect="bad hard link")
+
+    def test_staging_names_do_not_collide(self):
+        p = make_qpk(self.t / "pkg.qpk", "pkg", "1-1",
+                     {"usr/bin/.quarry~3": F("hidden"), "usr/bin/a": F("a")})
+        self.q("install", p)
+        self.assertEqual((self.read("usr/bin/.quarry~3"), self.read("usr/bin/a")), ("hidden", "a"))
+        self.q("verify")
+        (self.root / "usr/bin").mkdir(parents=True, exist_ok=True)
+        (self.root / "usr/bin/.quarry~2").write_text("keep")
+        self.pkg("a", files={"usr/bin/c": F("c"), "usr/bin/d": F("d")})
+        self.install("a")
+        self.assertEqual((self.read("usr/bin/.quarry~2"), self.read("usr/bin/c"), self.read("usr/bin/d")),
+                         ("keep", "c", "d"))
+        self.q("verify")
+        self.assertEqual([p for p in self.root.rglob("*") if p.name.startswith(".quarry-")], [])
 
     def test_bad_metadata(self):
         self.attack(info="name = ../evil\nversion = 1-1\n", expect="package name")

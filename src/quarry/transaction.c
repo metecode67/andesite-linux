@@ -494,6 +494,18 @@ static void remove_old_files(const char *name, manifest *old, manifest *new, con
 	}
 }
 
+static void load_stage_prefix(void)
+{
+	char *p = read_at(state_fd, "journal/stage", NULL);
+	stage_prefix_reset();
+	if (p) {
+		char *nl = strchr(p, '\n');
+		if (nl)
+			*nl = 0;
+		stage_prefix_set(p);
+	}
+}
+
 /* Step 4. Repeatable: also used for recovery. */
 static void commit(const char *name)
 {
@@ -503,6 +515,7 @@ static void commit(const char *name)
 	manifest *m = manifest_parse(read_at(state_fd, "journal/files", NULL), name);
 	if (len != m->n)
 		die("the journal in /" STATE_DIR "/journal is damaged");
+	load_stage_prefix();
 	pkg *old = db_find(name);
 	note_changes(old ? db_files(old) : NULL, m);
 	for (size_t i = 0; i < m->n; i++) {
@@ -586,6 +599,8 @@ static void install_one(pkg *p)
 		write_at(j, "install", p->install, strlen(p->install), false);
 	char *info = xasprintf("%sreason = %s\n", p->info, p->explicit_ ? "explicit" : "dependency");
 	write_at(j, "info", info, strlen(info), true);
+	stage_prefix_new();
+	write_at(j, "stage", stage_prefix_get(), strlen(stage_prefix_get()), false);
 	crash_point("journal");
 	archive_stage(p);
 	crash_point("staged");
@@ -631,6 +646,7 @@ void transaction_recover(void)
 			commit(p->name);
 		} else {
 			if (files) {
+				load_stage_prefix();
 				manifest *m = manifest_parse(files, "journal");
 				const char *base;
 				for (size_t i = 0; i < m->n; i++) {

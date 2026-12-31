@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zstd.h>
@@ -235,12 +236,39 @@ pkg *archive_open_local(const char *path)
 	return q;
 }
 
+static char stage_prefix[40] = ".quarry~";
+
+void stage_prefix_reset(void)
+{
+	strcpy(stage_prefix, ".quarry~");
+}
+
+const char *stage_prefix_get(void)
+{
+	return stage_prefix;
+}
+
+void stage_prefix_set(const char *s)
+{
+	if (!*s || strlen(s) >= sizeof stage_prefix || strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789-~._") != strlen(s))
+		die("bad staging prefix in /" STATE_DIR "/journal");
+	strcpy(stage_prefix, s);
+}
+
+void stage_prefix_new(void)
+{
+	uint64_t r;
+	if (getrandom(&r, sizeof r, 0) != sizeof r)
+		die("no random numbers: %s", strerror(errno));
+	snprintf(stage_prefix, sizeof stage_prefix, ".quarry-%016llx~", (unsigned long long)r);
+}
+
 const char *stage_name(size_t i)
 {
-	static char n[2][40];
+	static char n[2][64];
 	static int k;
 	k = !k;
-	snprintf(n[k], sizeof n[k], ".quarry~%zu", i);
+	snprintf(n[k], sizeof n[k], "%s%zu", stage_prefix, i);
 	return n[k];
 }
 
@@ -329,8 +357,7 @@ void archive_stage(pkg *p)
 			continue;
 		}
 		const char *tmp = stage_name(i);
-		if (unlinkat(dir, tmp, 0) && errno != ENOENT)
-			die("cannot remove /%s: %s", e->path, strerror(errno));
+		/* O_EXCL/linkat below refuse to reuse an existing path. */
 		if (a->type == '0' && e->type == 'f') {
 			stage_file(a, e, dir, tmp);
 		} else if (a->type == '2' && e->type == 'l') {
