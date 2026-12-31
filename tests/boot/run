@@ -11,11 +11,13 @@ import argparse
 import array
 import concurrent.futures
 import http.server
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -505,35 +507,84 @@ def live_desktop_std_vga(ctx, work):
         power_off_from_terminal(vm)
 
 
-def loudest(wav):
-    """The highest of the 16-bit samples in a WAV file that QEMU wrote; 0 is silence."""
-    data = wav.read_bytes()[44:] if wav.is_file() else b""
-    samples = array.array("h", data[:len(data) & ~1])
-    if sys.byteorder == "big":
-        samples.byteswap()
-    return max(map(abs, samples), default=0)
+# Keep an emulated output on the guest, but don't record it at boot or login.
+# Only a reader action below starts a short capture of that VM's playback.
+READER_CARD = ("-audiodev", "none,id=reader", "-device", "intel-hda", "-device", "hda-output,audiodev=reader")
+
+
+def audio_peak(stream):
+    """Peak of newly written QEMU signed 16-bit little-endian samples, in bounded reads."""
+    peak = 0
+    start = stream.tell()
+    end = stream.seek(0, os.SEEK_END)
+    stream.seek(start)
+    left = (end - start) & ~1  # leave any half-written sample for the next poll
+    while left > 0:
+        data = stream.read(min(left, 64 * 1024))
+        if not data:
+            break
+        samples = array.array("h", data)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        peak = max(peak, max(map(abs, samples)))
+        left -= len(data)
+    return peak
+
+
+def check_reader_output(vm, wav, start, prompt, *, discard=False):
+    """Look for sound only during the reader action, not a boot chime or login."""
+    def monitor(command):
+        reply = vm.command("human-monitor-command", **{"command-line": command})
+        check(not reply.strip(), f"{vm.name}: audio monitor: {reply.strip()}")
+
+    # wavcapture truncates the file and attaches to the selected audio backend.
+    # The 8.2 QEMU in the build uses a 44-byte PCM header, finalized on stop.
+    monitor(f"wavcapture {json.dumps(str(wav), ensure_ascii=False)} reader 44100 16 2")
+    try:
+        with wav.open("rb") as stream:
+            if discard:
+                wav.unlink()  # Only our and QEMU's open descriptors can access it.
+            stream.seek(44)
+            quiet = time.monotonic()
+            end = quiet + 60 * SLOW
+            # Ignore queued output already in the audio pipeline. A peak in
+            # this baseline can never satisfy the cue below.
+            while True:
+                time.sleep(0.5)
+                now = time.monotonic()
+                if audio_peak(stream) > 1000:
+                    quiet = now
+                check(now < end, f"{vm.name}: audio did not settle before the reader action")
+                if now - quiet >= 2 * SLOW:
+                    break
+            start()
+            while True:
+                peak = audio_peak(stream)
+                if peak > 1000:
+                    say(f"{vm.name}: sound after reader action (PCM peak {peak})")
+                    return
+                check(time.monotonic() < end, f"{vm.name}: no sound after the reader action")
+                time.sleep(2)
+                prompt()
+    finally:
+        monitor("stopcapture 0")  # the only capture in this test VM
 
 
 @test("desktop")
 def screen_reader(ctx, work):
     """The keys that start speech in the live system, and whether the sound card gets to play it."""
-    speech = Path(work) / "speech.wav"
-    with VM(work, "screen-reader", iso=ctx.iso, memory=3072, log=say,
-            extra=["-audiodev", f"wav,id=sound,path={speech}", "-device", "intel-hda", "-device", "hda-output,audiodev=sound"]) as vm:
+    with VM(work, "screen-reader", iso=ctx.iso, memory=3072, log=say, extra=READER_CARD) as vm:
         vm.wait_picture("grub", 60)
         vm.key("ret")
         wait_desktop(vm, "welcome", 90)
-        vm.key("meta_l", "alt", "s")
-        end = time.time() + 60 * SLOW
-        while time.time() < end and loudest(speech) < 1000:
-            time.sleep(2)
-            vm.key("tab")
+        check_reader_output(vm, Path(work) / "speech.wav",
+                            lambda: vm.key("meta_l", "alt", "s"), lambda: vm.key("tab"))
         vm.screenshot("spoken-to")
         vm.key("meta_l", "ret")
         time.sleep(4 * SLOW)
-        vm.type("(pgrep -f /usr/bin/orca && echo reader-runs) >/tmp/o; doas cp /tmp/o /dev/ttyS0\n")
-        vm.expect("reader-runs", 30)
-        check(loudest(speech) > 1000, "the screen reader runs, but nothing was to be heard")
+        vm.type("(echo; pgrep -u $(id -u) -f '/usr/bin/[o]rca([[:space:]]|$)' >/dev/null && echo reader-runs) "
+                ">/tmp/o; doas cp /tmp/o /dev/ttyS0\n")
+        vm.expect(r"(?m)^reader-runs$", 30)
         power_off_seen(vm)
 
 
@@ -701,21 +752,26 @@ def first_start(ctx, work):
         vm.type(PASSWORD)
         shoot(973, 684, "6-look")
         shoot(724, 521, "6-look-dock")  # "Menu bar and dock"
-        # Ask for the reader after entering the account details. Neither of the
-        # installed VMs has an audio recording or playback device: this checks
-        # the native process and settings, not intelligible speech or passwords.
+        # Enable the reader after the account details. No recording during setup.
         vm.key("meta_l", "alt", "s")
         time.sleep(2 * SLOW)
         shoot(973, 684, "desktop", 12)
         check_first_start_desktop(vm)
         power_off_seen(vm)
     # The chosen look and screen reader must still be active after a disk-only boot.
-    with VM(work, "first-start-reboot", disks=[disk], memory=3072, log=say) as vm:
+    with VM(work, "first-start-reboot", disks=[disk], memory=3072, log=say, extra=READER_CARD) as vm:
         wait_desktop(vm, "login-screen", 120)
         vm.type(PASSWORD + "\n")
         time.sleep(20 * SLOW)
         vm.screenshot("desktop")
         check_first_start_desktop(vm)
+        # Both login and doas are over; don't retain even a buffered utterance.
+        # A quiet baseline and new sound test output, not the words spoken.
+        def tell_time():
+            vm.key("insert", "t")
+        with tempfile.TemporaryDirectory(prefix="andesite-reader-") as tmp:
+            check_reader_output(vm, Path(tmp) / "probe.wav", tell_time, tell_time, discard=True)
+        vm.key("ctrl", "u")  # clear terminal input if a key reached it
         power_off_seen(vm)
 
 

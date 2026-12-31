@@ -94,6 +94,7 @@ test-installer:
 
 test-boot-tools:
 	python3 -B tests/boot/test_harness.py
+	python3 -B tests/boot/test_reader_output.py
 	python3 -B tests/boot/test_serial_getty.py
 	python3 -B tests/boot/test_boot_scripts.py
 
