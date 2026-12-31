@@ -46,6 +46,35 @@ class Lint(unittest.TestCase):
         self.recipe("app", source + f'sha256=("{"1" * 64}")\n')
         self.lint("app")
 
+    def test_conflicting_remote_source_names_are_errors(self):
+        def remote(name, checksum, local_name="shared-1.tar.gz"):
+            self.recipe(name, f'sources=("{local_name}::https://example.org/{name}/archive.tar.gz")\n'
+                        f'sha256=("{checksum}")\npackage() {{ :; }}')
+
+        remote("one", "a" * 64)
+        # Different upstream URLs may really provide the same archive.
+        remote("two", "a" * 64)
+        self.lint()
+        remote("two", "b" * 64)
+        out = self.lint("one", status=1)
+        self.assertIn("shared-1.tar.gz", out)
+        self.assertIn("different checksums", out)
+        self.assertIn("two", out)
+        self.assertIn("one", self.lint("two", status=1))
+        self.assertIn("2 errors", self.lint(status=1))
+
+        # Explicitly distinct cache names solve the conflict.
+        remote("two", "b" * 64, "two-1.tar.gz")
+        self.recipe("local", "sources=(shared-1.tar.gz)\npackage() { :; }",
+                    {"shared-1.tar.gz": "local to this recipe"})
+        self.lint()
+
+    def test_conflicting_remote_source_names_within_one_recipe(self):
+        self.recipe("app", 'sources=("https://example.org/a/shared-1.tar.gz" '
+                    '"https://example.org/b/shared-1.tar.gz")\n'
+                    f'sha256=("{"a" * 64}" "{"b" * 64}")\npackage() {{ :; }}')
+        self.assertIn("shared-1.tar.gz", self.lint("app", status=1))
+
     def test_license_identifiers_are_checked_against_spdx(self):
         # tzdata used the non-SPDX name Public-Domain until 0a674b5.
         self.recipe("app", license='"Public-Domain AND BSD-3-Clause"')
