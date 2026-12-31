@@ -1406,6 +1406,21 @@ class Interruptions(Base):
         self.assertEqual(sorted(self.installed()), ["a", "b", "c"])
         self.assert_clean()
 
+    def test_recovery_does_not_undo_the_version_before(self):
+        # Its record, which has just been replaced, says which directories were new when it was installed.
+        private = self.root / "var/lib/private"
+        private.mkdir(parents=True)
+        for v in ("1-1", "2-1"):
+            self.pkg("a", v, files={"var/lib/private": D(0o700), "srv/empty": D(), "usr/bin/a": F(v)})
+            self.index()
+            self.r("install", "a", ok=None, env={"QUARRY_CRASH": "recorded"} if v == "2-1" else {})
+        self.q("clean")
+        self.assertEqual(self.installed(), {"a": "2-1"})
+        self.assertTrue((self.root / "srv/empty").is_dir())
+        self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o700)
+        self.assertEqual(sorted(p.name for p in (self.root / "var/lib/quarry/installed/a").iterdir()), ["files", "info"])
+        self.assert_clean()
+
     def test_moved_conffile_is_kept_after_a_crash(self):
         # Its new package does not mark it as configuration, and its old one no longer has it.
         self.pkg("a", "1-1", files={"etc/x": F("one"), "usr/bin/a": F("")}, conffile="/etc/x")

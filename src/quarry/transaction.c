@@ -661,6 +661,14 @@ static void staging_failed(void)
 	pending_run();
 }
 
+/* A record needs no more of its time as a journal; the plan goes last. */
+static void record_done(const char *rec)
+{
+	static const char *const names[] = { "dirs", "stage", "plan" };
+	for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+		unlinkat(state_fd, xasprintf("%s/%s", rec, names[i]), 0);
+}
+
 /* Step 4. Repeatable: also used for recovery. */
 static void commit(const char *name)
 {
@@ -725,8 +733,8 @@ static void commit(const char *name)
 			die("cannot record %s: %s", name, strerror(errno));
 	}
 	crash_point("recorded");
-	unlinkat(state_fd, xasprintf("%s/plan", rec), 0);
-	remove_tree_at(state_fd, "journal");
+	remove_tree_at(state_fd, "journal"); /* while the plan is there, this is known to be the old record */
+	record_done(rec);
 }
 
 static void replace_installed(pkg *p)
@@ -892,11 +900,13 @@ void transaction_recover(void)
 	if (!faccessat(state_fd, "journal", F_OK, 0)) {
 		char *info = read_at(state_fd, "journal/info", &n);
 		char *files = info ? read_at(state_fd, "journal/files", NULL) : NULL;
-		if (files && !faccessat(state_fd, "journal/plan", F_OK, 0)) {
-			pkg *p = pkg_parse(info, n, "journal");
+		pkg *p = files ? pkg_parse(info, n, "journal") : NULL;
+		if (p && !faccessat(state_fd, "journal/plan", F_OK, 0)) {
 			note("finishing the interrupted installation of %s %s", p->name, p->version);
 			commit(p->name);
-		} else
+		} else if (p && !faccessat(state_fd, xasprintf("installed/%s/plan", p->name), F_OK, 0))
+			remove_tree_at(state_fd, "journal"); /* the old record, which the new one has replaced */
+		else
 			undo_staging();
 		fs_forget();
 		db_reload();
@@ -907,7 +917,8 @@ void transaction_recover(void)
 		remove_tree_at(state_fd, "replaced");
 	/* The record moved but its plan file was not yet deleted. */
 	for (size_t i = 0; i < ninstalled; i++)
-		unlinkat(state_fd, xasprintf("installed/%s/plan", installed[i]->name), 0);
+		if (!faccessat(state_fd, xasprintf("installed/%s/plan", installed[i]->name), F_OK, 0))
+			record_done(xasprintf("installed/%s", installed[i]->name));
 	removing_finish();
 	if (removed_late.n) {
 		db_reload();
