@@ -449,7 +449,7 @@ static Task *wanted_task(Bar *bar, GHashTable *want, GPtrArray *order, GPtrArray
         t = task_new(bar, key);
         g_hash_table_insert(bar->by_key, t->key, t);
     }
-    g_hash_table_add(want, t->key);
+    g_hash_table_insert(want, t->key, t);
     g_ptr_array_add(order, t);
     g_ptr_array_add(order_apps, app);
     return t;
