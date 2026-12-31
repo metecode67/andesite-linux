@@ -620,6 +620,13 @@ static void connected(GObject *o, GAsyncResult *res, gpointer call)
 	iwd_done(o, res, call);
 }
 
+static void forgotten(GObject *o, GAsyncResult *res, gpointer network)
+{
+	g_autoptr(GDBusProxy) p = network;
+	g_autoptr(GVariant) r = g_dbus_proxy_call_finish(G_DBUS_PROXY(o), res, NULL);
+	g_dbus_proxy_call(p, "Connect", NULL, 0, 60000, NULL, connected, connecting.call);
+}
+
 static void connect_wifi(Call *c)
 {
 	const char *ssid, *pass;
@@ -659,7 +666,9 @@ static void connect_wifi(Call *c)
 		if (known && *pass) { /* a new password replaces the stored one */
 			g_autoptr(GDBusProxy) k = iwd_at(known, IWD ".KnownNetwork");
 			if (k) {
-				g_autoptr(GVariant) r = g_dbus_proxy_call_sync(k, "Forget", NULL, 0, 3000, NULL, NULL);
+				g_dbus_proxy_call(k, "Forget", NULL, 0, 3000, NULL, forgotten, g_steal_pointer(&p));
+				refresh();
+				return;
 			}
 		}
 		g_dbus_proxy_call(p, "Connect", NULL, 0, 60000, NULL, connected, c);

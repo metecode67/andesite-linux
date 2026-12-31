@@ -628,7 +628,7 @@ class NetworkTest(Base):
         self.put("etc/dhcpcd.conf", "hostname\n")
 
     def before_daemon(self):
-        self.iwd = self.spawn(PY, "-I", HERE / "fake_iwd.py", self.address, stdout=subprocess.PIPE, text=True)
+        self.iwd = self.spawn(PY, "-I", HERE / "fake_iwd.py", self.address, self.t / "slow", stdout=subprocess.PIPE, text=True)
 
     def networks(self):
         return {n["ssid"]: n for n in self.ben.call("Network.ListWifi")}
@@ -666,6 +666,16 @@ class NetworkTest(Base):
         self.ben.call("Network.ScanWifi")
         log = (self.t / "log").read_text()
         self.assertNotIn("horse", log)
+
+    def test_new_password_keeps_nobody_waiting(self):
+        self.wait(lambda: len(self.networks()) == 4)
+        self.ben.call("Network.ConnectWifi", "ss", "Home", "correct horse")
+        self.wait(lambda: self.networks()["Home"]["known"])
+        (self.t / "slow").write_text("1")  # iwd takes a second to forget the old password
+        took, waited = self.meanwhile(lambda: self.ben.call("Network.ConnectWifi", "ss", "Home", "correct horse"), self.anna)
+        self.assertGreater(took, 0.9)
+        self.assertLess(waited, took / 2)
+        self.assertEqual(self.iwd.stdout.readline() + self.iwd.stdout.readline(), "passphrase correct horse\n" * 2)
 
     def test_wifi_off(self):
         self.wait(lambda: self.networks())

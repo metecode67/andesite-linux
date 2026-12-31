@@ -1,5 +1,8 @@
-"""A stand-in for iwd: one adapter and four networks. Prints a line for each connection attempt."""
+"""A stand-in for iwd: one adapter and four networks. Prints a line for each connection attempt.
+While the file named by the second argument exists, it takes a second to forget a network."""
+import os
 import sys
+import time
 
 import dbus
 import dbus.mainloop.glib
@@ -145,6 +148,8 @@ class Known(Obj):
 
     @dbus.service.method(I + ".KnownNetwork")
     def Forget(self):
+        if os.path.exists(sys.argv[2]):
+            time.sleep(1)
         self.net.change(I + ".Network", KnownNetwork=None)
         self.drop()
 
