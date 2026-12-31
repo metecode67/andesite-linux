@@ -387,6 +387,254 @@ install_boot
         self.assertLess(log.index("mount /dev/data1 "), log.index("mount /dev/data3 "))
         self.assertIn("SWAP=0", log)
 
+    def test_partition_disk_gpt_plans_and_wipe_order(self):
+        for disk, resolved, encrypt in (
+            ("/dev/data", "/dev/data", False),
+            ("/dev/disk/by-id/ata-disk", "/dev/nvme0n1", True),
+        ):
+            with self.subTest(disk=disk, encrypt=encrypt):
+                out = self.shell(f'''
+readlink() {{ printf '%s\\n' "{resolved}"; }}
+lsblk() {{ case $1 in -nrpo) printf '%s\\n' "{resolved}" "{resolved}1" "{resolved}2" ;; *) exit 90 ;; esac; }}
+sleep() {{ :; }}
+run() {{ echo "RUN $*"; }}
+sfdisk() {{ printf 'SFDISK_ARGS %s\\n' "$*"; cat; }}
+fail() {{ echo "FAIL $*"; cat "$LOG"; exit 1; }}
+DISK={disk}
+ENCRYPT={'yes' if encrypt else 'no'}
+PASSPHRASE=secret
+partition_disk
+''', success=False)
+                lines = out.splitlines()
+                for expected in (f"RUN wipefs -a {resolved}1", f"RUN wipefs -a {resolved}2",
+                                 f"wipefs -a {resolved}", f"RUN partprobe {resolved}",
+                                 "RUN udevadm settle --timeout=20",
+                                 f"SFDISK_ARGS --wipe always --wipe-partitions always {resolved}"):
+                    self.assertIn(expected, lines)
+                self.assertLess(lines.index(f"RUN wipefs -a {resolved}1"), lines.index(f"wipefs -a {resolved}"))
+                self.assertLess(lines.index(f"RUN wipefs -a {resolved}2"), lines.index(f"wipefs -a {resolved}"))
+                for text in ("label: gpt", "BIOS boot", "EFI system", "Andesite root"):
+                    self.assertIn(text, out)
+                if encrypt:
+                    for text in ("Andesite boot", "size=1GiB", "BC13C2FF", "CA7D7CCB"):
+                        self.assertIn(text, out)
+                else:
+                    self.assertNotIn("Andesite boot", out)
+                    self.assertNotIn("size=1GiB", out)
+                    self.assertIn("4F68BCE3", out)
+                self.assertIn(f"FAIL The new partitions of {resolved} did not appear.", out)
+
+    def test_mount_manual_formats_and_fstab(self):
+        out = self.shell(r'''
+blkid() {
+    case $2 in
+        UUID) echo "id-${5##*/}" ;;
+        TYPE) case $5 in /dev/data3) echo btrfs ;; /dev/data4) echo vfat ;; *) echo ext4 ;; esac ;;
+    esac
+}
+MOUNTS='/dev/data4:/boot/efi:keep /dev/data3:/boot:btrfs /dev/data1:/:ext4'
+mount_manual
+printf 'FSTAB:\n%s' "$FSTAB"
+printf 'ROOT:%s MOUNTED:%s\n' "$ROOT_DEV" "$MOUNTED"
+''')
+        lines = out.splitlines()
+        self.assertIn("mkfs.ext4 -q -F /dev/data1", lines)
+        self.assertIn("mkfs.btrfs -f /dev/data3", lines)
+        self.assertFalse(any(line.startswith("mkfs.fat") for line in lines))
+        self.assertLess(out.index("mount /dev/data1 "), out.index("mount /dev/data3 "))
+        self.assertLess(out.index("mount /dev/data3 "), out.index("mount /dev/data4 "))
+        self.assertIn("UUID=id-data1 / ext4 rw,relatime 0 1", lines)
+        self.assertIn("UUID=id-data3 /boot btrfs rw,relatime 0 2", lines)
+        self.assertIn("UUID=id-data4 /boot/efi vfat rw,nofail,umask=0077 0 2", lines)
+        self.assertIn("ROOT:/dev/data1 MOUNTED:1", lines)
+
+    def test_make_swap_sizes_and_room(self):
+        def swap(value, free, ram):
+            return self.shell(f'''
+df() {{ printf 'Filesystem 1M used avail capacity mounted\\nfs 0 0 {free} 0% /\\n'; }}
+awk() {{ if [[ "$*" == *MemTotal* ]]; then echo {ram}; else command awk "$@"; fi; }}
+FSTAB=
+SWAP={value}
+T=$ANDESITE_TARGET
+make_swap
+printf 'FSTAB:%s:|\\n' "$FSTAB"
+cat "$LOG" 2>/dev/null || true
+''')
+        for value, free, ram, expected in (
+            ("auto", 100000, 8192, "4096MiB"),
+            ("auto", 100000, 2048, "2048MiB"),
+            ("auto", 4096, 8192, "512MiB"),
+            ("auto", 100000, 100, None),
+            ("0", 100000, 8192, None),
+            ("512", 2000, 8192, "512MiB"),
+            ("5000", 20000, 8192, "5000MiB"),
+        ):
+            with self.subTest(value=value, free=free, ram=ram):
+                out = swap(value, free, ram)
+                if expected is None:
+                    self.assertNotIn("fallocate", out)
+                    self.assertNotIn("/swapfile", out)
+                else:
+                    self.assertIn(f"fallocate -l {expected}", out)
+                    self.assertIn("chmod 600", out)
+                    self.assertIn("mkswap", out)
+                    self.assertIn("/swapfile none swap defaults 0 0", out)
+        out = swap("512", 1000, 8192)
+        self.assertNotIn("fallocate", out)
+        self.assertIn("no room for 512 MiB of swap", out)
+
+    def test_mount_kernel_mounts_required_trees(self):
+        out = self.shell(r'''
+run() { echo "RUN $*"; }
+mount_kernel
+''')
+        for expected in ("mount -t proc proc ", "mount --rbind /sys ", "mount --rbind /dev ",
+                         "mount -t tmpfs -o mode=0755 tmpfs ", "RUN mount --bind /run/udev "):
+            self.assertIn(expected, out)
+        self.assertEqual(out.count("RUN mount --make-rslave"), 2)
+        first_slave = out.index("RUN mount --make-rslave")
+        second_slave = out.index("RUN mount --make-rslave", first_slave + 1)
+        self.assertLess(out.index("mount --rbind /sys "), first_slave)
+        self.assertLess(first_slave, out.index("mount --rbind /dev "))
+        self.assertLess(out.index("mount --rbind /dev "), second_slave)
+
+    def test_install_packages_sets_kernel_hook_guard(self):
+        out = self.shell(r'''
+REPO_ARGS=(--repo /repo)
+INSTALL_LIST=(base vim)
+run() { echo "RUN $*"; }
+install_packages
+test -f "$T/etc/andesite/no-kernel-hook" && echo GUARD
+''')
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("RUN quarry --yes --root "))
+        self.assertTrue(lines[0].endswith(" --repo /repo -- install base vim"))
+        self.assertEqual(lines[1], "GUARD")
+
+    def test_select_packages_adds_firmware_cryptsetup_and_extras(self):
+        standard = [word for line in (LIB / "profiles/standard").read_text().splitlines()
+                    for word in line.split("#", 1)[0].split()]
+        out = self.shell(r'''
+cat() {
+    case "$*" in *"/sys/bus/pci/devices/"*) echo 0x8086 ;; *) command cat "$@" ;; esac
+}
+find_repo() { :; }
+REPO=/srv/repo
+PROFILE=standard
+ENCRYPT=yes
+PACKAGES="vim htop"
+select_packages
+printf 'ARGS=%s\n' "${REPO_ARGS[*]}"
+printf 'LIST=%s\n' "${INSTALL_LIST[*]}"
+''')
+        self.assertIn("ARGS=--repo /srv/repo", out)
+        self.assertIn("LIST=" + " ".join(standard + ["linux-firmware-intel", "cryptsetup", "vim", "htop"]), out)
+
+        minimal = [word for line in (LIB / "profiles/minimal").read_text().splitlines()
+                   for word in line.split("#", 1)[0].split()]
+        out = self.shell(r'''
+cat() { echo 0x8086; }
+find_repo() { :; }
+REPO=/srv/repo
+PROFILE=minimal
+ENCRYPT=yes
+PACKAGES=
+select_packages
+printf 'LIST=%s\n' "${INSTALL_LIST[*]}"
+''')
+        self.assertIn("LIST=" + " ".join(minimal + ["cryptsetup"]), out)
+
+        for bad in ("-vim", "./vim.qpk", "tools/vim"):
+            with self.subTest(package=bad):
+                out = self.shell(f'''
+find_repo() {{ :; }}
+REPO=/srv/repo
+PROFILE=minimal
+PACKAGES='{bad}'
+select_packages 2>&1
+echo "rc=$?"
+''')
+                self.assertIn(f"Expected a repository package name, got {bad}", out)
+                self.assertIn("rc=1", out)
+
+    def test_prepare_packages_network_and_local(self):
+        preamble = r'''
+select_packages() { find_repo; REPO_ARGS=(--repo "$REPO"); INSTALL_LIST=(core vim); }
+quarry() { echo "QUARRY $*"; }
+'''
+        self.assertEqual(self.shell(preamble + "REPO=https://example.invalid/r\ncheck=1\nprepare_packages\n"), "")
+        out = self.shell(preamble + "REPO=https://example.invalid/r\ncheck=\nprepare_packages\n")
+        self.assertIn("--repo https://example.invalid/r", out)
+        self.assertIn("--dry-run", out)
+        self.assertIn("-- install core vim", out)
+        self.assertNotIn("--download-only", out)
+
+        out = self.shell(preamble + "REPO=/srv/local\ncheck=1\nprepare_packages\n")
+        self.assertIn("--repo /srv/local", out)
+        self.assertIn("--download-only", out)
+        self.assertIn("-- install core vim", out)
+
+        out = self.shell(preamble + "REPO=file:///srv/local\ncheck=1\nprepare_packages\n")
+        self.assertIn("--repo /srv/local", out)
+        self.assertIn("--download-only", out)
+
+    def test_print_disks_interface(self):
+        out = self.shell(r'''
+lsblk() {
+    case "$*" in
+        "-dnbpo NAME,SIZE,TYPE,RO,MODEL")
+            printf '%s\n' \
+                '/dev/data 34359738368 disk 0 Model A' \
+                '/dev/live 34359738368 disk 0 Live Disk' \
+                '/dev/loop0 34359738368 disk 0 Loop' \
+                '/dev/zram0 34359738368 disk 0 Zram' \
+                '/dev/ro 34359738368 disk 1 Read Only' \
+                '/dev/small 100000000 disk 0 Small' ;;
+        "-nro FSTYPE,LABEL /dev/data") printf 'ext4 root\n\n' ;;
+        *) exit 90 ;;
+    esac
+}
+printf 'LIST\n'; list_disks
+printf 'DISKS\n'; print_disks
+''')
+        self.assertEqual(out.splitlines(), [
+            "LIST",
+            "/dev/data 34359738368 disk 0 Model A",
+            "/dev/live 34359738368 disk 0 Live Disk",
+            "DISKS",
+            "/dev/data\t34359738368\tModel A\troot (ext4)",
+        ])
+
+    def test_confirmation_requires_erase_in_disk_mode(self):
+        setup = r'''
+lsblk() { printf 'ext4 8G old\n'; }
+ans="$T/ans"
+printf 'wrong\nERASE\n' > "$ans"
+n=0
+ui_input() { n=$((n + 1)); REPLY=$(sed -n "${n}p" "$ans"); echo "INPUT:$1"; }
+ui_yesno() { printf 'YESNO:%s\n%s\n' "$2" "$3"; return 0; }
+HOSTNAME=rock TIMEZONE=Europe/Istanbul KEYMAP=us USER_NAME=ada ROOT_PASSWORD=root
+'''
+        out = self.shell(setup + "MODE=disk DISK=/dev/data ENCRYPT=yes\nconfirm && echo CONFIRMED\n")
+        self.assertIn("EVERYTHING ON /dev/data WILL BE ERASED.", out)
+        self.assertIn("It now has these file systems:", out)
+        self.assertIn("ext4 8G old", out)
+        self.assertIn("User        ada, and root", out)
+        self.assertEqual(out.count("INPUT:Last question"), 2)
+        self.assertIn("CONFIRMED", out)
+
+        declined = self.shell(setup + "MODE=disk DISK=/dev/data\nui_yesno() { return 1; }\nif confirm; then echo CONFIRMED; else echo DECLINED; fi\n")
+        self.assertIn("DECLINED", declined)
+        self.assertNotIn("INPUT:Last question", declined)
+        self.assertNotIn("CONFIRMED", declined)
+
+        manual = self.shell(setup + "MODE=manual MOUNTS=/dev/data1:/:ext4\nui_yesno() { printf \"YESNO:%s\\n%s\\n\" \"$2\" \"$3\"; return 0; }\nconfirm && echo CONFIRMED\n")
+        self.assertIn("Partitions marked with a format will be erased.", manual)
+        self.assertNotIn("EVERYTHING ON", manual)
+        self.assertNotIn("INPUT:Last question", manual)
+        self.assertIn("CONFIRMED", manual)
+
 
 class WriteFailures(unittest.TestCase):
     """A target that fills up must stop the install, not be called a success."""
@@ -433,6 +681,260 @@ install_boot
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("Cannot write /etc/mkinitramfs.conf", r.stderr)
         self.assertNotIn("in_target", r.stdout)
+
+
+class Validation(unittest.TestCase):
+    BASE = r'''
+MODE=manual
+MOUNTS=/dev/data1:/:ext4
+BOOT_DISK=none
+USER_NAME=ada
+USER_PASSWORD=pw
+check_profile() { :; }
+'''
+
+    def validate(self, extra=""):
+        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB))
+        r = subprocess.run(["bash", "-c", STUBS + self.BASE + extra + "\nvalidate"],
+                           env=env, text=True, capture_output=True, timeout=5)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_accepts_valid_answers_and_reports_invalid_values(self):
+        self.assertEqual(self.validate(), "")
+        cases = (
+            ("ENCRYPT=maybe", "ENCRYPT must be yes or no"),
+            ("ENCRYPT=yes", "ENCRYPT needs a PASSPHRASE"),
+            ("ENCRYPT=yes\nPASSPHRASE=x", "ENCRYPT works only with MODE=disk"),
+            ("SWAP=few", "SWAP must be auto or a number of MiB"),
+            ("HOSTNAME=bad_host", "not a valid host name"),
+            ("HOSTNAME=-bad", "not a valid host name"),
+            ("TIMEZONE=No/Such", "unknown time zone No/Such"),
+            ("KEYMAP=../x", "bad keymap name ../x"),
+            ("PROFILE=server", "PROFILE must be minimal, standard or desktop"),
+            ("USER_NAME=Root", "cannot be used as a user name"),
+            ("USER_NAME=ada\nUSER_PASSWORD=", "the user ada needs a password"),
+            ("USER_NAME=\nUSER_PASSWORD=\nROOT_PASSWORD=\nPROFILE=minimal",
+             "set ROOT_PASSWORD or USER_NAME"),
+            ("XKB_LAYOUT=US", "bad keyboard layout US"),
+            ("XKB_VARIANT=bad.variant", "bad keyboard variant bad.variant"),
+            ("LANGUAGE=en_US.utf8", "LANGUAGE must look like de_DE.UTF-8"),
+            ("USER_ADMIN=maybe", "USER_ADMIN must be yes or no"),
+            ("SSH=maybe", "SSH must be yes or no"),
+            ("AUTOLOGIN=maybe", "AUTOLOGIN must be yes or no"),
+            ("SCREEN_READER=maybe", "SCREEN_READER must be yes or no"),
+            ("COLOR_SCHEME=blue", "COLOR_SCHEME must be dark, light or auto"),
+            ("ACCENT=orange", "unknown ACCENT orange"),
+            ("DESKTOP_STYLE=panel", "DESKTOP_STYLE must be taskbar or dock"),
+            ("ROOT_PASSWORD=\nUSER_ADMIN=no",
+             "without a root password the user must be an administrator"),
+            ("USER_FULLNAME=Ada:Lovelace", "full name must not have a colon or comma"),
+            ("USER_FULLNAME=Ada,Lovelace", "full name must not have a colon or comma"),
+            ("FINISH=halt", "FINISH must be reboot, poweroff or nothing"),
+        )
+        for extra, expected in cases:
+            with self.subTest(extra=extra):
+                self.assertIn(expected, self.validate(extra))
+
+
+class Configuration(unittest.TestCase):
+    def run_target(self, setup, commands, returncode=0):
+        with tempfile.TemporaryDirectory() as target:
+            t = Path(target)
+            setup(t)
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), ANDESITE_TARGET=target)
+            r = subprocess.run(["bash", "-c", STUBS + commands], env=env,
+                               text=True, capture_output=True, timeout=5)
+            files = {}
+            for p in t.rglob("*"):
+                rel = str(p.relative_to(t))
+                if p.is_symlink():
+                    files[rel] = "-> " + os.readlink(p)
+                elif p.is_file():
+                    files[rel] = p.read_text()
+            self.assertEqual(r.returncode, returncode, r.stderr + r.stdout)
+            return r, files
+
+    @staticmethod
+    def setup_config(t):
+        (t / "etc/andesite").mkdir(parents=True)
+        (t / "etc/fstab").write_text("# keep me\n")
+        (t / "etc/hosts").write_text("127.0.0.1 localhost\n127.0.1.1 old oldhost\n")
+        (t / "etc/vconsole.conf").write_text("KEYMAP=old\nFONT=lat0-16\nXKBLAYOUT=old\nXKBVARIANT=old\n")
+        (t / "etc/locale.conf").write_text("LANG=C.UTF-8\n")
+        (t / "etc/group").write_text("root:x:0:\nwheel:x:10:\nadm:x:4:\nvideo:x:44:\naudio:x:29:\n")
+
+    @staticmethod
+    def setup_boot(t):
+        (t / "etc/default").mkdir(parents=True)
+        (t / "etc/andesite").mkdir(parents=True)
+        (t / "etc/mkinitramfs.conf").write_text("CRYPTSETUP=auto\nMODULES=generic\n")
+        (t / "etc/default/grub").write_text(
+            'GRUB_TIMEOUT=4\nGRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n'
+            '#GRUB_TERMINAL="console serial"\n#GRUB_SERIAL_COMMAND="serial --unit=0 --speed=115200"\n')
+
+    def test_configure_system_writes_core_and_desktop_settings(self):
+        r, files = self.run_target(self.setup_config, r'''
+PROFILE=desktop
+FSTAB="UUID=root / ext4 rw,relatime 0 1"$'\n'
+HOSTNAME=host.example.org
+TIMEZONE=Europe/Istanbul
+KEYMAP=us
+XKB_LAYOUT=de
+XKB_VARIANT=neo
+LANGUAGE=de_DE.UTF-8
+ROOT_PASSWORD=rootpw
+USER_NAME=ada
+USER_FULLNAME=Ada
+USER_PASSWORD=secret
+USER_ADMIN=yes
+SSH=yes
+AUTOLOGIN=yes
+COLOR_SCHEME=light
+ACCENT=teal
+DESKTOP_STYLE=dock
+SCREEN_READER=no
+T=$ANDESITE_TARGET
+in_target() { echo "CHROOT $*"; }
+set_password() { echo "PASS $*"; }
+configure_system
+''')
+        self.assertEqual(files["etc/hostname"], "host.example.org\n")
+        self.assertTrue(files["etc/fstab"].startswith("# keep me\n"))
+        self.assertIn("UUID=root", files["etc/fstab"])
+        self.assertIn("rw,relatime", files["etc/fstab"])
+        self.assertIn("127.0.0.1 localhost", files["etc/hosts"])
+        self.assertNotIn("oldhost", files["etc/hosts"])
+        self.assertIn("127.0.1.1\thost.example.org host\n", files["etc/hosts"])
+        self.assertEqual(files["etc/localtime"], "-> ../usr/share/zoneinfo/Europe/Istanbul")
+        for line in ("KEYMAP=us\n", "FONT=lat0-16\n", "XKBLAYOUT=de\n", "XKBVARIANT=neo\n"):
+            self.assertIn(line, files["etc/vconsole.conf"])
+        self.assertEqual(files["etc/locale.conf"], "LANG=de_DE.UTF-8\n")
+        self.assertEqual(files["etc/andesite/autologin"], "ada\n")
+        self.assertEqual(files["home/ada/.config/glib-2.0/settings/keyfile"],
+                         "[org/andesite/desktop]\ncolor-scheme='light'\naccent='teal'\n"
+                         "desktop-style='dock'\nsetup-done=true\n")
+        self.assertIn("PASS root rootpw", r.stdout)
+        self.assertIn("CHROOT useradd -m -s /bin/bash -c Ada -G wheel,adm,video,audio ada", r.stdout)
+        self.assertIn("PASS ada secret", r.stdout)
+        self.assertIn("CHROOT service enable sshd", r.stdout)
+        self.assertIn("CHROOT chown -R ada: /home/ada/.config", r.stdout)
+
+    def test_configure_system_maps_keymap_and_handles_nonadmin_user(self):
+        r, files = self.run_target(self.setup_config, r'''
+PROFILE=standard
+FSTAB="UUID=root / ext4 rw,relatime 0 1"$'\n'
+HOSTNAME=andesite
+TIMEZONE=UTC
+KEYMAP=de-latin1
+XKB_LAYOUT=
+XKB_VARIANT=
+LANGUAGE=
+ROOT_PASSWORD=rootpw
+USER_NAME=bob
+USER_FULLNAME=Bob
+USER_PASSWORD=secret
+USER_ADMIN=no
+SSH=no
+T=$ANDESITE_TARGET
+grep() {
+    case "$*" in
+        *"/usr/share/andesite/keyboards"*) printf 'German\tde\t\tde-latin1\n' ;;
+        *) command grep "$@" ;;
+    esac
+}
+in_target() { echo "CHROOT $*"; }
+set_password() { echo "PASS $*"; }
+configure_system
+''')
+        for line in ("KEYMAP=de-latin1\n", "FONT=lat0-16\n", "XKBLAYOUT=de\n", "XKBVARIANT=\n"):
+            self.assertIn(line, files["etc/vconsole.conf"])
+        self.assertEqual(files["etc/locale.conf"], "LANG=C.UTF-8\n")
+        self.assertEqual(files["etc/hosts"],
+                         "127.0.0.1 localhost\n127.0.1.1\tandesite\n")
+        self.assertIn("PASS root rootpw", r.stdout)
+        self.assertIn("CHROOT useradd -m -s /bin/bash -c Bob -G video,audio bob", r.stdout)
+        self.assertIn("PASS bob secret", r.stdout)
+        self.assertNotIn("service enable sshd", r.stdout)
+        self.assertNotIn("etc/andesite/autologin", files)
+        self.assertFalse(any(name.startswith("home/bob") for name in files))
+
+    def boot_result(self, uefi, boot_disk, mountpoint="return 1",
+                    in_target='echo "CHROOT $*"', returncode=0):
+        commands = f'''
+T=$ANDESITE_TARGET
+KERNEL_OPTIONS=
+CRYPT_DEV=
+BOOT_DISK={boot_disk}
+uefi() {{ return {uefi}; }}
+in_target() {{
+{in_target}
+}}
+mountpoint() {{
+{mountpoint}
+}}
+install_boot
+'''
+        return self.run_target(self.setup_boot, commands, returncode=returncode)
+
+    def test_install_boot_encrypted_rebuilds_initramfs_and_uefi_entry(self):
+        r, files = self.run_target(self.setup_boot, r'''
+T=$ANDESITE_TARGET
+KERNEL_OPTIONS="console=ttyS0,115200 ro"
+CRYPT_DEV=/dev/data4
+BOOT_DISK=/dev/data
+uefi() { return 0; }
+in_target() { echo "CHROOT $*"; }
+mountpoint() { [[ $2 == "$T/boot/efi" ]]; }
+install_boot
+''')
+        self.assertEqual(files["etc/mkinitramfs.conf"], "CRYPTSETUP=yes\nMODULES=generic\n")
+        grub = files["etc/default/grub"]
+        self.assertIn("GRUB_CMDLINE_LINUX='cryptdevice=UUID=id-data4:cryptroot console=ttyS0,115200 ro'", grub)
+        self.assertIn('GRUB_TERMINAL="console serial"', grub)
+        self.assertIn('GRUB_SERIAL_COMMAND="serial --unit=0 --speed=115200"', grub)
+        self.assertNotIn("#GRUB_TERMINAL", grub)
+        self.assertNotIn("etc/andesite/no-kernel-hook", files)
+        calls = [
+            "CHROOT /usr/lib/andesite/kernel-hook",
+            "CHROOT grub-install --target=i386-pc /dev/data",
+            "CHROOT grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram",
+            "CHROOT grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=andesite",
+            "CHROOT grub-mkconfig -o /boot/grub/grub.cfg",
+        ]
+        positions = [r.stdout.index(call) for call in calls]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_install_boot_failures_and_uefi_fallback(self):
+        r, _ = self.boot_result(1, "/dev/data", mountpoint="return 1",
+                                in_target='echo "CHROOT $*"; [[ "$*" != *"grub-install --target=i386-pc"* ]]',
+                                returncode=1)
+        self.assertIn("BIOS boot loader could not be installed on /dev/data.", r.stderr)
+        self.assertIn("CHROOT grub-install --target=i386-pc /dev/data", r.stdout)
+        self.assertNotIn("x86_64-efi", r.stdout)
+        self.assertNotIn("grub-mkconfig", r.stdout)
+
+        r, files = self.boot_result(0, "/dev/data", mountpoint='[[ $2 == "$T/efi" ]]',
+                                    in_target='echo "CHROOT $*"; case "$*" in '
+                                              '*"grub-install --target=i386-pc"*|*"--bootloader-id=andesite"*) return 1 ;; esac')
+        log = files["andesite-install-test.log"]
+        self.assertIn("going on without the BIOS boot loader", log)
+        self.assertIn("no boot entry in the firmware; it will use the fallback path", log)
+        self.assertIn("CHROOT grub-install --target=x86_64-efi --efi-directory=/efi --removable --no-nvram", r.stdout)
+        self.assertIn("CHROOT grub-install --target=x86_64-efi --efi-directory=/efi --bootloader-id=andesite", r.stdout)
+        self.assertIn("CHROOT grub-mkconfig -o /boot/grub/grub.cfg", r.stdout)
+
+        r, _ = self.boot_result(0, "none", mountpoint="return 1", returncode=1)
+        self.assertIn("There is no EFI system partition to boot from.", r.stderr)
+        self.assertNotIn("x86_64-efi", r.stdout)
+        self.assertNotIn("grub-mkconfig", r.stdout)
+
+        r, _ = self.boot_result(0, "none", mountpoint='[[ $2 == "$T/boot/efi" ]]',
+                                in_target='echo "CHROOT $*"; [[ "$*" != *"--removable"* ]]',
+                                returncode=1)
+        self.assertIn("The UEFI boot loader could not be installed.", r.stderr)
+        self.assertIn("--removable --no-nvram", r.stdout)
+        self.assertNotIn("grub-mkconfig", r.stdout)
 
 
 if __name__ == "__main__":
