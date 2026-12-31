@@ -72,10 +72,70 @@ class Harness(unittest.TestCase):
             self.assertEqual(run(*args).returncode, 2)
         self.assertIn("no such image", run(HERE / "missing.iso").stderr)
 
+    def test_required_cases_must_run_on_the_selected_profile(self):
+        # The release wrapper names the image and chooses strictness; keep the
+        # real selection, skip, summary and exit paths, but never boot a VM.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = root / "build/images"
+            images.mkdir(parents=True)
+            (root / "distro.conf").write_text("DISTRO_VERSION=test\n")
+            desktop = images / "andesite-test-x86_64.iso"
+            standard = images / "andesite-test-standard-x86_64.iso"
+            listing = "'/andesite/repo/iwd-3.12-1.x86_64.qpk'\n"
+            for iso in (desktop, standard):
+                iso.write_text(listing)
+            # Stand-in for xorriso's listing; the image profiles and actual
+            # registered tests are otherwise interpreted by the normal runner.
+            (root / "xorriso").write_text('#!/bin/sh\ncat "$2"\n')
+            (root / "xorriso").chmod(0o755)
+            for name in ("qemu-img", "qemu-system-x86_64"):
+                (root / name).symlink_to("/bin/false")
+            runner = root / "tests/boot/run"
+            runner.parent.mkdir(parents=True)
+            runner.write_text(f"""#!{sys.executable}
+import runpy, sys
+from unittest.mock import Mock, patch
+boot = runpy.run_path({str(RUNNER)!r})
+for name, (_, needs) in boot["TESTS"].items():
+    boot["TESTS"][name] = (lambda ctx, work: None, needs)
+with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
+    sys.exit(boot["main"]())
+""")
+            runner.chmod(0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                       ANDESITE_BUILD=str(root / "build"))
+            wrapper = HERE.parents[1] / ".github/scripts/boot-image.sh"
+
+            def run(*args):
+                return subprocess.run(args, cwd=root, env=env, text=True, capture_output=True, timeout=10)
+
+            result = run(wrapper, "desktop")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("require a desktop image", result.stderr)
+            self.assertIn("screen_reader", result.stderr)
+            self.assertNotIn("PASS", result.stdout)
+            result = run(wrapper, "standard")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("PASS  live_bios ", result.stdout)
+            self.assertIn("skip (no desktop on the image)  screen_reader ", result.stdout)
+            result = run(runner, "--require-all", "-k", "screen_reader", standard)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("screen_reader", result.stderr)
+            result = run(runner, "--require-all", "-k", "live_bios", standard)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("PASS  live_bios ", result.stdout)
+            desktop.write_text(listing + "'/andesite/repo/andesite-shell-1.0-82.x86_64.qpk'\n")
+            result = run(wrapper, "desktop")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("PASS  screen_reader ", result.stdout)
+            self.assertIn("PASS  first_start ", result.stdout)
+            self.assertNotIn("skip (", result.stdout)
+
     def test_unreadable_repository(self):
         with patch("subprocess.run", return_value=SimpleNamespace(returncode=1, stderr="bad image")):
             with self.assertRaisesRegex(Failure, "bad image"):
-                boot["Context"]("broken.iso", 1234)
+                boot["Context"]("broken.iso")
 
     @patch("time.sleep")
     def test_only_a_temporary_chrony_client_can_delay_the_port_check(self, sleep):

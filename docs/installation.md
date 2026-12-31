@@ -189,8 +189,11 @@ doas andesite-install --answers ./answers --check
 | `REPO` | package repository: a directory, `file:///` URL or HTTP(S) URL | the medium, then the live system’s `/etc/quarry.d/` files |
 | `FINISH` | `reboot`, `poweroff` or `nothing`; interactive installs ask separately at the end | `nothing` |
 
-An example is in `/usr/share/doc/andesite-install/answers.example`. For a local
-repository (a directory or a `file:///` URL), both `--check` and installation
+The template in `/usr/share/doc/andesite-install/answers.example` leaves the
+whole-disk target and the example user's password blank. Edit a private copy
+(mode `600`), not the shipped file, and run the `--check` command above first.
+
+For a local repository (a directory or a `file:///` URL), both `--check` and installation
 verify the signed index and that it contains every package of the profile, resolve
 dependencies and check every selected archive against the index before preparing
 the disk. This includes extra packages, firmware selected for this machine and

@@ -73,13 +73,13 @@ To check the sound path in QEMU, use a particular **desktop** ISO. Substitute
 its actual filename and run these tests from the repository root:
 
 ```sh
-tests/boot/run -k screen_reader /path/to/desktop.iso
-tests/boot/run -k first_start /path/to/desktop.iso
+tests/boot/run --require-all -k screen_reader /path/to/desktop.iso
+tests/boot/run --require-all -k first_start /path/to/desktop.iso
 ```
 
-Check that both tests report `PASS`: a non-desktop image skips them and the
-runner can still exit successfully. Keep the ISO's filename and checksum with
-any results so it is clear which image was tested.
+Check that both tests report `PASS`. With `--require-all`, selecting a
+non-desktop image fails instead of skipping the test. Keep the ISO's filename
+and checksum with any results so it is clear which image was tested.
 
 * `screen_reader` turns the reader on with Super+Alt+S, then moves the focus if
   needed. It checks that the live user's Orca process runs and that the sound

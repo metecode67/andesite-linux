@@ -105,6 +105,28 @@ printf '%s\n' "$USER_FULLNAME" "$HOSTNAME" "$USER_PASSWORD"
                 self.assertIn(problem, error)
                 self.assertNotIn("private", error)
 
+    def test_shipped_answer_template_requires_disk_and_password(self):
+        # Parse the exact shipped template. A ready-to-run answer file bypasses
+        # the interactive erase prompt, so neither value may be preselected.
+        cmd = STUBS + r'''
+read_answers answers.example <"$ANDESITE_INSTALL_LIB/answers.example"
+[[ -z $DISK && -z $USER_PASSWORD ]] || exit 1
+# Avoid probing host devices, accounts or media.
+valid_user() { return 0; }
+check_profile() { return 0; }
+TIMEZONE=UTC
+validate
+DISK=/dev/data USER_PASSWORD=fixture-only
+errors=$(validate)
+[[ -z $errors ]] || { echo "$errors" >&2; exit 1; }
+'''
+        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB))
+        r = subprocess.run(["bash", "-c", cmd], env=env, text=True,
+                           capture_output=True, timeout=5)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("DISK is empty", r.stdout)
+        self.assertIn("needs a password", r.stdout)
+
     def test_invalid_options_do_not_enter_interactive_mode(self):
         env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB))
         for args in (["--check"], ["--progress"], ["--answers", ""],
