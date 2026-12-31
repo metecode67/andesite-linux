@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Run the start scripts of the early boot below a temporary root, with stand-ins."""
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+
+INIT = Path(__file__).resolve().parents[2] / "packages/andesite-init"
+# The directories the scripts name; /dev/null and the like stay what they are.
+ABSOLUTE = re.compile(r"(?<![\w$}.])/(usr/lib|run|etc|proc|sys|var|dev(?!/null|/zero|/urandom))(?![\w.])")
+
+
+class BootScripts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="andesite-boot.")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.bin = self.root / "stubs"
+        self.log = self.root / "processes"
+        for d in ("stubs", "dev", "run", "etc", "proc", "sys", "usr/lib/andesite/boot", "usr/lib/tmpfiles.d"):
+            (self.root / d).mkdir(parents=True)
+        for script in (INIT / "scripts").iterdir():
+            self.install(script, f"usr/lib/andesite/boot/{script.name}")
+        self.install(INIT / "tmpfiles", "usr/lib/andesite/tmpfiles")
+        (self.root / "proc/cmdline").write_text("root=/dev/sda2 quiet splash\n")
+
+    def install(self, source, target):
+        path = self.root / target
+        path.write_text(ABSOLUTE.sub(lambda m: f"{self.root}/{m[1]}", source.read_text()))
+        path.chmod(0o755)
+
+    def stub(self, name, body):
+        path = self.bin / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+
+    def run_script(self, script, *args):
+        r = subprocess.run(["sh", self.root / "usr/lib/andesite" / script, *args], text=True, capture_output=True,
+                           env=dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}"), timeout=20)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        return r
+
+    def mode(self, path):
+        return stat.S_IMODE((self.root / path).stat().st_mode)
+
+    def test_tmpfiles_starts_few_processes(self):
+        for name in ("cat", "chmod", "chown", "mkdir", "sed", "tr"):
+            self.stub(name, f'echo {name} >>{self.log}; exec {shutil.which(name)} "$@"')
+        lines = [f"d {self.root}/run/dir{n} {mode} {owner} -"
+                 for n, (mode, owner) in enumerate([("1777", "root root"), ("0750", "- -"), ("-", "root -")])]
+        lines += [f"d! {self.root}/run/dir3 ~0700 :root root -", f"f {self.root}/run/file 0640 root root - two\\nlines"]
+        (self.root / "usr/lib/tmpfiles.d/test.conf").write_text("\n".join(lines) + "\n")
+        self.run_script("tmpfiles")
+        self.assertEqual([self.mode(f"run/dir{n}") for n in range(4)], [0o1777, 0o750, 0o755, 0o700])
+        self.assertEqual(self.mode("run/file"), 0o640)
+        self.assertEqual((self.root / "run/file").read_text(), "two\nlines")
+        # The login screen waits for this. It used to be eight processes for a line.
+        self.assertEqual(self.log.read_text().split(), ["mkdir"] * 4 + ["chmod"])
+
+
+if __name__ == "__main__":
+    unittest.main()
