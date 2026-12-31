@@ -1,5 +1,6 @@
 """Exercise the actual linux-firmware packaging recipe on a tiny WHENCE fixture."""
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,6 +11,37 @@ RECIPE = TOP / "packages/linux-firmware/recipe.sh"
 
 
 class Firmware(unittest.TestCase):
+    def test_compressor_failure_before_last_file_is_not_lost(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src, pkg, binpath = (root / p for p in ("src", "pkg", "bin"))
+            src.mkdir()
+            binpath.mkdir()
+            # Sorted into one xargs batch, with a valid input after the error.
+            (src / "WHENCE").write_text("File: first.bin\nFile: second.bin\n")
+            for name in ("first.bin", "second.bin"):
+                (src / name).write_bytes(b"firmware fixture")
+            (src / "LICENSE").touch()
+            (src / "LICENSES").mkdir()
+            (src / "LICENSES/fixture").touch()
+            zstd = binpath / "zstd"
+            zstd.write_text(
+                '#!/bin/sh\nfor arg do\n'
+                '    if [ "$arg" = first.bin ]; then\n'
+                '        echo "injected first.bin failure" >&2; exit 7\n'
+                '    fi\ndone\nexec "$REAL_ZSTD" "$@"\n')
+            zstd.chmod(0o755)
+            real_zstd = shutil.which("zstd")
+            self.assertIsNotNone(real_zstd, "test requires zstd")
+            env = dict(os.environ, SRC=str(src), PKG=str(pkg), JOBS="1",
+                       REAL_ZSTD=real_zstd,
+                       PATH=str(binpath) + os.pathsep + os.environ["PATH"])
+            result = subprocess.run(
+                ["bash", "-ec", '. "$1"; package', "firmware", str(RECIPE)],
+                env=env, cwd=src, capture_output=True, text=True, timeout=15)
+            self.assertIn("injected first.bin failure", result.stderr)
+            self.assertNotEqual(result.returncode, 0, "packaging reported success after zstd failed")
+
     def test_link_whitespace(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
