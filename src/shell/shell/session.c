@@ -17,11 +17,14 @@
 #include <gio/gdesktopappinfo.h>
 #include <glib-unix.h>
 #include <glib/gstdio.h>
+#include <pwd.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -79,6 +82,8 @@ typedef struct {
 
 static GDBusConnection *session_bus;
 static Service reader;
+
+static gboolean gpu_cache_probe(gpointer data);
 
 static void child_setup(gpointer data)
 {
@@ -349,7 +354,8 @@ static GSettings *settings_if_installed(const char *id)
 static gboolean open_bus(void)
 {
     static const char *const names[] = { "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_RUNTIME_DIR", "DISPLAY",
-        "GSETTINGS_BACKEND", "XCURSOR_THEME", "XCURSOR_SIZE", "PATH", "LANG" };
+        "GSETTINGS_BACKEND", "XCURSOR_THEME", "XCURSOR_SIZE", "PATH", "LANG", "WLR_RENDERER", "WLR_NO_HARDWARE_CURSORS", "GSK_RENDERER",
+        "LIBGL_ALWAYS_SOFTWARE" };
     g_autoptr(GError) error = NULL;
     g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
     if (!bus) {
@@ -434,21 +440,27 @@ static int greeter(char **argv)
     g_child_watch_add(pid, program_exited, NULL);
     g_unix_signal_add(SIGTERM, on_term, NULL);
     g_unix_signal_add(SIGINT, on_term, NULL);
+    /* The login screen is drawn; leave the session its answer for the GPU probe. */
+    g_timeout_add_seconds(1, gpu_cache_probe, NULL);
     g_main_loop_run(loop);
     return greeter_status;
 }
 
 /* --- The outer process ----------------------------------------------------- */
 
-/* Virtual cards have unreliable cursor planes; without a working graphics processor the CPU draws. */
-static void graphics_environment(void)
+static gboolean gpu_probe(void)
+{
+    static const char *const probe[] = { "/usr/lib/andesite/gpu-check", NULL };
+    int status = 1;
+    return g_spawn_sync(NULL, (char **)probe, NULL, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                        NULL, NULL, NULL, NULL, &status, NULL) && status == 0;
+}
+
+/* Virtual cards have unreliable cursor planes. */
+static void graphics_cursors(void)
 {
     static const char *const virtual[] = { "simple-framebuffer", "simpledrm", "bochs-drm", "bochs", "cirrus", "cirrus-qemu", "qxl",
         "virtio_gpu", "virtio-pci", "vmwgfx", "hyperv_drm", "vboxvideo", NULL };
-    static const char *const probe[] = { "/usr/lib/andesite/gpu-check", NULL };
-    int status = 1;
-    gboolean render = g_spawn_sync(NULL, (char **)probe, NULL, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
-                                   NULL, NULL, NULL, NULL, &status, NULL) && status == 0;
     g_autoptr(GDir) drm = g_dir_open("/sys/class/drm", 0, NULL);
     const char *name;
     while (drm && (name = g_dir_read_name(drm))) {
@@ -457,11 +469,201 @@ static void graphics_environment(void)
         if (base && g_strv_contains(virtual, base))
             g_setenv("WLR_NO_HARDWARE_CURSORS", "1", FALSE);
     }
+}
+
+static void graphics_renderer(gboolean render)
+{
     if (!render) {
         g_setenv("WLR_RENDERER", "pixman", FALSE);
         g_setenv("GSK_RENDERER", "cairo", FALSE);
         g_setenv("LIBGL_ALWAYS_SOFTWARE", "1", FALSE);
     }
+}
+
+/* The greeting screen and the session have separate environments, so the login screen leaves the answer of its
+ * GPU probe in the shared lock directory. Only a file of the greeter user, from this boot and for these graphics
+ * programs and devices, is believed. The probe is a program of its own, so a crash in a driver is an answer too. */
+#ifndef GPU_CACHE
+#define GPU_CACHE "/run/lock/andesite-gpu-probe"
+#endif
+#define GPU_ANSWER_FILE "gpu-probe"
+
+static gboolean greeter_uid(uid_t *uid)
+{
+    static gboolean tried, found;
+    static uid_t value;
+    if (!tried) {
+        tried = TRUE;
+        struct passwd *p = getpwnam("greeter");
+        if (p) {
+            value = p->pw_uid;
+            found = TRUE;
+        }
+    }
+    if (found && uid)
+        *uid = value;
+    return found;
+}
+
+static int by_name(gconstpointer a, gconstpointer b) { return g_strcmp0(*(char *const *)a, *(char *const *)b); }
+
+static char *gpu_probe_key(void)
+{
+    g_autofree char *boot = NULL;
+    if (!g_file_get_contents("/proc/sys/kernel/random/boot_id", &boot, NULL, NULL))
+        return NULL;
+    g_strchomp(boot);
+    g_autoptr(GString) s = g_string_new(boot);
+    static const char *const files[] = { "/usr/lib/andesite/gpu-check", "/usr/lib/libEGL.so.1", "/usr/lib/libgbm.so.1" };
+    for (gsize i = 0; i < G_N_ELEMENTS(files); i++) {
+        GStatBuf st;
+        if (!g_stat(files[i], &st))
+            g_string_append_printf(s, "|%s:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT, files[i], (gint64)st.st_mtime,
+                                   (gint64)st.st_size);
+    }
+    g_autoptr(GDir) dri = g_dir_open("/dev/dri", 0, NULL);
+    g_autoptr(GPtrArray) nodes = g_ptr_array_new_with_free_func(g_free);
+    const char *name;
+    while (dri && (name = g_dir_read_name(dri)))
+        if (g_str_has_prefix(name, "renderD"))
+            g_ptr_array_add(nodes, g_strdup(name));
+    g_ptr_array_sort(nodes, by_name);
+    for (guint i = 0; i < nodes->len; i++) {
+        const char *node = nodes->pdata[i];
+        g_autofree char *link = g_strdup_printf("/sys/class/drm/%s/device/driver", node), *driver = g_file_read_link(link, NULL);
+        g_string_append_printf(s, "|%s:%s", node, driver ? driver : "");
+    }
+    return g_compute_checksum_for_string(G_CHECKSUM_SHA256, s->str, -1);
+}
+
+static gboolean gpu_cache_read(gboolean *render)
+{
+    uid_t uid;
+    if (!greeter_uid(&uid))
+        return FALSE;
+    g_autofree char *key = gpu_probe_key();
+    if (!key)
+        return FALSE;
+    int fd = open(GPU_CACHE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return FALSE;
+    GStatBuf st;
+    char buf[256];
+    ssize_t n = 0;
+    gboolean ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == uid && !(st.st_mode & 0022);
+    if (ok)
+        n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (!ok || n <= 0)
+        return FALSE;
+    buf[n] = 0;
+    g_autofree char *prefix = g_strdup_printf("%s ", key);
+    gsize len = strlen(prefix);
+    if (!g_str_has_prefix(buf, prefix) || (buf[len] != '0' && buf[len] != '1') || (buf[len + 1] != '\n' && buf[len + 1] != 0))
+        return FALSE;
+    if (render)
+        *render = buf[len] == '1';
+    return TRUE;
+}
+
+static gboolean gpu_probe_child(void)
+{
+    pid_t probe = fork();
+    int status = 1;
+    if (probe == 0) {
+        int fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) {
+            dup2(fd, 0);
+            dup2(fd, 1);
+            dup2(fd, 2);
+            if (fd > 2)
+                close(fd);
+        }
+        execl("/usr/lib/andesite/gpu-check", "gpu-check", (char *)NULL);
+        _exit(1);
+    }
+    if (probe > 0)
+        while (waitpid(probe, &status, 0) < 0 && errno == EINTR) {}
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/* Runs the probe detached from the login screen and leaves the answer for the session. */
+static gboolean gpu_cache_probe_start(void)
+{
+    uid_t uid;
+    gboolean render;
+    if (!greeter_uid(&uid) || geteuid() != uid || gpu_cache_read(&render))
+        return TRUE;
+    g_autofree char *key = gpu_probe_key();
+    if (!key)
+        return FALSE;
+    g_autofree char *tmp = g_strconcat(GPU_CACHE, ".XXXXXX", NULL);
+    int fd = g_mkstemp(tmp);
+    if (fd < 0)
+        return FALSE;
+    char line[256];
+    int len = g_snprintf(line, sizeof line, "%s 0\n", key);
+    if (fchmod(fd, 0644)) {
+        close(fd);
+        g_unlink(tmp);
+        return FALSE;
+    }
+    pid_t a = fork();
+    if (a < 0) {
+        close(fd);
+        g_unlink(tmp);
+        return FALSE;
+    }
+    if (a == 0) {
+        pid_t b = fork();
+        if (b < 0)
+            _exit(1);
+        if (b > 0)
+            _exit(0);
+        /* Detached from the screen and the bus. Use only system calls here, after a fork of GLib. */
+        line[len - 2] = gpu_probe_child() ? '1' : '0';
+        gboolean ok = write(fd, line, (size_t)len) == (ssize_t)len;
+        if (close(fd))
+            ok = FALSE;
+        if (!ok || rename(tmp, GPU_CACHE))
+            unlink(tmp);
+        _exit(0);
+    }
+    int status;
+    while (waitpid(a, &status, 0) < 0 && errno == EINTR) {}
+    close(fd);
+    if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+        g_unlink(tmp);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean gpu_cache_probe(gpointer data)
+{
+    gpu_cache_probe_start();
+    return G_SOURCE_REMOVE;
+}
+
+/* Gives the session the login screen's answer when there is one; otherwise it probes for itself. */
+static void gpu_cache_load(void)
+{
+    g_autofree char *path = g_build_filename(session_dir(), GPU_ANSWER_FILE, NULL);
+    gboolean render;
+    if (gpu_cache_read(&render))
+        g_file_set_contents(path, render ? "1" : "0", 1, NULL);
+    else
+        g_unlink(path);
+}
+
+static gboolean gpu_probe_wait(void)
+{
+    g_autofree char *path = g_build_filename(session_dir(), GPU_ANSWER_FILE, NULL), *answer = NULL;
+    gboolean have = g_file_get_contents(path, &answer, NULL, NULL);
+    g_unlink(path);
+    if (!have || !answer || (strcmp(answer, "0") && strcmp(answer, "1")))
+        return gpu_probe();
+    return answer[0] == '1';
 }
 
 static int outer(char **argv)
@@ -503,7 +705,7 @@ static int outer(char **argv)
         g_setenv("QT_QPA_PLATFORMTHEME", "gtk3", FALSE);
         g_setenv("ADW_DISABLE_PORTAL", "1", FALSE);
         g_setenv("MOZ_ENABLE_WAYLAND", "1", FALSE);
-        graphics_environment();
+        gpu_cache_load();
         int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (fd >= 0 && !g_getenv("ANDESITE_SESSION_STDERR")) {
             dup2(fd, 1);
@@ -528,6 +730,8 @@ static int outer(char **argv)
             }
         }
     }
+    graphics_cursors();
+    graphics_renderer(gpu_probe_wait());
     g_autofree char *self = g_find_program_in_path(argv[0]), *quoted = g_shell_quote(self ? self : argv[0]);
     g_autofree char *command = g_strconcat(quoted, " inside", NULL);
     const char *const labwc[] = { "labwc", "-C", dir, "-s", command, NULL };
