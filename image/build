@@ -56,11 +56,55 @@ def image_plan(index, requested, extra):
     raise Error(f"cannot build the {name} image; repository lacks: " + ", ".join(reasons))
 
 
+def local_tree(path):
+    """Accept only a real, absolute work-tree path, without symlink ancestors."""
+    path = Path(os.path.abspath(path))
+    if path != path.resolve():
+        raise Error(f"refusing to clean a symlink path: {path}")
+    return path
+
+
+def mounts_under(path):
+    """Current mountpoints at path or below it, with escaped names decoded."""
+    path = str(path)
+    prefix = path.rstrip("/") + "/"
+    try:
+        with open("/proc/self/mounts", errors="surrogateescape") as f:
+            mounts = []
+            for line in f:
+                fields = line.split()
+                if len(fields) < 2:
+                    raise Error("cannot read mount table while cleaning the image")
+                m = re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), fields[1])
+                if m == path or m.startswith(prefix):
+                    mounts.append(m)
+    except OSError as e:
+        raise Error(f"cannot inspect mount table while cleaning {path}: {e}") from e
+    return sorted(mounts, reverse=True)
+
+
+def ensure_unmounted(path):
+    remaining = mounts_under(path)
+    if remaining:
+        raise Error(f"refusing to remove {path}: still mounted: {', '.join(remaining)}")
+
+
 def unmount(root):
-    """Unmount whatever an interrupted run left below root."""
-    mounts = [line.split()[1] for line in open("/proc/self/mounts")]
-    for m in sorted((m for m in mounts if m.startswith(str(root) + "/")), reverse=True):
-        subprocess.run(["umount", "-l", m])
+    """Unmount leftover image-root mounts, deepest first; fail closed."""
+    root = local_tree(root)
+    for m in mounts_under(root):
+        r = subprocess.run(["umount", "--", m])
+        if r.returncode:
+            raise Error(f"cannot unmount {m}; keeping the image work tree")
+    ensure_unmounted(root)
+
+
+def remove_tree(path):
+    """Never recursively remove a directory with a mount at or under it."""
+    path = local_tree(path)
+    ensure_unmounted(path)
+    if path.exists():
+        shutil.rmtree(path)
 
 
 class Image:
@@ -79,7 +123,7 @@ class Image:
     def chroot(self, *cmd, **kw):
         env = {"PATH": "/usr/bin", "LC_ALL": "C.UTF-8", "HOME": "/root", "SOURCE_DATE_EPOCH": str(self.epoch)}
         return sh("unshare", "--mount", "--pid", "--fork", "--kill-child", "sh", "-c",
-                  'r=$1; shift; mount -t proc proc "$r/proc"; mount --rbind /dev "$r/dev"; '
+                  'set -eu; r=$1; shift; mount -t proc proc "$r/proc"; mount --rbind /dev "$r/dev"; '
                   'mount -t tmpfs tmpfs "$r/run"; mount -t tmpfs tmpfs "$r/tmp"; exec chroot "$r" "$@"',
                   "sh", self.root, *cmd, env=env | {"PATH": os.environ["PATH"] + ":/usr/sbin:/usr/bin"}, **kw)
 
@@ -116,7 +160,7 @@ class Image:
             (r / p).unlink(missing_ok=True)
         for p in r.glob("etc/ssh/ssh_host_*"):
             p.unlink()
-        shutil.rmtree(r / "var/cache/quarry", ignore_errors=True)
+        remove_tree(r / "var/cache/quarry")
         (r / "var/lib/quarry/repos/cmdline.db").unlink(missing_ok=True)  # the index of build/repo
 
     def make_boot(self):
@@ -171,18 +215,18 @@ class Image:
         menv = self.env | {"MTOOLS_SKIP_CHECK": "1"}
         sh("mmd", "-i", fat, "::/EFI", "::/EFI/BOOT", env=menv)
         sh("mcopy", "-i", fat, efi, "::/EFI/BOOT/BOOTX64.EFI", env=menv)
-        shutil.rmtree(tmp)
+        remove_tree(tmp)
         # The installer writes its own kernel and loader.
         for f in (r / "boot").iterdir():
-            shutil.rmtree(f) if f.is_dir() else f.unlink()
+            remove_tree(f) if f.is_dir() else f.unlink()
 
     def make_repo(self):
         """The packages for an installation without network, with a signed index."""
         d = self.iso / "andesite/repo"
         d.mkdir(parents=True)
-        for n in self.repo_packages:
-            f = self.index.pkgs[n]["file"][0]
-            sh("cp", "--reflink=auto", REPO / f, d / f)
+        files = [REPO / self.index.pkgs[n]["file"][0] for n in self.repo_packages]
+        for i in range(0, len(files), 200):
+            sh("cp", "--reflink=auto", "-t", d, *files[i:i + 200])
         with andesite.lock("repo"):
             n, signed = andesite.update_index(d)
         if not signed:
@@ -191,11 +235,16 @@ class Image:
         say(f"{n} packages in the repository of the image")
 
     def pack(self):
+        ensure_unmounted(local_tree(self.root))
         say("compressing the root file system")
         sfs = self.iso / "andesite/rootfs.sfs"
         sh("mksquashfs", self.root, sfs, "-comp", "zstd", "-Xcompression-level", self.a.level, "-b", "1M",
            "-noappend", "-no-progress", "-quiet", "-wildcards",
            "-e", "proc/*", "sys/*", "dev/*", "run/*", "tmp/*", "var/tmp/*", env=self.env)
+        # The root tree is not needed to write the ISO; freeing it here lowers
+        # peak disk use while xorriso builds the image.
+        if not self.a.keep:
+            remove_tree(self.root)
         name = f"andesite-{self.version}{'' if self.desktop else '-' + self.profile}-{self.conf['DISTRO_ARCH']}.iso"
         out = Path(self.a.output) if self.a.output else BUILD / "images" / name
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -203,28 +252,46 @@ class Image:
         tmp = out.with_name("." + out.name + ".new")
         tmp.unlink(missing_ok=True)
         date = subprocess.run(["date", "-u", "-d", f"@{self.epoch}", "+%Y%m%d%H%M%S00"], capture_output=True, text=True).stdout.strip()
-        sh("xorriso", "-as", "mkisofs", "-quiet", "-iso-level", "3", "-r", "-J", "-joliet-long",
-           "-V", self.label, "-A", self.conf["DISTRO_NAME"], "--modification-date=" + date,
-           "-b", "boot/grub/bios.img", "-no-emul-boot", "-boot-load-size", "4", "-boot-info-table",
-           "--grub2-boot-info", "--grub2-mbr", WORK / "boot_hybrid.img", "--protective-msdos-label",
-           "--efi-boot", "boot/grub/efi.img", "-efi-boot-part", "--efi-boot-image",
-           "-o", tmp, self.iso, env=self.env)
+        try:
+            sh("xorriso", "-as", "mkisofs", "-quiet", "-iso-level", "3", "-r", "-J", "-joliet-long",
+               "-V", self.label, "-A", self.conf["DISTRO_NAME"], "--modification-date=" + date,
+               "-b", "boot/grub/bios.img", "-no-emul-boot", "-boot-load-size", "4", "-boot-info-table",
+               "--grub2-boot-info", "--grub2-mbr", WORK / "boot_hybrid.img", "--protective-msdos-label",
+               "--efi-boot", "boot/grub/efi.img", "-efi-boot-part", "--efi-boot-image",
+               "-o", tmp, self.iso, env=self.env)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         tmp.rename(out)
         digest = andesite.sha256_file(out)
         out.with_name(out.name + ".sha256").write_text(f"{digest}  {out.name}\n")
         say(f"{out} ({out.stat().st_size >> 20} MiB)")
 
-    def build(self):
+    def clean_work(self):
         unmount(self.root)
-        shutil.rmtree(WORK, ignore_errors=True)
+        # A mount elsewhere in WORK (including WORK itself) is not ours to
+        # unmount; leave it and the work tree untouched instead of deleting it.
+        remove_tree(WORK)
+
+    def build(self):
+        self.clean_work()
         WORK.mkdir(parents=True)
-        self.make_root()
-        self.make_live()
-        self.make_boot()
-        self.make_repo()
-        self.pack()
-        if not self.a.keep:
-            shutil.rmtree(WORK, ignore_errors=True)
+        try:
+            self.make_root()
+            self.make_live()
+            self.make_boot()
+            self.make_repo()
+            self.pack()
+        except BaseException:
+            if not self.a.keep:
+                try:
+                    self.clean_work()
+                except (Error, OSError) as e:
+                    andesite.warn(f"image cleanup failed; keeping {WORK}: {e}")
+            raise
+        else:
+            if not self.a.keep:
+                self.clean_work()
 
 
 def main():
@@ -255,4 +322,5 @@ def main():
         Image(a).build()
 
 
-andesite.main(main)
+if __name__ == "__main__":
+    andesite.main(main)
