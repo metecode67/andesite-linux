@@ -214,8 +214,14 @@ static _Noreturn void run(const char *argv0, const char *program, int argc, char
     bind("--bind-try", own[i]);
   bind("--bind-try", home());
   bind("--bind-try", getenv("XDG_RUNTIME_DIR"));
-  static const char *const system[] = { "/etc/resolv.conf", "/etc/hosts", "/etc/passwd", "/etc/group", "/etc/localtime",
-    "/etc/machine-id", "/run/dbus", "/run/udev", "/sys", "/usr/local/bin" };
+  /* over files only: a package may have put a link there, and nothing can be mounted on that */
+  static const char *const files[] = { "/etc/resolv.conf", "/etc/hosts", "/etc/passwd", "/etc/group", "/etc/localtime", "/etc/machine-id" };
+  for (size_t i = 0; i < sizeof(files) / sizeof(*files); i++) {
+    struct stat st;
+    if (!lstat(fmt("%s%s", root, files[i]), &st) && S_ISREG(st.st_mode))
+      bind("--ro-bind-try", files[i]);
+  }
+  static const char *const system[] = { "/run/dbus", "/run/udev", "/sys", "/usr/local/bin" };
   for (size_t i = 0; i < sizeof(system) / sizeof(*system); i++)
     bind("--ro-bind-try", system[i]);
   static const char *const devices[] = { "/dev/dri", "/dev/snd", "/dev/input", "/dev/kvm", "/dev/shm", "/dev/fuse" };

@@ -65,6 +65,10 @@ for keyring in "$new"/usr/share/keyrings/{debian,ubuntu}-archive-keyring.{pgp,gp
 done
 printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main%s\nSigned-By: %s\n' "$mirror" "$suite" \
 	"$([[ $mirror != *ubuntu* ]] || echo ' universe')" "${keyring#"$new"}" > "$new/etc/apt/sources.list.d/base.sources"
+# andesite-compat puts Andesite's own files over these, so they must be files and not links
+for file in resolv.conf hosts localtime machine-id; do
+	[ -f "$new/etc/$file" ] && [ ! -L "$new/etc/$file" ] || { rm -f "$new/etc/$file"; : > "$new/etc/$file"; }
+done
 
 mv "$new" "$top/root"
 rm -rf "$debs"

@@ -40,6 +40,7 @@ admin() { "$bin" admin "$@"; }
 
 cc -o "$HOME/foreign" "$work/p.c" # the real loader now, as it is in the layer
 ok "a program from a file: name, arguments, exit code" same "$(printf 'other\nx y\n7')" "$("$bin" exec other "$HOME/foreign" "x y"; echo $?)"
+[ ! -f /etc/localtime ] || ok "programs know the time zone" "$bin" run cmp -s /etc/localtime "$(cp -L /etc/localtime "$HOME/zone"; echo "$HOME/zone")"
 ok "programs cannot write to the layer" not "$bin" run sh -c "touch /usr/x || touch /etc/x || touch '$root/usr/x'" 2> /dev/null
 ok "programs see the user's files" "$bin" run test -e "$HOME/foreign"
 ok "install scripts do not see the user's files" not admin test -e "$HOME/foreign"
