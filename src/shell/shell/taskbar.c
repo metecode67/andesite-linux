@@ -8,6 +8,7 @@ typedef struct {
     Bar *bar;
     char *key;                 /* desktop ID, or the app ID of a window without one */
     GDesktopAppInfo *app;      /* may be NULL */
+    GDesktopAppInfo *next_app; /* during update_tasks() */
     GtkWidget *button, *image, *mark;
     GPtrArray *windows;        /* ShellWindow */
     GtkWidget *preview;        /* popover while open */
@@ -32,6 +33,12 @@ static GPtrArray *bars;
 enum { DOCK_ROOM = 30, DOCK_EDGES = 28 };
 static int dock_size(void) { return g_settings_get_int(andesite_settings(), "dock-size"); }
 int dock_zone(void) { return dock_size() + DOCK_EDGES; }
+
+static void set_class(GtkWidget *w, const char *class, gboolean on)
+{
+    if (on) gtk_widget_add_css_class(w, class);
+    else gtk_widget_remove_css_class(w, class);
+}
 
 /* --- Window previews ------------------------------------------------------ */
 
@@ -110,6 +117,26 @@ static void on_thumbnail(GdkTexture *texture, gpointer data)
 
 static const char *task_name(Task *t) { return t->app ? g_app_info_get_display_name(G_APP_INFO(t->app)) : t->key; }
 
+/* The same windows as before: only their titles and which one is active can be new. Programs change their title
+ * as often as they like, and each picture is a process. */
+static gboolean preview_refresh(Task *t)
+{
+    GtkWidget *row = gtk_popover_get_child(GTK_POPOVER(t->preview));
+    if (t->label)
+        return TRUE;
+    guint i = 0;
+    GtkWidget *c = gtk_widget_get_first_child(row);
+    for (; c && i < t->windows->len && g_object_get_data(G_OBJECT(c), "window") == t->windows->pdata[i]; i++)
+        c = gtk_widget_get_next_sibling(c);
+    if (c || i < t->windows->len)
+        return FALSE;
+    for (c = gtk_widget_get_first_child(row), i = 0; c; c = gtk_widget_get_next_sibling(c), i++) {
+        gtk_label_set_text(g_object_get_data(G_OBJECT(c), "title"), shell_window_title(t->windows->pdata[i]));
+        set_class(gtk_overlay_get_child(GTK_OVERLAY(c)), "active", shell_window_is_active(t->windows->pdata[i]));
+    }
+    return TRUE;
+}
+
 static void preview_fill(Task *t)
 {
     if (t->label) {
@@ -146,6 +173,8 @@ static void preview_fill(Task *t)
         gtk_overlay_add_overlay(GTK_OVERLAY(overlay), x);
         g_signal_connect_object(button, "clicked", G_CALLBACK(on_preview_click), w, 0);
         g_signal_connect_object(x, "clicked", G_CALLBACK(on_preview_x), w, 0);
+        g_object_set_data_full(G_OBJECT(overlay), "window", g_object_ref(w), g_object_unref);
+        g_object_set_data(G_OBJECT(overlay), "title", label);
         gtk_box_append(GTK_BOX(row), overlay);
         if (t->windows->len <= 5)
             screenshot_window(w, PREVIEW_WIDTH * gtk_widget_get_scale_factor(t->button), t->cancel, on_thumbnail, box);
@@ -350,17 +379,11 @@ static Task *task_new(Bar *bar, const char *key, GDesktopAppInfo *app)
     return t;
 }
 
-static void set_class(GtkWidget *w, const char *class, gboolean on)
-{
-    if (on) gtk_widget_add_css_class(w, class);
-    else gtk_widget_remove_css_class(w, class);
-}
-
 static void task_update(Task *t, GDesktopAppInfo *app)
 {
     gboolean active = FALSE;
-    g_set_object(&t->app, app);
-    apps_set_image(GTK_IMAGE(t->image), t->app);
+    if (g_set_object(&t->app, app) || gtk_image_get_storage_type(GTK_IMAGE(t->image)) == GTK_IMAGE_EMPTY)
+        apps_set_image(GTK_IMAGE(t->image), t->app);
     if (t->windows->len && t->launch_id) {
         g_source_remove(t->launch_id);
         launch_over(t);
@@ -377,8 +400,8 @@ static void task_update(Task *t, GDesktopAppInfo *app)
         gtk_widget_set_has_tooltip(t->button, FALSE);
     gtk_accessible_update_property(GTK_ACCESSIBLE(t->button), GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
     if (t->preview) {
-        if (t->windows->len || t->label) preview_fill(t);
-        else preview_close(t);
+        if (!t->windows->len && !t->label) preview_close(t);
+        else if (!preview_refresh(t)) preview_fill(t);
     }
 }
 
@@ -391,7 +414,7 @@ static Task *bar_task(Bar *bar, GHashTable *seen, const char *key, GDesktopAppIn
     }
     if (g_hash_table_add(seen, t->key)) {
         g_ptr_array_set_size(t->windows, 0);
-        g_set_object(&t->app, app);
+        t->next_app = app;
         gtk_box_reorder_child_after(GTK_BOX(bar->tasks), t->button, *last);
         *last = t->button;
     }
@@ -430,7 +453,7 @@ static void update_tasks(gpointer data)
     g_hash_table_iter_init(&it, bar->by_key);
     while (g_hash_table_iter_next(&it, &key, &task)) {
         if (g_hash_table_contains(seen, key))
-            task_update(task, ((Task *)task)->app);
+            task_update(task, ((Task *)task)->next_app);
         else
             g_hash_table_iter_remove(&it);
     }

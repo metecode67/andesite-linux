@@ -48,6 +48,23 @@ LABWC = """<?xml version="1.0"?>
 """
 
 
+# Two windows of one program that change their titles all the time.
+WINDOWS = """
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+def start(app):
+    windows = [Gtk.ApplicationWindow(application=app, title=f"Window {i}") for i in "AB"]
+    for w in windows:
+        w.present()
+    count = iter(range(10 ** 6))
+    GLib.timeout_add(200, lambda: [w.set_title(f"Window {i}, step {next(count)}") for i, w in zip("AB", windows)] and True)
+app = Gtk.Application(application_id="org.example.Two")
+app.connect("activate", start)
+app.run()
+"""
+
+
 class Shell:
     def __init__(self, program, env):
         from gi.repository import Gio
@@ -175,25 +192,42 @@ def test_area(shell, tmp):
     assert struct.unpack(">II", Path(saved[0]).read_bytes()[16:24]) == (width, height)
 
 
-def driver(program, tmp, names):
+def test_preview(shell, tmp):
+    """The preview of windows follows their titles without taking new pictures of them."""
+    (tmp / "bin/grim").write_text(f"#!/bin/sh\necho >>{tmp}/pictures\n")
+    (tmp / "bin/grim").chmod(0o755)
+    windows = subprocess.Popen([sys.executable, "-c", WINDOWS])
+    try:
+        shell.bus.press(shell.wait("the program", lambda: shell.shown("org.example.Two")))
+        def step():
+            return max((int(n.name.split()[-1]) for n in shell.all("Window A, step")), default=0)
+        first = shell.wait("the preview", step)
+        shell.wait("newer titles", lambda: step() > first + 10)
+        pictures = len((tmp / "pictures").read_text().splitlines())
+        assert pictures == 2, f"{pictures} pictures of two windows"
+    finally:
+        windows.terminate()
+        windows.wait(10)
+
+
+TESTS = {n[5:]: f for n, f in globals().items() if n.startswith("test_")}
+
+
+def driver(program, tmp, name):
     sys.path.insert(0, str(TOP / "tests/accessibility"))
     tmp = Path(tmp)
-    tests = {n[5:]: f for n, f in globals().items() if n.startswith("test_")}
-    for name in names or tests:
-        (tmp / "ahead").write_text("0")
-        shell = Shell(program, {"LD_PRELOAD": str(tmp / "clock.so"), "CLOCK_AHEAD": str(tmp / "ahead"),
-                                "PATH": f"{tmp}/bin:{os.environ['PATH']}"})
-        try:
-            tests[name](shell, tmp)
-            print(f"shell: {tests[name].__doc__}", flush=True)
-        finally:
-            shell.p.terminate()
-            shell.p.wait(10)
-    return 0
+    (tmp / "ahead").write_text("0")
+    shell = Shell(program, {"LD_PRELOAD": str(tmp / "clock.so"), "CLOCK_AHEAD": str(tmp / "ahead"), "PATH": f"{tmp}/bin:{os.environ['PATH']}"})
+    try:
+        TESTS[name](shell, tmp)
+        print(f"shell: {TESTS[name].__doc__}", flush=True)
+    finally:
+        shell.p.terminate()
+        shell.p.wait(10)
 
 
-if len(sys.argv) > 3 and sys.argv[1] == "--driver":
-    sys.exit(driver(sys.argv[2], sys.argv[3], sys.argv[4:]))
+if len(sys.argv) == 5 and sys.argv[1] == "--driver":
+    sys.exit(driver(*sys.argv[2:]))
 if len(sys.argv) < 2:
     sys.exit(__doc__)
 build = Path(sys.argv[1]).resolve()
@@ -203,5 +237,8 @@ with tempfile.TemporaryDirectory() as t:
     (Path(t) / "labwc").mkdir()
     (Path(t) / "bin").mkdir()
     (Path(t) / "labwc/rc.xml").write_text(LABWC)
-    sys.exit(subprocess.run([TOP / "tests/mock/run", build, sys.executable, "-B", __file__, "--driver", build / "shell/andesite-shell", t, *sys.argv[2:]],
-                            env={**os.environ, "LABWC_CONFIG": f"{t}/labwc"}, timeout=120).returncode)
+    failed = 0
+    for name in sys.argv[2:] or TESTS:  # each with a compositor and buses of its own
+        failed |= subprocess.run([TOP / "tests/mock/run", build, sys.executable, "-B", __file__, "--driver", build / "shell/andesite-shell", t, name],
+                                 env={**os.environ, "LABWC_CONFIG": f"{t}/labwc"}, timeout=60).returncode
+    sys.exit(failed)
