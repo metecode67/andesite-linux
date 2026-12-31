@@ -5,6 +5,7 @@ usage: test_andesited.py [unittest arguments]     (as root)
 ANDESITED  the daemon, QUARRY  the package manager
 """
 import crypt_compat
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -465,6 +466,27 @@ class Users(Base):
                 self.denied("InvalidArgument", self.anna, "Users.CreateUser", "ssbs", name, "", False, "x")
                 self.assertEqual([db.read_bytes() for db in dbs], before)
                 self.assertFalse((self.root / "home" / name).exists())
+
+    def test_create_reserves_pending_name(self):
+        self.unlock(self.anna)
+        other = self.client(ANNA)
+        self.unlock(other)
+        (self.bin / "useradd").unlink()
+        waiting, release = self.t / "child-started", self.t / "release-child"
+        os.mkfifo(release)
+        self.fake("useradd", f"if mkdir '{waiting}' 2>/dev/null; then read -r go < '{release}'; fi\nexit 1")
+        call = ("Users.CreateUser", "ssbs", "carl", "", False, "x")
+        with release.open("r+b", buffering=0) as gate, ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.denied, "Failed", self.anna, *call)
+            try:
+                self.wait(waiting.is_dir)
+                self.denied("Busy", other, *call)
+            finally:
+                gate.write(b"go\n")
+            pending.result()
+        # The failed child releases the reservation; a retry may reach the helper.
+        self.denied("Failed", other, *call)
+        self.assertEqual(sum(cmd.startswith("useradd ") for cmd in self.ran()), 2)
 
     def test_create_needs_readable_group_database(self):
         self.unlock(self.anna)

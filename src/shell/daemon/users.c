@@ -258,9 +258,14 @@ static void store_password_async(const char *user, const char *password, GAsyncR
 }
 
 typedef struct { Call *c; char *name, *password; } Creation;
+/* Main-thread only. Keep the reservation through the child and password write. */
+static GHashTable *creating;
 
 static void creation_free(Creation *n)
 {
+	g_hash_table_remove(creating, n->name);
+	if (!g_hash_table_size(creating))
+		g_clear_pointer(&creating, g_hash_table_unref);
 	wipe(n->password);
 	g_free(n->password);
 	g_free(n->name);
@@ -341,24 +346,22 @@ static void check_new_name(GTask *task, gpointer source, gpointer data, GCancell
 
 static void create_checked(GObject *source, GAsyncResult *res, gpointer data)
 {
-	Call *c = data;
+	Creation *n = data;
 	g_autoptr(GError) error = NULL;
 	if (!g_task_propagate_boolean(G_TASK(res), &error)) {
-		call_fail(c, g_error_matches(error, G_IO_ERROR, G_IO_ERROR_EXISTS) ? ERR_INVALID : ERR_FAILED, "%s", error->message);
+		call_fail(n->c, g_error_matches(error, G_IO_ERROR, G_IO_ERROR_EXISTS) ? ERR_INVALID : ERR_FAILED, "%s", error->message);
+		creation_free(n);
 		return;
 	}
-	const char *name, *full, *password;
+	const char *full;
 	gboolean admin;
-	g_variant_get(c->args, "(&s&sb&s)", &name, &full, &admin, &password);
-	Creation *n = g_new0(Creation, 1);
-	n->c = c;
-	n->name = g_strdup(name);
-	n->password = g_strdup(password);
+	g_variant_get_child(n->c->args, 1, "&s", &full);
+	g_variant_get_child(n->c->args, 2, "b", &admin);
 	const char *groups = admin ? "wheel,audio,video,input,render,seat,users" : "audio,video,input,render,seat,users";
 	if (opt_root)
-		RUN(NULL, created, n, "useradd", "-P", opt_root, "-m", "-c", full, "-G", groups, "--", name);
+		RUN(NULL, created, n, "useradd", "-P", opt_root, "-m", "-c", full, "-G", groups, "--", n->name);
 	else
-		RUN(NULL, created, n, "useradd", "-m", "-s", "/usr/bin/bash", "-c", full, "-G", groups, "--", name);
+		RUN(NULL, created, n, "useradd", "-m", "-s", "/usr/bin/bash", "-c", full, "-G", groups, "--", n->name);
 }
 
 static void create_user(Call *c)
@@ -378,8 +381,19 @@ static void create_user(Call *c)
 		call_fail(c, ERR_INVALID, *password ? "The password has characters that are not allowed" : "The password is empty");
 		return;
 	}
-	g_autoptr(GTask) task = g_task_new(NULL, NULL, create_checked, c);
-	g_task_set_task_data(task, (gpointer)name, NULL); /* owned by c->args until the reply */
+	if (!creating)
+		creating = g_hash_table_new(g_str_hash, g_str_equal);
+	if (g_hash_table_contains(creating, name)) {
+		call_fail(c, ERR_BUSY, "User %s is already being created", name);
+		return;
+	}
+	Creation *n = g_new0(Creation, 1);
+	n->c = c;
+	n->name = g_strdup(name);
+	n->password = g_strdup(password);
+	g_hash_table_add(creating, n->name);
+	g_autoptr(GTask) task = g_task_new(NULL, NULL, create_checked, n);
+	g_task_set_task_data(task, n->name, NULL); /* owned by the pending creation */
 	g_task_run_in_thread(task, check_new_name);
 }
 
