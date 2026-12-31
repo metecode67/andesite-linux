@@ -5,8 +5,10 @@ compositor labwc), one shell for everything around them, and apps that share its
 look, settings and permissions. It is Wayland only; there is no X server.
 How the parts work together is described in [shell.md](shell.md).
 
-The installer's *desktop* profile already includes the graphical login. To add
-the desktop **with a graphical login** to an installed text-mode system, run:
+The installer's *desktop* profile already includes the graphical login. If you
+installed a text-mode system, the standard text image alone does not contain
+the desktop packages. With a [repository](quarry.md#repositories) that supplies
+them, install the desktop **with a graphical login** like this:
 
 ```sh
 doas quarry install desktop andesite-greeter
