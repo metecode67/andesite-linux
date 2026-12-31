@@ -4,7 +4,8 @@
 
 A 64-bit x86 computer with BIOS or UEFI (Secure Boot off), 1 GiB of memory for a
 text-mode system or 2 GiB for the desktop, and a disk of at least 2, 3 or 8 GiB
-for the minimal, standard and desktop profiles, respectively.
+for the minimal, standard and desktop profiles, respectively. The automatic
+encrypted layout requires 1 GiB more for its separate boot partition (3, 4 or 9 GiB).
 
 ## Choose and verify an image
 
