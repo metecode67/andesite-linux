@@ -7,7 +7,9 @@ recipes, init setup, installer and images are all in this repository.
 > **Status: in development.** The images build, start, install and run in a
 > virtual machine, on BIOS and UEFI. Nothing has been tested on a real computer
 > yet. Images to download are under
-> [Releases](https://github.com/metecode67/andesite-linux/releases).
+> [Releases](https://github.com/metecode67/andesite-linux/releases). Test builds
+> are signed with a temporary package key and are for testing only. See the
+> [project page](https://metecode67.github.io/andesite-linux/).
 
 ![The Andesite desktop with the Start menu open](docs/screenshots/start-menu.jpg)
 
@@ -27,8 +29,8 @@ The same desktop with a menu bar and a dock, a click away in Settings:
 
 ## Check a fresh checkout
 
-On Linux with GNU Make, Bash and Python 3, run these checks from the repository
-root as your normal user:
+On Linux with GNU Make, Bash and Python 3.11 or later, run these checks from
+the repository root as your normal user:
 
 ```sh
 make test-image test-installer-ui

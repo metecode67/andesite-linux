@@ -1,7 +1,8 @@
 # Publishing a release
 
-GitHub builds Andesite from source, tests the images and publishes them. Somebody
-with write access to the repository starts it by hand.
+GitHub builds Andesite from source, tests the images and publishes them. Only
+the repository owner publishes releases or changes the signing key; see
+[AGENTS.md](../AGENTS.md). A publishing run is started by hand.
 
 ## Once: the signing key
 
@@ -12,22 +13,30 @@ half of the key, `keys/andesite.sec`, is not in the repository.
 1. Open **Settings, Secrets and variables, Actions, New repository secret**.
 2. Name: `ANDESITE_SIGNING_KEY`. Secret: everything in the file `keys/andesite.sec`.
 
+The workflow checks the secret against `keys/andesite.pub` with
+`.github/scripts/check-key.sh` before downloading sources. A missing secret or a
+different key stops the run.
+
 Keep a copy of the file in a safe place. Whoever has it can sign updates for every
 Andesite system, and without it there can be no more updates for them.
 
 ## Each time
 
-1. Open **Actions, Build and publish, Run workflow** and select the intended
+1. Before a new release, update `.github/release-notes.md`. The publish job uses
+   it as the release notes when it creates the GitHub release. Notes on an
+   existing draft release are not replaced (see below).
+2. Open **Actions, Build and publish, Run workflow** and select the intended
    branch.
-2. If publishing, fill in the release name, such as `1.0-test2`. It must start with a
-   digit, contain only letters, digits, dots and dashes, and not be an existing
-   tag. This names the GitHub release and tag; the version inside the images
-   and in the asset filenames comes from `DISTRO_VERSION` in `distro.conf`.
-3. *Publish* is off by default: leave it unticked for a trial that publishes
+3. If publishing, fill in the release name, such as `1.0-test2`. It must be a
+   valid Git tag that starts with a digit, contains only letters, digits, dots
+   and dashes, and does not already exist. This names the GitHub release and
+   tag; the version inside the images and in the asset filenames comes from
+   `DISTRO_VERSION` in `distro.conf`.
+4. *Publish* is off by default: leave it unticked for a trial that publishes
    nothing, or tick it explicitly to publish. Leave *Test version* ticked to
    publish a prerelease rather than mark it as the latest release. A published
    test version **also updates the live package repository**.
-4. Press **Run workflow**.
+5. Press **Run workflow**.
 
 A nonpublishing trial never uses the release signing key, even when it is
 configured. The image job makes a temporary key and rebuilds the package
@@ -38,7 +47,7 @@ key will not accept indexes signed by the temporary one.
 |---|---|
 | sources | Checks the release name and key if publishing, downloads the source archives |
 | bootstrap | The cross toolchain and the seed system |
-| packages 1 to 8 | The packages, in turns of up to six hours; those with nothing left to do end at once |
+| packages 1 to 8 | The packages, in a chain of up to eight jobs. Each job stops starting new packages after 110 minutes so a long build can finish before its six-hour limit; jobs with nothing left to do end at once |
 | image | Signs the package index, builds the standard and desktop images, starts and installs them in virtual machines |
 | publish | Updates the live release `packages`, from which installed systems download, then uploads the ISO and source assets to the versioned release |
 
@@ -61,40 +70,50 @@ setting, choose **Re-run failed jobs** while the required caches and
 artifacts are still available. [A rerun uses the original commit](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs);
 it won't pick up a fix that has since merged.
 
-To test a fix on `main`, first check **Actions → Build and publish** for a test
-already running on that commit. If there isn't one, choose **Run workflow** on
-`main` with **Publish** unticked. From a checkout of the intended repository,
-the equivalent GitHub CLI command is:
+To test a fix on `main`, the owner or the reviewer they asked first checks
+**Actions → Build and publish** for a test already running on that commit. If
+there isn't one, they start **Run workflow** on `main` with **Publish**
+left unticked (the default). From a checkout of the intended repository, the
+equivalent GitHub CLI command is:
 
 ```sh
 gh workflow run build.yml --ref main -f publish=false
 ```
 
 The new run should be named **Test build**. Check its commit and both
-**Boot and install** steps in the `image` job. If a package failed and
+**Boot and install** steps in the `image` job (`Boot and install, the graphical
+image` and `Boot and install, the text image`). If a package failed and
 `image` was skipped, neither ISO has been boot-tested by that run. When the
 boot steps run, their logs and screenshots are collected under `desktop/`
-and `standard/` in the `boot-tests-ATTEMPT` artifact. A skipped `publish`
-job is expected for a test build. If both trial images were built but a boot
-test failed, the workflow also keeps the ISOs in `unverified-images-ATTEMPT`
-for three days for debugging in a disposable VM. They have not passed all
-boot tests and are not release assets; the workflow remains failed.
+and `standard/` in the `boot-tests-ATTEMPT` artifact. A successful `image` job
+also uploads the `images` artifact (both ISO files and their `.sha256` checksum
+files) and `repo` (the signed package repository). A test build skips the
+`publish` job, so it creates no release or tag and does not update the package
+repository. If both trial images were built but a boot test failed, the
+workflow also keeps the ISOs in `unverified-images-ATTEMPT` for three days for
+debugging in a disposable VM. They have not passed all boot tests and are not
+release assets; the workflow remains failed.
 
-A failure **in** `publish` is different. The script uploads packages to
-`packages` first, replaces its index and signature, and attempts to remove
-obsolete packages. Only then does it create the versioned release as a draft and upload its files,
-marking the release public after the uploads finish. A failed publish job therefore does
-not mean that the public package repository was left unchanged. It may have
-been partly updated.
+A failure **in** `publish` is different. The script updates the `packages`
+release first: it uploads new package files, replaces its index and signature,
+and attempts to remove obsolete packages. Only then does it handle the versioned
+release. If a release named `$VERSION` does not exist, it creates one as a draft
+with the notes from `.github/release-notes.md`, uploads `SHA256SUMS`, both ISOs
+and the source packs, and marks it public (or prerelease) after the uploads
+finish. If a draft with that name already exists, it reuses it, replaces files
+of the same names, leaves its title and notes unchanged, and updates its target
+commit to the tested commit when it makes the draft public. A failed publish job
+therefore does not mean that the public package repository was left unchanged.
+It may have been partly updated.
 
-Check the publish log and both releases. Verify the package repository's
-index/signature pair and its referenced package assets before declaring the
-repository healthy. If uploads failed temporarily and no newer run has
-published packages in the meantime, rerun the failed publish job in the
-original workflow run to reuse its image and repository artifacts. Do not
-rerun an older publication over newer packages, or start a new release with
-the same tag; the initial name check rejects an existing tag. Confirm success
-of the publish job and the versioned release's final state before announcing it.
+Check the publish log, the `packages` release and the versioned release. Verify
+the package repository's index/signature pair and its referenced package assets
+before declaring the repository healthy. If uploads failed temporarily and no
+newer run has published packages in the meantime, rerun the failed publish job
+in the original workflow run to reuse its image and repository artifacts. Do not
+rerun an older publication over newer packages, or start a new release with the
+same tag; the initial name check rejects an existing tag. Confirm success of the
+publish job and the versioned release's final state before announcing it.
 
 The official secret key is provided only to the key-checking and image-building
 steps, not to the jobs that compile the packages. Only the last job may write to
@@ -136,4 +155,4 @@ only packs the sources if both pass:
 ```
 
 These commands build and test locally; they do not publish the repository or
-release. The source packs belong next to the images.
+release. The source packs are written to `build/release`.
