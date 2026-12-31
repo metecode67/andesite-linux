@@ -35,13 +35,25 @@ class MixerStartup(unittest.TestCase):
                    CALLS=str(self.log), RESTORE_STATUS=str(restore_status))
         result = subprocess.run(["sh", self.helper, "start"], env=env,
                                 capture_output=True, text=True, timeout=5)
-        return result.returncode, self.log.read_text().splitlines()
+        return result.returncode, self.log.read_text().splitlines() if self.log.exists() else []
 
     def test_restore_failure_is_not_a_first_boot(self):
         self.state.write_text("saved mixer settings\n")
         status, calls = self.start(7)
         self.assertEqual(calls, [f"alsactl -f {self.state} restore"])
         self.assertEqual(status, 7)
+
+    def test_dangling_state_link_is_not_a_first_boot(self):
+        self.state.symlink_to("missing-backup")
+        status, calls = self.start()
+        self.assertNotEqual(status, 0)
+        self.assertEqual(calls, [])
+
+    def test_nonregular_state_does_not_read_or_unmute(self):
+        os.mkfifo(self.state)
+        status, calls = self.start()
+        self.assertNotEqual(status, 0)
+        self.assertEqual(calls, [])
 
     def test_successful_restore_leaves_volume_alone(self):
         self.state.touch()
