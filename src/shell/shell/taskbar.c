@@ -89,14 +89,23 @@ static void on_preview_click(GtkButton *b, ShellWindow *w)
 
 static void on_preview_x(GtkButton *b, ShellWindow *w) { shell_window_close(w); }
 
+enum { PREVIEW_WIDTH = 208, PREVIEW_HEIGHT = 124 };
+
+static GtkWidget *clamp(GtkWidget *child, GtkOrientation orientation, int size)
+{
+    return g_object_new(ADW_TYPE_CLAMP, "orientation", orientation, "maximum-size", size, "tightening-threshold", size, "child", child, NULL);
+}
+
 static void on_thumbnail(GdkTexture *texture, gpointer data)
 {
     if (!texture)
         return;
     GtkWidget *picture = gtk_picture_new_for_paintable(GDK_PAINTABLE(texture));
     gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
-    gtk_widget_set_size_request(picture, 208, 124);
-    gtk_box_append(GTK_BOX(data), picture);
+    gtk_widget_set_size_request(picture, PREVIEW_WIDTH, PREVIEW_HEIGHT);
+    /* By itself it asks for as much room as the picture has pixels. */
+    GtkWidget *flat = clamp(picture, GTK_ORIENTATION_VERTICAL, PREVIEW_HEIGHT);
+    gtk_box_append(GTK_BOX(data), clamp(flat, GTK_ORIENTATION_HORIZONTAL, PREVIEW_WIDTH));
 }
 
 static const char *task_name(Task *t) { return t->app ? g_app_info_get_display_name(G_APP_INFO(t->app)) : t->key; }
@@ -120,7 +129,7 @@ static void preview_fill(Task *t)
         gtk_label_set_xalign(GTK_LABEL(label), 0);
         gtk_label_set_max_width_chars(GTK_LABEL(label), 24);
         gtk_widget_set_margin_end(label, 26);
-        gtk_widget_set_size_request(box, 208, -1);
+        gtk_widget_set_size_request(box, PREVIEW_WIDTH, -1);
         gtk_box_append(GTK_BOX(box), label);
         gtk_button_set_child(GTK_BUTTON(button), box);
         gtk_widget_add_css_class(button, "flat");
@@ -139,7 +148,7 @@ static void preview_fill(Task *t)
         g_signal_connect_object(x, "clicked", G_CALLBACK(on_preview_x), w, 0);
         gtk_box_append(GTK_BOX(row), overlay);
         if (t->windows->len <= 5)
-            screenshot_window(w, t->cancel, on_thumbnail, box);
+            screenshot_window(w, PREVIEW_WIDTH * gtk_widget_get_scale_factor(t->button), t->cancel, on_thumbnail, box);
     }
     gtk_popover_set_child(GTK_POPOVER(t->preview), row);
 }

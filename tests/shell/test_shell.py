@@ -7,10 +7,12 @@ Needs labwc, wtype, dbus-daemon, at-spi2-core, a C compiler and Python with GObj
 """
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 TOP = Path(__file__).resolve().parents[2]
 # GLib reads the time of day here: it runs ahead by the seconds in a file, as after a sleep of that length.
@@ -143,13 +145,44 @@ def test_monitor(shell, tmp):
     shell.wait("Start on the other monitor", lambda: shell.shown(search), 3)
 
 
+def test_area(shell, tmp):
+    """The desktop goes on while a large part of the screen is saved as a picture."""
+    from gi.repository import GLib
+    width, height = 3840, 2160
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    noise = b"".join(b"\0" + os.urandom(width * 3) for _ in range(height))  # takes seconds to pack
+    (tmp / "screen.png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+                                     chunk(b"IDAT", zlib.compress(noise, 0)) + chunk(b"IEND", b""))
+    (tmp / "bin/grim").write_text(f"#!/bin/sh\nexec cat {tmp}/screen.png\n")
+    (tmp / "bin/grim").chmod(0o755)
+    saved = []
+    shell.session.call("org.andesite.Shell1", "/org/andesite/Shell1", "org.andesite.Shell1", "Screenshot", GLib.Variant("(s)", ("area",)),
+                       None, 0, 60000, None, lambda c, r: saved.append(c.call_finish(r).unpack()[0]))
+    shell.wait("the picture of the screen", lambda: shell.shown("Drag over the area"), 15)
+    slowest, pressed = 0, 0
+    while not saved:
+        if time.time() > pressed + 8:
+            subprocess.run(["wtype", "-k", "Return"], check=True)  # the first of a new keyboard gets lost at times
+            pressed = time.time()
+        began = time.time()
+        shell.session.call_sync("org.andesite.Shell1", "/org/andesite/Shell1", "org.freedesktop.DBus.Properties", "Get",
+                                GLib.Variant("(ss)", ("org.andesite.Shell1", "Locked")), None, 0, 60000, None)
+        slowest = max(slowest, time.time() - began)
+        GLib.MainContext.default().iteration(False)
+        time.sleep(0.01)
+    assert slowest < 0.5, f"the shell did not answer for {slowest:.1f} s"
+    assert struct.unpack(">II", Path(saved[0]).read_bytes()[16:24]) == (width, height)
+
+
 def driver(program, tmp, names):
     sys.path.insert(0, str(TOP / "tests/accessibility"))
     tmp = Path(tmp)
     tests = {n[5:]: f for n, f in globals().items() if n.startswith("test_")}
     for name in names or tests:
         (tmp / "ahead").write_text("0")
-        shell = Shell(program, {"LD_PRELOAD": str(tmp / "clock.so"), "CLOCK_AHEAD": str(tmp / "ahead")})
+        shell = Shell(program, {"LD_PRELOAD": str(tmp / "clock.so"), "CLOCK_AHEAD": str(tmp / "ahead"),
+                                "PATH": f"{tmp}/bin:{os.environ['PATH']}"})
         try:
             tests[name](shell, tmp)
             print(f"shell: {tests[name].__doc__}", flush=True)
@@ -168,6 +201,7 @@ with tempfile.TemporaryDirectory() as t:
     (Path(t) / "clock.c").write_text(CLOCK)
     subprocess.run([os.environ.get("CC", "cc"), "-w", "-shared", "-fPIC", "-o", f"{t}/clock.so", f"{t}/clock.c"], check=True)
     (Path(t) / "labwc").mkdir()
+    (Path(t) / "bin").mkdir()
     (Path(t) / "labwc/rc.xml").write_text(LABWC)
     sys.exit(subprocess.run([TOP / "tests/mock/run", build, sys.executable, "-B", __file__, "--driver", build / "shell/andesite-shell", t, *sys.argv[2:]],
                             env={**os.environ, "LABWC_CONFIG": f"{t}/labwc"}, timeout=120).returncode)

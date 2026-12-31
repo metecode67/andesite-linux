@@ -113,10 +113,12 @@ void auth_ask(const char *system_bus_name, const char *program, GIcon *icon, con
               AuthFunc done, gpointer data);
 /* mode: screen, area, window. `done` gets the path, or NULL. */
 typedef void (*ShotFunc)(const char *path, gpointer data);
-/* Picture of one window for previews; `fn` gets NULL when the compositor cannot do it. */
+/* Picture of one window for previews, at most `size` pixels wide and high; `fn` gets NULL when the compositor cannot do it. */
 typedef void (*ThumbnailFunc)(GdkTexture *texture, gpointer data);
-void screenshot_window(ShellWindow *window, GCancellable *cancellable, ThumbnailFunc fn, gpointer data);
+void screenshot_window(ShellWindow *window, int size, GCancellable *cancellable, ThumbnailFunc fn, gpointer data);
 void screenshot_take(const char *mode, ShotFunc done, gpointer data);
+/* The texture, or a smaller copy that is at most `size` pixels wide and high. For threads. */
+GdkTexture *texture_shrink(GdkTexture *t, int size);
 
 /* --- notify.c ------------------------------------------------------------- */
 #define SHELL_TYPE_NOTIFICATION (shell_notification_get_type())

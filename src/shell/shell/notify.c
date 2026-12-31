@@ -181,30 +181,12 @@ static void picture_free(gpointer data)
     g_free(p);
 }
 
-/* Programs send photos of any size, and the history keeps a hundred notifications. */
-static GdkTexture *shrink(GdkTexture *t, int size)
-{
-    int w = gdk_texture_get_width(t), h = gdk_texture_get_height(t);
-    if (w <= size && h <= size)
-        return g_object_ref(t);
-    g_autoptr(GdkTextureDownloader) d = gdk_texture_downloader_new(t);
-    gdk_texture_downloader_set_format(d, GDK_MEMORY_R8G8B8A8);
-    gsize stride;
-    g_autoptr(GBytes) bytes = gdk_texture_downloader_download_bytes(d, &stride);
-    g_autoptr(GdkPixbuf) full = gdk_pixbuf_new_from_bytes(bytes, GDK_COLORSPACE_RGB, TRUE, 8, w, h, (int)stride);
-    double scale = size / (double)MAX(w, h);
-    g_autoptr(GdkPixbuf) small = gdk_pixbuf_scale_simple(full, MAX((int)(w * scale), 1), MAX((int)(h * scale), 1), GDK_INTERP_BILINEAR);
-    g_autoptr(GBytes) pixels = gdk_pixbuf_read_pixel_bytes(small);
-    return gdk_memory_texture_new(gdk_pixbuf_get_width(small), gdk_pixbuf_get_height(small), GDK_MEMORY_R8G8B8A8, pixels,
-                                  gdk_pixbuf_get_rowstride(small));
-}
-
 static void picture_thread(GTask *task, gpointer source, gpointer data, GCancellable *c)
 {
     Picture *p = data;
     for (int i = 0; i < 2 && !p->texture; i++)
         p->texture = p->files[i] ? gdk_texture_new_from_filename(p->files[i], NULL) : NULL;
-    g_task_return_pointer(task, p->texture ? shrink(p->texture, p->size) : NULL, g_object_unref);
+    g_task_return_pointer(task, p->texture ? texture_shrink(p->texture, p->size) : NULL, g_object_unref);
 }
 
 static void on_picture(GObject *source, GAsyncResult *result, gpointer data)
@@ -219,7 +201,8 @@ static void on_picture(GObject *source, GAsyncResult *result, gpointer data)
     g_signal_emit(n, picture_signal, 0);
 }
 
-/* The card shows at once; its picture follows. */
+/* The card shows at once; its picture follows. Programs send photos of any size, and the history keeps a
+ * hundred notifications: keep only what the card shows. */
 static void load_picture(ShellNotification *n, GdkTexture *texture, const char *file, const char *other)
 {
     int size = PICTURE * gtk_widget_get_scale_factor(GTK_WIDGET(window));
