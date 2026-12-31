@@ -99,6 +99,7 @@ test-boot-tools:
 
 test-initramfs:
 	tests/initramfs/test_cmdline.sh
+	tests/initramfs/test_kernel_hook.sh
 
 test: lint test-installer test-boot-tools test-initramfs
 	tests/quarry/run.sh

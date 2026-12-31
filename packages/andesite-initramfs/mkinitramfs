@@ -42,7 +42,7 @@ out=${out:-/boot/initramfs-$kver.img}
 [ -x /usr/bin/busybox ] || die "busybox is missing"
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/mkinitramfs.XXXXXX")
-trap 'rm -rf "${T:?}"' EXIT
+trap 'rm -rf "${T:?}"; rm -f "$out.new"' EXIT
 trap 'exit 1' HUP INT TERM
 R=$T/root
 mkdir -p "$R/bin" "$R/dev" "$R/etc" "$R/proc" "$R/sys" "$R/run" "$R/root" "$R/tmp" "$R/usr/lib/modules/$kver"
