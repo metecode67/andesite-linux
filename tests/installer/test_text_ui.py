@@ -1,5 +1,6 @@
 """Exercise the real text dialogs without root or a target disk."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import unittest
@@ -64,6 +65,31 @@ class TextDialogs(unittest.TestCase):
             with self.subTest(key=key):
                 r = self.run_ui('ui_yesno "Confirm" "Proceed?"', key)
                 self.assertEqual(r.returncode, status, r.stderr)
+
+    def test_user_names_cannot_use_existing_groups(self):
+        install = UI.with_name("andesite-install")
+        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(UI.parent))
+        passwd = {}
+        for line in Path("/etc/passwd").read_text().splitlines():
+            fields = line.split(":")
+            if len(fields) >= 3:
+                passwd[fields[0]] = int(fields[2])
+        groups = {}
+        for line in Path("/etc/group").read_text().splitlines():
+            fields = line.split(":")
+            if len(fields) >= 3:
+                groups[fields[0]] = int(fields[2])
+        taken = next(name for name in groups
+                     if re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}", name)
+                     and not (name in passwd and (passwd[name] < 1000 or passwd[name] >= 65534)))
+        fresh = "andesite-test-user"
+        while fresh in passwd or fresh in groups:
+            fresh += "x"
+        for name, expected in ((taken, 1), (fresh, 0)):
+            with self.subTest(name=name):
+                r = subprocess.run(["bash", "-uc", '. "$1"; valid_user "$2"', "test", str(install), name],
+                                   env=env, capture_output=True, timeout=3)
+                self.assertEqual(r.returncode, expected, r.stderr)
 
 
 if __name__ == "__main__":
