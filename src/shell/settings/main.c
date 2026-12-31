@@ -195,31 +195,40 @@ static void create_window(GtkApplication *application)
     g_object_add_weak_pointer(G_OBJECT(app.window), (gpointer *)&app.window);
 }
 
-static void on_activate(GtkApplication *application, gpointer data)
+/* Show the window on one page. A page named on the command line is built instead of the
+ * default one, so opening Settings on a page does not start the Network page on the way. */
+static void open_page(GtkApplication *application, const char *id)
 {
-    if (!app.window) {
+    if (!id || !*id || !entry_of(id))
+        id = "network";
+    gboolean fresh = !app.window;
+    if (fresh) {
         create_window(application);
-        show_page("network");
+        show_page(id);
     }
     gtk_window_present(GTK_WINDOW(app.window));
+    if (!fresh)
+        show_page(id);
+}
+
+static void on_activate(GtkApplication *application, gpointer data)
+{
+    open_page(application, NULL);
 }
 
 /* andesite-settings:display, also written andesite-settings://display/ */
 static void on_open(GApplication *application, GFile **files, int n, const char *hint, gpointer data)
 {
-    on_activate(GTK_APPLICATION(application), NULL);
     g_autofree char *uri = g_file_get_uri(files[0]);
     const char *page = strchr(uri, ':');
     g_autofree char *id = g_strdup(page ? page + 1 + strspn(page + 1, "/") : "");
     g_strdelimit(id, "/?#", '\0');
-    if (*id)
-        show_page(id);
+    open_page(GTK_APPLICATION(application), id);
 }
 
 static void on_page_action(GSimpleAction *action, GVariant *target, gpointer application)
 {
-    on_activate(application, NULL);
-    show_page(g_variant_get_string(target, NULL));
+    open_page(GTK_APPLICATION(application), g_variant_get_string(target, NULL));
 }
 
 int main(int argc, char **argv)
