@@ -110,6 +110,36 @@ static void test_navigation(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void ignore_change(gpointer data) { (void)data; }
+
+static void test_wheel_before_pointer_moves(void)
+{
+  g_autoptr(GBytes) pixels = g_bytes_new_take(g_malloc0(800 * 600 * 4), 800 * 600 * 4);
+  g_autoptr(GdkTexture) texture = gdk_memory_texture_new(800, 600, GDK_MEMORY_R8G8B8A8, pixels, 800 * 4);
+  Canvas *c = g_object_ref_sink(g_object_new(TYPE_CANVAS, NULL));
+  c->changed = ignore_change;
+  canvas_set_texture(c, texture, TRUE);
+  gtk_widget_allocate(GTK_WIDGET(c), 400, 300, -1, NULL);
+  g_assert_cmpint(gtk_widget_get_width(GTK_WIDGET(c)), ==, 400);
+  g_assert_cmpint(gtk_widget_get_height(GTK_WIDGET(c)), ==, 300);
+  g_assert_cmpfloat(canvas_zoom(c), ==, 0.5);
+
+  /* Wheel zoom before any motion event must anchor at the middle, not (0, 0). */
+  g_autoptr(GtkEventController) scroll = g_object_ref_sink(gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES));
+  g_assert_true(on_scroll(GTK_EVENT_CONTROLLER_SCROLL(scroll), 0, -1, c));
+  g_assert_cmpfloat_with_epsilon(c->zoom, 0.6, 1e-9);
+  g_assert_cmpfloat_with_epsilon(c->x, 0, 1e-9);
+  g_assert_cmpfloat_with_epsilon(c->y, 0, 1e-9);
+
+  /* After motion, zoom keeps the point under the pointer fixed. */
+  on_motion(NULL, 50, 60, c);
+  g_assert_true(on_scroll(GTK_EVENT_CONTROLLER_SCROLL(scroll), 0, -1, c));
+  g_assert_cmpfloat(c->x, >, 0);
+  g_assert_cmpfloat(c->y, >, 0);
+
+  g_object_unref(c);
+}
+
 static void test_broken_image(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerBroken", G_APPLICATION_NON_UNIQUE);
@@ -151,5 +181,6 @@ int main(int argc, char **argv)
   adw_init();
   g_test_add_func("/viewer/navigation", test_navigation);
   g_test_add_func("/viewer/broken-image", test_broken_image);
+  g_test_add_func("/viewer/wheel-before-motion", test_wheel_before_pointer_moves);
   return g_test_run();
 }
