@@ -61,8 +61,7 @@ def environment(root, distro, binary):
     if binary.name == "soffice.bin":
         program = binary.parent
         env.update(URE_BOOTSTRAP=f"vnd.sun.star.pathname:{program}/fundamentalrc",
-                   BRAND_BASE_DIR=program.parent.as_uri(), UNO_PATH=str(program),
-                   SAL_USE_VCLPLUGIN="gtk3")
+                   BRAND_BASE_DIR=program.parent.as_uri(), UNO_PATH=str(program))
     return env
 
 
@@ -151,6 +150,10 @@ def launch(distro, binary, argv, use_x11=False):
         argv = [str(binary), f"-env:BRAND_BASE_DIR={binary.parent.parent.as_uri()}",
                 f"-env:INIFILENAME=vnd.sun.star.pathname:{binary.parent}/sofficerc", *argv[1:]]
     env = environment(root, distro, binary)
+    if (binary.name == "soffice.bin" and env.get("WAYLAND_DISPLAY")
+            and not any(arg in ("--headless", "--convert-to", "--cat", "--print-to-file")
+                        for arg in argv[1:])):
+        env.setdefault("SAL_USE_VCLPLUGIN", "gtk3")
     args = command(root, binary, argv)
     if (not env.get("DISPLAY") and env.get("WAYLAND_DISPLAY") and binary.name != "Xwayland"
             and (use_x11 or (args[0] != str(binary) and x11_only(binary)))):
