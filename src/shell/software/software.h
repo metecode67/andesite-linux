@@ -19,11 +19,13 @@ void store_watch(gpointer lifetime, AndesiteFunc fn, gpointer data);
 
 /* A running operation on a package, or on everything with "*". NULL when there is none. */
 AndesiteJob *store_job(const char *package);
-/* If an operation for key has finished since it was last read, consume its
- * result, store it in *ok when non-NULL, and return TRUE. */
-gboolean store_take_result(const char *key, gboolean *ok);
 /* Start one: method is Install, Remove, Upgrade, or Refresh with packages NULL. */
 void store_start(GtkWidget *widget, const char *method, const char *const *packages, const char *key, const char *reason);
+/* Deliver completion only to the initiating widget (if it still exists).
+ * The store notifies its watches after the callback. */
+typedef void (*StoreDone)(GtkWidget *widget, gboolean ok);
+void store_start_with_result(GtkWidget *widget, const char *method, const char *const *packages,
+                             const char *key, const char *reason, StoreDone done);
 
 typedef struct { const char *id, *title, *icon; const char *match[6]; } Category;
 extern const Category categories[]; /* ends with a NULL id */
