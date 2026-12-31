@@ -69,6 +69,7 @@ class Exports:
         self.places = {"bin": Path.home() / ".local/bin",
                        "applications": data_home() / "applications"}
         self.journal = self.store.path / ".exports"
+        self.pending = self.journal.with_suffix(".pending")
 
     def locations(self, name):
         kind, leaf = name.split("/", 1)
@@ -132,11 +133,20 @@ class Exports:
         before = set(old.get("exports", []))
         if self.journal.exists():
             before.update(json.loads(self.journal.read_text()))
-        pending = self.journal.with_suffix(".pending")
-        pending.write_text(json.dumps(sorted(before | names)))
-        pending.replace(self.journal)
+        self.pending.unlink(missing_ok=True)
+        with self.pending.open("x") as file:
+            json.dump(sorted(before | names), file)
+        self.pending.replace(self.journal)
+
+    def reconcile(self, state):
+        self.pending.unlink(missing_ok=True)
+        if self.journal.exists():
+            self._publish(state, recovering=True)
 
     def publish(self, root, old, state):
+        self._publish(state, recovering=False)
+
+    def _publish(self, state, recovering):
         wanted = set(state.get("exports", []))
         for name in json.loads(self.journal.read_text()):
             path, expected = self.locations(name)
@@ -144,5 +154,10 @@ class Exports:
                 if name not in wanted:
                     path.unlink()
             elif name in wanted:
+                # Leave a file the user created after the interruption alone.
+                if recovering:
+                    if os.path.lexists(path):
+                        continue
+                    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 path.symlink_to(expected)
         self.journal.unlink()
