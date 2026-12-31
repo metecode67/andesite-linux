@@ -39,7 +39,7 @@ expect_line '$HOME/Archive'
 # The updater and the lookup helper each read user-dirs.dirs. Both must
 # consume a whole setting, including when the escaped value exceeds 512 bytes.
 HOME=${HOME%/}
-part=long-directory-name-with-spaces-123456789
+part='long directory component for the path test'
 suffix=''
 i=0
 while [ "$i" -lt 16 ]; do
