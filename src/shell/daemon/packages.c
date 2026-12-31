@@ -41,6 +41,8 @@ typedef struct {
 	GSubprocess *proc;
 	GString *errors;
 	int open;         /* streams and process still to finish */
+	GCancellable *reading;
+	guint drain;
 	gboolean ok;
 } Job;
 
@@ -82,6 +84,7 @@ static gboolean job_forget(gpointer user)
 	g_ptr_array_unref(j->argv);
 	g_free(j->upload);
 	g_clear_object(&j->proc);
+	g_clear_object(&j->reading);
 	g_string_free(j->errors, TRUE);
 	g_free(j);
 	return G_SOURCE_REMOVE;
@@ -132,6 +135,7 @@ static void job_part_done(Job *j)
 {
 	if (--j->open)
 		return;
+	g_clear_handle_id(&j->drain, g_source_remove);
 	const char *err = j->errors->str, *last = err;
 	if (j->ok) {
 		note_reboot(j);
@@ -168,7 +172,7 @@ static void read_progress(GObject *o, GAsyncResult *res, gpointer user)
 		j->cancellable = *f[2] == '1';
 		job_set(j, "running", CLAMP(g_ascii_strtod(f[1], NULL), 0, 100), f[3]);
 	}
-	g_data_input_stream_read_line_async(g_object_ref(in), G_PRIORITY_DEFAULT, NULL, read_progress, j);
+	g_data_input_stream_read_line_async(g_object_ref(in), G_PRIORITY_DEFAULT, j->reading, read_progress, j);
 }
 
 static void read_errors(GObject *o, GAsyncResult *res, gpointer user)
@@ -183,13 +187,24 @@ static void read_errors(GObject *o, GAsyncResult *res, gpointer user)
 	if (j->errors->len < 65536)
 		g_string_append_printf(j->errors, "%s\n", line);
 	g_message("quarry: %s", line);
-	g_data_input_stream_read_line_async(g_object_ref(in), G_PRIORITY_DEFAULT, NULL, read_errors, j);
+	g_data_input_stream_read_line_async(g_object_ref(in), G_PRIORITY_DEFAULT, j->reading, read_errors, j);
+}
+
+static gboolean stop_reading(gpointer user)
+{
+	Job *j = user;
+	j->drain = 0;
+	g_cancellable_cancel(j->reading);
+	return G_SOURCE_REMOVE;
 }
 
 static void exited(GObject *o, GAsyncResult *res, gpointer user)
 {
 	Job *j = user;
 	j->ok = g_subprocess_wait_check_finish(G_SUBPROCESS(o), res, NULL);
+	/* A process that an install script left behind may keep the streams open for ever. */
+	if (j->open > 1)
+		j->drain = g_timeout_add_seconds(2, stop_reading, j);
 	job_part_done(j);
 }
 
@@ -212,8 +227,9 @@ static void queue_next(void)
 	j->cancellable = TRUE;
 	job_set(j, "running", -1, !strcmp(j->kind, "refresh") ? "Checking for updates" : "Preparing");
 	j->open = 3;
-	g_data_input_stream_read_line_async(g_data_input_stream_new(g_subprocess_get_stdout_pipe(j->proc)), 0, NULL, read_progress, j);
-	g_data_input_stream_read_line_async(g_data_input_stream_new(g_subprocess_get_stderr_pipe(j->proc)), 0, NULL, read_errors, j);
+	j->reading = g_cancellable_new();
+	g_data_input_stream_read_line_async(g_data_input_stream_new(g_subprocess_get_stdout_pipe(j->proc)), 0, j->reading, read_progress, j);
+	g_data_input_stream_read_line_async(g_data_input_stream_new(g_subprocess_get_stderr_pipe(j->proc)), 0, j->reading, read_errors, j);
 	g_subprocess_wait_check_async(j->proc, NULL, exited, j);
 }
 

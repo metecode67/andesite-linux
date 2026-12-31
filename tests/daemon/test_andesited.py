@@ -896,6 +896,16 @@ class PackagesTest(Base):
         self.assertTrue(any(fine() for _ in range(3)))
         self.assertEqual(list((self.root / "var/cache/andesite/uploads").iterdir()), [])
 
+    def test_background_process(self):
+        """An install script may leave something running that keeps quarry's standard error open."""
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        (self.bin / "quarry").unlink()
+        self.fake("quarry", "sleep 20 &\nexit 0")
+        self.unlock(self.anna)
+        first = self.anna.call("Packages.Install", "as", ["paint"])
+        self.assertEqual(self.finish(self.anna, first)[0], "done")
+        self.wait(lambda: not self.ben.get("Packages.Busy"))
+
     def test_cancel(self):
         self.wait(lambda: self.names("Packages.ListInstalled"))
         (self.bin / "quarry").unlink()
