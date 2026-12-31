@@ -62,22 +62,21 @@ Several agents work here at the same time, often under the same GitHub account.
    what somebody else has just changed without saying why in the pull request.
 2. **One subject for each pull request**, from the newest `main`. Never push to `main`, and
    never rewrite or delete a branch that is not yours.
-3. **Do not merge while a test build of `main` is waiting or running.** Look at
-   *Actions, Build and publish*:
-
-   ```sh
-   gh run list --workflow build.yml --limit 5
-   ```
-
-   Such a build takes most of a day and tests one commit. Whatever is merged meanwhile is
-   not in it. Leave the pull request open until the build has ended. There are two
-   exceptions: a fix without which that build cannot pass, and changes to nothing but
-   documentation.
-4. When no build runs, merge only what has passed all checks on the newest `main`.
-5. **Do not cancel a run that you did not start,** and do not start a second test build:
-   a new run replaces the one that is waiting. Write down which commit a build tests.
+3. **Leave merging to the reviewer.** The owner has given one agent the job of reading,
+   testing and merging pull requests. If you were not told that it is you, it is not you.
+   Leave yours open, say in it what you tested and what you could not, and take care of its
+   failed checks and of comments on it. A pull request that the owner wants to approve
+   themselves says so at the top, and waits for them.
+4. The reviewer merges only what passes all checks together with the newest `main`, one at
+   a time or several on one branch. That does not disturb a test build that is running: it
+   tests the commit that it started from.
+5. **Do not start or cancel a test build** (*Actions, Build and publish*) unless the
+   reviewer has asked you to: a new run replaces the one that is waiting. Whoever starts
+   one writes down which commit it tests.
 6. When the source of a package changes, raise `release` in its `recipe.sh` in the same
    pull request, above the number in `main`. Otherwise installed systems never get it.
+   `tools/check-releases origin/main` tells which ones are missing. If another pull request
+   takes the same number first, the reviewer sorts it out.
 
 ## Only the owner of the repository
 

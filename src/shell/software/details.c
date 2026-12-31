@@ -90,6 +90,7 @@ static void names_row(GtkWidget *group, const char *title, char **names)
     GtkWidget *row = adw_expander_row_new(), *label = gtk_label_new(NULL);
     g_autofree char *text = g_strjoinv(", ", names), *count = g_strdup_printf("%u", n);
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+    andesite_label(row, title);
     adw_expander_row_add_suffix(ADW_EXPANDER_ROW(row), gtk_label_new(count));
     gtk_label_set_text(GTK_LABEL(label), text);
     gtk_label_set_wrap(GTK_LABEL(label), TRUE);

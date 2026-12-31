@@ -218,6 +218,8 @@ static void fill_devices(GtkWidget *group, GVariant *list)
             g_str_equal(state, "online") ? "Connected" : g_str_equal(state, "connecting") ? "Connecting" : g_str_equal(state, "limited") ? "No internet" : "Not connected");
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), wifi ? "Wi-Fi adapter" : "Ethernet");
         adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(row), subtitle);
+        andesite_label(row, wifi ? "Wi-Fi adapter" : "Ethernet");
+        andesite_describe(row, subtitle);
         adw_expander_row_add_prefix(ADW_EXPANDER_ROW(row), gtk_image_new_from_icon_name(wifi ? "network-wireless-symbolic" : "network-wired-symbolic"));
         detail(row, "Addresses", all);
         detail(row, "Router", andesite_dict_string(v, "gateway"));

@@ -89,6 +89,8 @@ static void fill(GtkWidget *owner, GVariant *list)
         adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), *description ? description : name);
         adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(row), subtitle);
+        andesite_label(row, *description ? description : name);
+        andesite_describe(row, subtitle);
         GtkWidget *dot = gtk_image_new_from_icon_name(failed ? "dialog-warning-symbolic" : running ? "media-playback-start-symbolic" : "media-playback-stop-symbolic");
         gtk_widget_add_css_class(dot, failed ? "error" : running ? "success" : "dim-label");
         adw_expander_row_add_prefix(ADW_EXPANDER_ROW(row), dot);
