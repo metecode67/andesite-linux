@@ -1,5 +1,6 @@
-"""Check the session launcher and mock runner without a display or compositor."""
+"""Check the session launcher, status bar and mock runner without a compositor."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -27,6 +28,24 @@ class DesktopLaunch(unittest.TestCase):
         path = self.home / name
         path.write_text("#!/bin/sh\n" + script + "\n")
         path.chmod(0o755)
+
+    def test_tiling_status_network(self):
+        binary = self.home / "network-block"
+        fixture = Path(__file__).with_name("tiling_status_network.c")
+        subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", binary, fixture],
+                       check=True, timeout=30)
+        for addresses, expected in (
+                ([], "offline"), (["fe80::1", "::1"], "offline"),
+                (["::", "ff02::1"], "offline"), (["down=fd00::1"], "offline"),
+                (["lo=2001:db8::1"], "offline"), (["192.0.2.1"], "192.0.2.1"),
+                (["2001:db8::1"], "2001:db8::1"), (["fe80::1", "fd00::2"], "fd00::2"),
+                (["fd00::2", "2001:db8::1"], "fd00::2"),
+                (["2001:db8::1", "192.0.2.1"], "192.0.2.1"),
+                (["192.0.2.1", "2001:db8::1"], "192.0.2.1")):
+            with self.subTest(addresses=addresses):
+                block = json.loads(subprocess.check_output([binary, *addresses], timeout=5))
+                self.assertEqual(block["name"], "network")
+                self.assertIn(f">{expected}</span>", block["full_text"])
 
     def test_tiling_runtime_directory(self):
         runtime = self.home / "runtime with spaces"

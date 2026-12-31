@@ -1,6 +1,6 @@
 name=mpv
 version=0.42.0
-release=2
+release=3
 summary="Media player"
 url="https://mpv.io/"
 license="GPL-2.0-or-later"

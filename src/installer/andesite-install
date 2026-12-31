@@ -55,6 +55,8 @@ U
 }
 log() { echo "[$(date +%T)] $*" >>"$LOG"; }
 fail() { # message: end the installation
+	# Once failure cleanup begins, another interruption must not cut it short.
+	trap '' INT TERM
 	log "FAILED: $*"
 	cleanup
 	local shown=0
@@ -338,8 +340,22 @@ part() { # disk number
 	case $1 in *[0-9]) echo "$1p$2" ;; *) echo "$1$2" ;; esac
 }
 uefi() { [[ -d /sys/firmware/efi ]]; }
+stop_packages() { # end the background quarry job before its file systems go away
+	local pid=${PACKAGES_PID-} i
+	PACKAGES_PID=
+	[[ -n $pid ]] || return 0
+	kill -TERM -- -"$pid" 2>>"$LOG" || kill -TERM "$pid" 2>>"$LOG" || return 0
+	for i in {1..10}; do
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 0.1
+	done
+	kill -KILL -- -"$pid" 2>>"$LOG" || kill -KILL "$pid" 2>>"$LOG" || true
+	wait "$pid" 2>/dev/null || true
+	return 0
+}
 cleanup() {
 	local m
+	stop_packages
 	cd /
 	if [[ ${MOUNTED-} ]]; then
 		while read -r m; do
@@ -520,10 +536,27 @@ prepare_packages() {
 	esac
 }
 install_packages() {
+	local -a quarry_cmd=(quarry --yes --root "$T" "${REPO_ARGS[@]}" -- install "${INSTALL_LIST[@]}")
 	# The kernel hook runs once, when the configuration is complete.
 	mkdir -p "$T/etc/andesite" || return 1
 	: >"$T/etc/andesite/no-kernel-hook" || return 1
-	run quarry --yes --root "$T" "${REPO_ARGS[@]}" -- install "${INSTALL_LIST[@]}"
+	if [[ ${1-} == bg ]]; then
+		# In a session of its own so an interruption can stop quarry and the
+		# commands it runs before the target is unmounted. Prepare the target
+		# synchronously; there must be no target writes before setsid takes over.
+		log "+ ${quarry_cmd[*]}"
+		# Defer cancellation only while starting and recording the worker.
+		# Do not ignore TERM here, or the child could inherit that disposition.
+		local interrupted=0
+		set +m # setsid must not fork away from the PID we record
+		trap 'interrupted=1' INT TERM
+		setsid "${quarry_cmd[@]}" >>"$LOG" 2>&1 </dev/null &
+		PACKAGES_PID=$!
+		trap 'fail "Interrupted."' INT TERM
+		((interrupted == 0)) || fail "Interrupted."
+		return 0
+	fi
+	run "${quarry_cmd[@]}"
 }
 mount_kernel() {
 	mkdir -p "$T"/{dev,proc,sys,run}
@@ -686,7 +719,7 @@ do_install() {
 	: >"$LOG" || { echo "cannot write $LOG" >&2; exit 1; }
 	chmod 600 "$LOG"
 	trap 'fail "Interrupted."' INT TERM
-	OPENED= MOUNTED= CRYPT_DEV= ROOT_DEV=
+	OPENED= MOUNTED= CRYPT_DEV= ROOT_DEV= PACKAGES_PID=
 	((UI_ON)) && ui_progress_start "Installing $NAME" "${STEPS[@]}"
 	progress 0 0
 	prepare_packages >>"$LOG" 2>&1 || fail "Package verification failed. The disk has not been changed. See $LOG."
@@ -703,8 +736,8 @@ do_install() {
 	make_swap
 	progress 2 8
 	mount_kernel
-	install_packages &
-	local pid=$! n total
+	install_packages bg || fail "Cannot start package installation."
+	local pid=$PACKAGES_PID n total status
 	# Follow the size of /usr while quarry works.
 	while kill -0 $pid 2>/dev/null; do
 		sleep 1
@@ -715,7 +748,9 @@ do_install() {
 			if ((UI_ON)); then ui_progress 2 $((8 + n)); else echo "PROGRESS $((8 + n)) ${STEPS[2]}"; fi
 		fi
 	done
-	wait $pid || fail "The packages could not be installed: the disk may be full or the network may be down."
+	wait "$pid"; status=$?
+	PACKAGES_PID=
+	((status == 0)) || fail "The packages could not be installed: the disk may be full or the network may be down."
 	progress 3 75
 	configure_system
 	progress 4 80

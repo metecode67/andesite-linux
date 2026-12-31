@@ -11,6 +11,7 @@ Needs labwc, at-spi2-core, dbus-daemon and Python with GObject bindings.
 import argparse
 import concurrent.futures
 import os
+import pwd
 import re
 import sys
 import time
@@ -344,8 +345,8 @@ GROUPS = [app("apps/andesite-calculator"), app("apps/andesite-image-viewer"), ap
 def visit(number):
     """One group on a desktop of its own: (what to print, screens, problems)"""
     d, failed, count, out = Desktop(), 0, 0, []
-    d.setUp()
     try:
+        d.setUp()
         d.begin()
         for name, p in GROUPS[number](d):
             if args.k not in name:
@@ -391,4 +392,11 @@ def main():
 
 
 if __name__ == "__main__":
+    # Base.setUp connects two clients to the private system bus. D-Bus
+    # rejects unknown UIDs even though the test root has its own passwd.
+    try:
+        for uid in (test_andesited.ANNA, test_andesited.BEN):
+            pwd.getpwuid(uid)
+    except KeyError:
+        test_andesited.with_users()
     sys.exit(main())

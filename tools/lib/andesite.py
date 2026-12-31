@@ -151,26 +151,308 @@ done
 '''
 
 
+_FAST_SCALARS = ("name", "version", "release", "summary", "url", "license")
+_FAST_ARRAYS = ("sources", "sha256", "depends", "makedepends", "provides", "conflicts",
+                "replaces", "conffiles", "options", "subpackages")
+_FAST_SUBARRAYS = ("depends", "provides", "conflicts", "replaces", "conffiles")
+# Only literal no-op recipe functions can be recognized without a Bash parser.
+_FAST_NOOP_FUNC = re.compile(
+    r"[ \t]*(prepare|build|check|package(?:_[A-Za-z0-9_]+)?)[ \t]*\(\)[ \t]*\{[ \t]+:[ \t]*;[ \t]+\}")
+_FAST_ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
+
+
+class _Unsupported(Exception):
+    pass
+
+
+def _fast_lookup(raw, env, name):
+    if name in raw:
+        kind, value = raw[name]
+        if kind != "s":
+            raise _Unsupported
+        return value
+    if name in env:
+        return env[name]
+    raise _Unsupported
+
+
+def _fast_expansion(text, i, raw, env):
+    """Expand the simple $name and ${name...} forms found in recipe metadata."""
+    if i + 1 >= len(text) or text[i] != "$":
+        raise _Unsupported
+    if text[i + 1] == "{":
+        rest = text[i + 2:]
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\}", rest)
+        if m:
+            return _fast_lookup(raw, env, m[1]), i + 2 + m.end()
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)%\.\*\}", rest)
+        if m:
+            value = _fast_lookup(raw, env, m[1])
+            dot = value.rfind(".")
+            return (value[:dot] if dot >= 0 else value), i + 2 + m.end()
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)//\./_\}", rest)
+        if m:
+            return _fast_lookup(raw, env, m[1]).replace(".", "_"), i + 2 + m.end()
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*):(\d+):(\d+)\}", rest)
+        if m:
+            value = _fast_lookup(raw, env, m[1])
+            start, length = int(m[2]), int(m[3])
+            return value[start:start + length], i + 2 + m.end()
+        raise _Unsupported
+    m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", text[i + 1:])
+    if not m:
+        raise _Unsupported
+    return _fast_lookup(raw, env, m[0]), i + 1 + m.end()
+
+
+def _fast_double(text, i, raw, env):
+    parts, n = [], len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            return "".join(parts), i + 1
+        if c == "\\":
+            if i + 1 >= n:
+                raise _Unsupported
+            nxt = text[i + 1]
+            if nxt == "\n":
+                i += 2
+            elif nxt in '$`"\\':
+                parts.append(nxt)
+                i += 2
+            else:
+                parts.append("\\")
+                i += 1
+            continue
+        if c == "$":
+            if text[i + 1:i + 2] in ("(", "'", '"', "`"):
+                raise _Unsupported
+            value, i = _fast_expansion(text, i, raw, env)
+            parts.append(value)
+            continue
+        if c == "`":
+            raise _Unsupported
+        parts.append(c)
+        i += 1
+    raise _Unsupported
+
+
+def _fast_word(text, i, raw, env, in_array):
+    parts, n, start = [], len(text), i
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n" or in_array and c == ")":
+            break
+        if c == "'":
+            j = text.find("'", i + 1)
+            if j < 0:
+                raise _Unsupported
+            parts.append(text[i + 1:j])
+            i = j + 1
+        elif c == '"':
+            value, i = _fast_double(text, i + 1, raw, env)
+            parts.append(value)
+        elif c == "\\":
+            if i + 1 >= n:
+                raise _Unsupported
+            if text[i + 1] == "\n":
+                i += 2
+            else:
+                parts.append(text[i + 1])
+                i += 2
+        elif c == "$":
+            if in_array:
+                raise _Unsupported  # unquoted expansions can split or glob in an array assignment
+            value, i = _fast_expansion(text, i, raw, env)
+            parts.append(value)
+        elif c == "`" or c == "#" or c in "(){};|&<>":
+            # Shell operators delimit assignments/commands even without spaces.
+            raise _Unsupported
+        else:
+            if c == "~" or in_array and c in "*?[":
+                raise _Unsupported
+            parts.append(c)
+            i += 1
+    if i == start:
+        raise _Unsupported
+    return "".join(parts), i
+
+
+def _fast_array(text, i, raw, env):
+    values, n = [], len(text)
+    while True:
+        while i < n:
+            c = text[i]
+            if c in " \t\r\n":
+                i += 1
+            elif c == "#":
+                j = text.find("\n", i)
+                i = n if j < 0 else j + 1
+            else:
+                break
+        if i >= n:
+            raise _Unsupported
+        if text[i] == ")":
+            return values, i + 1
+        value, i = _fast_word(text, i, raw, env, True)
+        values.append(value)
+
+
+def _fast_scalar(text, i, raw, env):
+    if i >= len(text) or text[i] in " \t\r\n":
+        return "", i
+    if text[i] == "#":
+        raise _Unsupported
+    return _fast_word(text, i, raw, env, False)
+
+
+def _fast_distro(top):
+    text = (Path(top) / "distro.conf").read_bytes().decode("utf-8")
+    if "\r" in text or "\0" in text:
+        raise _Unsupported
+    env = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
+        if not m:
+            raise _Unsupported
+        value, i = _fast_word(m[2], 0, {}, {}, False)
+        if m[2][i:].strip():
+            raise _Unsupported
+        env[m[1]] = value
+    return env
+
+
+def _fast_recipe(directory, top):
+    """Read the plain assignment/function recipes directly; None means use bash.
+
+    Recipes are Bash. Complex functions, command operators, unusual quoting and
+    expansions must go through _DUMP; balancing braces is not a syntax check.
+    Only plain metadata and literal no-op lifecycle functions are fast-pathed.
+    """
+    try:
+        text = (Path(directory) / "recipe.sh").read_bytes().decode("utf-8")
+        if "\r" in text or "\0" in text:
+            return None
+        env = _fast_distro(top)
+        env.update(RECIPE=str(directory), SRC="/build/src", PKG="/build/pkg", JOBS="1")
+        if "DISTRO_TARGET" not in env:
+            return None
+        env["TARGET"] = env["DISTRO_TARGET"]
+        raw = {k: ("s", v) for k, v in (("name", ""), ("version", ""), ("release", "1"),
+                                        ("summary", ""), ("url", ""), ("license", ""))}
+        raw.update({k: ("a", []) for k in _FAST_ARRAYS})
+        functions = set()
+        i, n = 0, len(text)
+        while True:
+            while i < n:
+                c = text[i]
+                if c in " \t\r\n":
+                    i += 1
+                elif c == "#":
+                    j = text.find("\n", i)
+                    i = n if j < 0 else j + 1
+                else:
+                    break
+            if i >= n:
+                break
+            m = _FAST_NOOP_FUNC.match(text, i)
+            if m:
+                functions.add(m[1])
+                i = m.end()
+                j = i
+                while j < n and text[j] in " \t\r":
+                    j += 1
+                if j < n and (text[j] not in "\n#" or text[j] == "#" and j == i):
+                    return None
+                i = j
+                continue
+            m = _FAST_ASSIGN.match(text, i)
+            if not m:
+                return None
+            var, i = m[1], m.end()
+            if i < n and text[i] == "(":
+                values, i = _fast_array(text, i + 1, raw, env)
+                raw[var] = ("a", values)
+                array = True
+            else:
+                value, i = _fast_scalar(text, i, raw, env)
+                raw[var] = ("s", value)
+                array = False
+            j = i
+            while j < n and text[j] in " \t\r":
+                j += 1
+            if j < n and not array:
+                m = _FAST_ASSIGN.match(text, j)
+                if m and text[m.end():m.end() + 1] != "(":
+                    i = j
+                    continue
+            if j < n and text[j] == "#":
+                if j == i:
+                    return None
+            elif j < n and text[j] != "\n":
+                return None
+            i = j
+        vars = {}
+        for key in _FAST_SCALARS:
+            kind, value = raw[key]
+            if kind != "s":
+                return None
+            vars[key] = value
+        for key in _FAST_ARRAYS:
+            kind, value = raw[key]
+            if kind != "a":
+                return None
+            vars[key] = list(value)
+        for package in raw["subpackages"][1]:
+            suffix = re.sub(r"[-.+]", "_", package)
+            key = "summary_" + suffix
+            if key in raw:
+                kind, value = raw[key]
+                if kind != "s":
+                    return None
+                vars[key] = value
+            for field in _FAST_SUBARRAYS:
+                key = field + "_" + suffix
+                if key in raw:
+                    kind, value = raw[key]
+                    if kind != "a":
+                        return None
+                    vars[key] = list(value)
+        for fn in ["prepare", "build", "check", "package"] + ["package_" + p for p in raw["subpackages"][1]]:
+            suffix = re.sub(r"[-.+]", "_", fn)
+            if suffix in functions:
+                vars["fn:" + suffix] = "1"
+        return vars
+    except (_Unsupported, OSError, UnicodeError):
+        return None
+
+
 class Recipe:
     def __init__(self, name):
         self.dir = PACKAGES / name
         if not (self.dir / "recipe.sh").is_file():
             raise Error(f"no recipe packages/{name}/recipe.sh")
-        r = subprocess.run(["bash", "-c", _DUMP, "recipe", str(TOP), str(self.dir)],
-                           capture_output=True, text=True,
-                           env={"PATH": os.environ["PATH"], "LC_ALL": "C"})
-        if r.returncode:
-            raise Error(f"{name}: cannot read recipe.sh:\n{r.stderr.strip()}")
-        self.vars, tok = {}, iter(r.stdout.split("\0"))
-        for kind in tok:
-            if kind == "s":
-                key = next(tok)
-                self.vars[key] = next(tok)
-            elif kind == "a":
-                key, n = next(tok), int(next(tok))
-                self.vars[key] = [next(tok) for _ in range(n)]
-            elif kind:
-                raise Error(f"{name}: recipe.sh must not print anything")
+        vars = _fast_recipe(self.dir, TOP)
+        if vars is None:
+            r = subprocess.run(["bash", "-c", _DUMP, "recipe", str(TOP), str(self.dir)],
+                               capture_output=True, text=True,
+                               env={"PATH": os.environ["PATH"], "LC_ALL": "C"})
+            if r.returncode:
+                raise Error(f"{name}: cannot read recipe.sh:\n{r.stderr.strip()}")
+            vars, tok = {}, iter(r.stdout.split("\0"))
+            for kind in tok:
+                if kind == "s":
+                    key = next(tok)
+                    vars[key] = next(tok)
+                elif kind == "a":
+                    key, n = next(tok), int(next(tok))
+                    vars[key] = [next(tok) for _ in range(n)]
+                elif kind:
+                    raise Error(f"{name}: recipe.sh must not print anything")
+        self.vars = vars
         v = self.vars
         self.name, self.version, self.release = v["name"], v["version"], v["release"]
         self.summary, self.url, self.license = v["summary"], v["url"], v["license"]

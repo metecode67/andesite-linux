@@ -1,6 +1,6 @@
 name=busybox-static
 version=1.38.0
-release=2
+release=3
 summary="Static busybox for the initramfs and rescue"
 url="https://busybox.net/"
 license="GPL-2.0-only"
@@ -8,6 +8,9 @@ sources=("https://busybox.net/downloads/busybox-$version.tar.bz2")
 sha256=("34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2")
 depends=()
 makedepends=(musl linux-headers perl)
+
+# *.patch are the security fixes missing from the 1.38.0 tarball, taken from
+# Alpine's busybox package (aports main/busybox).
 
 set_opt() { sed -i "/^\(# \)\?CONFIG_$1[ =]/d" .config; echo "$2" >>.config; }
 build() {
