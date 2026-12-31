@@ -92,13 +92,34 @@ static void on_proxy(GObject *source, GAsyncResult *result, gpointer data)
         refresh(self);
 }
 
+static gboolean fail_later(gpointer data)
+{
+    AndesiteJob *self = data;
+    finish(self, FALSE, "The system service lost track of this task");
+    g_object_unref(self);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_job_bus(GDBusConnection *bus, gpointer data)
+{
+    g_autoptr(AndesiteJob) self = data;
+    if (!bus) {
+        g_idle_add(fail_later, g_object_ref(self));
+        return;
+    }
+    g_dbus_proxy_new(bus, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL, SYSTEM_NAME,
+                     self->path, SYSTEM_NAME ".Job", NULL, on_proxy, g_object_ref(self));
+}
+
 AndesiteJob *andesite_job_new(const char *object_path)
 {
     AndesiteJob *self = g_object_new(ANDESITE_TYPE_JOB, NULL);
     self->path = g_strdup(object_path);
-    if (andesite_system_bus() && g_variant_is_object_path(object_path))
-        g_dbus_proxy_new(andesite_system_bus(), G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL, SYSTEM_NAME,
-                         object_path, SYSTEM_NAME ".Job", NULL, on_proxy, g_object_ref(self));
+    if (!g_variant_is_object_path(object_path)) {
+        g_idle_add(fail_later, g_object_ref(self));
+        return self;
+    }
+    andesite_system_bus_async(on_job_bus, g_object_ref(self));
     return self;
 }
 

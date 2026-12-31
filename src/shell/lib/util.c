@@ -38,14 +38,28 @@ char **andesite_dict_strv(GVariant *dict, const char *key)
     return g_variant_lookup(dict, key, "^as", &strv) ? strv : g_new0(char *, 1);
 }
 
+typedef struct {
+    char *method;
+    GVariant *params;
+} ShellCall;
+
+static void on_shell_bus(GDBusConnection *bus, gpointer data)
+{
+    ShellCall *c = data;
+    if (bus)
+        g_dbus_connection_call(bus, SHELL_NAME, SHELL_PATH, SHELL_NAME, c->method, c->params, NULL,
+                               G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+    g_clear_pointer(&c->params, g_variant_unref);
+    g_free(c->method);
+    g_free(c);
+}
+
 void andesite_shell_call(const char *method, GVariant *params)
 {
-    GDBusConnection *bus = andesite_session_bus();
-    if (bus)
-        g_dbus_connection_call(bus, SHELL_NAME, SHELL_PATH, SHELL_NAME, method, params, NULL,
-                               G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
-    else if (params)
-        g_variant_unref(g_variant_ref_sink(params));
+    ShellCall *c = g_new0(ShellCall, 1);
+    c->method = g_strdup(method);
+    c->params = params ? g_variant_ref_sink(params) : NULL;
+    andesite_session_bus_async(on_shell_bus, c);
 }
 
 gboolean andesite_launch(const char *desktop_id, const char *uri)

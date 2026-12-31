@@ -30,9 +30,9 @@ gboolean andesite_is_dock_style(void);
 
 /* --- andesited ------------------------------------------------------------ */
 
-/* Shared proxy for one interface: "Network", "Power", ... NULL only
- * when there is no system bus at all; when just the daemon is missing, the proxy has no name owner.
- * The functions below handle both. */
+/* Shared proxy for one interface: "Network", "Power", ... NULL while it is still being
+ * created or when there is no system bus at all; when just the daemon is missing, the proxy
+ * has no name owner. The functions below handle both. */
 GDBusProxy *andesite_system(const char *iface);
 gboolean    andesite_system_available(void);
 

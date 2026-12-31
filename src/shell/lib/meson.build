@@ -25,3 +25,6 @@ test('audio', audio_test)
 
 style_test = executable('test-style', 'test-style.c', dependencies: andesite_dep)
 test('style', style_test)
+
+system_test = executable('test-system', 'test-system.c', dependencies: andesite_dep)
+test('system', system_test)

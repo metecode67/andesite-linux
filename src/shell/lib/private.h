@@ -7,5 +7,7 @@
 #define SHELL_PATH   "/org/andesite/Shell1"
 #define ERROR_PREFIX "org.andesite.Error."
 
-GDBusConnection *andesite_system_bus(void);   /* may be NULL */
-GDBusConnection *andesite_session_bus(void);  /* may be NULL */
+typedef void (*AndesiteBusFunc)(GDBusConnection *bus, gpointer data);
+/* Ask for a bus without blocking; `fn` runs on the main loop, with NULL if there is no bus. */
+void andesite_system_bus_async(AndesiteBusFunc fn, gpointer data);
+void andesite_session_bus_async(AndesiteBusFunc fn, gpointer data);
