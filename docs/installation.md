@@ -154,6 +154,7 @@ doas andesite-install --answers ./answers --check
 | `USER_NAME`, `USER_FULLNAME`, `USER_PASSWORD` | the first user | none |
 | `USER_ADMIN` | may administer the system | `yes` |
 | `AUTOLOGIN` | log the first user in without a password | `no` |
+| `COLOR_SCHEME`, `ACCENT`, `DESKTOP_STYLE` | desktop look for the first user: `dark`, `light` or `auto`; accent `ember`, `blue`, `teal`, `green`, `yellow`, `red`, `pink`, `purple` or `slate`; style `taskbar` or `dock` | `dark`, `ember`, `taskbar` |
 | `SCREEN_READER` | `yes`: speech is on at the graphical login screen and in the first user's desktop | `no` |
 | `ROOT_PASSWORD` | empty: root cannot log in | |
 | `SSH` | start the SSH server at boot | `no` |
