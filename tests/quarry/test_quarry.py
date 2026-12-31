@@ -1079,6 +1079,31 @@ class FileConflicts(Base):
 
 
 class Trust(Base):
+    def test_failed_refresh_without_an_index_is_not_an_empty_upgrade(self):
+        self.pkg("app")
+        self.install("app")
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "main.repo").write_text(f"url = {self.repo}\n")
+        (self.repo / "andesite.db").unlink()
+        for flags in ([], ["--dry-run"], ["--porcelain"]):
+            with self.subTest(flags=flags):
+                out = self.q(*flags, "upgrade", ok=False)
+                self.assertIn("cannot fetch", out)
+                self.assertNotIn("nothing to do", out)
+        self.assertEqual(self.installed(), {"app": "1.0-1"})
+
+    def test_failed_one_off_queries_do_not_report_local_results(self):
+        self.pkg("app")
+        self.install("app")
+        (self.repo / "andesite.db").unlink()
+        for query in (["list", "-r"], ["--porcelain", "list"], ["info", "app"]):
+            with self.subTest(query=query):
+                out = self.r(*query, ok=False)
+                self.assertIn("cannot fetch", out)
+                self.assertNotIn("1.0-1", out)
+        self.assertIn("1.0-1", self.q("info", "app"))
+
     def test_one_off_repo_queries_use_that_repository(self):
         r1, r2 = self.t / "r1", self.t / "r2"
         r1.mkdir()
@@ -1719,6 +1744,54 @@ class Http(Base):
 
     def h(self, *args, **kw):
         return self.q("--repo", self.url, "--key", self.t / "k.pub", *args, **kw)
+
+    def configure_repo(self):
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "main.repo").write_text(f"url = {self.url}\n")
+
+    def test_no_refresh_never_fetches_a_missing_index(self):
+        self.pkg("app")
+        self.install("app")
+        self.pkg("app", "2.0-1")
+        self.index()
+        self.configure_repo()
+        for flags in (["--dry-run"], []):
+            with self.subTest(flags=flags):
+                out = self.q("--key", self.t / "k.pub", "--no-refresh", *flags, "upgrade", ok=False)
+                self.assertIn("quarry sync", out)
+        self.assertEqual(self.hits, [])
+        self.assertEqual(self.installed(), {"app": "1.0-1"})
+        self.assertFalse((self.root / "var/lib/quarry/repos/main.db").exists())
+
+    def test_no_refresh_cannot_use_a_one_off_repository(self):
+        self.index()
+        self.assertIn("--no-refresh", self.h("--no-refresh", "upgrade", ok=False))
+        self.assertEqual(self.hits, [])
+
+    def test_no_refresh_accepts_a_cached_empty_repository(self):
+        self.index()
+        self.configure_repo()
+        self.q("--key", self.t / "k.pub", "sync")
+        self.hits.clear()
+        self.assertIn("nothing to do", self.q("--no-refresh", "upgrade"))
+        self.assertEqual(self.hits, [])
+
+    def test_no_refresh_uses_the_version_already_shown(self):
+        self.pkg("app")
+        self.install("app")
+        self.configure_repo()
+        archive = self.pkg("app", "2.0-1")
+        data = archive.read_bytes()
+        self.index()
+        self.q("--key", self.t / "k.pub", "sync")
+        self.hits.clear()
+        self.pkg("app", "3.0-1")
+        self.index()
+        archive.write_bytes(data)  # The mirror still serves the previously indexed package.
+        self.assertIn("1.0-1 -> 2.0-1", self.q("--no-refresh", "upgrade"))
+        self.assertEqual(self.hits, ["/app-2.0-1.x86_64.qpk"])
+        self.assertEqual(self.installed(), {"app": "2.0-1"})
 
     def test_preview_fetches_only_the_index(self):
         self.pkg("a")

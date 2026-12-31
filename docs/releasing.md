@@ -23,9 +23,10 @@ Andesite system, and without it there can be no more updates for them.
    digit, contain only letters, digits, dots and dashes, and not be an existing
    tag. This names the GitHub release and tag; the version inside the images
    and in the asset filenames comes from `DISTRO_VERSION` in `distro.conf`.
-3. Leave *Test version* ticked to publish a prerelease rather than mark it as
-   the latest release. For a trial that publishes nothing, untick *Publish*
-   instead. A published test version **also updates the live package repository**.
+3. *Publish* is off by default: leave it unticked for a trial that publishes
+   nothing, or tick it explicitly to publish. Leave *Test version* ticked to
+   publish a prerelease rather than mark it as the latest release. A published
+   test version **also updates the live package repository**.
 4. Press **Run workflow**.
 
 A nonpublishing trial never uses the release signing key, even when it is
@@ -74,7 +75,10 @@ The new run should be named **Test build**. Check its commit and both
 `image` was skipped, neither ISO has been boot-tested by that run. When the
 boot steps run, their logs and screenshots are collected under `desktop/`
 and `standard/` in the `boot-tests-ATTEMPT` artifact. A skipped `publish`
-job is expected for a test build.
+job is expected for a test build. If both trial images were built but a boot
+test failed, the workflow also keeps the ISOs in `unverified-images-ATTEMPT`
+for three days for debugging in a disposable VM. They have not passed all
+boot tests and are not release assets; the workflow remains failed.
 
 A failure **in** `publish` is different. The script uploads packages to
 `packages` first, replaces its index and signature, and attempts to remove
