@@ -53,8 +53,8 @@ def check(ok, text):
 
 
 class Context:
-    def __init__(self, iso, port):
-        self.iso, self.port = iso, port
+    def __init__(self, iso):
+        self.iso = iso
         result = subprocess.run(["xorriso", "-indev", iso, "-find", "/andesite/repo", "-name", "*.qpk"],
                                 capture_output=True, text=True)
         if result.returncode or ".qpk" not in result.stdout:
@@ -822,6 +822,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("iso", nargs="?")
     ap.add_argument("-k", default="", help="only tests whose name contains this")
+    ap.add_argument("--require-all", action="store_true", help="fail if the image cannot run every selected test")
     ap.add_argument("-j", type=int, default=2, help="machines at once (default 2)")
     # tree is part of base. Use a package that can be installed and removed.
     ap.add_argument("--package", default="bc", help="uninstalled package to test over the network (default: bc)")
@@ -846,21 +847,24 @@ def main():
         if not shutil.which(t):
             print(f"{t} is not installed", file=sys.stderr)
             return 1
-    OUT.mkdir(parents=True, exist_ok=True)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     try:
-        ctx = Context(str(iso), server.server_port)
+        ctx = Context(str(iso))
     except Failure as e:
-        server.server_close()
         print(e, file=sys.stderr)
         return 1
+    skipped = {n for n in names if "desktop" in TESTS[n][1] and not ctx.desktop}
+    if a.require_all and skipped:
+        print(f"{iso}: selected tests require a desktop image: {', '.join(sorted(skipped))}", file=sys.stderr)
+        return 1
+    OUT.mkdir(parents=True, exist_ok=True)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    ctx.port, ctx.package = server.server_port, a.package
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    ctx.package = a.package
     say(f"testing {iso}")
 
     def one(name):
-        fn, needs = TESTS[name]
-        if "desktop" in needs and not ctx.desktop:
+        fn, _ = TESTS[name]
+        if name in skipped:
             return name, None, 0
         shutil.rmtree(OUT / name, ignore_errors=True)
         t = time.time()

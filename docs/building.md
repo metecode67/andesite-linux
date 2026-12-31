@@ -133,10 +133,12 @@ tests/boot/run -k live_bios
 
 Run `tests/boot/run` for the suite; an optional ISO path selects that image
 instead of the newest in `build/images`, `-j` sets how many machines run at
-once (default 2) and `-k` filters tests by name. It uses disposable guest
-disks. Logs and screenshots are under `build/test/boot/<test>/<machine>/`,
-while the scratch disks are `build/test/boot/<name>.qcow2` and are recreated
-by the next run. Copy any results you want to retain before rerunning that
+once (default 2) and `-k` filters tests by name. The runner normally skips
+desktop-only tests on a text image. Add `--require-all` to fail instead if
+any selected test cannot run on that image. It uses disposable guest disks.
+Logs and screenshots are under `build/test/boot/<test>/<machine>/`, while
+the scratch disks are `build/test/boot/<name>.qcow2` and are recreated by
+the next run. Copy any results you want to retain before rerunning that
 test or using `make clean`.
 
 See [packaging](packaging.md) for recipe changes, [installation](installation.md)
