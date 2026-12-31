@@ -51,7 +51,8 @@ class Harness(unittest.TestCase):
 
     def test_first_start_desktop(self):
         output = ("grace-pc\nuid=1000(grace) gid=1000(grace) groups=1000(grace),10(wheel)\n"
-                  "'dock'\n/usr/share/zoneinfo/America/New_York\nsetup-complete\n")
+                  "'dock'\n/usr/share/zoneinfo/America/New_York\norca-running\nscreen-reader=true\n"
+                  "setup-complete\n")
         vm = Mock()
         vm.name = "first-start"
         vm._read.return_value = None
@@ -63,8 +64,14 @@ class Harness(unittest.TestCase):
                 boot["check_first_start_desktop"](vm)
 
         check_session(output)
+        command = vm.type.call_args_list[0].args[0]
+        self.assertIn("pgrep -u $(id -u) -f '/usr/bin/[o]rca([[:space:]]|$)'", command)
+        self.assertIn("2>&1 | doas tee /dev/ttyS0 >/dev/null", command)
+        subprocess.run(["bash", "-n", "-c", command], check=True)
         for before, after in (("'dock'", "'taskbar'"), ("uid=1000(grace)", "uid=1001(tess)"),
-                              (",10(wheel)", ""), ("New_York", "Istanbul"), ("setup-complete", "")):
+                              (",10(wheel)", ""), ("New_York", "Istanbul"), ("setup-complete", ""),
+                              ("orca-running", ""), ("orca-running", "not-orca-running"),
+                              ("screen-reader=true", "screen-reader=false"), ("screen-reader=true", "")):
             with self.subTest(before=before), self.assertRaises(Failure):
                 check_session(output.replace(before, after))
 
