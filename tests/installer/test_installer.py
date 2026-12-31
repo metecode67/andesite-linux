@@ -548,5 +548,63 @@ do_install
             self.assertNotIn("late", events.read_text().splitlines())
 
 
+    def test_interrupt_during_package_pid_capture_stops_worker(self):
+        # Interrupt before the PID assignment, both before setsid and after
+        # the actual package command has entered its new process group.
+        for before_setsid in (False, True):
+            with self.subTest(before_setsid=before_setsid), tempfile.TemporaryDirectory() as tmp:
+                m = Path(tmp)
+                worker = m / ("setsid" if before_setsid else "quarry")
+                worker.write_text(r'''#!/bin/bash
+trap 'printf "term\n" >> "$MARK/events"; exit' TERM
+printf 'ready\n' >> "$MARK/events"
+deadline=$((SECONDS + 3))
+while ((SECONDS < deadline)); do
+    if [[ -e $MARK/unmounted ]]; then
+        printf 'late\n' >> "$MARK/events"
+        exit
+    fi
+done
+''')
+                worker.chmod(0o755)
+                harness = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LOG=$MARK/install.log
+T=$MARK/target
+mkdir -p "$T"
+MODE=manual PROFILE=standard BOOT_DISK=none
+prepare_packages() { :; }
+validate_layout() { :; }
+mountpoint() { return 1; }
+mount_manual() { MOUNTED=1; }
+make_swap() { :; }
+mount_kernel() { :; }
+progress() { :; }
+configure_system() { exit 92; }
+awk() { printf '%s\n' "$T"; }
+umount() { : > "$MARK/unmounted"; }
+# Synchronize the test at the real assignment without a production hook.
+set -T
+trap '
+    if [[ $BASHPID == $$ && $BASH_COMMAND == "PACKAGES_PID=\$!" ]]; then
+        deadline=$((SECONDS + 2))
+        while [[ ! -s $MARK/events && $SECONDS -lt $deadline ]]; do command sleep 0.01; done
+        [[ -s $MARK/events ]] || exit 93
+        kill -TERM "$$"
+    fi
+' DEBUG
+do_install
+'''
+                env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
+                           PATH=str(m) + os.pathsep + os.environ["PATH"])
+                r = subprocess.run(["bash", "-c", harness], env=env, text=True,
+                                   capture_output=True, timeout=8)
+                self.assertEqual(r.returncode, 1, (r.stdout, r.stderr))
+                self.assertIn("Interrupted.", r.stderr)
+                self.assertTrue((m / "unmounted").exists())
+                time.sleep(0.2)
+                self.assertEqual((m / "events").read_text().splitlines(), ["ready", "term"])
+
+
 if __name__ == "__main__":
     unittest.main()
