@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Open AppImage
+Exec=/usr/bin/andesite-cross image %f
+Icon=application-x-executable
+NoDisplay=true
+MimeType=application/vnd.appimage;
+Terminal=false
