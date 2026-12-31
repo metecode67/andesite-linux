@@ -60,7 +60,7 @@ window.dock.magnify button.task:hover + button.task .icon, window.dock.magnify b
 window.dock button.task:active .icon { filter: brightness(0.72); }
 window.dock button.task.launching .icon { animation: hop 620ms ease-in-out infinite alternate; }
 @keyframes hop { from { transform: none; } to { transform: translateY(-20px); } }
-window.dock .mark { min-width: 4px; min-height: 4px; margin-bottom: -5px; border-radius: 4px; background-color: transparent; }
+window.dock .mark { min-width: 4px; min-height: 4px; transform: translateY(5px); border-radius: 4px; background-color: transparent; }
 window.dock .running .mark { background-color: alpha(@popover_fg_color, 0.78); }
 popover.dock-label > contents { padding: 4px 11px; border-radius: 8px; font-weight: 500; font-size: 0.95em; }
 
@@ -79,7 +79,7 @@ window.menubar .time, window.menubar .date { font-feature-settings: "tnum"; }
 window.launcher { background-color: alpha(#101014, 0.93); }
 window.launcher .shell-card { background: none; border: none; box-shadow: none; margin: 0; border-radius: 0; color: white; transform: scale(1.04); }
 window.launcher .shell-card.open { transform: none; }
-window.launcher .start-body { padding: 34px 40px 0 40px; border-spacing: 30px; }
+window.launcher .start-body { padding: 22px 16px 0; border-spacing: 20px; }
 window.launcher .start-body > entry { min-height: 32px; background-color: alpha(white, 0.13); color: white; font-size: 1em; }
 window.launcher button.tile, window.launcher button.result { color: white; background: none; font-size: 1em; }
 window.launcher button.tile:hover, window.launcher button.result:hover { background-color: alpha(white, 0.10); }

@@ -3,7 +3,7 @@
 
 usage: test_shell.py BUILD [NAME...]    (BUILD is a src/shell build directory)
 
-Needs labwc, wtype, dbus-daemon, at-spi2-core, a C compiler and Python with GObject bindings, like tests/accessibility.
+Needs labwc, wlr-randr, wtype, dbus-daemon, at-spi2-core, a C compiler and Python with GObject bindings.
 """
 import os
 from pathlib import Path
@@ -162,6 +162,29 @@ def test_monitor(shell, tmp):
     shell.wait("Start on the other monitor", lambda: shell.shown(search), 3)
 
 
+def test_start_size(shell, tmp):
+    """All apps and Power fit on a short display, including after switching pages."""
+    from gi.repository import GLib
+    shell.call("ToggleStart")
+
+    def bounds(node):
+        return shell.bus.ask(node.ref, "GetExtents", "org.a11y.atspi.Component", GLib.Variant("(u)", (1,)))
+
+    for label in ("All apps", "Back"):
+        shell.wait(label, lambda: shell.shown(label))
+        tree = shell.bus.tree(shell.p.pid)
+        _, _, screen_w, screen_h = bounds(tree.find("window", "Desktop"))
+        assert (screen_w, screen_h) == (640, 480), "check the headless mode and wlr-randr"
+        panel = tree.find("window", "Start")
+        _, _, width, height = bounds(panel)
+        assert width <= screen_w and height <= screen_h, (width, height)
+        for name in (label, "Power"):
+            x, y, w, h = bounds(panel.find("button", name))
+            assert w > 0 and h > 0 and 0 <= x <= width - w and 0 <= y <= height - h, (name, x, y, w, h, width, height)
+        shell.bus.press(panel.find("button", label))
+    shell.wait("back on the pinned page", lambda: shell.shown("All apps"))
+
+
 def test_area(shell, tmp):
     """The desktop goes on while a large part of the screen is saved as a picture."""
     from gi.repository import GLib
@@ -239,6 +262,7 @@ with tempfile.TemporaryDirectory() as t:
     (Path(t) / "labwc/rc.xml").write_text(LABWC)
     failed = 0
     for name in sys.argv[2:] or TESTS:  # each with a compositor and buses of its own
-        failed |= subprocess.run([TOP / "tests/mock/run", build, sys.executable, "-B", __file__, "--driver", build / "shell/andesite-shell", t, name],
+        size = ["-g", "640x480"] if name == "start_size" else []
+        failed |= subprocess.run([TOP / "tests/mock/run", *size, build, sys.executable, "-B", __file__, "--driver", build / "shell/andesite-shell", t, name],
                                  env={**os.environ, "LABWC_CONFIG": f"{t}/labwc"}, timeout=60).returncode
     sys.exit(failed)
