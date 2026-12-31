@@ -213,6 +213,27 @@ static void test_scale_for_display(void)
   g_object_unref(src);
 }
 
+/* The horizontal sampling for one row of a 70,000 × 700 panorama.
+ * Use the actual target width without needing a full 49 MP fixture. */
+static void test_scale_wide_panorama(void)
+{
+  const int width = 70000, split = 65536;
+  int dw, dh;
+  g_assert_true(display_size(width, 700, &dw, &dh));
+  for (int alpha = 0; alpha <= 1; alpha++) {
+    g_autoptr(GdkPixbuf) src = gdk_pixbuf_new(GDK_COLORSPACE_RGB, alpha, 8, width, 1);
+    g_assert_nonnull(src);
+    int n = gdk_pixbuf_get_n_channels(src);
+    gdk_pixbuf_fill(src, 0x000000ff);
+    memset(gdk_pixbuf_get_pixels(src) + (gsize)split * n, 255, (gsize)(width - split) * n);
+    g_autoptr(GdkPixbuf) dst = scale_for_display(src, dw, 1);
+    g_assert_nonnull(dst);
+    const guint8 *row = gdk_pixbuf_read_pixels(dst);
+    g_assert_cmpint(row[0], ==, 0);
+    g_assert_cmpint(row[(gsize)(dw - 1) * n], ==, 255);
+  }
+}
+
 static void test_oversized_header(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerBig", G_APPLICATION_NON_UNIQUE);
@@ -293,5 +314,6 @@ int main(int argc, char **argv)
   g_test_add_func("/viewer/rapid-navigation", test_rapid_navigation);
   g_test_add_func("/viewer/display-size", test_display_size);
   g_test_add_func("/viewer/scale", test_scale_for_display);
+  g_test_add_func("/viewer/scale-wide-panorama", test_scale_wide_panorama);
   return g_test_run();
 }
