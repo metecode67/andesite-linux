@@ -574,6 +574,11 @@ class ServicesTest(Base):
         for bad in ("../../etc/passwd", "--help", "nothing", "", "getty", "a/b"):
             self.denied("InvalidArgument", self.anna, "Services.Start", "s", bad)
 
+    def test_logs_failure(self):
+        self.fake("service", '[ "$1" = logs ] && { echo "service: cannot read the log" >&2; exit 1; }; true')
+        self.unlock(self.anna)
+        self.assertIn("cannot read the log", self.denied("Failed", self.anna, "Services.Logs", "s", "sshd"))
+
 
 class NetworkTest(Base):
     def prepare(self):
