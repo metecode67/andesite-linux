@@ -44,13 +44,14 @@ class Backend:
 
     def request(self, distro, action, text):
         store = store_for(distro)
+        exports = Exports(distro)
         if action == "search":
-            return self.index(distro).search(text), store.read()
+            return self.index(distro).search(text), store.recover(exports.reconcile)
         if action == "installed":
-            state = store.read()
+            state = store.recover(exports.reconcile)
         else:
             index = None if action == "remove" else self.index(distro, action == "update")
-            state = change(store, action, text, index, Exports(distro))
+            state = change(store, action, text, index, exports)
         rows = [{"Package": name, "Version": state["packages"][name]["Version"]}
                 for name in sorted(state.get("requests", {}))]
         return rows, state

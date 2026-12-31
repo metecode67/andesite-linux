@@ -3,11 +3,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/cross"))
 from exports import Exports, entry, wrapper
 from launch import command, environment, store_for, x11_only
+from software import Backend
 
 
 class DesktopTest(unittest.TestCase):
@@ -48,6 +49,72 @@ class DesktopTest(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.desktop))
         self.assertFalse(os.path.lexists(self.cmd))
         self.assertFalse(self.store.path.exists())
+
+    def reopen(self):
+        with patch("software.Catalogue") as catalogue:
+            result = Backend().request("debian", "installed", "")
+            catalogue.assert_not_called()
+            return result
+
+    def test_reopen_finishes_interrupted_publication_offline(self):
+        def install(root, old):
+            state = self.install(root, old)
+            state["packages"]["sample"]["Version"] = "1"
+            return state
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.store.change(install, Mock(side_effect=KeyboardInterrupt))
+        self.assertFalse(self.cmd.is_symlink())
+        self.cmd.write_text("created during interruption")
+        rows, _ = self.reopen()
+        self.assertEqual(rows, [{"Package": "sample", "Version": "1"}])
+        self.assertTrue(self.desktop.is_file())
+        self.assertEqual(self.cmd.read_text(), "created during interruption")
+        self.assertFalse(self.links.journal.exists())
+        self.assertEqual(self.reopen()[0], rows)
+
+    def test_reopen_finishes_interrupted_last_removal(self):
+        self.store.change(self.install, self.links.publish)
+        with self.assertRaises(KeyboardInterrupt):
+            self.store.change(self.remove, Mock(side_effect=KeyboardInterrupt))
+        self.assertTrue(self.cmd.is_symlink())
+        self.assertEqual(self.reopen(), ([], {}))
+        self.assertFalse(os.path.lexists(self.cmd))
+        self.assertFalse(os.path.lexists(self.desktop))
+        self.assertFalse(self.store.path.exists())
+
+    def test_reopen_abandons_unpublished_staging_files(self):
+        def interrupt(root, old):
+            self.install(root, old)
+            raise KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.store.change(interrupt, self.links.publish)
+        self.assertEqual(self.reopen(), ([], {}))
+        self.assertFalse(os.path.lexists(self.cmd))
+        self.assertFalse(self.store.path.exists())
+
+    def test_reopen_does_not_clean_an_unmanaged_folder(self):
+        child = self.store.path / "gen-other"
+        child.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "Unmanaged"):
+            self.reopen()
+        self.assertTrue(child.exists())
+
+    def test_corrupt_current_never_collects_a_generation(self):
+        self.store.change(self.install, self.links.publish)
+        generation = self.store.current.resolve()
+        self.store.current.unlink()
+        self.store.current.write_text("unexpected")
+        with self.assertRaisesRegex(ValueError, "Unknown active tree"):
+            self.reopen()
+        self.assertTrue(generation.exists())
+        self.store.current.unlink()
+        self.store.current.symlink_to("gen-link")
+        (self.store.path / "gen-link").symlink_to(generation)
+        with self.assertRaisesRegex(ValueError, "Unknown active tree"):
+            self.reopen()
+        self.assertTrue(generation.exists())
 
     def test_existing_and_replaced_files(self):
         self.cmd.parent.mkdir(parents=True)

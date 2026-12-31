@@ -89,11 +89,16 @@ class Store:
     def __init__(self, path):
         self.path = path.absolute()
         self.current = self.path / "current"
+        self.marker = self.path / ".andesite-cross"
+        self.pending = self.path / ".next"
 
     def read(self):
         if not self.current.is_symlink():
+            if self.current.exists():
+                raise ValueError("Unknown active tree")
             return {}
-        if not re.fullmatch(r"gen-[a-z0-9_]+", os.readlink(self.current)):
+        name = os.readlink(self.current)
+        if not re.fullmatch(r"gen-[a-z0-9_]+", name) or (self.path / name).is_symlink():
             raise ValueError("Unknown active tree")
         return json.loads((self.current / "state.json").read_text())
 
@@ -104,20 +109,40 @@ class Store:
                     and not child.is_symlink() and child.is_dir()):
                 shutil.rmtree(child)
 
+    def _open(self):
+        if self.path.is_symlink() or self.marker.is_symlink() or not self.marker.is_file():
+            raise ValueError(f"Unmanaged directory {self.path}")
+        state = self.read()
+        self._collect()
+        if self.pending.is_symlink():
+            self.pending.unlink()
+        return state
+
+    def _remove_empty(self):
+        if all(child == self.marker for child in self.path.iterdir()):
+            self.marker.unlink()
+            self.path.rmdir()
+
+    def recover(self, reconcile):
+        """Finish an interrupted transaction under the writer lock, without a download."""
+        if not self.path.exists():
+            return {}
+        with locked(self.path.parent):
+            if not self.path.exists():
+                return {}
+            state = self._open()
+            reconcile(state)
+            if not state:
+                self._remove_empty()
+            return state
+
     def change(self, assemble, publish=None):
         """Assemble off-path. A single rename commits both files and ownership."""
         with locked(self.path.parent):
-            marker = self.path / ".andesite-cross"
             if not self.path.exists():
                 self.path.mkdir(mode=0o700)
-                marker.touch(exist_ok=False)
-            if self.path.is_symlink() or not marker.is_file():
-                raise ValueError(f"Unmanaged directory {self.path}")
-            old = self.read()
-            self._collect()
-            pending = self.path / ".next"
-            if pending.is_symlink():
-                pending.unlink()
+                self.marker.touch(exist_ok=False)
+            old = self._open()
             stage = Path(tempfile.mkdtemp(prefix="gen-", dir=self.path))
             root = stage / "files"
             root.mkdir()
@@ -125,8 +150,8 @@ class Store:
                 state = assemble(root, old)
                 if state:
                     (stage / "state.json").write_text(json.dumps(state))
-                    pending.symlink_to(stage.name)
-                    pending.replace(self.current)
+                    self.pending.symlink_to(stage.name)
+                    self.pending.replace(self.current)
                 else:
                     self.current.unlink(missing_ok=True)
                 if publish:
@@ -134,6 +159,5 @@ class Store:
             finally:
                 self._collect()
             if not state:
-                marker.unlink()
-                self.path.rmdir()
+                self._remove_empty()
             return state
