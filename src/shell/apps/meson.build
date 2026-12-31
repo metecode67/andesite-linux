@@ -23,4 +23,6 @@ if desktop_tests
   test('editor', test_session, args: [editor_test], timeout: 45)
   viewer_test = executable('test-viewer', 'test-viewer.c', dependencies: [andesite_dep, libm])
   test('viewer', test_session, args: [viewer_test], timeout: 45)
+  calculator_test = executable('test-calculator', 'test-calculator.c', 'calc.c', dependencies: [andesite_dep, libm])
+  test('calculator-ui', test_session, args: [calculator_test], timeout: 45)
 endif

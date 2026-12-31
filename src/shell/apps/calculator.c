@@ -38,6 +38,14 @@ static void set_text(Calc *c, const char *text)
   c->setting = FALSE;
 }
 
+/* Moving the cursor or selecting part of a result means the user is editing
+ * it, not starting a new sum with the next digit. */
+static void on_entry_cursor(GObject *entry, GParamSpec *pspec, gpointer data)
+{
+  Calc *c = data;
+  c->fresh = FALSE;
+}
+
 static gboolean scroll_down(gpointer data)
 {
   GtkAdjustment *a = data;
@@ -250,6 +258,8 @@ static void on_activate(GApplication *app, gpointer data)
   gtk_widget_add_css_class(c->entry, "calc-entry");
   gtk_accessible_update_property(GTK_ACCESSIBLE(c->entry), GTK_ACCESSIBLE_PROPERTY_LABEL, "Calculation", -1);
   g_signal_connect_swapped(c->entry, "changed", G_CALLBACK(update), c);
+  g_signal_connect(c->entry, "notify::cursor-position", G_CALLBACK(on_entry_cursor), c);
+  g_signal_connect(c->entry, "notify::selection-bound", G_CALLBACK(on_entry_cursor), c);
   GtkEventController *k = gtk_event_controller_key_new();
   gtk_event_controller_set_propagation_phase(k, GTK_PHASE_CAPTURE);
   g_signal_connect(k, "key-pressed", G_CALLBACK(on_key), c);
