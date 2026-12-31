@@ -69,10 +69,39 @@ static void test_origins(void)
     g_autofree char *a = origin_of("https://[2001:db8::1]:8443/path?q=2");
     g_autofree char *b = origin_of("https://example.org:0/path");
     g_autofree char *c = origin_of("https://example.org/path");
+    g_autofree char *d = origin_of("HTTPS://Example.ORG:443/path");
+    g_autofree char *e = origin_of("http://Example.org:80/");
+    g_autofree char *f = origin_of("https://[2001:DB8::1]:443/path");
     g_assert_cmpstr(a, ==, "https://[2001:db8::1]:8443");
     g_assert_cmpstr(b, ==, "https://example.org:0");
     g_assert_cmpstr(c, ==, "https://example.org");
+    g_assert_cmpstr(d, ==, "https://example.org");
+    g_assert_cmpstr(e, ==, "http://example.org");
+    g_assert_cmpstr(f, ==, "https://[2001:db8::1]");
     g_assert_null(origin_of("about:blank"));
+}
+
+static void test_site_settings(void)
+{
+    store_init();
+    const char *v6 = "https://[2001:db8::1]:8443";
+    store_set_site(v6, "zoom", "1.25");
+    g_autofree char *zoom = store_site(v6, "zoom");
+    g_assert_cmpstr(zoom, ==, "1.25");
+    store_set_site("https://example.org", "block", "off");
+    store_set_site("https://example.org", "camera", "block");
+    g_autofree char *camera = store_site("https://example.org", "camera");
+    g_assert_cmpstr(camera, ==, "block");
+    store_set_site(v6, "zoom", NULL);
+    g_autofree char *gone = store_site(v6, "zoom");
+    g_assert_cmpstr(gone, ==, "");
+    pref_set("search", "google");
+    store_forget_sites();
+    g_autofree char *cleared = store_site("https://example.org", "camera");
+    g_assert_cmpstr(cleared, ==, "");
+    g_autofree char *search = pref_get("search", "duckduckgo");
+    g_assert_cmpstr(search, ==, "google");
+    store_close();
 }
 
 int main(int argc, char **argv)
@@ -81,5 +110,6 @@ int main(int argc, char **argv)
     g_test_add_func("/browser/restore", test_restore);
     g_test_add_func("/browser/suggestions", test_suggestions);
     g_test_add_func("/browser/origins", test_origins);
+    g_test_add_func("/browser/site-settings", test_site_settings);
     return g_test_run();
 }

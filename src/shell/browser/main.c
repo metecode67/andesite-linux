@@ -137,6 +137,38 @@ void session_flush(void)
     }
 }
 
+typedef struct { GtkWidget *widget; guint remaining; char *error; } ClearData;
+
+static void clear_data_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+    ClearData *c = data;
+    g_autoptr(GError) error = NULL;
+    if (!webkit_website_data_manager_clear_finish(WEBKIT_WEBSITE_DATA_MANAGER(source), result, &error) && !c->error)
+        c->error = g_strdup(error->message);
+    if (--c->remaining)
+        return;
+    if (c->error)
+        andesite_toast(c->widget, "%s", c->error);
+    else
+        andesite_toast(c->widget, "Cookies and site data are gone");
+    g_free(c->error);
+    g_object_unref(c->widget);
+    g_free(c);
+}
+
+/* "Signs you out of all sites" includes the private session while it is alive. */
+void browser_clear_website_data(GtkWidget *widget)
+{
+    if (!normal)
+        return;
+    ClearData *c = g_new0(ClearData, 1);
+    c->widget = g_object_ref(widget);
+    c->remaining = hidden ? 2 : 1;
+    webkit_website_data_manager_clear(webkit_network_session_get_website_data_manager(normal), WEBKIT_WEBSITE_DATA_ALL, 0, NULL, clear_data_done, c);
+    if (hidden)
+        webkit_website_data_manager_clear(webkit_network_session_get_website_data_manager(hidden), WEBKIT_WEBSITE_DATA_ALL, 0, NULL, clear_data_done, c);
+}
+
 static gboolean restore_session(void)
 {
     g_autoptr(GKeyFile) file = store_load_session();
@@ -259,10 +291,12 @@ static int on_command_line(GApplication *a, GApplicationCommandLine *line, gpoin
 {
     GVariantDict *options = g_application_command_line_get_options_dict(line);
     gboolean private = g_variant_dict_contains(options, "private");
-    if (!private && restore_once() && !g_variant_dict_contains(options, G_OPTION_REMAINING))
+    gboolean force_new = g_variant_dict_contains(options, "new-window");
+    gboolean was_restored = !private && restore_once();
+    if (!private && !force_new && was_restored && !g_variant_dict_contains(options, G_OPTION_REMAINING))
         return 0;
     BrowserWindow *w = private ? NULL : current();
-    if (private || !w || g_variant_dict_contains(options, "new-window"))
+    if (private || !w || force_new)
         w = new_window(private);
     g_autofree const char **args = NULL;
     g_variant_dict_lookup(options, G_OPTION_REMAINING, "^a&ay", &args);

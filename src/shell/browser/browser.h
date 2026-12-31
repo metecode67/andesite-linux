@@ -20,6 +20,7 @@ WebKitSettings *browser_settings(void);
 WebKitUserContentFilter *browser_filter(void);             /* NULL until compiled */
 void session_changed(void);                                /* save the open tabs soon */
 void session_flush(void);                                  /* save them now, if something changed */
+void browser_clear_website_data(GtkWidget *widget);        /* ordinary and private sessions */
 const char *browser_search_url(void);
 extern const struct SearchEngine { const char *id, *name, *url; } search_engines[];
 
