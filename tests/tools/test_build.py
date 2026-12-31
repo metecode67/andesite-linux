@@ -82,6 +82,31 @@ class BuildDeadline(unittest.TestCase):
                 mock.patch("subprocess.Popen", side_effect=AssertionError("started after deadline")):
             self.assertEqual(main(), 3)
 
+    def test_progress_logging_does_not_start_a_late_worker(self):
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        for seeded in (False, True):
+            clock = SimpleNamespace(monotonic=lambda: 0)
+            built = {"demo"} if seeded else set()
+            plan = {"demo": SimpleNamespace(hash="fixture")}, {}, {}, ["demo"], {"demo": set()}, built
+
+            def slow_log(message):
+                if "building demo" in message:
+                    clock.monotonic = lambda: 60
+
+            with self.subTest(seeded=seeded), mock.patch.dict(main.__globals__, time=clock, survey=lambda _: plan), \
+                    mock.patch.object(sys, "argv", ["buildall", "--time-limit", "1", "--self-host"]), \
+                    mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say", side_effect=slow_log) as log, \
+                    mock.patch.object(a, "seed_built", return_value=["demo"] if seeded else []), \
+                    mock.patch("subprocess.Popen", side_effect=AssertionError("started after deadline")) as start, \
+                    mock.patch("subprocess.run", side_effect=AssertionError("seed rebuild started after deadline")) as rebuild:
+                self.assertEqual(main(), 3)
+                start.assert_not_called()
+                rebuild.assert_not_called()
+                log.assert_any_call("not started demo: launch deadline reached")
+                if not seeded:
+                    self.assertTrue(any("not started 1" in call.args[0] for call in log.call_args_list))
+
 
 class BuildDispatch(unittest.TestCase):
     def test_fill_slots_and_wait_for_dependencies(self):

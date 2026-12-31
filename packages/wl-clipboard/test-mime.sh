@@ -6,8 +6,12 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
 ln -s "$(command -v file)" "$tmp/bin/file"
 
+# Look up the libraries separately so a failed lookup stops the test.
+# Compiler and linker flags can be several words. Do not expand globs.
+wayland_libs=$(pkg-config --libs wayland-client)
+set -f
 ${CC:-cc} ${CPPFLAGS:-} ${CFLAGS:-} -Isrc -x c - -x none build/src/libwl-clipboard.a \
-    ${LDFLAGS:-} $(pkg-config --libs wayland-client) -o "$tmp/probe" <<'C'
+    ${LDFLAGS:-} $wayland_libs -o "$tmp/probe" <<'C'
 #include <stdio.h>
 #include <stdlib.h>
 #include "util/files.h"
