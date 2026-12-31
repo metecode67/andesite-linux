@@ -82,6 +82,8 @@ jobs:
         run: make lint test-image test-tools
       - name: Package account provisioning
         run: make test-sysuser
+      - name: Service command line
+        run: make test-service
       - name: Plan the full package build
         run: tools/buildall --dry-run
       - name: Text installer dialogs
