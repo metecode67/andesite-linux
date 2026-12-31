@@ -47,11 +47,54 @@ static void offline(gconstpointer scenario)
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void stale_socket(gconstpointer data)
+{
+    if (!g_test_subprocess()) {
+        g_test_trap_subprocess(NULL, 10 * G_USEC_PER_SEC, 0);
+        g_test_trap_assert_passed();
+        return;
+    }
+    g_autofree char *dir = g_dir_make_tmp("andesite-audio-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    g_setenv("XDG_RUNTIME_DIR", dir, TRUE);
+    g_setenv("PIPEWIRE_RUNTIME_DIR", dir, TRUE);
+    /* Use the installed PipeWire configuration, as on a real desktop. */
+    g_unsetenv("PIPEWIRE_CONFIG_DIR");
+    g_unsetenv("PIPEWIRE_CONFIG_NAME");
+    g_unsetenv("SPA_PLUGIN_DIR");
+    g_unsetenv("PIPEWIRE_REMOTE");
+    g_unsetenv("PIPEWIRE_FD");
+    g_autofree char *socket = g_build_filename(dir, "pipewire-0", NULL);
+    g_assert_true(g_file_set_contents(socket, "", 0, NULL));
+
+    AndesiteAudio *audio = andesite_audio_get();
+    g_assert_false(andesite_audio_available(audio));
+    GMainContext *context = g_main_context_default();
+    gint64 start = g_get_monotonic_time(), end = start + 8 * G_USEC_PER_SEC;
+    gboolean quiet = FALSE;
+    while (g_get_monotonic_time() < end) {
+        while (g_main_context_iteration(context, FALSE))
+            ;
+        gint timeout = -1;
+        g_main_context_query(context, G_PRIORITY_DEFAULT, &timeout, NULL, 0);
+        if (g_get_monotonic_time() - start > G_USEC_PER_SEC && timeout < 0) {
+            quiet = TRUE;
+            break;
+        }
+        g_usleep(20000);
+    }
+    g_assert_false(andesite_audio_available(audio));
+    g_assert_true(quiet); /* retries stop when no server is listening */
+    g_assert_cmpint(g_unlink(socket), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_data_func("/audio/no-server", NULL, offline);
     g_test_add_data_func("/audio/missing-client-config", "missing-client-config", offline);
     g_test_add_data_func("/audio/missing-spa", "missing-spa", offline);
+    g_test_add_data_func("/audio/stale-socket", NULL, stale_socket);
     return g_test_run();
 }

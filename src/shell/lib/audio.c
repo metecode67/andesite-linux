@@ -15,7 +15,8 @@ struct _AndesiteAudio {
     WpPlugin *mixer, *defaults;
     GFile *socket_file;
     GFileMonitor *socket;
-    guint retry_id;
+    guint retry_id, drop_id;
+    guint retry_attempts;
 #if HAVE_WIREPLUMBER < 5
     guint pending_plugins;
 #endif
@@ -25,8 +26,11 @@ G_DEFINE_FINAL_TYPE(AndesiteAudio, andesite_audio, G_TYPE_OBJECT)
 
 static guint changed_signal;
 
+static void andesite_audio_dispose(GObject *object);
+
 static void andesite_audio_class_init(AndesiteAudioClass *class)
 {
+    G_OBJECT_CLASS(class)->dispose = andesite_audio_dispose;
     changed_signal = g_signal_new("changed", G_TYPE_FROM_CLASS(class), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 
@@ -69,15 +73,40 @@ static gboolean on_retry(gpointer data)
 {
     AndesiteAudio *self = data;
     self->retry_id = 0;
+    if (!g_file_query_exists(self->socket_file, NULL))
+        return G_SOURCE_REMOVE;
     connect_core(self);
     return G_SOURCE_REMOVE;
 }
 
-/* PipeWire's socket appeared: give the server a moment to accept connections. */
+static void cancel_retry(AndesiteAudio *self)
+{
+    g_clear_handle_id(&self->retry_id, g_source_remove);
+}
+
+/* A new socket may need a moment before the server accepts connections. */
+static void retry_after_socket(AndesiteAudio *self)
+{
+    cancel_retry(self);
+    self->retry_attempts = 0;
+    self->retry_id = g_timeout_add(500, on_retry, self);
+}
+
+/* The socket is there but the server did not answer. A few retries cover a
+ * slow start; a stale socket left by a crash must not wake the desktop forever. */
+static void retry_after_failure(AndesiteAudio *self)
+{
+    if (self->retry_attempts >= 2)
+        return;
+    self->retry_attempts++;
+    cancel_retry(self);
+    self->retry_id = g_timeout_add_seconds(self->retry_attempts == 1 ? 1 : 2, on_retry, self);
+}
+
 static void on_socket(GFileMonitor *m, GFile *f, GFile *other, GFileMonitorEvent event, AndesiteAudio *self)
 {
-    if (event == G_FILE_MONITOR_EVENT_CREATED && !self->retry_id && !(self->core && wp_core_is_connected(self->core)))
-        self->retry_id = g_timeout_add(500, on_retry, self);
+    if (event == G_FILE_MONITOR_EVENT_CREATED && !(self->core && wp_core_is_connected(self->core)))
+        retry_after_socket(self);
 }
 
 static void drop_core(AndesiteAudio *self)
@@ -92,23 +121,26 @@ static void drop_core(AndesiteAudio *self)
 static gboolean drop_later(gpointer data)
 {
     AndesiteAudio *self = data;
-    if (self->core && !wp_core_is_connected(self->core)) {
+    self->drop_id = 0;
+    if (self->core && !wp_core_is_connected(self->core) && !wp_core_get_pw_core(self->core)) {
         drop_core(self);
         /* A replacement socket may already have appeared before disconnect. */
-        if (!self->retry_id && g_file_query_exists(self->socket_file, NULL))
-            self->retry_id = g_timeout_add(500, on_retry, self);
+        if (g_file_query_exists(self->socket_file, NULL))
+            retry_after_socket(self);
     }
     return G_SOURCE_REMOVE;
 }
 
 static void on_disconnected(WpCore *core, AndesiteAudio *self)
 {
-    if (core == self->core)
-        g_idle_add(drop_later, self);
+    if (core == self->core && !self->drop_id)
+        self->drop_id = g_idle_add(drop_later, self);
 }
 
 static void on_plugins_ready(AndesiteAudio *self)
 {
+    cancel_retry(self);
+    self->retry_attempts = 0;
     self->mixer = wp_plugin_find(self->core, "mixer-api");
     self->defaults = wp_plugin_find(self->core, "default-nodes-api");
     if (self->mixer) {
@@ -197,10 +229,17 @@ static gboolean client_ready(void)
 
 static void connect_core(AndesiteAudio *self)
 {
+    cancel_retry(self);
+    g_clear_handle_id(&self->drop_id, g_source_remove);
     if (self->core) {
-        if (!wp_core_get_pw_context(self->core) || wp_core_is_connected(self->core))
+        if (!wp_core_get_pw_context(self->core)) {
+            /* A core without a context cannot be finalized safely. Forget it. */
+            self->core = NULL;
+        } else if (wp_core_is_connected(self->core) || wp_core_get_pw_core(self->core)) {
             return;
-        drop_core(self);
+        } else {
+            drop_core(self);
+        }
     }
     if (!client_ready())
         return;
@@ -209,17 +248,22 @@ static void connect_core(AndesiteAudio *self)
 #else
     self->core = wp_core_new(NULL, NULL);
 #endif
-    if (!self->core || !wp_core_get_pw_context(self->core))
+    if (!self->core)
         return;
+    if (!wp_core_get_pw_context(self->core)) {
+        self->core = NULL; /* cannot be finalized safely */
+        return;
+    }
     g_signal_connect(self->core, "disconnected", G_CALLBACK(on_disconnected), self);
     if (!wp_core_connect(self->core)) { /* not running yet: on_socket() tries again */
         g_signal_handlers_disconnect_by_data(self->core, self);
         g_clear_object(&self->core);
         /* On a busy computer the socket can be there well before the server answers. */
-        if (!self->retry_id && g_file_query_exists(self->socket_file, NULL))
-            self->retry_id = g_timeout_add_seconds(2, on_retry, self);
+        if (g_file_query_exists(self->socket_file, NULL))
+            retry_after_failure(self);
         return;
     }
+    self->retry_attempts = 0;
     self->nodes = wp_object_manager_new();
     wp_object_manager_add_interest(self->nodes, WP_TYPE_NODE, NULL);
     wp_object_manager_request_object_features(self->nodes, WP_TYPE_NODE, WP_PIPEWIRE_OBJECT_FEATURES_MINIMAL);
@@ -342,6 +386,31 @@ void andesite_audio_set_default(AndesiteAudio *self, guint id)
                               wp_pipewire_object_get_property(node, "node.name"), &ok);
 }
 #endif
+
+static void andesite_audio_dispose(GObject *object)
+{
+    AndesiteAudio *self = ANDESITE_AUDIO(object);
+    g_clear_handle_id(&self->notify_id, g_source_remove);
+#ifdef HAVE_WIREPLUMBER
+    g_clear_handle_id(&self->drop_id, g_source_remove);
+    g_clear_handle_id(&self->retry_id, g_source_remove);
+    if (self->socket) {
+        g_signal_handlers_disconnect_by_data(self->socket, self);
+        g_clear_object(&self->socket);
+    }
+    g_clear_object(&self->socket_file);
+    g_clear_object(&self->mixer);
+    g_clear_object(&self->defaults);
+    g_clear_object(&self->nodes);
+    if (self->core) {
+        if (wp_core_get_pw_context(self->core))
+            g_clear_object(&self->core);
+        else
+            self->core = NULL; /* cannot be finalized safely */
+    }
+#endif
+    G_OBJECT_CLASS(andesite_audio_parent_class)->dispose(object);
+}
 
 AndesiteAudio *andesite_audio_get(void)
 {
