@@ -2,54 +2,110 @@
 
 /* --- Keyboard layouts ----------------------------------------------------- */
 
-typedef struct { char *id, *title; } Layout;
-static void layout_free(gpointer p) { Layout *l = p; g_free(l->id); g_free(l->title); g_free(l); }
-
 /* "us" or "us(intl)" with their names, from the XKB rules */
-static GPtrArray *all_layouts(void)
+#define LAYOUT_TYPE_ITEM (layout_item_get_type())
+G_DECLARE_FINAL_TYPE(LayoutItem, layout_item, LAYOUT, ITEM, GObject)
+struct _LayoutItem {
+    GObject parent_instance;
+    char *id;
+    char *title;
+    char *fold;
+};
+G_DEFINE_FINAL_TYPE(LayoutItem, layout_item, G_TYPE_OBJECT)
+
+static void layout_item_finalize(GObject *object)
 {
-    static GPtrArray *layouts;
-    g_autofree char *text = NULL;
-    if (layouts)
-        return layouts;
-    layouts = g_ptr_array_new_with_free_func(layout_free);
-    if (!g_file_get_contents("/usr/share/X11/xkb/rules/evdev.lst", &text, NULL, NULL))
-        return layouts;
-    g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
-    char section = 0;
-    for (int i = 0; lines[i]; i++) {
-        char *line = g_strstrip(lines[i]);
-        if (*line == '!') {
-            section = g_str_has_prefix(line, "! layout") ? 'l' : g_str_has_prefix(line, "! variant") ? 'v' : 0;
-            continue;
-        }
-        char *rest = strpbrk(line, " \t");
-        if (!section || !rest)
-            continue;
-        *rest++ = 0;
-        rest = g_strchug(rest);
-        Layout *l = g_new0(Layout, 1);
-        char *colon = strstr(rest, ": ");
-        if (section == 'v' && colon) {  /* "intl   us: English (US, intl.)" */
-            *colon = 0;
-            l->id = g_strdup_printf("%s(%s)", rest, line);
-            l->title = g_strdup(colon + 2);
-        } else {
-            l->id = g_strdup(line);
-            l->title = g_strdup(rest);
-        }
-        g_ptr_array_add(layouts, l);
-    }
-    return layouts;
+    LayoutItem *l = LAYOUT_ITEM(object);
+    g_free(l->id);
+    g_free(l->title);
+    g_free(l->fold);
+    G_OBJECT_CLASS(layout_item_parent_class)->finalize(object);
 }
 
-static const char *layout_title(const char *id)
+static void layout_item_class_init(LayoutItemClass *klass)
 {
-    GPtrArray *all = all_layouts();
-    for (guint i = 0; i < all->len; i++)
-        if (g_str_equal(((Layout *)all->pdata[i])->id, id))
-            return ((Layout *)all->pdata[i])->title;
-    return id;
+    G_OBJECT_CLASS(klass)->finalize = layout_item_finalize;
+}
+
+static void layout_item_init(LayoutItem *l) {}
+
+static void layouts_load_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    g_autofree char *text = NULL;
+    GPtrArray *items = g_ptr_array_new_with_free_func(g_object_unref);
+    if (g_file_get_contents("/usr/share/X11/xkb/rules/evdev.lst", &text, NULL, NULL)) {
+        g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+        char section = 0;
+        for (int i = 0; lines[i]; i++) {
+            if ((i & 63) == 0 && g_task_return_error_if_cancelled(task)) {
+                g_ptr_array_unref(items);
+                return;
+            }
+            char *line = g_strstrip(lines[i]);
+            if (*line == '!') {
+                section = g_str_has_prefix(line, "! layout") ? 'l' : g_str_has_prefix(line, "! variant") ? 'v' : 0;
+                continue;
+            }
+            char *rest = strpbrk(line, " \t");
+            if (!section || !rest)
+                continue;
+            *rest++ = 0;
+            rest = g_strchug(rest);
+            LayoutItem *l = g_object_new(LAYOUT_TYPE_ITEM, NULL);
+            char *colon = strstr(rest, ": ");
+            if (section == 'v' && colon) {  /* "intl   us: English (US, intl.)" */
+                *colon = 0;
+                l->id = g_strdup_printf("%s(%s)", rest, line);
+                l->title = g_strdup(colon + 2);
+            } else {
+                l->id = g_strdup(line);
+                l->title = g_strdup(rest);
+            }
+            g_autofree char *both = g_strconcat(l->title, " ", l->id, NULL);
+            l->fold = g_utf8_casefold(both, -1);
+            g_ptr_array_add(items, l);
+        }
+    }
+    g_task_return_pointer(task, items, (GDestroyNotify)g_ptr_array_unref);
+}
+
+/* The title of one layout, without parsing the whole file for the page itself.
+ * The full list is only loaded when the Add layout dialog opens. */
+static char *layout_title(const char *id)
+{
+    const char *open = strchr(id, '('), *close = open ? strchr(open + 1, ')') : NULL;
+    g_autofree char *base = open ? g_strndup(id, open - id) : g_strdup(id);
+    g_autofree char *variant = open && close ? g_strndup(open + 1, close - open - 1) : NULL;
+    g_autofree char *text = NULL;
+    if (g_file_get_contents("/usr/share/X11/xkb/rules/evdev.lst", &text, NULL, NULL)) {
+        g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+        char section = 0;
+        for (int i = 0; lines[i]; i++) {
+            char *line = g_strstrip(lines[i]);
+            if (*line == '!') {
+                section = g_str_has_prefix(line, "! layout") ? 'l' : g_str_has_prefix(line, "! variant") ? 'v' : 0;
+                continue;
+            }
+            if (!section || (!variant && section != 'l') || (variant && section != 'v'))
+                continue;
+            char *rest = strpbrk(line, " \t");
+            if (!rest)
+                continue;
+            *rest++ = 0;
+            rest = g_strchug(rest);
+            if (!variant) {
+                if (g_str_equal(line, base))
+                    return g_strdup(rest);
+            } else {
+                if (!g_str_equal(line, variant))
+                    continue;
+                char *colon = strstr(rest, ": ");
+                if (colon && (size_t)(colon - rest) == strlen(base) && strncmp(rest, base, colon - rest) == 0)
+                    return g_strdup(colon + 2);
+            }
+        }
+    }
+    return g_strdup(id);
 }
 
 static void change_layouts(const char *add, const char *remove, const char *up)
@@ -81,15 +137,17 @@ static void fill_layouts(GSettings *s, const char *key, gpointer group)
     group_clear(group);
     if (!now[0]) {
         g_autofree char *system = andesite_get_string("Locale", "KeyboardLayout", "us");
+        g_autofree char *title = layout_title(system);
         GtkWidget *row = adw_action_row_new();
-        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), layout_title(system));
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
         adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Same as the login screen");
         group_track(group, row);
     }
     for (int i = 0; now[i]; i++) {
+        g_autofree char *title = layout_title(now[i]);
         GtkWidget *row = adw_action_row_new(), *remove = flat_button("list-remove-symbolic", "Remove", TRUE);
         adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
-        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), layout_title(now[i]));
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
         if (i) {
             GtkWidget *up = flat_button("go-up-symbolic", "Move up", TRUE);
             g_object_set_data_full(G_OBJECT(up), "id", g_strdup(now[i]), g_free);
@@ -103,16 +161,87 @@ static void fill_layouts(GSettings *s, const char *key, gpointer group)
     }
 }
 
-static gboolean layout_filter(GtkListBoxRow *row, gpointer search)
+typedef struct {
+    GListStore *store;
+    GtkFilter *filter;
+    GtkSingleSelection *selection;
+    char *needle;
+} LayoutDialog;
+
+static void layout_dialog_free(gpointer data)
 {
-    g_autofree char *want = g_utf8_casefold(gtk_editable_get_text(search), -1);
-    return !*want || strstr(g_object_get_data(G_OBJECT(row), "fold"), want);
+    LayoutDialog *l = data;
+    g_clear_object(&l->selection);
+    g_clear_object(&l->filter);
+    g_clear_object(&l->store);
+    g_free(l->needle);
+    g_free(l);
 }
 
-static void on_layout_row(GtkListBox *list, GtkListBoxRow *row, gpointer dialog)
+static gboolean layout_match(gpointer item, gpointer data)
 {
-    change_layouts(g_object_get_data(G_OBJECT(row), "id"), NULL, NULL);
+    LayoutDialog *l = data;
+    return !l->needle || !*l->needle || strstr(LAYOUT_ITEM(item)->fold, l->needle);
+}
+
+static void layout_search_changed(GtkSearchEntry *search, gpointer data)
+{
+    LayoutDialog *l = data;
+    g_free(l->needle);
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(search));
+    l->needle = *text ? g_utf8_casefold(text, -1) : NULL;
+    gtk_filter_changed(l->filter, GTK_FILTER_CHANGE_DIFFERENT);
+}
+
+static void on_layout_row(GtkListView *view, guint position, gpointer dialog)
+{
+    LayoutDialog *l = g_object_get_data(G_OBJECT(dialog), "layout-dialog");
+    g_autoptr(GObject) item = g_list_model_get_item(G_LIST_MODEL(l->selection), position);
+    if (!item || !LAYOUT_IS_ITEM(item))
+        return;
+    change_layouts(LAYOUT_ITEM(item)->id, NULL, NULL);
     adw_dialog_close(dialog);
+}
+
+static void layout_row_setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    GtkWidget *label = gtk_label_new(NULL);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_margin_top(label, 9);
+    gtk_widget_set_margin_bottom(label, 9);
+    gtk_widget_set_margin_start(label, 12);
+    gtk_widget_set_margin_end(label, 12);
+    gtk_list_item_set_child(item, label);
+}
+
+static void layout_row_bind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    LayoutItem *l = gtk_list_item_get_item(item);
+    gtk_label_set_text(GTK_LABEL(gtk_list_item_get_child(item)), l->title);
+    gtk_list_item_set_accessible_label(item, l->title);
+}
+
+static void on_layouts_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(AdwDialog) dialog = data;
+    LayoutDialog *l = g_object_get_data(G_OBJECT(dialog), "layout-dialog");
+    GPtrArray *items = g_task_propagate_pointer(G_TASK(result), NULL);
+    if (!items)
+        return;
+    if (!l) {
+        g_ptr_array_unref(items);
+        return;
+    }
+    g_list_store_splice(l->store, 0, g_list_model_get_n_items(G_LIST_MODEL(l->store)), (gpointer *)items->pdata, items->len);
+    g_ptr_array_unref(items);
+}
+
+static void on_layout_closed(AdwDialog *dialog, gpointer data)
+{
+    GCancellable *cancel = g_object_get_data(G_OBJECT(dialog), "cancel");
+    if (cancel)
+        g_cancellable_cancel(cancel);
 }
 
 static void on_add(GtkButton *button, gpointer data)
@@ -122,31 +251,27 @@ static void on_add(GtkButton *button, gpointer data)
         andesite_toast(GTK_WIDGET(button), "Four layouts at most: remove one first");
         return;
     }
+    LayoutDialog *l = g_new0(LayoutDialog, 1);
+    l->store = g_list_store_new(LAYOUT_TYPE_ITEM);
+    l->filter = GTK_FILTER(g_object_ref_sink(gtk_custom_filter_new(layout_match, l, NULL)));
+    GtkFilterListModel *filtered = gtk_filter_list_model_new(G_LIST_MODEL(g_object_ref(l->store)), g_object_ref(l->filter));
+    l->selection = gtk_single_selection_new(G_LIST_MODEL(filtered));
+    gtk_single_selection_set_autoselect(l->selection, FALSE);
+    gtk_single_selection_set_can_unselect(l->selection, TRUE);
+    GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(factory, "setup", G_CALLBACK(layout_row_setup), NULL);
+    g_signal_connect(factory, "bind", G_CALLBACK(layout_row_bind), NULL);
+    GtkWidget *list = gtk_list_view_new(GTK_SELECTION_MODEL(g_object_ref(l->selection)), factory);
+    gtk_list_view_set_single_click_activate(GTK_LIST_VIEW(list), TRUE);
+
     AdwDialog *dialog = adw_dialog_new();
     GtkWidget *view = adw_toolbar_view_new(), *header = adw_header_bar_new(), *search = gtk_search_entry_new();
-    GtkWidget *scroll = gtk_scrolled_window_new(), *list = gtk_list_box_new();
-    GPtrArray *all = all_layouts();
-    for (guint i = 0; i < all->len; i++) {
-        Layout *l = all->pdata[i];
-        GtkWidget *row = gtk_list_box_row_new(), *label = gtk_label_new(l->title);
-        gtk_label_set_xalign(GTK_LABEL(label), 0);
-        gtk_widget_set_margin_top(label, 9);
-        gtk_widget_set_margin_bottom(label, 9);
-        gtk_widget_set_margin_start(label, 12);
-        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), label);
-        andesite_label(row, l->title);
-        g_autofree char *both = g_strconcat(l->title, " ", l->id, NULL);
-        g_object_set_data(G_OBJECT(row), "id", l->id);
-        g_object_set_data_full(G_OBJECT(row), "fold", g_utf8_casefold(both, -1), g_free);
-        gtk_list_box_append(GTK_LIST_BOX(list), row);
-    }
-    gtk_list_box_set_filter_func(GTK_LIST_BOX(list), layout_filter, search, NULL);
-    gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
-    g_signal_connect_swapped(search, "search-changed", G_CALLBACK(gtk_list_box_invalidate_filter), list);
-    g_signal_connect(list, "row-activated", G_CALLBACK(on_layout_row), dialog);
-    gtk_widget_set_hexpand(search, TRUE);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    g_object_set_data_full(G_OBJECT(dialog), "layout-dialog", l, layout_dialog_free);
     gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), "Language or layout");
     andesite_label(search, "Search language or layout");
+    g_signal_connect(search, "search-changed", G_CALLBACK(layout_search_changed), l);
+    gtk_widget_set_hexpand(search, TRUE);
     adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), search);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
@@ -155,8 +280,16 @@ static void on_add(GtkButton *button, gpointer data)
     adw_dialog_set_title(dialog, "Add a keyboard layout");
     adw_dialog_set_content_width(dialog, 440);
     adw_dialog_set_content_height(dialog, 540);
+    g_signal_connect(list, "activate", G_CALLBACK(on_layout_row), dialog);
+    g_signal_connect(dialog, "closed", G_CALLBACK(on_layout_closed), NULL);
+    GCancellable *cancel = g_cancellable_new();
+    g_object_set_data_full(G_OBJECT(dialog), "cancel", cancel, g_object_unref);
     adw_dialog_present(dialog, GTK_WIDGET(button));
     gtk_widget_grab_focus(search);
+
+    GTask *task = g_task_new(NULL, cancel, on_layouts_loaded, g_object_ref(dialog));
+    g_task_run_in_thread(task, layouts_load_thread);
+    g_object_unref(task);
 }
 
 /* --- Shortcuts ------------------------------------------------------------ */
