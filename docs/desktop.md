@@ -5,10 +5,19 @@ compositor labwc), one shell for everything around them, and apps that share its
 look, settings and permissions. It is Wayland only; there is no X server.
 How the parts work together is described in [shell.md](shell.md).
 
-    quarry install desktop
+The installer's *desktop* profile already includes the graphical login. To add
+the desktop **with a graphical login** to an installed text-mode system, run:
 
-The login screen starts it. From a text console, `andesite-session` does; its log
-is `~/.local/state/andesite/session.log`.
+```sh
+doas quarry install desktop andesite-greeter
+```
+
+The `andesite-greeter` package enables the login screen for the next boot.
+Save your work and reboot without the `text` kernel option to use it.
+
+If you prefer to keep a text login, install just `desktop`. After rebooting,
+log in on a local text console and run `andesite-session` as your regular user,
+not with `doas`. Its log is `~/.local/state/andesite/session.log` by default.
 
 ## Two styles
 
