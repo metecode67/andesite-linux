@@ -34,9 +34,10 @@ Choose the command for the change you want:
 | Restart it, or start it if stopped | `doas service restart sshd` |
 | Send SIGHUP to reload its configuration | `doas service reload sshd` |
 
-With `--now`, the boot setting changes *before* the start or stop is tried.
-If that step fails, use `service list` to check the **AT BOOT** column before
-retrying. The name-first form also works, for example `doas service sshd restart`.
+With `--now`, the boot setting is handled first. A failure does not undo boot
+setting changes that have already succeeded. After a failed command, use
+`service list` to check the **AT BOOT** column before retrying. The name-first
+form also works, for example `doas service sshd restart`.
 
 ## How the system starts
 
