@@ -35,6 +35,13 @@ static void password_done(AdwAlertDialog *d, const char *response, Flow *f)
 		connect_to(f, wifi_ssid, gtk_editable_get_text(GTK_EDITABLE(entry)));
 }
 
+static void password_activate(GtkPasswordEntry *entry, AdwAlertDialog *d)
+{
+	GtkWidget *connect = adw_dialog_get_default_widget(ADW_DIALOG(d));
+	if (connect)
+		g_signal_emit_by_name(connect, "clicked");
+}
+
 static void wifi_clicked(AdwActionRow *row, Flow *f)
 {
 	const char *ssid = g_object_get_data(G_OBJECT(row), "ssid");
@@ -48,7 +55,6 @@ static void wifi_clicked(AdwActionRow *row, Flow *f)
 	AdwDialog *d = adw_alert_dialog_new(title, NULL);
 	GtkWidget *e = gtk_password_entry_new();
 	gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(e), TRUE);
-	g_object_set(e, "activates-default", TRUE, NULL);
 	andesite_label(e, title);
 	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(d), e);
 	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", _("Cancel"), "connect", _("Connect"), NULL);
@@ -57,6 +63,8 @@ static void wifi_clicked(AdwActionRow *row, Flow *f)
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
 	g_object_set_data(G_OBJECT(d), "entry", e);
 	g_signal_connect(d, "response", G_CALLBACK(password_done), f);
+	g_signal_connect(e, "activate", G_CALLBACK(password_activate), d);
+	adw_dialog_set_focus(d, e);
 	adw_dialog_present(d, GTK_WIDGET(f->window));
 }
 

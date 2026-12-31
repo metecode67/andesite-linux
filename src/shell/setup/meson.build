@@ -4,6 +4,8 @@ setup_common = static_library('setup-common', 'flow.c', 'choice.c', 'pages.c', s
 if desktop_tests
   page_test = executable('test-setup-pages', 'test-setup-pages.c', link_with: setup_common, dependencies: [andesite_dep])
   test('setup pages', test_session, args: [page_test], env: ['G_DEBUG=fatal-criticals'], timeout: 60)
+  wifi_test = executable('test-assistant-wifi', 'test-assistant-wifi.c', '../greeter/client.c', link_with: setup_common, dependencies: [andesite_dep])
+  test('assistant wi-fi prompt', test_session, args: [wifi_test], env: ['G_DEBUG=fatal-criticals'], timeout: 60)
 endif
 
 executable('andesite-setup', 'assistant.c', '../greeter/client.c',
