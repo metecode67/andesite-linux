@@ -934,6 +934,23 @@ class FileConflicts(Base):
 
 
 class Trust(Base):
+    def test_one_off_repo_queries_use_that_repository(self):
+        r1, r2 = self.t / "r1", self.t / "r2"
+        r1.mkdir()
+        r2.mkdir()
+        make_qpk(r1 / "one-1.0-1.x86_64.qpk", "one", "1.0-1", {"usr/bin/one": F("one")})
+        make_qpk(r2 / "two-1.0-1.x86_64.qpk", "two", "1.0-1", {"usr/bin/two": F("two")})
+        self.index(repo=r1)
+        self.index(repo=r2)
+        key = self.t / "k.pub"
+        self.q("--repo", r1, "--key", key, "sync")
+        self.assertIn("Name          one", self.q("--repo", r1, "--key", key, "info", "one"))
+        self.assertIn("Name          two", self.q("--repo", r2, "--key", key, "info", "two"))
+        self.assertIn("two 1.0-1", self.q("--repo", r2, "--key", key, "search", "two"))
+        self.assertIn("two 1.0-1", self.q("--repo", r2, "--key", key, "list", "-r"))
+        self.assertIn("no package named 'two'", self.q("--repo", r1, "--key", key, "info", "two", ok=False))
+        self.assertFalse((self.root / "var/lib/quarry/repos/cmdline.db").exists())
+
     def test_unsigned_and_bad_signatures(self):
         self.pkg("a")
         self.index(sign=False)

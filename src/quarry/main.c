@@ -458,7 +458,10 @@ int main(int argc, char **argv)
 	for (size_t i = 0; i < args.n; i++)
 		local_only = local_only && ends(args.v[i], ".qpk");
 	bool explicit_repo = opt.repo_url || opt.repo_dir;
-	bool sync = !strcmp(cmd, "sync") || (!strcmp(cmd, "upgrade") && !opt.no_refresh) || (explicit_repo && cmds[k].changes);
+	bool repo_query = opt.repo_url && (!strcmp(cmd, "search") || !strcmp(cmd, "provides") ||
+					   !strcmp(cmd, "info") || !strcmp(cmd, "list"));
+	bool sync = !strcmp(cmd, "sync") || repo_query || (!strcmp(cmd, "upgrade") && !opt.no_refresh) ||
+		    (explicit_repo && cmds[k].changes);
 	int failed = 0;
 	if (sync) {
 		keys_load(&opt.keys);

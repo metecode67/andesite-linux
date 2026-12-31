@@ -247,9 +247,9 @@ int repos_sync(void)
 		die("no repositories are configured in %s", opt.repo_dir ? opt.repo_dir : "/" REPO_DIR);
 	/* Host definitions can reuse names from the target for unrelated
 	 * repositories. Keep their indexes separate and in memory. */
-	int dir = opt.repo_dir ? -1 : fs_dir(STATE_DIR "/repos", !opt.dry_run);
+	int dir = opt.repo_dir || opt.repo_url ? -1 : fs_dir(STATE_DIR "/repos", !opt.dry_run);
 	int failed = 0;
-	if (!opt.repo_dir && dir < 0 && (!opt.dry_run || errno != ENOENT))
+	if (!opt.repo_dir && !opt.repo_url && dir < 0 && (!opt.dry_run || errno != ENOENT))
 		die("/" STATE_DIR "/repos: %s", strerror(errno));
 	for (size_t i = 0; i < nrepos; i++) {
 		repo *r = &repos[i];
