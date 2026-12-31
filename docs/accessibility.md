@@ -43,12 +43,17 @@ change `src/shell`:
 Settings and both setup flows, the login screen and the panels of the shell on
 an invisible display and reads them as a screen reader does. It fails for
 anything that can be operated and has no name. `-k TEXT` picks screens and
-`--tree` prints what is read. It cannot tell whether a name is a good one, and
-it does not open dialogs or the lock screen.
+`--tree` prints what is read. It cannot tell whether a name is a good one; it
+exercises the network address dialog but does not cover the lock screen or
+every dialog.
 
 The part `reader` of the same test checks when `andesite-session` starts and stops
-the screen reader, with stand-ins for Orca and PipeWire. The boot test `screen_reader`
-presses the keys in the live system and listens to its sound card.
+the screen reader, with stand-ins for Orca and PipeWire; it also exercises the
+login-screen path of the session. The boot test `screen_reader` presses the keys
+in the live system and listens to its sound card. The boot test `first_start`
+turns the screen reader on in the first-start assistant and checks that the
+setting and the Orca process are there for the new user after installation and
+again after a disk-only reboot.
 
 ## How speech works
 
