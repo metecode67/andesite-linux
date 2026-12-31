@@ -186,15 +186,40 @@ static bool any_index(void)
 
 static int cmd_list(bool explicit_, bool upgradable, bool available)
 {
-	if (opt.porcelain) { /* everything, installed or available */
-		for (size_t i = 0; i < ninstalled; i++)
-			record(installed[i], installed[i], repo_find(installed[i]->name));
-		for (size_t r = 0; r < nrepos; r++)
-			for (size_t i = 0; i < repos[r].npkgs; i++) {
-				pkg *p = repos[r].pkgs[i];
-				if (!db_find(p->name) && repo_find(p->name) == p)
-					record(p, NULL, p);
-			}
+	if (opt.porcelain) {
+		if (available) { /* every package in the repositories */
+			for (size_t r = 0; r < nrepos; r++)
+				for (size_t i = 0; i < repos[r].npkgs; i++) {
+					pkg *p = repos[r].pkgs[i];
+					if (repo_find(p->name) != p)
+						continue;
+					pkg *in = db_find(p->name);
+					if (in)
+						record(in, in, p);
+					else
+						record(p, NULL, p);
+				}
+			return 0;
+		}
+		if (!explicit_ && !upgradable) { /* everything, installed or available */
+			for (size_t i = 0; i < ninstalled; i++)
+				record(installed[i], installed[i], repo_find(installed[i]->name));
+			for (size_t r = 0; r < nrepos; r++)
+				for (size_t i = 0; i < repos[r].npkgs; i++) {
+					pkg *p = repos[r].pkgs[i];
+					if (!db_find(p->name) && repo_find(p->name) == p)
+						record(p, NULL, p);
+				}
+			return 0;
+		}
+		for (size_t i = 0; i < ninstalled; i++) {
+			pkg *p = installed[i], *up = repo_find(p->name);
+			if (explicit_ && !p->explicit_)
+				continue;
+			if (upgradable && !(up && vercmp(up->version, p->version) > 0))
+				continue;
+			record(p, p, up);
+		}
 		return 0;
 	}
 	if (available) {

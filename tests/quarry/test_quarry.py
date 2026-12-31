@@ -799,6 +799,23 @@ class Porcelain(Base):
         self.assertEqual(self.records("info", f)[0]["name"], ["loc"])
         self.assertIn("Installed     no", self.r("info", f))
 
+    def test_list_filters(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.pkg("extra")
+        self.install("app")
+        self.assertEqual([x["name"][0] for x in self.records("list")], ["app", "lib", "extra"])
+        self.assertEqual([x["name"][0] for x in self.records("list", "-e")], ["app"])
+        self.assertEqual(self.records("list", "-u"), [])
+        r = {x["name"][0]: x for x in self.records("list", "-r")}
+        self.assertEqual(sorted(r), ["app", "extra", "lib"])
+        self.assertEqual(r["app"]["installed"], ["1.0-1"])
+        self.pkg("app", "2.0-1", depend="lib")
+        self.index()
+        self.r("sync")
+        u = self.records("list", "-u")
+        self.assertEqual([(x["name"][0], x["version"][0], x["update"][0]) for x in u], [("app", "1.0-1", "2.0-1")])
+
     def test_progress(self):
         for n in "abc":
             self.pkg(n)
