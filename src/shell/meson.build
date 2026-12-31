@@ -31,6 +31,10 @@ if get_option('desktop')
   desktop_tests = (find_program('xvfb-run', required: false).found() and
                    find_program('dbus-run-session', required: false).found() and
                    find_program('xauth', required: false).found())
+  # Settings and the session configuration files are independent of the compositor.
+  session_config_test = executable('test-session-config', 'shell/test-session-config.c', 'shell/session-config.c', dependencies: gio)
+  test('session-config', session_config_test,
+       env: ['GSETTINGS_SCHEMA_DIR=' + meson.current_build_dir() / 'data'])
   subdir('lib')
   foreach d : get_option('parts')
     if fs.exists(d / 'meson.build')

@@ -81,6 +81,8 @@ static void keyboard(GString *s, int workspaces)
     key(s, "A-space", "<action name=\"ShowMenu\" menu=\"client-menu\" atCursor=\"no\"/>");
     key(s, "W-C-Left", "<action name=\"GoToDesktop\" to=\"left\" wrap=\"no\"/>");
     key(s, "W-C-Right", "<action name=\"GoToDesktop\" to=\"right\" wrap=\"no\"/>");
+    key(s, "W-C-S-Left", "<action name=\"SendToDesktop\" to=\"left\" wrap=\"no\"/>");
+    key(s, "W-C-S-Right", "<action name=\"SendToDesktop\" to=\"right\" wrap=\"no\"/>");
     if (dock()) { /* what people who come from a Mac press */
         g_auto(GStrv) layouts = g_settings_get_strv(session_settings(), "keyboard-layouts");
         const char *system = g_getenv("XKB_DEFAULT_LAYOUT");

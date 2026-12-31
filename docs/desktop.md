@@ -42,8 +42,10 @@ Super is the key with the Windows or Command logo.
 | Super+R | Run a command |
 | Alt+Tab | Switch windows |
 | Super+Left, Right | Snap to half the screen; with Shift, move to the next display |
+| Super+Shift+Up, Down | Snap to the top or bottom half |
 | Super+Up, Down | Maximize, minimize |
 | Super+D | Show the desktop |
+| Super+Ctrl+Left, Right | Previous or next workspace; with Shift, take the window along |
 | Super+1 ... 9 | Workspace; with Shift, move the window there |
 | Super+F, Alt+F4 | Full screen, close |
 | Super+left button, right button | Move or resize a window with the mouse |

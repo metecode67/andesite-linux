@@ -231,7 +231,7 @@ static void create_user(Call *c)
 	g_variant_get(c->args, "(&s&sb&s)", &name, &full, &admin, &password);
 	g_autoptr(User) there = valid_user_name(name) ? user_by_name(name) : NULL;
 	if (!valid_user_name(name)) {
-		call_fail(c, ERR_INVALID, "A user name starts with a small letter and has small letters, digits, - and _");
+		call_fail(c, ERR_INVALID, "A user name starts with a small letter or _ and has small letters, digits, - and _");
 		return;
 	}
 	if (there) {
