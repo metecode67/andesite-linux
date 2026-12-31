@@ -43,6 +43,62 @@ class ServiceCommand(unittest.TestCase):
         return subprocess.run(["sh", str(SERVICE), *args], env=env, text=True,
                               capture_output=True, timeout=timeout)
 
+    def test_list_uses_live_instances_and_literal_service_names(self):
+        # Redirect the two system paths in a private copy. SERVICE_ETC alone
+        # deliberately disables talking to a running service manager.
+        ctl = self.bin / "dinitctl"
+        ctl.write_text("""#!/bin/sh
+cat <<'LIST'
+[[+]     ] serial-getty-port@ttyS0-115200 (pid: 382)
+[{+}     ] getty@tty1 (pid: 351)
+[     {X}] test-daemon (exit status: 1)
+[     {-}] X11
+[{ }<<   ] test-net
+[{+}     ] watch+usb (pid: 123)
+[[+]     ] sysinit
+LIST
+""")
+        local = self.root / "service"
+        local.write_text(SERVICE.read_text().replace("/etc/dinit.d", str(self.etc))
+                         .replace("/run/dinitctl", str(ctl)))
+        for name in ("serial-getty-port", "getty"):
+            (self.etc / name).write_text("type = process\ndescription = Login on $1\n")
+        for name in ("X11", "watch+usb"):
+            (self.etc / name).write_text("type = bgprocess\n")
+        (self.etc / "sysinit").write_text("# part of the boot sequence\ntype = internal\n")
+        self.assertEqual(self.run_service("enable", "getty@tty1").returncode, 0)
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
+
+        def listing(*args):
+            out = subprocess.check_output(["sh", local, "list", *args], env=env, text=True, timeout=5)
+            return [line.split() for line in out.splitlines()[1:]]
+
+        rows = listing()
+        self.assertIn(["serial-getty-port@ttyS0-115200", "running", "-", "Login", "on", "ttyS0-115200"], rows)
+        self.assertEqual(rows.count(["getty@tty1", "running", "yes", "Login", "on", "tty1"]), 1)
+        self.assertIn(["X11", "stopped", "-"], rows)
+        self.assertIn(["watch+usb", "running", "-"], rows)
+        self.assertIn(["test-daemon", "failed", "-", "Test", "daemon"], rows)
+        self.assertIn(["test-net", "changing", "-", "Test", "network"], rows)
+        self.assertFalse(any(row[0] in ("getty", "serial-getty-port", "sysinit") for row in rows))
+        self.assertIn(["sysinit", "done", "-"], listing("-a"))
+
+        # A failed query cannot tell us that every service stopped.
+        ctl.write_text("#!/bin/sh\nexit 1\n")
+        self.assertIn(["getty@tty1", "?", "yes", "Login", "on", "tty1"], listing())
+
+    def test_list_prefers_the_instance_and_expands_the_template_literally(self):
+        self.etc = self.root / "service files"
+        self.etc.mkdir()
+        (self.etc / "getty").write_text("description: Login on $1 ($1)\ntype = process\n")
+        (self.etc / "getty@tty1").write_text("description = Local console\n")
+        r = self.run_service("enable", "getty@tty1", "getty@a&b")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_service("list")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, r"getty@tty1\s+\?\s+yes\s+Local console")
+        self.assertRegex(r.stdout, r"getty@a&b\s+\?\s+yes\s+Login on a&b \(a&b\)")
+
     def test_list_shows_descriptions_and_boot_state(self):
         r = self.run_service("list")
         self.assertEqual(r.returncode, 0, r.stderr)
