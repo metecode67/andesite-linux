@@ -48,15 +48,23 @@ static void count_thread(GTask *t, gpointer src, gpointer data, GCancellable *ca
   g_task_return_boolean(t, TRUE);
 }
 
-static void on_counted(GObject *src, GAsyncResult *res, gpointer row)
+typedef struct { GWeakRef row; } SizeRow;
+
+static void on_counted(GObject *src, GAsyncResult *res, gpointer data)
 {
-  if (!g_task_propagate_boolean(G_TASK(res), NULL))
-    return;   /* cancelled: the row is gone */
-  Count *c = g_task_get_task_data(G_TASK(res));
-  g_autofree char *size = g_format_size_full(c->bytes, G_FORMAT_SIZE_LONG_FORMAT);
-  guint inside = c->dirs ? c->dirs - (g_strv_length(c->paths) == 1) : 0;
-  g_autofree char *text = c->dirs ? g_strdup_printf("%s in %u files and %u folders", size, c->files, inside) : g_strdup(size);
-  adw_action_row_set_subtitle(row, text);
+  SizeRow *target = data;
+  if (g_task_propagate_boolean(G_TASK(res), NULL)) {
+    g_autoptr(GtkWidget) row = g_weak_ref_get(&target->row);
+    Count *c = g_task_get_task_data(G_TASK(res));
+    if (row) {
+      g_autofree char *size = g_format_size_full(c->bytes, G_FORMAT_SIZE_LONG_FORMAT);
+      guint inside = c->dirs ? c->dirs - (g_strv_length(c->paths) == 1) : 0;
+      g_autofree char *text = c->dirs ? g_strdup_printf("%s in %u files and %u folders", size, c->files, inside) : g_strdup(size);
+      adw_action_row_set_subtitle(ADW_ACTION_ROW(row), text);
+    }
+  }
+  g_weak_ref_clear(&target->row);
+  g_free(target);
 }
 
 /* --- Permissions --------------------------------------------------------- */
@@ -209,9 +217,12 @@ void files_properties(GtkWidget *parent, const char *const *paths)
   GCancellable *cancel = g_cancellable_new();
   Count *c = g_new0(Count, 1);
   c->paths = g_strdupv((char **)paths);
-  g_autoptr(GTask) task = g_task_new(NULL, cancel, on_counted, size);
+  SizeRow *target = g_new0(SizeRow, 1);
+  g_weak_ref_init(&target->row, size);
+  g_autoptr(GTask) task = g_task_new(NULL, cancel, on_counted, target);
   g_task_set_task_data(task, c, count_free);
   g_signal_connect_object(d, "closed", G_CALLBACK(g_cancellable_cancel), cancel, G_CONNECT_SWAPPED);
+  g_signal_connect_object(d, "destroy", G_CALLBACK(g_cancellable_cancel), cancel, G_CONNECT_SWAPPED);
   g_object_set_data_full(G_OBJECT(d), "cancel", cancel, g_object_unref);
   g_task_run_in_thread(task, count_thread);
   adw_dialog_present(d, parent);
