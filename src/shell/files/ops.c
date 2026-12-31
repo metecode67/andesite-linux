@@ -41,6 +41,17 @@ typedef struct {
   GPtrArray *copied;     /* of Copied */
 } PendingCopy;
 
+typedef struct {
+  char *root, *files, *infos;
+  gboolean ready;
+} TrashDir;
+
+typedef struct {
+  char *from, *full, *to, *info, *text;
+  TrashDir *dir;
+  guint n;
+} PendingTrash;
+
 struct _FileOp {
   OpKind kind;
   GPtrArray *todo;       /* OpResult; to may be NULL */
@@ -57,6 +68,15 @@ struct _FileOp {
   OpProgress progress;
   gboolean batch_sync;   /* sync once for the whole move */
   GPtrArray *pending;    /* PendingCopy, copied but source not removed yet */
+  GPtrArray *pending_trash; /* PendingTrash, metadata written, source not moved yet */
+  GPtrArray *trash_cache;   /* TrashDir usable during this operation */
+  GPtrArray *trash_roots;   /* char* trash roots for inside checks */
+  gboolean trash_roots_loaded;
+  gboolean home_trash_checked, home_trash_ok;
+  dev_t home_trash_dev;
+  char *home_trash_path;
+  TrashDir *home_trash_dir;
+  GHashTable *trash_by_top; /* top directory -> TrashDir */
 };
 
 static void op_result_free(OpResult *r)
@@ -86,6 +106,10 @@ static FileOp *op_alloc(OpKind kind)
   op->kind = kind;
   op->todo = g_ptr_array_new_with_free_func((GDestroyNotify)op_result_free);
   op->results = g_ptr_array_new_with_free_func((GDestroyNotify)op_result_free);
+  if (kind == OP_TRASH) {
+    op->trash_cache = g_ptr_array_new();
+    op->trash_roots = g_ptr_array_new_with_free_func(g_free);
+  }
   g_mutex_init(&op->lock);
   return op;
 }
@@ -127,6 +151,24 @@ static void pending_free(PendingCopy *p)
   g_free(p);
 }
 
+static void pending_trash_free(PendingTrash *p)
+{
+  g_free(p->from);
+  g_free(p->full);
+  g_free(p->to);
+  g_free(p->info);
+  g_free(p->text);
+  g_free(p);
+}
+
+static void trash_dir_free(TrashDir *d)
+{
+  g_free(d->root);
+  g_free(d->files);
+  g_free(d->infos);
+  g_free(d);
+}
+
 void file_op_free(FileOp *op)
 {
   if (!op)
@@ -134,6 +176,15 @@ void file_op_free(FileOp *op)
   g_ptr_array_unref(op->todo);
   g_ptr_array_unref(op->results);
   g_clear_pointer(&op->pending, g_ptr_array_unref);
+  g_clear_pointer(&op->pending_trash, g_ptr_array_unref);
+  if (op->trash_cache) {
+    for (guint i = 0; i < op->trash_cache->len; i++)
+      trash_dir_free(op->trash_cache->pdata[i]);
+    g_ptr_array_unref(op->trash_cache);
+  }
+  g_clear_pointer(&op->trash_roots, g_ptr_array_unref);
+  g_clear_pointer(&op->trash_by_top, g_hash_table_destroy);
+  g_free(op->home_trash_path);
   g_mutex_clear(&op->lock);
   g_free(op->dest);
   g_free(op);
@@ -1186,29 +1237,298 @@ static gboolean ensure_dir(const char *path)
   return !lstat(path, &st) && S_ISDIR(st.st_mode) && access(path, W_OK | X_OK) == 0;
 }
 
+/* Trash directories are discovered once per operation: scanning mounts and
+ * checking every trash directory for each of a thousand files is expensive,
+ * and the choices do not change while one operation runs. */
+static void trash_roots_add(FileOp *op, const char *root)
+{
+  for (guint i = 0; i < op->trash_roots->len; i++)
+    if (!strcmp(op->trash_roots->pdata[i], root))
+      return;
+  g_ptr_array_add(op->trash_roots, g_strdup(root));
+}
+
+static void trash_roots_load(FileOp *op)
+{
+  if (op->trash_roots_loaded)
+    return;
+  op->trash_roots_loaded = TRUE;
+  g_auto(GStrv) dirs = trash_dirs();
+  for (int i = 0; dirs[i]; i++)
+    trash_roots_add(op, dirs[i]);
+}
+
+static gboolean trash_path_is_inside_op(FileOp *op, const char *path)
+{
+  trash_roots_load(op);
+  for (guint i = 0; i < op->trash_roots->len; i++) {
+    const char *dir = op->trash_roots->pdata[i];
+    size_t n = strlen(dir);
+    if (!strncmp(path, dir, n) && (!path[n] || path[n] == '/'))
+      return TRUE;
+  }
+  return FALSE;
+}
+
+static TrashDir *trash_dir_new(FileOp *op, const char *root)
+{
+  TrashDir *d = g_new0(TrashDir, 1);
+  d->root = g_strdup(root);
+  d->files = g_build_filename(root, "files", NULL);
+  d->infos = g_build_filename(root, "info", NULL);
+  g_ptr_array_add(op->trash_cache, d);
+  trash_roots_add(op, root);
+  return d;
+}
+
+static gboolean trash_dir_ready(TrashDir *d)
+{
+  if (d->ready)
+    return TRUE;
+  if (!ensure_dir(d->files) || !ensure_dir(d->infos))
+    return FALSE;
+  d->ready = TRUE;
+  return TRUE;
+}
+
 /* A usable trash directory on the device of the item, or NULL. */
-static char *trash_for(dev_t dev, const char *parent)
+static TrashDir *trash_for(FileOp *op, dev_t dev, const char *parent)
 {
   struct stat st;
-  g_autofree char *home = home_trash();
-  if (ensure_dir(home) && !stat(home, &st) && st.st_dev == dev)
-    return g_steal_pointer(&home);
+  if (!op->home_trash_checked) {
+    op->home_trash_checked = TRUE;
+    op->home_trash_path = home_trash();
+    if (ensure_dir(op->home_trash_path) && !stat(op->home_trash_path, &st)) {
+      op->home_trash_ok = TRUE;
+      op->home_trash_dev = st.st_dev;
+      op->home_trash_dir = trash_dir_new(op, op->home_trash_path);
+    }
+  }
+  if (op->home_trash_ok && dev == op->home_trash_dev)
+    return op->home_trash_dir;
   g_autofree char *top = mount_top(parent, dev);
+  if (!op->trash_by_top)
+    op->trash_by_top = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  TrashDir *cached = g_hash_table_lookup(op->trash_by_top, top);
+  if (cached)
+    return cached;
   g_autofree char *uid = g_strdup_printf("%u", (unsigned)getuid());
   g_autofree char *shared = g_build_filename(top, ".Trash", NULL);
   /* An administrator's shared trash counts only when it is a sticky directory, not a link. */
   if (!lstat(shared, &st) && S_ISDIR(st.st_mode) && (st.st_mode & S_ISVTX)) {
     g_autofree char *mine = g_build_filename(shared, uid, NULL);
-    if (ensure_dir(mine) && !lstat(mine, &st) && st.st_uid == getuid())
-      return g_steal_pointer(&mine);
+    if (ensure_dir(mine) && !lstat(mine, &st) && st.st_uid == getuid()) {
+      TrashDir *d = trash_dir_new(op, mine);
+      g_hash_table_insert(op->trash_by_top, g_strdup(top), d);
+      return d;
+    }
   }
   g_autofree char *own_name = g_strconcat(".Trash-", uid, NULL);
-  char *own = g_build_filename(top, own_name, NULL);
+  g_autofree char *own = g_build_filename(top, own_name, NULL);
   if ((mkdir(own, 0700) == 0 || errno == EEXIST) && !lstat(own, &st) && S_ISDIR(st.st_mode) &&
-      (st.st_uid == getuid()) && st.st_dev == dev)
-    return own;
-  g_free(own);
+      st.st_uid == getuid() && st.st_dev == dev) {
+    TrashDir *d = trash_dir_new(op, own);
+    g_hash_table_insert(op->trash_by_top, g_strdup(top), d);
+    return d;
+  }
   return NULL;
+}
+
+/* Create one .trashinfo for name with suffix n. Returns 0 when that name is
+ * already reserved, 1 when the file was written, -1 on error. */
+static int trash_write_info(TrashDir *dir, const char *path, const char *name, guint n,
+                            const char *text, gboolean sync, char **info_out, char **file_out,
+                            GError **error)
+{
+  g_autofree char *base = NULL;
+  const char *ext = extension(name);
+  if (n == 1)
+    base = g_strdup(name);
+  else
+    base = g_strdup_printf("%.*s.%u%s", (int)MIN(ext - name, 200), name, n, ext);
+  if (strlen(base) > 240) { /* room for .trashinfo */
+    g_autofree char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA1, name, -1);
+    g_free(base);
+    base = g_strdup_printf("%s.%u%s", hash, n, ext);
+  }
+  g_autofree char *info_name = g_strconcat(base, ".trashinfo", NULL);
+  g_autofree char *info = g_build_filename(dir->infos, info_name, NULL), *file = g_build_filename(dir->files, base, NULL);
+  int fd = open(info, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  if (fd < 0) {
+    if (errno == EEXIST)
+      return 0;
+    fail(error, errno, dir->root, "Cannot use the trash");
+    return -1;
+  }
+  size_t len = strlen(text);
+  ssize_t written = write(fd, text, len);
+  int e = written == (ssize_t)len ? 0 : (errno ? errno : EIO);
+  if (!e && sync) {
+    while (fsync(fd))
+      if (errno != EINTR) {
+        e = errno;
+        break;
+      }
+  }
+  if (close(fd) && !e)
+    e = errno ? errno : EIO;
+  if (e) {
+    unlink(info);
+    fail(error, e, path, "Cannot move to the trash:");
+    return -1;
+  }
+  *info_out = g_steal_pointer(&info);
+  *file_out = g_steal_pointer(&file);
+  return 1;
+}
+
+/* Write and sync one info file, then move the source. Used for small
+ * operations and as the retry path after a destination name collision. */
+static gboolean trash_rename_item(FileOp *op, const char *path, const char *full, TrashDir *dir,
+                                  const char *name, const char *text, guint start_n, GError **error)
+{
+  for (guint n = start_n;; n++) {
+    g_autofree char *info = NULL, *file = NULL;
+    int rc = trash_write_info(dir, path, name, n, text, TRUE, &info, &file, error);
+    if (rc < 0)
+      return FALSE;
+    if (rc == 0)
+      continue;
+    if (rename_noreplace(path, file) == 0) {
+      progress_add(op, 0, 1);
+      g_ptr_array_add(op->results, op_result_new(full, file));
+      return TRUE;
+    }
+    int e = errno;
+    unlink(info);
+    if (e == EEXIST)
+      continue; /* a file without info is in the way */
+    return fail(error, e ? e : EIO, path, "Cannot move to the trash:");
+  }
+}
+
+static void rollback_trash_pending(FileOp *op)
+{
+  if (!op->pending_trash)
+    return;
+  for (guint i = 0; i < op->pending_trash->len; i++) {
+    PendingTrash *p = op->pending_trash->pdata[i];
+    unlink(p->info);
+  }
+  g_ptr_array_set_size(op->pending_trash, 0);
+}
+
+/* Flush the info files of completed trash preparations once per file system,
+ * then move their sources. */
+static gboolean commit_trash_pending(FileOp *op, GError **error)
+{
+  if (!op->pending_trash || !op->pending_trash->len)
+    return TRUE;
+  GPtrArray *dirs = g_ptr_array_new();
+  GArray *devs = g_array_new(FALSE, FALSE, sizeof(dev_t));
+  gboolean ok = TRUE;
+  for (guint i = 0; i < op->pending_trash->len && ok; i++) {
+    PendingTrash *p = op->pending_trash->pdata[i];
+    gboolean seen_dir = FALSE;
+    for (guint j = 0; j < dirs->len; j++)
+      if (dirs->pdata[j] == p->dir) {
+        seen_dir = TRUE;
+        break;
+      }
+    if (seen_dir)
+      continue;
+    g_ptr_array_add(dirs, p->dir);
+    int fd = open(p->dir->infos, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+      ok = fail(error, errno, p->from, "Cannot move to the trash:");
+      break;
+    }
+    struct stat st;
+    if (fstat(fd, &st)) {
+      int e = errno;
+      close(fd);
+      ok = fail(error, e, p->from, "Cannot move to the trash:");
+      break;
+    }
+    gboolean seen_dev = FALSE;
+    for (guint j = 0; j < devs->len; j++)
+      if (g_array_index(devs, dev_t, j) == st.st_dev) {
+        seen_dev = TRUE;
+        break;
+      }
+    if (seen_dev) {
+      close(fd);
+      continue;
+    }
+    g_array_append_val(devs, st.st_dev);
+    while (syncfs(fd)) {
+      if (errno == EINTR)
+        continue;
+      ok = fail(error, errno, p->from, "Cannot move to the trash:");
+      break;
+    }
+    close(fd);
+  }
+  g_ptr_array_unref(dirs);
+  g_array_unref(devs);
+  if (!ok) {
+    rollback_trash_pending(op);
+    return FALSE;
+  }
+  for (guint i = 0; i < op->pending_trash->len; i++) {
+    PendingTrash *p = op->pending_trash->pdata[i];
+    if (rename_noreplace(p->from, p->to) == 0) {
+      progress_add(op, 0, 1);
+      g_ptr_array_add(op->results, op_result_new(p->full, p->to));
+      continue;
+    }
+    int e = errno;
+    unlink(p->info);
+    if (e == EEXIST) {
+      g_autofree char *name = g_path_get_basename(p->full);
+      if (!trash_rename_item(op, p->from, p->full, p->dir, name, p->text, p->n + 1, error)) {
+        for (guint j = i + 1; j < op->pending_trash->len; j++)
+          unlink(((PendingTrash *)op->pending_trash->pdata[j])->info);
+        g_ptr_array_set_size(op->pending_trash, 0);
+        return FALSE;
+      }
+      continue;
+    }
+    for (guint j = i + 1; j < op->pending_trash->len; j++)
+      unlink(((PendingTrash *)op->pending_trash->pdata[j])->info);
+    fail(error, e ? e : EIO, p->from, "Cannot move to the trash:");
+    g_ptr_array_set_size(op->pending_trash, 0);
+    return FALSE;
+  }
+  g_ptr_array_set_size(op->pending_trash, 0);
+  return TRUE;
+}
+
+static gboolean trash_queue(FileOp *op, const char *path, const char *full, TrashDir *dir,
+                            const char *name, const char *text, GError **error)
+{
+  for (guint n = 1;; n++) {
+    g_autofree char *info = NULL, *file = NULL;
+    int rc = trash_write_info(dir, path, name, n, text, FALSE, &info, &file, error);
+    if (rc < 0)
+      return FALSE;
+    if (rc == 0)
+      continue;
+    PendingTrash *p = g_new0(PendingTrash, 1);
+    p->from = g_strdup(path);
+    p->full = g_strdup(full);
+    p->to = g_steal_pointer(&file);
+    p->info = g_steal_pointer(&info);
+    p->text = g_strdup(text);
+    p->dir = dir;
+    p->n = n;
+    if (!op->pending_trash)
+      op->pending_trash = g_ptr_array_new_with_free_func((GDestroyNotify)pending_trash_free);
+    g_ptr_array_add(op->pending_trash, p);
+    if (op->pending_trash->len >= SYNC_PENDING_FLUSH && !commit_trash_pending(op, error))
+      return FALSE;
+    return TRUE;
+  }
 }
 
 static gboolean trash_item(FileOp *op, const char *path, GError **error)
@@ -1221,25 +1541,23 @@ static gboolean trash_item(FileOp *op, const char *path, GError **error)
   g_autofree char *parent = realpath(raw_parent, NULL);
   if (!parent)
     return fail(error, errno, path, "Cannot read");
-  if (trash_path_is_inside(path)) {
+  if (trash_path_is_inside_op(op, path)) {
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "This is in the trash already");
     return FALSE;
   }
-  g_autofree char *trash = trash_for(st.st_dev, parent);
+  TrashDir *dir = trash_for(op, st.st_dev, parent);
   g_autofree char *display = g_filename_display_name(name);
-  if (!trash || (S_ISDIR(st.st_mode) && inside(trash, path))) {
+  if (!dir || (S_ISDIR(st.st_mode) && inside(dir->root, path))) {
     g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "“%s” cannot be moved to the trash, because its drive has none", display);
     return FALSE;
   }
-  g_autofree char *files = g_build_filename(trash, "files", NULL), *infos = g_build_filename(trash, "info", NULL);
-  if (!ensure_dir(files) || !ensure_dir(infos))
-    return fail(error, errno ? errno : EACCES, trash, "Cannot use the trash");
+  if (!trash_dir_ready(dir))
+    return fail(error, errno ? errno : EACCES, dir->root, "Cannot use the trash");
   progress_name(op, path);
 
-  g_autofree char *home = home_trash();
   g_autofree char *full = g_build_filename(parent, name, NULL);
   const char *recorded = full;
-  if (strcmp(trash, home)) {
+  if (strcmp(dir->root, op->home_trash_path)) {
     /* On other drives the path is relative to their top, wherever they are mounted. */
     g_autofree char *top = mount_top(parent, st.st_dev);
     size_t n = strcmp(top, "/") ? strlen(top) : 0;
@@ -1250,45 +1568,9 @@ static gboolean trash_item(FileOp *op, const char *path, GError **error)
   g_autoptr(GDateTime) now = g_date_time_new_now_local();
   g_autofree char *date = g_date_time_format(now, "%Y-%m-%dT%H:%M:%S");
   g_autofree char *text = g_strdup_printf("[Trash Info]\nPath=%s\nDeletionDate=%s\n", escaped, date);
-
-  /* The info file is created first and exclusively: it reserves the name. */
-  for (int n = 1;; n++) {
-    g_autofree char *base = NULL;
-    const char *ext = extension(name);
-    if (n == 1)
-      base = g_strdup(name);
-    else
-      base = g_strdup_printf("%.*s.%d%s", (int)MIN(ext - name, 200), name, n, ext);
-    if (strlen(base) > 240) { /* room for .trashinfo */
-      g_autofree char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA1, name, -1);
-      g_free(base);
-      base = g_strdup_printf("%s.%d%s", hash, n, ext);
-    }
-    g_autofree char *info_name = g_strconcat(base, ".trashinfo", NULL);
-    g_autofree char *info = g_build_filename(infos, info_name, NULL), *file = g_build_filename(files, base, NULL);
-    int fd = open(info, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) {
-      if (errno == EEXIST)
-        continue;
-      return fail(error, errno, trash, "Cannot use the trash");
-    }
-    size_t len = strlen(text);
-    gboolean ok = write(fd, text, len) == (ssize_t)len && fsync(fd) == 0;
-    int e = errno;
-    if (close(fd))
-      ok = FALSE;
-    if (ok && rename_noreplace(path, file) == 0) {
-      progress_add(op, 0, 1);
-      g_ptr_array_add(op->results, op_result_new(full, file));
-      return TRUE;
-    }
-    if (ok)
-      e = errno;
-    unlink(info);
-    if (ok && e == EEXIST)
-      continue; /* a file without info is in the way */
-    return fail(error, e ? e : EIO, path, "Cannot move to the trash:");
-  }
+  if (op->batch_sync)
+    return trash_queue(op, path, full, dir, name, text, error);
+  return trash_rename_item(op, path, full, dir, name, text, 1, error);
 }
 
 void trash_item_free(TrashItem *item)
@@ -1580,7 +1862,7 @@ gboolean file_op_run(FileOp *op, GCancellable *cancellable, GError **error)
     if (op->kind != OP_DELETE && !enough_space(op, error))
       return FALSE;
   }
-  op->batch_sync = op->kind != OP_COPY && op->kind != OP_DELETE && op->kind != OP_TRASH &&
+  op->batch_sync = op->kind != OP_COPY && op->kind != OP_DELETE &&
                    op->progress.items_total > SYNC_BATCH_ITEMS;
 
   for (guint i = 0; i < op->todo->len; i++) {
@@ -1589,12 +1871,15 @@ gboolean file_op_run(FileOp *op, GCancellable *cancellable, GError **error)
       if (g_cancellable_set_error_if_cancelled(cancellable, error)) {
         g_autoptr(GError) flush = NULL;
         commit_pending(op, &flush);
+        rollback_trash_pending(op);
         return FALSE;
       }
       if (run_one(op, r, &local))
         break;
       /* A drive without trash is for the caller to handle, not something to retry. */
       if (op->kind == OP_TRASH && g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED)) {
+        g_autoptr(GError) flush = NULL;
+        commit_trash_pending(op, &flush);
         g_propagate_error(error, g_steal_pointer(&local));
         return FALSE;
       }
@@ -1604,9 +1889,12 @@ gboolean file_op_run(FileOp *op, GCancellable *cancellable, GError **error)
         break; /* skipped */
       g_autoptr(GError) flush = NULL;
       commit_pending(op, &flush);
+      commit_trash_pending(op, &flush);
       g_propagate_error(error, g_steal_pointer(&local));
       return FALSE;
     }
   }
-  return commit_pending(op, error);
+  if (!commit_pending(op, error))
+    return FALSE;
+  return commit_trash_pending(op, error);
 }

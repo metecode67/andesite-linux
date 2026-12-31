@@ -5,7 +5,9 @@
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #include <linux/posix_acl.h>
+#include <mntent.h>
 #include <sched.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
@@ -48,7 +50,8 @@ static guint count(const char *dir)
   GDir *d = g_dir_open(dir, 0, NULL);
   while (d && g_dir_read_name(d))
     n++;
-  g_dir_close(d);
+  if (d)
+    g_dir_close(d);
   return n;
 }
 
@@ -409,6 +412,15 @@ int syncfs(int fd)
   return (int)syscall(SYS_syncfs, fd);
 }
 
+/* Count mount table scans; the trash path should do it once per operation. */
+static int mount_scans;
+FILE *setmntent(const char *name, const char *mode)
+{
+  if (!strcmp(name, "/proc/self/mounts"))
+    mount_scans++;
+  return fopen(name, mode);
+}
+
 static void sync_error(const char *s, const char *d)
 {
   /* Merging two folders exercises the copy path on one file system too. */
@@ -759,6 +771,181 @@ static void test_trash(void)
     trash_on(shm);
 }
 
+/* Trashing many items scans mounts once, flushes the metadata once with
+ * syncfs(), and removes no source when that flush fails. */
+static void test_trash_batch(void)
+{
+  g_autofree char *trash = g_build_filename(g_get_user_data_dir(), "Trash", NULL);
+  g_autofree char *infos = g_build_filename(trash, "info", NULL);
+  guint info_before = count(infos);
+
+  g_autofree char *d = fresh(disk);
+  GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+  for (int i = 0; i < 40; i++) {
+    g_autofree char *rel = g_strdup_printf("many/f%02d", i);
+    put(d, rel, "data");
+    g_ptr_array_add(paths, at(d, rel));
+  }
+  g_ptr_array_add(paths, NULL);
+  mount_scans = fsync_calls = syncfs_calls = 0;
+  FileOp *op = file_op_new(OP_TRASH, (const char *const *)paths->pdata, NULL);
+  g_autoptr(GError) e = NULL;
+  g_assert_true(file_op_run(op, NULL, &e));
+  g_assert_no_error(e);
+  g_assert_cmpint(mount_scans, ==, 1);
+  g_assert_cmpint(fsync_calls, ==, 0);
+  g_assert_cmpint(syncfs_calls, ==, 1);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 40);
+  for (guint i = 0; i < 40; i++) {
+    OpResult *r = g_ptr_array_index(file_op_get_results(op), i);
+    g_autofree char *name = g_path_get_basename(r->to);
+    g_autofree char *info_name = g_strconcat(name, ".trashinfo", NULL);
+    g_autofree char *info = g_build_filename(infos, info_name, NULL);
+    g_assert_true(g_file_test(r->to, G_FILE_TEST_EXISTS));
+    g_assert_true(g_file_test(info, G_FILE_TEST_IS_REGULAR));
+  }
+  g_autofree char *many = at(d, "many");
+  g_assert_cmpuint(count(many), ==, 0);
+
+  FileOp *undo = file_op_new_pairs(OP_RESTORE, file_op_get_results(op), TRUE);
+  g_assert_true(file_op_run(undo, NULL, &e));
+  g_assert_no_error(e);
+  file_op_free(undo);
+  file_op_free(op);
+  g_assert_cmpuint(count(many), ==, 40);
+  g_assert_cmpuint(count(infos), ==, info_before);
+  wipe(many);
+  wipe(d);
+  g_ptr_array_unref(paths);
+
+  /* A failed flush leaves every source and removes the reserved info files. */
+  g_autofree char *d2 = fresh(disk);
+  GPtrArray *paths2 = g_ptr_array_new_with_free_func(g_free);
+  for (int i = 0; i < 40; i++) {
+    g_autofree char *rel = g_strdup_printf("fail/f%02d", i);
+    put(d2, rel, "keep");
+    g_ptr_array_add(paths2, at(d2, rel));
+  }
+  g_ptr_array_add(paths2, NULL);
+  info_before = count(infos);
+  mount_scans = fsync_calls = syncfs_calls = 0;
+  fail_syncfs = TRUE;
+  op = file_op_new(OP_TRASH, (const char *const *)paths2->pdata, NULL);
+  g_assert_false(file_op_run(op, NULL, &e));
+  fail_syncfs = FALSE;
+  g_assert_error(e, G_IO_ERROR, (int)g_io_error_from_errno(EIO));
+  g_assert_cmpint(mount_scans, ==, 1);
+  g_assert_cmpint(fsync_calls, ==, 0);
+  g_assert_cmpint(syncfs_calls, ==, 1);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 0);
+  g_autofree char *fail = at(d2, "fail");
+  g_assert_cmpuint(count(fail), ==, 40);
+  g_assert_cmpuint(count(infos), ==, info_before);
+  file_op_free(op);
+  g_clear_error(&e);
+  wipe(fail);
+  wipe(d2);
+  g_ptr_array_unref(paths2);
+}
+static void test_trash_sync(void) { test_trash_batch(); }
+
+/* Small trash operations keep the per-file fsync flush. */
+static void test_trash_small_sync(void)
+{
+  g_autofree char *d = fresh(disk);
+  put(d, "one/file", "data");
+  g_autofree char *path = at(d, "one/file");
+  mount_scans = fsync_calls = syncfs_calls = 0;
+  const char *paths[] = { path, NULL };
+  FileOp *op = file_op_new(OP_TRASH, paths, NULL);
+  g_autoptr(GError) e = NULL;
+  g_assert_true(file_op_run(op, NULL, &e));
+  g_assert_no_error(e);
+  g_assert_cmpint(mount_scans, ==, 1);
+  g_assert_cmpint(fsync_calls, ==, 1);
+  g_assert_cmpint(syncfs_calls, ==, 0);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 1);
+  g_autofree char *trashed = g_strdup(((OpResult *)g_ptr_array_index(file_op_get_results(op), 0))->to);
+  file_op_free(op);
+  wipe(trashed);
+  g_autofree char *one = at(d, "one");
+  wipe(one);
+  wipe(d);
+}
+
+/* A file already at the destination without metadata is skipped, also in a batch. */
+static void test_trash_collision(void)
+{
+  g_autofree char *trash = g_build_filename(g_get_user_data_dir(), "Trash", NULL);
+  g_autofree char *files = g_build_filename(trash, "files", NULL);
+  g_autofree char *info_dir = g_build_filename(trash, "info", NULL);
+  guint info_before = count(info_dir);
+  put(trash, "files/collide", "old");
+  g_autofree char *d = fresh(disk);
+  GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+  put(d, "collide", "new");
+  g_ptr_array_add(paths, at(d, "collide"));
+  for (int i = 0; i < 39; i++) {
+    g_autofree char *rel = g_strdup_printf("c/f%02d", i);
+    put(d, rel, "data");
+    g_ptr_array_add(paths, at(d, rel));
+  }
+  g_ptr_array_add(paths, NULL);
+  FileOp *op = file_op_new(OP_TRASH, (const char *const *)paths->pdata, NULL);
+  g_autoptr(GError) e = NULL;
+  g_assert_true(file_op_run(op, NULL, &e));
+  g_assert_no_error(e);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 40);
+  int renamed = 0;
+  for (guint i = 0; i < file_op_get_results(op)->len; i++) {
+    OpResult *r = g_ptr_array_index(file_op_get_results(op), i);
+    if (g_str_has_suffix(r->to, "/collide.2"))
+      renamed++;
+  }
+  g_assert_cmpint(renamed, ==, 1);
+  assert_text(trash, "files/collide", "old");
+  g_autofree char *old = at(trash, "files/collide");
+  g_assert_null(trash_info_path(old));
+
+  FileOp *undo = file_op_new_pairs(OP_RESTORE, file_op_get_results(op), TRUE);
+  g_assert_true(file_op_run(undo, NULL, &e));
+  g_assert_no_error(e);
+  file_op_free(undo);
+  file_op_free(op);
+  assert_text(d, "collide", "new");
+  g_assert_cmpuint(count(info_dir), ==, info_before);
+  wipe(old);
+  wipe(d);
+  g_ptr_array_unref(paths);
+}
+
+/* Trashing a symlink moves the link and never its target. */
+static void test_trash_symlink(void)
+{
+  g_autofree char *d = fresh(disk);
+  put(d, "keep/precious", "gold");
+  g_autofree char *link = at(d, "link");
+  g_assert_no_errno(symlink("keep", link));
+  const char *paths[] = { link, NULL };
+  FileOp *op = file_op_new(OP_TRASH, paths, NULL);
+  g_autoptr(GError) e = NULL;
+  g_assert_true(file_op_run(op, NULL, &e));
+  g_assert_no_error(e);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 1);
+  g_autofree char *trashed = g_strdup(((OpResult *)g_ptr_array_index(file_op_get_results(op), 0))->to);
+  struct stat st;
+  g_assert_no_errno(lstat(trashed, &st));
+  g_assert_true(S_ISLNK(st.st_mode));
+  g_autofree char *target = g_file_read_link(trashed, NULL);
+  g_assert_cmpstr(target, ==, "keep");
+  assert_text(d, "keep/precious", "gold");
+  file_op_free(op);
+  wipe(trashed);
+  g_autofree char *keep = at(d, "keep");
+  wipe(keep);
+  wipe(d);
+}
+
 static void test_ordinary_files_folder(void)
 {
   g_autofree char *d = fresh(disk), *item = at(d, "files/note");
@@ -1062,6 +1249,10 @@ int main(int argc, char **argv)
   g_test_add_func("/ops/delete-links", test_delete_links);
   g_test_add_func("/ops/delete-read-errors", test_delete_errors);
   g_test_add_func("/ops/trash", test_trash);
+  g_test_add_func("/ops/trash-sync", test_trash_sync);
+  g_test_add_func("/ops/trash-small-sync", test_trash_small_sync);
+  g_test_add_func("/ops/trash-collision", test_trash_collision);
+  g_test_add_func("/ops/trash-symlink", test_trash_symlink);
   g_test_add_func("/ops/fifo-replace", test_fifo_replace);
   g_test_add_func("/ops/fifo-modes", test_fifo_modes);
   g_test_add_func("/ops/fifo-acl", test_fifo_acl);
