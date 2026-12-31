@@ -675,6 +675,19 @@ static void test_trash_info_paths(void)
   }
 }
 
+static void test_trash_matching(void)
+{
+  TrashItem item = { .path = "/trash/files/Todo.txt", .original = "/home/user/Café notes.TXT" };
+  g_assert_true(trash_item_matches(&item, NULL));
+  g_assert_true(trash_item_matches(&item, ""));
+  g_assert_true(trash_item_matches(&item, "CAFÉ"));
+  g_assert_true(trash_item_matches(&item, "Cafe\xcc\x81 notes"));
+  g_assert_false(trash_item_matches(&item, "Todo"));
+  TrashItem unnamed = { .path = "/trash/files/report.PDF", .original = NULL };
+  g_assert_true(trash_item_matches(&unnamed, "REPORT"));
+  g_assert_false(trash_item_matches(&unnamed, "todo"));
+}
+
 static void test_names(void)
 {
   g_autofree char *d = fresh(disk);
@@ -753,6 +766,7 @@ int main(int argc, char **argv)
   g_test_add_func("/ops/ordinary-files-folder", test_ordinary_files_folder);
   g_test_add_func("/ops/trash-like-folder", test_trash_like_folder);
   g_test_add_func("/ops/trash-info-paths", test_trash_info_paths);
+  g_test_add_func("/ops/trash-matching", test_trash_matching);
   g_test_add_func("/ops/names", test_names);
   g_test_add_func("/ops/xattr", test_xattr);
   int rc = g_test_run();

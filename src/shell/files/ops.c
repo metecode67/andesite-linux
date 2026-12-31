@@ -1217,6 +1217,21 @@ gboolean trash_path_is_inside(const char *path)
   return FALSE;
 }
 
+static char *fold_name(const char *text)
+{
+  g_autofree char *n = g_utf8_normalize(text, -1, G_NORMALIZE_ALL);
+  return n ? g_utf8_casefold(n, -1) : g_ascii_strdown(text, -1);
+}
+
+gboolean trash_item_matches(const TrashItem *item, const char *query)
+{
+  if (!query || !*query)
+    return TRUE;
+  g_autofree char *name = g_filename_display_basename(item->original ? item->original : item->path);
+  g_autofree char *folded_name = fold_name(name), *folded_query = fold_name(query);
+  return folded_name && folded_query && strstr(folded_name, folded_query);
+}
+
 static gboolean restore_item(FileOp *op, const char *path, const char *wanted, GError **error)
 {
   g_autofree char *original = wanted ? g_strdup(wanted) : trash_original_path(path);
