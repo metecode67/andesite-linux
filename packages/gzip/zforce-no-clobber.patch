@@ -1,0 +1,16 @@
+--- a/zforce.in
++++ b/zforce.in
+@@ -35 +35,2 @@
+-not compress them twice.
++not compress them twice.
++Existing destinations are not overwritten.
+@@ -61 +62 @@
+-    mv "$i" "$new" && printf '%s\n' "file replaced" || res=1
++    mv --update=none-fail -T -- "$i" "$new" && printf '%s\n' "file replaced" || res=1
+--- a/zforce.1
++++ b/zforce.1
+@@ -22 +22,3 @@
+-is left intact.
++is left intact.
++If the destination already exists, the input and destination are left
++unchanged and the command fails.
