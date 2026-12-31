@@ -38,24 +38,32 @@ class BootstrapFetch(unittest.TestCase):
         self.archive = self.upstream.read_bytes()
         digest = hashlib.sha256(self.archive).hexdigest()
         (scripts / "sources.list").write_text(f"linux-1.tar {self.upstream.as_uri()} {digest}\n")
-        self.stamps = self.top / "build/stage0/.stamps"
+        self.build = self.top / "output"
+        self.stamps = self.build / "stage0/.stamps"
         self.stamps.mkdir(parents=True)
         for name in ("binutils", "gcc-pass1", "libgcc-static", "musl", "gcc-pass2", "check"):
             (self.stamps / name).touch()
-        self.cache = self.top / "build/sources/linux-1.tar"
+        self.cache = self.build / "sources/linux-1.tar"
         self.cache.parent.mkdir()
 
-    def stage0(self, ok):
+    def stage0(self, ok, jobs="1"):
         p = subprocess.run([str(self.top / "bootstrap/stage0.sh")], cwd=self.top,
-                           env={**os.environ, "MAKEFLAGS": "-j1"}, capture_output=True,
+                           env={**os.environ, "MAKEFLAGS": "", "ANDESITE_BUILD": self.build.name,
+                                "ANDESITE_JOBS": jobs}, capture_output=True,
                            text=True, timeout=15)
         self.assertEqual(p.returncode, 0 if ok else 1, p.stdout + p.stderr)
+        self.assertFalse((self.top / "build").exists())
         self.assertEqual((self.stamps / "headers").exists(), ok)
         if ok:
             self.assertEqual(self.cache.read_bytes(), self.archive)
-            header = self.top / "build/stage0/sysroot/usr/include/fixture.h"
+            header = self.build / "stage0/sysroot/usr/include/fixture.h"
             self.assertEqual(header.read_text(), "/* fixture */\n")
         return p.stdout + p.stderr
+
+    def test_invalid_parallelism_is_rejected_before_building(self):
+        for jobs in ("0", "-1", "1+2", "08"):
+            with self.subTest(jobs=jobs):
+                self.assertIn("ANDESITE_JOBS", self.stage0(False, jobs))
 
     def test_valid_cache_works_offline(self):
         self.cache.write_bytes(self.archive)

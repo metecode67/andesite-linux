@@ -19,7 +19,7 @@ Andesite system, and without it there can be no more updates for them.
 
 1. Open **Actions, Build and publish, Run workflow** and select the intended
    branch.
-2. Fill in the name of the release, such as `1.0-test1`. It must start with a
+2. If publishing, fill in the release name, such as `1.0-test1`. It must start with a
    digit, contain only letters, digits, dots and dashes, and not be an existing
    tag. This names the GitHub release and tag; the version inside the images
    and in the asset filenames comes from `DISTRO_VERSION` in `distro.conf`.
@@ -28,16 +28,16 @@ Andesite system, and without it there can be no more updates for them.
    instead. A published test version **also updates the live package repository**.
 4. Press **Run workflow**.
 
-A trial works without the signing key. In that case the image job makes a
-temporary key and rebuilds the package that carries the public key. Those
-images are for testing, not official updates, since an installed system that
-trusts the official key will not trust indexes signed by the temporary one.
+A nonpublishing trial never uses the release signing key, even when it is
+configured. The image job makes a temporary key and rebuilds the package
+that carries its public key. An installed system that trusts the official
+key will not accept indexes signed by the temporary one.
 
 | Job | What it does |
 |---|---|
 | sources | Checks the release name and key if publishing, downloads the source archives |
 | bootstrap | The cross toolchain and the seed system |
-| packages 1 to 6 | The packages, in turns of up to six hours; those with nothing left to do end at once |
+| packages 1 to 8 | The packages, in turns of up to six hours; those with nothing left to do end at once |
 | image | Signs the package index, builds the standard and desktop images, starts and installs them in virtual machines |
 | publish | Updates the live release `packages`, from which installed systems download, then uploads the ISO and source assets to the versioned release |
 
@@ -47,9 +47,34 @@ from cached packages from an earlier run and build what changed.
 ## If a run fails
 
 If a job before `publish` fails, the workflow has not started publishing.
-Look at the failed job's log and any logs attached to the run. For a temporary
-failure, such as a server that did not answer, choose **Re-run failed jobs**
-while the required caches and artifacts are still available.
+
+When `tools/buildall` returns 3, it has stopped starting packages for this
+turn. The next turn can continue; this is not a build error. For a failed
+package step, read the first build error in its log or the `logs-PART-ATTEMPT`
+artifact. The workflow tries to save completed packages even on failure.
+Look for a successful cache save, then check the next run's package-cache
+restore log to see what it actually reused.
+
+If the failure was temporary and you want the same commit and publish
+setting, choose **Re-run failed jobs** while the required caches and
+artifacts are still available. [A rerun uses the original commit](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs);
+it won't pick up a fix that has since merged.
+
+To test a fix on `main`, first check **Actions → Build and publish** for a test
+already running on that commit. If there isn't one, choose **Run workflow** on
+`main` with **Publish** unticked. From a checkout of the intended repository,
+the equivalent GitHub CLI command is:
+
+```sh
+gh workflow run build.yml --ref main -f publish=false
+```
+
+The new run should be named **Test build**. Check its commit and both
+**Boot and install** steps in the `image` job. If a package failed and
+`image` was skipped, neither ISO has been boot-tested by that run. When the
+boot steps run, their logs and screenshots are collected under `desktop/`
+and `standard/` in the `boot-tests-ATTEMPT` artifact. A skipped `publish`
+job is expected for a test build.
 
 A failure **in** `publish` is different. The script uploads packages to
 `packages` first, replaces its index and signature, and attempts to remove
@@ -90,14 +115,20 @@ sudo image/build --profile standard &&
 sudo image/build --profile desktop
 ```
 
-Once the builds succeed, test both profiles explicitly and pack the package
-source archives:
+Once the builds succeed, run the same boot checks as CI from the repository
+root. Move any old `build/test/boot` and `build/test/boot-results` directories
+aside first so their evidence isn't mixed with this run. This tests both
+profiles even if one fails, keeps their logs and screenshots separate, and
+only packs the sources if both pass:
 
 ```sh
-version=$( . ./distro.conf; printf '%s' "$DISTRO_VERSION" )
-sudo tests/boot/run "build/images/andesite-$version-x86_64.iso" &&
-sudo tests/boot/run "build/images/andesite-$version-standard-x86_64.iso" &&
-sudo tools/mksources build/release
+(
+  failed=0
+  for profile in desktop standard; do
+    sudo .github/scripts/boot-image.sh "$profile" || failed=1
+  done
+  exit "$failed"
+) && sudo tools/mksources build/release
 ```
 
 These commands build and test locally; they do not publish the repository or

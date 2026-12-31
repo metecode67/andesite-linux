@@ -267,10 +267,13 @@ static GFileInfo *query(const char *path)
 
 static void list_trash_thread(GTask *task, gpointer source, gpointer data, GCancellable *c)
 {
+  const char *query_text = data;
   GPtrArray *out = g_ptr_array_new_with_free_func(g_object_unref);
   g_autoptr(GPtrArray) items = trash_list();
   for (guint i = 0; i < items->len && !g_cancellable_is_cancelled(c); i++) {
     TrashItem *t = items->pdata[i];
+    if (!trash_item_matches(t, query_text))
+      continue;
     GFileInfo *info = query(t->path);
     if (!info)
       continue;
@@ -327,6 +330,7 @@ static gboolean load_trash(gpointer data)
     g_ptr_array_add(v->monitors, m);
   }
   g_autoptr(GTask) t = g_task_new(v, v->busy, on_trash_listed, NULL);
+  g_task_set_task_data(t, g_strdup(v->search), g_free);
   g_task_run_in_thread(t, list_trash_thread);
   return G_SOURCE_REMOVE;
 }
@@ -602,11 +606,13 @@ static void load(FilesView *v)
   g_list_store_remove_all(v->store);
   g_hash_table_remove_all(v->dirty);
   g_clear_error(&v->error);
-  if (v->search) {
+  if (in_trash(v)) {
+    load_trash(v);
+  } else if (v->search) {
     v->busy = g_cancellable_new();
     v->searching = TRUE;
     Search *s = g_new0(Search, 1);
-    s->root = g_strdup(in_trash(v) ? g_get_home_dir() : v->location);
+    s->root = g_strdup(v->location);
     s->needle = fold(v->search);
     s->hidden = prefs_int("hidden", 0);
     s->batch = g_ptr_array_new_with_free_func(g_object_unref);
@@ -614,8 +620,6 @@ static void load(FilesView *v)
     s->c = g_object_ref(v->busy);
     s->flushed = g_get_monotonic_time();
     g_thread_unref(g_thread_new("search", search_thread, s));
-  } else if (in_trash(v)) {
-    load_trash(v);
   } else {
     load_folder(v);
   }
@@ -698,6 +702,7 @@ void files_view_select(FilesView *v, const char *path)
 }
 
 const char *files_view_get_location(FilesView *v) { return v->location; }
+const char *files_view_get_search(FilesView *v) { return v->search; }
 
 char *files_view_get_title(FilesView *v)
 {
@@ -969,14 +974,22 @@ static void on_paste_files(GObject *source, GAsyncResult *res, gpointer data)
 static void on_paste_image(GObject *source, GAsyncResult *res, gpointer data)
 {
   Paste *p = data;
-  g_autoptr(GdkTexture) t = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), res, NULL);
   g_autoptr(GError) e = NULL;
-  g_autofree char *path = t ? ops_create(p->dest, "Pasted image.png", FALSE, &e) : NULL;
-  if (path && gdk_texture_save_to_png(t, path)) {
+  g_autoptr(GdkTexture) t = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), res, &e);
+  if (!t) {
+    andesite_toast(GTK_WIDGET(p->view), "%s", e ? e->message : "Cannot paste the image");
+    paste_free(p);
+    return;
+  }
+  g_autofree char *path = ops_create(p->dest, "Pasted image.png", FALSE, &e);
+  if (!path) {
+    andesite_toast(GTK_WIDGET(p->view), "%s", e->message);
+  } else if (!gdk_texture_save_to_png(t, path)) {
+    unlink(path);
+    andesite_toast(GTK_WIDGET(p->view), "Cannot save the pasted image");
+  } else {
     files_undo_push_created(path);
     files_view_select(p->view, path);
-  } else if (e) {
-    andesite_toast(GTK_WIDGET(p->view), "%s", e->message);
   }
   paste_free(p);
 }

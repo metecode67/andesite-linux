@@ -61,3 +61,9 @@ for installing, [docs/shell.md](docs/shell.md) for how the desktop fits together
 [docs/accessibility.md](docs/accessibility.md) for where screen reader support stands,
 [docs/releasing.md](docs/releasing.md) for publishing a release,
 and [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.
+
+## Licence
+
+Andesite's own code, build scripts and documentation are under the MIT licence;
+see [LICENSE](LICENSE). Packages and patches from upstream keep their own
+licences, which every recipe records in its `license` field.

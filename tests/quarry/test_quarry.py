@@ -156,7 +156,7 @@ class Base(unittest.TestCase):
         return {x.split()[0]: x.split()[1] for x in self.q("list").splitlines() if x and not x.startswith("warning")}
 
     def assert_clean(self):
-        left = [p for p in self.root.rglob("*") if ".quarry~" in p.name or p.name == "journal" or p.name.endswith(".tmp~")]
+        left = [p for p in self.root.rglob("*") if p.name.startswith(".quarry") or p.name == "journal" or p.name.endswith(".tmp~")]
         self.assertEqual(left, [])
         self.q("verify")
 
@@ -182,6 +182,9 @@ LIB=$TEST_ROOT LOG=$TEST_ROOT/log T=$TEST_ROOT/root
 REPO=file://$TEST_ROOT/repo PROFILE=minimal PACKAGES=$TEST_PACKAGES MODE=$TEST_MODE ENCRYPT=yes PROGRESS=1
 quarry() { "$QUARRY" --key "$TEST_ROOT/k.pub" "$@"; }
 cleanup() { :; }
+# This fixture has no devices: storage validation and mounting are stubs.
+# Disable automatic BIOS target inference to isolate package preflight.
+BOOT_DISK=none
 validate_layout() { :; }
 partition_disk() { echo "partition ${INSTALL_LIST[*]}"; exit 73; }
 mount_manual() { echo "mount ${INSTALL_LIST[*]}"; exit 73; }
@@ -543,6 +546,13 @@ class Basics(Base):
         self.q("mark", "dependency", "app", "missing", ok=False)
         self.assertIn("app", self.q("list", "-e"))
 
+    def test_verify_directories(self):
+        self.pkg("a", files={"var/lib/private": D(0o700)})
+        self.install("a")
+        self.q("verify", "a")
+        (self.root / "var/lib/private").chmod(0o755)
+        self.assertIn("/var/lib/private: mode differs", self.q("verify", "a", ok=False))
+
     def test_verify(self):
         self.pkg("a", files={"usr/bin/a": F("a", 0o755), "usr/bin/b": L("a"), "etc/a": F("a")}, conffile="/etc/a")
         self.install("a")
@@ -556,6 +566,32 @@ class Basics(Base):
         self.q("verify", ok=False)
         self.assertIn("missing", self.out)
         self.assertIn("points elsewhere", self.out)
+
+    def test_installed_database_must_be_readable(self):
+        # An uninitialised root is empty, but an invalid inventory is not.
+        record_dir = self.root / "var/lib/quarry/installed"
+        self.assertIn("0 packages checked", self.q("verify"))
+        self.assertFalse(record_dir.exists())
+        record_dir.parent.mkdir(parents=True, exist_ok=True)
+        record_dir.write_text("not a directory")
+        self.assertIn("/var/lib/quarry/installed", self.q("verify", ok=False))
+        self.assertIn("/var/lib/quarry/installed", self.q("list", ok=False))
+        self.assertEqual(record_dir.read_text(), "not a directory")
+        record_dir.unlink()
+        record_dir.symlink_to("offline-inventory")
+        self.assertIn("/var/lib/quarry/installed", self.q("verify", ok=False))
+        self.assertTrue(record_dir.is_symlink())
+
+    def test_unreadable_inventory_stops_before_install(self):
+        record_dir = self.root / "var/lib/quarry/installed"
+        record_dir.parent.mkdir(parents=True)
+        record_dir.write_text("not a directory")
+        self.pkg("app")
+        self.index()
+        self.r("install", "app", ok=False)
+        self.assertFalse((self.root / "usr/bin/app").exists())
+        self.assertFalse((record_dir.parent / "journal").exists())
+        self.assertEqual(record_dir.read_text(), "not a directory")
 
     def test_long_names(self):
         long = "usr/share/" + "d" * 120 + "/" + "f" * 200
@@ -763,6 +799,23 @@ class Porcelain(Base):
         self.assertEqual(self.records("info", f)[0]["name"], ["loc"])
         self.assertIn("Installed     no", self.r("info", f))
 
+    def test_list_filters(self):
+        self.pkg("lib")
+        self.pkg("app", depend="lib")
+        self.pkg("extra")
+        self.install("app")
+        self.assertEqual([x["name"][0] for x in self.records("list")], ["app", "lib", "extra"])
+        self.assertEqual([x["name"][0] for x in self.records("list", "-e")], ["app"])
+        self.assertEqual(self.records("list", "-u"), [])
+        r = {x["name"][0]: x for x in self.records("list", "-r")}
+        self.assertEqual(sorted(r), ["app", "extra", "lib"])
+        self.assertEqual(r["app"]["installed"], ["1.0-1"])
+        self.pkg("app", "2.0-1", depend="lib")
+        self.index()
+        self.r("sync")
+        u = self.records("list", "-u")
+        self.assertEqual([(x["name"][0], x["version"][0], x["update"][0]) for x in u], [("app", "1.0-1", "2.0-1")])
+
     def test_progress(self):
         for n in "abc":
             self.pkg(n)
@@ -898,6 +951,23 @@ class FileConflicts(Base):
 
 
 class Trust(Base):
+    def test_one_off_repo_queries_use_that_repository(self):
+        r1, r2 = self.t / "r1", self.t / "r2"
+        r1.mkdir()
+        r2.mkdir()
+        make_qpk(r1 / "one-1.0-1.x86_64.qpk", "one", "1.0-1", {"usr/bin/one": F("one")})
+        make_qpk(r2 / "two-1.0-1.x86_64.qpk", "two", "1.0-1", {"usr/bin/two": F("two")})
+        self.index(repo=r1)
+        self.index(repo=r2)
+        key = self.t / "k.pub"
+        self.q("--repo", r1, "--key", key, "sync")
+        self.assertIn("Name          one", self.q("--repo", r1, "--key", key, "info", "one"))
+        self.assertIn("Name          two", self.q("--repo", r2, "--key", key, "info", "two"))
+        self.assertIn("two 1.0-1", self.q("--repo", r2, "--key", key, "search", "two"))
+        self.assertIn("two 1.0-1", self.q("--repo", r2, "--key", key, "list", "-r"))
+        self.assertIn("no package named 'two'", self.q("--repo", r1, "--key", key, "info", "two", ok=False))
+        self.assertFalse((self.root / "var/lib/quarry/repos/cmdline.db").exists())
+
     def test_unsigned_and_bad_signatures(self):
         self.pkg("a")
         self.index(sign=False)
@@ -1021,6 +1091,21 @@ class Malicious(Base):
             self.attack(tamper=lambda m, f, link=link: (m + [tar_member("usr/h", tarfile.LNKTYPE, link=link)],
                                                         f + [f"f\t0644\t1\t{sha(b'x')}\tusr/h"]), expect="bad hard link")
 
+    def test_staging_names_do_not_collide(self):
+        p = make_qpk(self.t / "pkg.qpk", "pkg", "1-1",
+                     {"usr/bin/.quarry~3": F("hidden"), "usr/bin/a": F("a")})
+        self.q("install", p)
+        self.assertEqual((self.read("usr/bin/.quarry~3"), self.read("usr/bin/a")), ("hidden", "a"))
+        self.q("verify")
+        (self.root / "usr/bin").mkdir(parents=True, exist_ok=True)
+        (self.root / "usr/bin/.quarry~2").write_text("keep")
+        self.pkg("a", files={"usr/bin/c": F("c"), "usr/bin/d": F("d")})
+        self.install("a")
+        self.assertEqual((self.read("usr/bin/.quarry~2"), self.read("usr/bin/c"), self.read("usr/bin/d")),
+                         ("keep", "c", "d"))
+        self.q("verify")
+        self.assertEqual([p for p in self.root.rglob("*") if p.name.startswith(".quarry-")], [])
+
     def test_bad_metadata(self):
         self.attack(info="name = ../evil\nversion = 1-1\n", expect="package name")
         self.attack(info="name = evil\nversion = 1/2\n", expect="version")
@@ -1086,6 +1171,67 @@ class Interruptions(Base):
                     self.assertEqual(self.installed(), {"a": "2-1"})
                     self.assert_clean()
 
+    def test_stage_record_precedes_journal_info(self):
+        # Manifest order is usr, usr/bin, usr/bin/a. A legacy name beside a
+        # destination is user data, not a temporary of the new transaction.
+        p = make_qpk(self.t / "a.qpk", "a", "1-1", {"usr/bin/a": F("a")})
+        (self.root / "usr/bin").mkdir(parents=True)
+        legacy = self.root / "usr/bin/.quarry~2"
+        legacy.write_text("keep")
+        self.q("install", p, ok=False, env={"QUARRY_CRASH": "journal-info"})
+        journal = self.root / "var/lib/quarry/journal"
+        self.assertTrue((journal / "info").is_file())
+        self.q("clean")
+        self.assertTrue(legacy.is_file())
+        self.assertEqual(legacy.read_text(), "keep")
+        self.assertFalse(journal.exists())
+        self.assertEqual(self.installed(), {})
+        self.assertFalse((self.root / "usr/bin/a").exists())
+
+    def test_legacy_stage_recovery(self):
+        p = make_qpk(self.t / "a.qpk", "a", "1-1", {"usr/bin/a": F("a")})
+        self.q("install", p, ok=False, env={"QUARRY_CRASH": "staged"})
+        marker = self.root / "var/lib/quarry/journal/stage"
+        prefix = marker.read_text()
+        self.assertRegex(prefix, r"^\.quarry-[0-9a-f]{16}~$")
+        legacy = self.root / "usr/bin/.quarry~2"
+        (self.root / f"usr/bin/{prefix}2").rename(legacy)
+        marker.unlink()  # Old Quarry journal layout and staging name.
+        self.q("clean")
+        self.assertFalse(legacy.exists())
+        self.assertEqual(self.installed(), {})
+        self.assert_clean()
+
+    def test_incomplete_stage_record_is_rejected(self):
+        p = make_qpk(self.t / "a.qpk", "a", "1-1", {"usr/bin/a": F("a")})
+        self.q("install", p, ok=False, env={"QUARRY_CRASH": "staged"})
+        journal = self.root / "var/lib/quarry/journal"
+        marker = journal / "stage"
+        prefix = marker.read_text()
+        for broken in (prefix[:-1].encode(), prefix.encode() + b"\x00junk"):
+            with self.subTest(record=broken):
+                marker.write_bytes(broken)
+                self.assertIn("bad staging prefix", self.q("clean", ok=False))
+                self.assertTrue(journal.exists())
+                self.assertEqual(self.read(f"usr/bin/{prefix}2"), "a")
+        marker.write_text(prefix)
+        self.q("clean")
+        self.assert_clean()
+
+    def test_interrupted_staging_removes_new_directories_and_restores_modes(self):
+        data = self.root / "opt/data"
+        data.mkdir(parents=True)
+        data.chmod(0o755)
+        self.pkg("a", files={"opt/data": D(0o700), "opt/data/f": F("x"), "new/dir/f": F("x")})
+        self.index()
+        self.r("install", "a", ok=None, env={"QUARRY_CRASH": "staged"})
+        self.q("clean")
+        self.assertFalse((self.root / "new").exists())
+        self.assertEqual(stat.S_IMODE(data.stat().st_mode), 0o755)
+        self.assertFalse((data / "f").exists())
+        self.assertEqual(self.installed(), {})
+        self.assert_clean()
+
     def test_interrupted_removal(self):
         self.pkg("a")
         self.install("a")
@@ -1132,6 +1278,13 @@ class Scripts(Base):
                          ["a1 post_install ", "a2 post_upgrade 1-1", "a2 pre_remove 2-1", "a2 post_remove 2-1"])
         self.assertIn("mounted", self.log.read_text())
         self.assertEqual(subprocess.run(["findmnt", "-R", self.root / "proc"], stdout=subprocess.DEVNULL).returncode, 1)
+
+    def test_script_queue_compares_complete_lines(self):
+        # The dependency is queued first, and its line ends with the dependent's line.
+        self.pkg("ba", install=self.script("ba"))
+        self.pkg("a", depend="ba", install=self.script("a"))
+        self.install("a", "sh")
+        self.assertEqual(self.log.read_text().splitlines(), ["ba post_install ", "a post_install "])
 
     def test_failure_and_no_scripts(self):
         self.pkg("a", install="post_install() { exit 3; }")

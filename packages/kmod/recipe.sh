@@ -1,9 +1,9 @@
 name=kmod
 version=34
-release=2
+release=3
 summary="Kernel module tools: modprobe, depmod, lsmod and libkmod"
 url="https://git.kernel.org/pub/scm/utils/kernel/kmod/kmod.git"
-license="LGPL-2.1-or-later GPL-2.0-or-later"
+license="LGPL-2.1-or-later AND GPL-2.0-or-later"
 sources=("https://cdn.kernel.org/pub/linux/utils/kernel/kmod/kmod-$version.tar.xz")
 sha256=("12e7884484151fbd432b6a520170ea185c159f4393c7a2c2a886ab820313149a")
 depends=(musl zstd xz)

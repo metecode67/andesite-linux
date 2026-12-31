@@ -14,6 +14,7 @@ struct _Canvas {
   double zoom;          /* 0: fit the window */
   double x, y;          /* offset of the picture's centre from the middle */
   double start_zoom, start_x, start_y, px, py;
+  gboolean pointer_inside;
   void (*changed)(gpointer);
   gpointer data;
 };
@@ -115,6 +116,22 @@ static void on_motion(GtkEventControllerMotion *m, double x, double y, gpointer 
   Canvas *c = data;
   c->px = x;
   c->py = y;
+  c->pointer_inside = TRUE;
+}
+
+static void on_leave(GtkEventControllerMotion *m, gpointer data)
+{
+  Canvas *c = data;
+  c->pointer_inside = FALSE;
+}
+
+/* Zoom around the pointer, or around the middle before the pointer has ever
+ * entered (for example when the viewer opens under a still mouse wheel). */
+static void zoom_at_pointer(Canvas *c, double factor)
+{
+  double x = c->pointer_inside ? c->px : gtk_widget_get_width(GTK_WIDGET(c)) / 2.0;
+  double y = c->pointer_inside ? c->py : gtk_widget_get_height(GTK_WIDGET(c)) / 2.0;
+  canvas_set_zoom(c, canvas_zoom(c) * factor, x, y);
 }
 
 static gboolean on_scroll(GtkEventControllerScroll *s, double dx, double dy, gpointer data)
@@ -128,7 +145,7 @@ static gboolean on_scroll(GtkEventControllerScroll *s, double dx, double dy, gpo
     gtk_widget_queue_draw(GTK_WIDGET(c));
     return TRUE;
   }
-  canvas_set_zoom(c, canvas_zoom(c) * pow(1.2, -CLAMP(dy, -3, 3)), c->px, c->py);
+  zoom_at_pointer(c, pow(1.2, -CLAMP(dy, -3, 3)));
   return TRUE;
 }
 
@@ -159,6 +176,8 @@ static void canvas_init(Canvas *c)
   GtkEventController *m = gtk_event_controller_motion_new(), *s = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
   GtkGesture *d = gtk_gesture_drag_new(), *z = gtk_gesture_zoom_new();
   g_signal_connect(m, "motion", G_CALLBACK(on_motion), c);
+  g_signal_connect(m, "enter", G_CALLBACK(on_motion), c);
+  g_signal_connect(m, "leave", G_CALLBACK(on_leave), c);
   g_signal_connect(s, "scroll", G_CALLBACK(on_scroll), c);
   g_signal_connect(d, "drag-begin", G_CALLBACK(on_drag_begin), c);
   g_signal_connect(d, "drag-update", G_CALLBACK(on_drag), c);
@@ -372,7 +391,11 @@ static void go(Viewer *v, int by)
 {
   if (!v->files || !v->files->len)
     return;
-  v->index = (v->index + by + (int)v->files->len) % (int)v->files->len;
+  int n = (int)v->files->len;
+  if (v->index < 0 || v->index >= n)
+    v->index = by < 0 ? n - 1 : 0;
+  else
+    v->index = (v->index + by + n) % n;
   show(v, v->files->pdata[v->index]);
 }
 
@@ -501,9 +524,13 @@ static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
   stop(v);
   g_clear_object(&v->file);
   canvas_set_texture(v->canvas, NULL, TRUE);
+  adw_status_page_set_icon_name(ADW_STATUS_PAGE(v->status), "image-x-generic-symbolic");
+  adw_status_page_set_title(ADW_STATUS_PAGE(v->status), "No picture open");
+  adw_status_page_set_description(ADW_STATUS_PAGE(v->status), "Drop one here, or choose one");
   adw_window_title_set_title(ADW_WINDOW_TITLE(v->title), "Image Viewer");
   adw_window_title_set_subtitle(ADW_WINDOW_TITLE(v->title), NULL);
   gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "status");
+  update(v);
 }
 
 static gboolean on_drop(GtkDropTarget *t, const GValue *value, double x, double y, gpointer data)

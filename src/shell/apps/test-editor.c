@@ -119,11 +119,132 @@ static void test_reload(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void test_save_as(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorSaveAs", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-saveas-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "new-name.txt", NULL);
+  g_autoptr(GFile) target = g_file_new_for_path(path);
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "saved elsewhere", -1);
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), TRUE);
+  write_file(d, target, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
+  wait_for_io(d);
+  g_assert_false(modified(d));
+  GFile *location = gtk_source_file_get_location(d->file);
+  g_assert_nonnull(location);
+  g_assert_true(g_file_equal(location, target));
+  g_assert_cmpstr(doc_name(d), ==, "new-name.txt");
+  g_autofree char *contents = NULL;
+  g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+  g_assert_cmpstr(contents, ==, "saved elsewhere\n");
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+  gtk_window_close(GTK_WINDOW(e->window));
+}
+
+static void test_replace(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorReplace", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "one two one two", -1);
+  gtk_editable_set_text(GTK_EDITABLE(e->search), "one");
+  on_search_text(GTK_SEARCH_ENTRY(e->search), e);
+  gtk_editable_set_text(GTK_EDITABLE(e->replace), "1");
+  act_replace_one(NULL, NULL, e);
+  check_text(d, "1 two one two");
+  act_replace_all(NULL, NULL, e);
+  check_text(d, "1 two 1 two");
+  AdwDialog *toast = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  (void)toast;
+  gtk_window_close(GTK_WINDOW(e->window));
+}
+
+static void test_language(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorLanguage", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-language-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *cpath = g_build_filename(dir, "sample.c", NULL);
+  g_assert_true(g_file_set_contents(cpath, "int main(void) { return 0; }\n", -1, NULL));
+  g_autoptr(GFile) cfile = g_file_new_for_path(cpath);
+  load(d, cfile);
+  wait_for_io(d);
+  GtkSourceLanguage *language = gtk_source_buffer_get_language(d->buffer);
+  g_assert_nonnull(language);
+  g_assert_cmpstr(gtk_source_language_get_id(language), ==, "c");
+
+  /* Saving under a new name chooses the language of the new name. */
+  g_autofree char *pypath = g_build_filename(dir, "sample.py", NULL);
+  g_autoptr(GFile) pyfile = g_file_new_for_path(pypath);
+  write_file(d, pyfile, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
+  wait_for_io(d);
+  language = gtk_source_buffer_get_language(d->buffer);
+  g_assert_nonnull(language);
+  g_assert_true(g_str_has_prefix(gtk_source_language_get_id(language), "python"));
+
+  /* An explicit language choice, including Plain Text, survives saving and reloading. */
+  g_autoptr(GVariant) plain = g_variant_ref_sink(g_variant_new_string(""));
+  act_language(NULL, plain, e);
+  g_assert_null(gtk_source_buffer_get_language(d->buffer));
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "# plain\n", -1);
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), TRUE);
+  write_file(d, pyfile, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
+  wait_for_io(d);
+  g_assert_null(gtk_source_buffer_get_language(d->buffer));
+
+  g_autoptr(GVariant) c = g_variant_ref_sink(g_variant_new_string("c"));
+  act_language(NULL, c, e);
+  g_assert_cmpstr(gtk_source_language_get_id(gtk_source_buffer_get_language(d->buffer)), ==, "c");
+  g_assert_true(g_file_set_contents(pypath, "/* updated */\n", -1, NULL));
+  on_reload_answer(NULL, "reload", d->root);
+  wait_for_io(d);
+  g_assert_cmpstr(gtk_source_language_get_id(gtk_source_buffer_get_language(d->buffer)), ==, "c");
+  check_text(d, "/* updated */");
+
+  gtk_window_close(GTK_WINDOW(e->window));
+  g_assert_cmpint(g_unlink(cpath), ==, 0);
+  g_assert_cmpint(g_unlink(pypath), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+static void test_home_directory(void)
+{
+  const char *home = g_get_home_dir();
+  g_assert_nonnull(home);
+  g_assert_cmpstr(short_directory(home), ==, "~");
+  g_autofree char *inside = g_build_filename(home, "Documents", NULL);
+  g_autofree char *shown = short_directory(inside);
+  g_autofree char *want = g_strconcat("~", inside + strlen(home), NULL);
+  g_assert_cmpstr(shown, ==, want);
+  g_autofree char *sibling = g_strconcat(home, "2", NULL);
+  g_autofree char *sibling_shown = short_directory(sibling);
+  g_assert_cmpstr(sibling_shown, ==, sibling);
+  g_autofree char *under = g_build_filename(sibling, "notes", NULL);
+  g_autofree char *under_shown = short_directory(under);
+  g_assert_cmpstr(under_shown, ==, under);
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
   adw_init();
   gtk_source_init();
   g_test_add_func("/editor/reload", test_reload);
+  g_test_add_func("/editor/home-directory", test_home_directory);
+  g_test_add_func("/editor/language", test_language);
+  g_test_add_func("/editor/replace", test_replace);
+  g_test_add_func("/editor/save-as", test_save_as);
   return g_test_run();
 }

@@ -84,7 +84,7 @@ class Device(Obj):
 
     @dbus.service.method(I + ".Station", out_signature="a(on)")
     def GetOrderedNetworks(self):
-        return [(o.path, o.signal) for o in objects.values() if isinstance(o, Network)]
+        return [(o.path, o.signal) for o in objects.values() if isinstance(o, Network) and o.listed]
 
     @dbus.service.method(I + ".Station")
     def Disconnect(self):
@@ -93,19 +93,27 @@ class Device(Obj):
         objects[self.ifaces[I + ".Station"]["ConnectedNetwork"]].change(I + ".Network", Connected=False)
         self.change(I + ".Station", State="disconnected", ConnectedNetwork=None)
 
-    @dbus.service.method(I + ".Station", "s")
-    def ConnectHiddenNetwork(self, name):
-        raise Err("NotFound")
+    @dbus.service.method(I + ".Station", "s", async_callbacks=("ok", "fail"))
+    def ConnectHiddenNetwork(self, name, ok, fail):
+        if name != "Hidden":
+            fail(Err("NotFound"))
+            return
+        net = Network("hidden", name, "psk", -8500, "hidden password")
+        net.listed = False
+
+        def not_joined(e):
+            net.drop()
+            fail(e)
+        net.connect(ok, not_joined)
 
 
 class Network(Obj):
     def __init__(self, n, name, kind, signal, password=None):
-        self.signal, self.password = signal, password
+        self.signal, self.password, self.listed = signal, password, True
         super().__init__(f"/net/connman/iwd/0/3/net{n}", {I + ".Network": {
             "Name": name, "Type": kind, "Connected": False, "Device": dbus.ObjectPath("/net/connman/iwd/0/3")}})
 
-    @dbus.service.method(I + ".Network", async_callbacks=("ok", "fail"))
-    def Connect(self, ok, fail):
+    def connect(self, ok, fail):
         me = self.ifaces[I + ".Network"]
 
         def joined():
@@ -124,6 +132,10 @@ class Network(Obj):
                 dbus.ObjectPath(self.path), reply_handler=passphrase, error_handler=lambda e: fail(Err("Aborted")))
         else:
             joined()
+
+    @dbus.service.method(I + ".Network", async_callbacks=("ok", "fail"))
+    def Connect(self, ok, fail):
+        self.connect(ok, fail)
 
 
 class Known(Obj):

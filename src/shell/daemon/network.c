@@ -259,7 +259,9 @@ static void agent_call(GDBusConnection *b, const char *sender, const char *path,
 		return;
 	}
 	g_variant_get(args, "(&o)", &net);
-	if (connecting.call && connecting.passphrase && *connecting.passphrase && !g_strcmp0(net, connecting.path))
+	/* A hidden network has no object path until iwd creates one for the connection. */
+	gboolean match = !connecting.path || !g_strcmp0(net, connecting.path);
+	if (connecting.call && connecting.passphrase && *connecting.passphrase && match)
 		g_dbus_method_invocation_return_value(inv, g_variant_new("(s)", connecting.passphrase));
 	else
 		g_dbus_method_invocation_return_dbus_error(inv, IWD ".Agent.Error.Canceled", "No passphrase");
@@ -654,8 +656,10 @@ static void connect_wifi(Call *c)
 		refresh();
 		return;
 	}
-	/* Not in the list: perhaps it hides its name. */
+	/* Not in the list: perhaps it hides its name. iwd asks for the passphrase
+	 * with the object path of the hidden network it creates, so match any. */
 	connecting.call = c;
+	g_clear_pointer(&connecting.path, g_free);
 	connecting.passphrase = g_strdup(pass);
 	g_dbus_proxy_call(st, "ConnectHiddenNetwork", g_variant_new("(s)", ssid), 0, 60000, NULL, connected, c);
 }

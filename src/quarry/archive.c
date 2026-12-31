@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zstd.h>
@@ -235,13 +236,62 @@ pkg *archive_open_local(const char *path)
 	return q;
 }
 
+static char stage_prefix[40] = ".quarry~";
+
+void stage_prefix_reset(void)
+{
+	strcpy(stage_prefix, ".quarry~");
+}
+
+const char *stage_prefix_get(void)
+{
+	return stage_prefix;
+}
+
+void stage_prefix_set(const char *s)
+{
+	if (strlen(s) != 25 || strncmp(s, ".quarry-", 8) || strspn(s + 8, "0123456789abcdef") != 16 || s[24] != '~')
+		die("bad staging prefix in /" STATE_DIR "/journal");
+	strcpy(stage_prefix, s);
+}
+
+void stage_prefix_new(void)
+{
+	uint64_t r;
+	if (getrandom(&r, sizeof r, 0) != sizeof r)
+		die("no random numbers: %s", strerror(errno));
+	snprintf(stage_prefix, sizeof stage_prefix, ".quarry-%016llx~", (unsigned long long)r);
+}
+
 const char *stage_name(size_t i)
 {
-	static char n[2][40];
+	static char n[2][64];
 	static int k;
 	k = !k;
-	snprintf(n[k], sizeof n[k], ".quarry~%zu", i);
+	snprintf(n[k], sizeof n[k], "%s%zu", stage_prefix, i);
 	return n[k];
+}
+
+/* Record directories touched before journal/plan exists, so recovery can undo them. */
+static void note_staged_dir(char kind, const char *path, mode_t mode)
+{
+	char line[4200];
+	int len = snprintf(line, sizeof line, "%c\t%s\t%04o\n", kind, path, (unsigned)mode);
+	if (len < 0 || (size_t)len >= sizeof line)
+		die("directory path is too long: %s", path);
+	int fd = openat(state_fd, "journal/dirs", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0644);
+	if (fd < 0)
+		die("cannot journal directory /%s: %s", path, strerror(errno));
+	for (size_t off = 0; off < (size_t)len;) {
+		ssize_t n = write(fd, line + off, (size_t)len - off);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			die("cannot journal directory /%s: %s", path, strerror(errno));
+		off += (size_t)n;
+	}
+	if (close(fd))
+		die("cannot journal directory /%s: %s", path, strerror(errno));
 }
 
 static void set_mode(int fd, const char *path, mode_t mode)
@@ -317,20 +367,29 @@ void archive_stage(pkg *p)
 			bool fresh = !mkdirat(dir, base, 0700);
 			if (!fresh && errno != EEXIST)
 				die("cannot create /%s: %s", e->path, strerror(errno));
+			if (fresh)
+				note_staged_dir('C', e->path, e->mode);
 			entry *o = old ? map_get(&old->index, e->path) : NULL;
 			/* Leave the mode of existing directories alone unless this package sets a new, special one. */
 			if (fresh || (o ? o->mode != e->mode : e->mode != 0755)) {
 				int fd = fs_open(e->path, O_RDONLY | O_DIRECTORY, 0);
 				if (fd < 0)
 					die("cannot open /%s: %s", e->path, strerror(errno));
+				if (!fresh) {
+					struct stat st;
+					if (fstat(fd, &st))
+						die("cannot stat /%s: %s", e->path, strerror(errno));
+					mode_t old_mode = st.st_mode & 07777;
+					if (old_mode != e->mode)
+						note_staged_dir('M', e->path, old_mode);
+				}
 				set_mode(fd, e->path, e->mode);
 				close(fd);
 			}
 			continue;
 		}
 		const char *tmp = stage_name(i);
-		if (unlinkat(dir, tmp, 0) && errno != ENOENT)
-			die("cannot remove /%s: %s", e->path, strerror(errno));
+		/* O_EXCL/linkat below refuse to reuse an existing path. */
 		if (a->type == '0' && e->type == 'f') {
 			stage_file(a, e, dir, tmp);
 		} else if (a->type == '2' && e->type == 'l') {

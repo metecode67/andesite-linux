@@ -93,8 +93,15 @@ static void on_clear(GtkButton *b, Library *l)
     AdwDialog *d = adw_alert_dialog_new("Clear history", "Pages you visited are removed from the history and from suggestions.");
     adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "Cancel", "hour", "Last hour", "day", "Last day", "all", "Everything", NULL);
     adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "all", ADW_RESPONSE_DESTRUCTIVE);
+    adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(d), "cancel");
+    adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
     g_signal_connect(d, "response", G_CALLBACK(on_clear_reply), l);
     adw_dialog_present(d, GTK_WIDGET(l->dialog));
+}
+
+static void on_page_changed(AdwViewStack *stack, GParamSpec *spec, GtkWidget *clear)
+{
+    gtk_widget_set_visible(clear, g_str_equal(adw_view_stack_get_visible_child_name(stack), "history"));
 }
 
 static void on_closed(AdwDialog *d, Library *l) { g_free(l); }
@@ -151,6 +158,8 @@ void library_show(BrowserWindow *window, const char *page)
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), l->stack);
     adw_dialog_set_child(l->dialog, view);
     adw_view_stack_set_visible_child_name(ADW_VIEW_STACK(l->stack), page);
+    on_page_changed(ADW_VIEW_STACK(l->stack), NULL, clear);
+    g_signal_connect(l->stack, "notify::visible-child", G_CALLBACK(on_page_changed), clear);
     g_signal_connect(l->entry, "search-changed", G_CALLBACK(on_search), l);
     g_signal_connect(l->dialog, "closed", G_CALLBACK(on_closed), l);
     adw_dialog_present(l->dialog, GTK_WIDGET(window));

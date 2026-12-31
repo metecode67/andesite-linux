@@ -131,12 +131,29 @@ char *address_for_display(const char *uri)
     return g_string_free(g_steal_pointer(&out), FALSE);
 }
 
+char *address_download_path(const char *dir, const char *suggested)
+{
+    g_autofree char *name = address_file_name(suggested);
+    const char *dot = strrchr(name, '.');
+    size_t stem = dot && dot != name ? (size_t)(dot - name) : strlen(name);
+    char *path = g_build_filename(dir, name, NULL);
+    /* A dangling symlink is still a name that is taken; following it would fail or overwrite its target. */
+    for (unsigned n = 2; g_file_test(path, G_FILE_TEST_EXISTS) || g_file_test(path, G_FILE_TEST_IS_SYMLINK); n++) {
+        g_autofree char *other = g_strdup_printf("%.*s (%u)%s", (int)stem, name, n, name + stem);
+        g_free(path);
+        path = g_build_filename(dir, other, NULL);
+    }
+    return path;
+}
+
 char *address_file_name(const char *suggested)
 {
+    enum { LIMIT = 180, EXT_MAX = 20 };
     g_autofree char *valid = g_utf8_make_valid(suggested ? suggested : "", -1);
     const char *slash = strrchr(valid, '/');
     g_autoptr(GString) out = g_string_new(NULL);
-    for (const char *p = slash ? slash + 1 : valid; *p && out->len < 180; p = g_utf8_next_char(p)) {
+    /* Keep enough room to see an extension after sanitizing; the final name is at most LIMIT bytes. */
+    for (const char *p = slash ? slash + 1 : valid; *p && out->len < 4096; p = g_utf8_next_char(p)) {
         gunichar c = g_utf8_get_char(p);
         if (g_unichar_isprint(c) && c != '\\' && c != ':' && c != '|' && g_unichar_type(c) != G_UNICODE_FORMAT)
             g_string_append_unichar(out, c);
@@ -146,5 +163,25 @@ char *address_file_name(const char *suggested)
     /* No hidden files, and nothing that means "this" or "parent". */
     while (out->len && (out->str[0] == '.' || out->str[0] == ' '))
         g_string_erase(out, 0, 1);
-    return out->len ? g_string_free(g_steal_pointer(&out), FALSE) : g_strdup("download");
+    if (!out->len)
+        return g_strdup("download");
+    if (out->len > LIMIT) {
+        const char *dot = strrchr(out->str, '.');
+        size_t ext = dot && dot != out->str ? strlen(dot) : 0;
+        if (ext > 0 && ext <= EXT_MAX) {
+            /* Long names keep a short extension so the file still opens in the right program. */
+            g_autofree char *suffix = g_strdup(dot);
+            size_t cut = LIMIT - ext;
+            while (cut > 0 && ((unsigned char)out->str[cut] & 0xC0) == 0x80)
+                cut--;
+            g_string_truncate(out, cut);
+            g_string_append(out, suffix);
+        } else {
+            size_t cut = LIMIT;
+            while (cut > 0 && ((unsigned char)out->str[cut] & 0xC0) == 0x80)
+                cut--;
+            g_string_truncate(out, cut);
+        }
+    }
+    return g_string_free(g_steal_pointer(&out), FALSE);
 }

@@ -83,6 +83,8 @@ void       trash_item_free(TrashItem *item);
 GPtrArray *trash_list(void);                      /* of TrashItem, all trash directories */
 char     **trash_dirs(void);                      /* existing trash directories */
 gboolean   trash_path_is_inside(const char *path);
+/* Does the item's displayed name contain `query`, ignoring case and Unicode form? */
+gboolean   trash_item_matches(const TrashItem *item, const char *query);
 /* The .trashinfo that belongs to an item in the trash, or NULL. */
 char      *trash_info_path(const char *trashed);
 /* Where an item in the trash came from, or NULL. */

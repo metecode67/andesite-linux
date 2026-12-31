@@ -10,7 +10,8 @@ char *address_from_input(const char *text, const char *search);
 /* An address as people should see it: no "https://", no trailing slash, no control characters. */
 char *address_for_display(const char *uri);
 gboolean address_is_web(const char *uri);        /* http, https, file, about, blob, data */
-char *address_file_name(const char *suggested);  /* safe name for a download */
+char *address_file_name(const char *suggested);
+char *address_download_path(const char *dir, const char *suggested);  /* free name, never a dangling symlink */
 
 /* --- main.c --------------------------------------------------------------- */
 GtkApplication *browser_app(void);
@@ -20,6 +21,7 @@ WebKitSettings *browser_settings(void);
 WebKitUserContentFilter *browser_filter(void);             /* NULL until compiled */
 void session_changed(void);                                /* save the open tabs soon */
 void session_flush(void);                                  /* save them now, if something changed */
+void browser_clear_website_data(GtkWidget *widget);        /* ordinary and private sessions */
 const char *browser_search_url(void);
 extern const struct SearchEngine { const char *id, *name, *url; } search_engines[];
 
@@ -37,6 +39,7 @@ gboolean browser_tab_is_start(BrowserTab *self);
 gboolean browser_tab_has_problem(BrowserTab *self);         /* an error is shown instead of the page */
 void browser_tab_show_find(BrowserTab *self);
 void browser_tab_set_blocking(BrowserTab *self, gboolean on);
+void browser_tab_refresh_filter(BrowserTab *self);            /* after the shared filter finishes compiling */
 gboolean browser_tab_blocking(BrowserTab *self);
 
 /* --- window.c ------------------------------------------------------------- */

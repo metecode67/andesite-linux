@@ -1,9 +1,10 @@
 name=tzdata
 version=2026f
-release=2
+release=4
 summary="Time zone data"
 url="https://www.iana.org/time-zones"
-license="Public-Domain BSD-3-Clause"
+# LicenseRef-TZ-Public-Domain is the declaration in the installed upstream LICENSE.
+license="LicenseRef-TZ-Public-Domain AND BSD-3-Clause"
 sources=(
 	"https://data.iana.org/time-zones/releases/tzcode$version.tar.gz"
 	"https://data.iana.org/time-zones/releases/tzdata$version.tar.gz"
@@ -22,5 +23,10 @@ package() {
 	install -m 644 -t "$z" iso3166.tab zone.tab zone1970.tab tzdata.zi leapseconds leap-seconds.list
 	install -Dm 755 -t "$PKG/usr/bin" zic zdump
 	install -Dm 755 tzselect.ksh "$PKG/usr/bin/tzselect"
-	install -Dm 644 LICENSE "$PKG/usr/share/licenses/tzdata/LICENSE"
+	local notices="$PKG/usr/share/licenses/tzdata"
+	install -Dm 644 LICENSE "$notices/LICENSE"
+	# zdump links strftime.o. Preserve its complete upstream BSD notice.
+	awk '/^\/\* Copyright / { notice = 1 }
+	     notice { print; if (/\*\//) { complete = 1; exit } }
+	     END { exit !complete }' strftime.c > "$notices/strftime-BSD-3-Clause"
 }

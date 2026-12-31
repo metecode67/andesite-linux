@@ -49,13 +49,40 @@ class Harness(unittest.TestCase):
             boot["check_package"](ctx, vm)
         vm.run.assert_called_once()
 
+    def test_first_start_desktop(self):
+        output = ("grace-pc\nuid=1000(grace) gid=1000(grace) groups=1000(grace),10(wheel)\n"
+                  "'dock'\n/usr/share/zoneinfo/America/New_York\norca-running\nscreen-reader=true\n"
+                  "setup-complete\n")
+        vm = Mock()
+        vm.name = "first-start"
+        vm._read.return_value = None
+        vm.expect.side_effect = lambda pattern, timeout: VM.expect(vm, pattern, timeout)
+
+        def check_session(text):
+            vm.buf = text
+            with patch("time.sleep"):
+                boot["check_first_start_desktop"](vm)
+
+        check_session(output)
+        command = vm.type.call_args_list[0].args[0]
+        self.assertIn("pgrep -u $(id -u) -f '/usr/bin/[o]rca([[:space:]]|$)'", command)
+        self.assertIn("2>&1 | doas tee /dev/ttyS0 >/dev/null", command)
+        subprocess.run(["bash", "-n", "-c", command], check=True)
+        for before, after in (("'dock'", "'taskbar'"), ("uid=1000(grace)", "uid=1001(tess)"),
+                              (",10(wheel)", ""), ("New_York", "Istanbul"), ("setup-complete", ""),
+                              ("orca-running", ""), ("orca-running", "not-orca-running"),
+                              ("screen-reader=true", "screen-reader=false"), ("screen-reader=true", "")):
+            with self.subTest(before=before), self.assertRaises(Failure):
+                check_session(output.replace(before, after))
+
     def test_failed_qemu_startup_releases_resources(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.Popen") as popen:
             proc = popen.return_value
             proc.poll.return_value = None
             with patch.object(VM, "_connect", side_effect=Failure("no monitor")) as connect:
                 with self.assertRaisesRegex(Failure, "no monitor"):
-                    VM(tmp, "failed")
+                    VM(tmp, "failed", disks=["disk, 1.qcow2"])
+            self.assertTrue(any("file=disk,, 1.qcow2," in arg for arg in popen.call_args.args[0]))
             self.assertFalse(connect.call_args.args[0].parent.exists())
             self.assertTrue(popen.call_args.kwargs["stderr"].closed)
             proc.terminate.assert_called_once()
@@ -67,12 +94,18 @@ class Harness(unittest.TestCase):
             qemu = d / "qemu-system-x86_64"
             qemu.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
             qemu.chmod(0o755)
-            env = dict(os.environ, ANDESITE_BUILD=tmp, PATH=tmp + os.pathsep + os.environ["PATH"])
+            create = d / "qemu-img"
+            create.write_text('#!/bin/sh\ntest "$1 $2 $3 $4 $6" = "create -f qcow2 -- 12G" && touch -- "$5"\n')
+            create.chmod(0o755)
+            env = dict(os.environ, ANDESITE_BUILD=".", ANDESITE_NO_KVM="1", PATH=tmp + os.pathsep + os.environ["PATH"])
 
             def launch(*args):
-                return subprocess.run([LAUNCHER, "-s", *args], env=env, capture_output=True, text=True)
+                return subprocess.run([LAUNCHER, "-s", *args], cwd=d, env=env, capture_output=True, text=True, timeout=10)
 
+            self.assertEqual(launch("-h").returncode, 0)
             self.assertIn("no image", launch().stderr)
+            self.assertIn("no image", launch("-d", "new.qcow2").stderr)
+            self.assertFalse((d / "new.qcow2").exists())
             self.assertIn("cannot find", launch(d / "missing.iso").stderr)
             disk = d / "installed disk.qcow2"
             disk.touch()
@@ -87,19 +120,48 @@ class Harness(unittest.TestCase):
             old.touch()
             new.touch()
             os.utime(old, (1, 1))
-            self.assertIn(str(new), launch().stdout.splitlines())
+            result = launch("--", "-name", "my guest")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("./images/new image.iso", result.stdout.splitlines())
+            self.assertEqual(result.stdout.splitlines()[-2:], ["-name", "my guest"])
+            self.assertNotIn("-enable-kvm", result.stdout)
             self.assertIn(str(old), launch(old).stdout.splitlines())
+            disk = "new disk,1.qcow2"
+            self.assertEqual(launch("-D", "-d", disk).returncode, 2)
+            self.assertEqual(launch("-d", "images").returncode, 2)
+            self.assertEqual(launch("-d", new).returncode, 2)
+            (d / "broken").symlink_to(disk)
+            self.assertEqual(launch("-d", "broken").returncode, 2)
+            self.assertFalse((d / disk).exists())
+            result = launch("-d", disk, "images/old.iso", "--", "-snapshot")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((d / disk).is_file())
+            self.assertIn("file=new disk,,1.qcow2,if=virtio", result.stdout)
+            self.assertIn("once=d", result.stdout)
+            self.assertIn("images/old.iso", result.stdout.splitlines())
+            self.assertEqual(result.stdout.splitlines()[-1], "-snapshot")
+            self.assertEqual(launch("-D", "-d", disk, old).returncode, 2)
+            result = launch("-D", "-d", disk, "--", "-snapshot")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("-cdrom", result.stdout)
+            self.assertIn("-drive", result.stdout)
+            self.assertEqual(result.stdout.splitlines()[-1], "-snapshot")
 
     @unittest.skipUnless(shutil.which("qemu-system-x86_64"), "needs QEMU and OVMF")
     def test_control_sockets_in_long_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / ("nested, " * 18)
+            work.mkdir()
+            image = work / "live, test.iso"
+            image.write_bytes(bytes(1024 * 1024))
             for uefi in (False, True):
                 with self.subTest(uefi=uefi):
-                    with VM(Path(tmp) / ("nested-" * 18), "uefi" if uefi else "bios",
-                            uefi=uefi, memory=256, extra=["-S"]) as vm:
+                    with VM(work, "uefi" if uefi else "bios", iso=None if uefi else image,
+                            usb=image if uefi else None, uefi=uefi, memory=256, extra=["-S"]) as vm:
                         path = Path(vm.qmp.getpeername())
                         self.assertTrue(path.is_socket())
                         self.assertFalse(vm.command("query-status")["running"])
+                        self.assertIn(str(image), [b["inserted"]["file"] for b in vm.command("query-block") if "inserted" in b])
                     self.assertFalse(path.exists())
                     self.assertIsNotNone(vm.proc.poll())
                     self.assertTrue(vm.qmp_file.closed)

@@ -5,3 +5,5 @@ executable('andesite-settings',
   'page-storage.c', 'page-taskbar.c', 'page-time.c', 'page-updates.c', 'page-users.c',
   dependencies: [andesite_dep, dependency('gtk4-wayland'), meson.get_compiler('c').find_library('m')],
   install: true)
+
+test('settings local time', executable('test-local-time', 'test-local-time.c', dependencies: gio), protocol: 'tap')

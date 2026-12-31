@@ -16,12 +16,12 @@ class Recipes(unittest.TestCase):
         self.packages = Path(tmp.name) / "packages"
         self.build = Path(tmp.name) / "build"
 
-    def recipe(self, name, body="", version="1"):
+    def recipe(self, name, body="", version="1", license="MIT"):
         directory = self.packages / name
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "recipe.sh").write_text(
             f"name={name}\nversion={version}\nrelease=1\nsummary=Example\n"
-            f"url=https://example.org/\nlicense=MIT\n{body}\n")
+            f"url=https://example.org/\nlicense={license}\n{body}\n")
 
     def tool(self, command, *args, status=0):
         return self.run_command(TOP / "tools" / command, *args, status=status)
@@ -67,6 +67,22 @@ class Recipes(unittest.TestCase):
         self.recipe("app")
         for n in ("0", "-1"):
             self.assertIn("--parallel", self.tool("buildall", "-p", n, "-n", status=2))
+
+    def test_license_expressions(self):
+        good = ('"MIT"', '"GPL-2.0-or-later AND LGPL-2.1-or-later"', '"Apache-2.0 OR MIT"',
+                '"GPL-3.0-only WITH GCC-exception-3.1"', '"(MIT OR Apache-2.0) AND BSD-3-Clause"',
+                '"custom: Intel Microcode License"', '"LicenseRef-Proprietary"')
+        bad = ('"GPL-2.0-only LGPL-2.1-only"', '"MIT AND"', '"MIT and Apache-2.0"', '"MIT, Apache-2.0"',
+               '"(MIT OR Apache-2.0"', '"MIT WITH"')
+        for license in good:
+            with self.subTest(license=license):
+                self.recipe("app", license=license)
+                self.tool("lint")
+        for license in bad:
+            with self.subTest(license=license):
+                self.recipe("app", license=license)
+                out = self.tool("lint", status=1)
+                self.assertIn("bad license expression", out)
 
     def test_metapackage_needs_no_seed_rebuild(self):
         self.recipe("base", "depends=(runtime)")
@@ -153,6 +169,120 @@ runpy.run_path("tools/buildall", run_name="__main__")
             self.assertIn("is damaged", self.run_command(
                 sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.update_index()"))
             self.assertEqual(self.tool("buildall", "-n"), "build app 1-1\n")
+
+    def test_truncated_cached_package_does_not_block_unrelated_builds(self):
+        def build(name):
+            return self.run_command(sys.executable, "-B", "-c",
+                                    f"from tools.lib import andesite as a; a.Builder(a.Recipe({name!r})).build()")
+
+        self.recipe("cached")
+        build("cached")
+        archive, = (self.build / "repo").glob("*.qpk")
+        archive.write_bytes(b"short")
+        for name in ("another", "unrelated"):
+            self.recipe(name)
+            self.assertIn("is damaged", build(name))
+            self.assertCountEqual(self.tool("buildall", "-n", name, "cached").splitlines(),
+                                  [f"ok    {name} 1-1", "build cached 1-1"])
+            # The original checksum is needed even if cache metadata is missing.
+            (self.build / "repo/.cache.json").unlink()
+        self.recipe("cached", "summary=Updated")
+        build("cached")
+        self.assertEqual(self.tool("buildall", "-n"),
+                         "ok    another 1-1\nok    cached 1-1\nok    unrelated 1-1\n")
+
+    def test_layer_cache_verifies_archive(self):
+        for name in ("alpha", "beta"):
+            self.recipe(name)
+            self.run_command(sys.executable, "-B", "-c",
+                             f"from tools.lib import andesite as a; a.Builder(a.Recipe({name!r})).build()")
+        script = """
+import sys
+sys.path.insert(0, "tools/lib")
+import andesite as a
+idx = a.Index()
+info, other = idx.pkgs["alpha"], idx.pkgs["beta"]
+archive = a.REPO / info["file"][0]
+archive.write_bytes((a.REPO / other["file"][0]).read_bytes())
+try:
+    a.layer_for(info)
+except a.Error as e:
+    print("refused:", e)
+else:
+    raise SystemExit("layer_for accepted a replaced archive")
+assert not (a.LAYERS / info["sha256"][0][:10]).exists(), "damaged archive was cached"
+print("uncached")
+"""
+        output = self.run_command(sys.executable, "-B", "-c", script)
+        self.assertIn("refused:", output)
+        self.assertIn("damaged", output)
+        self.assertIn("uncached", output)
+
+    def test_layer_cache_rejects_bad_type_or_size_before_hashing(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c",
+                         "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        script = """
+import os
+import sys
+from unittest.mock import patch
+sys.path.insert(0, "tools/lib")
+import andesite as a
+info = a.Index().pkgs["app"]
+archive = a.REPO / info["file"][0]
+layer = a.LAYERS / info["sha256"][0][:10]
+for kind in ("fifo", "wrong-size"):
+    archive.unlink()
+    if kind == "fifo":
+        os.mkfifo(archive)
+    else:
+        archive.write_bytes(b"")
+    # A FIFO has no writer. Fail deterministically if hashing is attempted,
+    # rather than waiting on an open() that blocks in the broken code.
+    with patch.object(a, "sha256_file", side_effect=AssertionError("hashed " + kind)):
+        try:
+            a.layer_for(info)
+        except a.Error as e:
+            assert "damaged" in str(e), e
+        else:
+            raise AssertionError("accepted " + kind)
+    assert not layer.exists()
+    print("refused", kind)
+"""
+        output = self.run_command(sys.executable, "-B", "-c", script)
+        self.assertEqual(output, "refused fifo\nrefused wrong-size\n")
+
+    def test_layer_cache_verifies_equal_size_archive(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c",
+                         "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        script = """
+import sys
+sys.path.insert(0, "tools/lib")
+import andesite as a
+info = a.Index().pkgs["app"]
+archive = a.REPO / info["file"][0]
+original = archive.read_bytes()
+archive.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+assert archive.stat().st_size == int(info["csize"][0])
+try:
+    a.layer_for(info)
+except a.Error as e:
+    assert "damaged" in str(e), e
+else:
+    raise AssertionError("accepted equal-size corruption")
+assert not (a.LAYERS / info["sha256"][0][:10]).exists()
+archive.write_bytes(original)
+assert (a.LAYERS / a.layer_for(info)).is_dir()
+print("verified")
+"""
+        self.assertEqual(self.run_command(sys.executable, "-B", "-c", script), "verified\n")
+
+    def test_check_plans_to_rebuild_built_package(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        self.assertEqual(self.tool("buildall", "-n"), "ok    app 1-1\n")
+        self.assertEqual(self.tool("buildall", "-n", "--check"), "build app 1-1\n")
 
     def test_ties_use_output_name_and_real_packages_win(self):
         self.recipe("bundle", "subpackages=(zzz)\nprovides_zzz=(api)\npackage_zzz() { :; }")

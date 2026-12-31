@@ -55,6 +55,11 @@ installed systems do not see an upgrade.
 `*.patch` files beside the recipe are applied in order with `-p1`. Start each
 with a line on what it does and where it comes from.
 
+Source archives are treated as hostile input before unpacking: members with an
+absolute path or `..`, members that would be written through a symbolic link,
+special files (devices and FIFOs) and hard links outside the source tree are
+refused.
+
 ## Dependencies and providers
 
 Quote version constraints in Bash, for example `depends=('runtime>=2.0')`.
@@ -87,11 +92,18 @@ recipes will build.
 
 Several `mkpkg` can run at the same time.
 
+When the build directory is on a filesystem that cannot host an OverlayFS
+upper layer (for example, another overlay in a container), set
+`ANDESITE_OVERLAY_WORK` to an existing directory on a suitable filesystem.
+An executable tmpfs works. Each build gets a private directory there for
+changes to its root. Sources, built packages and cached dependencies remain
+under `ANDESITE_BUILD`. The default uses the regular work directory.
+
 | Option | |
 |--------|--|
 | `-v` | show the output |
 | `--check` | run `check()` |
-| `--keep` | keep the work directory in `build/work` |
+| `--keep` | keep the work directory and any separate overlay directory |
 | `--shell` | a shell in the build root; `bash /build/meta/driver.sh` runs the build |
 | `--ignore-missing` | go on without dependencies that are not built yet |
 

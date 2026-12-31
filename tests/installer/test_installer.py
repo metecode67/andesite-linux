@@ -44,6 +44,10 @@ lsblk() {
                 /dev/data[1-4]) printf '%s\n' "$4" /dev/data ;;
                 *) echo "$4" ;;
             esac ;;
+        NAME,TYPE)
+            [[ -z ${TOPOLOGY_FAIL-} ]] || return 1
+            printf '%s\n' "${TOPOLOGY-/dev/data1 part
+/dev/data disk}" ;;
         MOUNTPOINT) echo "${BUSY-}" ;;
         *) exit 90 ;;
     esac
@@ -273,6 +277,56 @@ install_packages
                                 capture_output=True, check=True, timeout=5)
         self.assertEqual(result.stdout.splitlines(), bad)
 
+    def test_manual_bios_target_before_writes(self):
+        # Exercise the real post-package-preflight path. Stop at the first
+        # storage operation and record the actual target carried forward.
+        start = r"""
+BOOT_DISK=
+MOUNTS=/dev/by-id/root:/:keep
+LOG=$T/log
+progress() { :; }
+prepare_packages() { :; }
+fail() { echo "$*"; exit 1; }
+mount_manual() { echo "prepare: $BOOT_DISK"; exit 0; }
+"""
+        self.assertEqual(self.shell(start + "do_install"), "prepare: /dev/data")
+        # A layered root still has one containing disk, even if it occurs twice.
+        stacked = "TOPOLOGY='/dev/dm-0 lvm\n/dev/data1 part\n/dev/data disk\n/dev/data2 part\n/dev/data disk'; "
+        self.assertEqual(self.shell(start + stacked + "do_install"), "prepare: /dev/data")
+        # The topology can change between initial validation and installation.
+        ambiguous = "TOPOLOGY='/dev/dm-0 lvm\n/dev/data1 part\n/dev/data disk\n/dev/other1 part\n/dev/other disk'; "
+        for setting in (ambiguous, "TOPOLOGY='/dev/data disk'; ", "TOPOLOGY_FAIL=yes; "):
+            with self.subTest(setting=setting):
+                out = self.shell(start + "validate_layout; " + setting + "do_install", success=False)
+                self.assertIn("BIOS boot disk", out)
+                self.assertNotIn("prepare:", out)
+        # Even a unique inferred disk must pass the same final whole-device
+        # safety checks as a disk explicitly named in an answer file.
+        for disk, error in (("/dev/ro", "read-only"), ("/dev/live", "live system")):
+            with self.subTest(disk=disk):
+                setting = f"TOPOLOGY='/dev/data1 part\n{disk} disk'; "
+                out = self.shell(start + setting + "do_install", success=False)
+                self.assertIn(error, out)
+                self.assertNotIn("prepare:", out)
+        # An explicit whole disk or 'none' does not depend on inference.
+        self.assertEqual(self.shell(start + ambiguous + "BOOT_DISK=/dev/data; do_install"), "prepare: /dev/data")
+        self.assertEqual(self.shell(start + ambiguous + "BOOT_DISK=none; do_install"), "prepare: none")
+        # Explicit targets bypass topology inference, not device validation.
+        for disk, error in (("/dev/missing", "not a block device"),
+                            ("/dev/data1", "not a whole disk"),
+                            ("/dev/ro", "read-only"), ("/dev/live", "live system")):
+            with self.subTest(explicit=disk):
+                out = self.shell(start + f"BOOT_DISK={disk}; do_install", success=False)
+                self.assertIn(error, out)
+                self.assertNotIn("prepare:", out)
+        # Under UEFI the validated ESP is sufficient when BIOS inference is ambiguous.
+        efi = "uefi() { return 0; }; MOUNTS+=' /dev/data4:/efi:keep'; "
+        self.assertEqual(self.shell(start + ambiguous + efi + "do_install"), "prepare: none")
+
+    def test_whole_filesystem_is_not_a_bios_loader_target(self):
+        self.assertIn("BIOS boot", self.plan("/dev/data:/:ext4", "BOOT_DISK=/dev/data"))
+        self.assertEqual(self.plan("/dev/data:/:ext4", "BOOT_DISK=none"), "")
+
     def test_disk_mode(self):
         cmd = "MODE=disk; PROFILE=desktop; DISK=/dev/data; "
         self.assertEqual(self.shell(cmd + "validate_layout"), "")
@@ -291,6 +345,38 @@ install_packages
         # A device may have changed since the plan was checked.
         log = self.shell(f"MOUNTS='{mounts}'; SWAP_TYPE=ext4; mount_manual", success=False)
         self.assertNotIn("mkswap", log)
+
+    def test_kernel_options_are_written_literally(self):
+        """Quotes, backslashes, shell characters and & must not corrupt /etc/default/grub."""
+        value = 'acpi_osi="Windows 2020" x&y \\ \'q | keep $HOME console=ttyS0,115200'
+        with tempfile.TemporaryDirectory() as target:
+            t = Path(target)
+            (t / "etc/default").mkdir(parents=True)
+            (t / "etc/andesite").mkdir(parents=True)
+            (t / "etc/default/grub").write_text(
+                'GRUB_TIMEOUT=4\nGRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n'
+                '#GRUB_TERMINAL="console serial"\n#GRUB_SERIAL_COMMAND="serial --unit=0 --speed=115200"\n')
+            cmd = STUBS + r'''
+T=$ANDESITE_TARGET
+KERNEL_OPTIONS=$KERNEL_OPTIONS_VALUE
+CRYPT_DEV=
+BOOT_DISK=none
+in_target() { :; }
+mountpoint() { return 1; }
+install_boot
+'''
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), ANDESITE_TARGET=target, KERNEL_OPTIONS_VALUE=value)
+            r = subprocess.run(["bash", "-c", cmd], env=env, text=True, capture_output=True, timeout=5)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            grub = t / "etc/default/grub"
+            text = grub.read_text()
+            self.assertIn('GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"', text)
+            self.assertIn('GRUB_TERMINAL="console serial"', text)
+            self.assertIn('GRUB_SERIAL_COMMAND="serial --unit=0 --speed=115200"', text)
+            read = subprocess.run(["bash", "-c", '. "$1"; printf "%s" "$GRUB_CMDLINE_LINUX"', "test", str(grub)],
+                                  text=True, capture_output=True, timeout=5)
+            self.assertEqual(read.returncode, 0, read.stderr)
+            self.assertEqual(read.stdout, value)
 
     def test_new_swap_requires_explicit_format(self):
         mounts = "/dev/data2:swap:mkswap /dev/data3:/home:keep /dev/data1:/:keep"

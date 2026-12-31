@@ -17,7 +17,7 @@ shell_res = gnome.compile_resources('shell-resources', 'shell.gresource.xml', c_
 
 executable('andesite-shell',
   'main.c', 'apps.c', 'auth.c', '../apps/calc.c', 'center.c', 'desktop.c', 'idle.c', 'lock.c',
-  'menubar.c', 'notify.c', 'osd.c', 'panel.c', 'power.c', 'quick.c', 'screenshot.c', 'search.c', 'start.c', 'status.c',
+  'menubar.c', 'notify.c', 'osd.c', 'panel.c', 'power.c', 'quick.c', 'screenshot.c', 'screenshot-file.c', 'search.c', 'start.c', 'start-query.c', 'status.c',
   'taskbar.c', 'watch.c', 'windows.c', 'wl.c',
   proto_src, shell_dbus, shell_res,
   # gtk4-layer-shell has to come before libwayland-client in the link order.
@@ -26,7 +26,14 @@ executable('andesite-shell',
   install: true)
 
 executable('andesite-session', 'session.c', 'session-config.c', dependencies: gio, install: true)
+test('screenshot-file', executable('test-screenshot-file', 'test-screenshot-file.c', 'screenshot-file.c', dependencies: gio))
+test('notify-timeout', executable('test-notify-timeout', 'test-notify-timeout.c', dependencies: gio))
 test('calc', executable('test-calc', 'test-calc.c', '../apps/calc.c', dependencies: [gio, cc.find_library('m')]))
 install_data('data/andesite.desktop', install_dir: get_option('datadir') / 'wayland-sessions')
 install_data('data/andesite-mimeapps.list', install_dir: get_option('datadir') / 'applications')
 install_data('data/xdg-open', install_dir: get_option('bindir'), install_mode: 'rwxr-xr-x')
+
+if desktop_tests
+  query_test = executable('test-start-query', 'test-start-query.c', 'start-query.c', dependencies: gtk)
+  test('start-query', test_session, args: [query_test])
+endif

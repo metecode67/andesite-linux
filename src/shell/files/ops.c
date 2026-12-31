@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glib/gstdio.h>
 #include <mntent.h>
 #include <stdio.h>
 #include <string.h>
@@ -530,6 +531,84 @@ static gboolean copy_link(const char *from, const char *to, gboolean replace, co
   return commit(temp, to, replace, error);
 }
 
+/* POSIX access ACLs apply to pipes, but Linux user.* attributes and default
+ * ACLs do not. A newly created pipe may inherit its directory's access ACL. */
+static int copy_fifo_acl(const char *in, const char *out)
+{
+  const char acl[] = "system.posix_acl_access";
+  ssize_t len = getxattr(in, acl, NULL, 0);
+  if (len < 0) {
+    if (errno != ENODATA && errno != EOPNOTSUPP)
+      return -1;
+    if (!removexattr(out, acl) || errno == ENODATA || errno == EOPNOTSUPP)
+      return 0;
+    return -1;
+  }
+  g_autofree char *value = g_malloc(MAX(len, 1));
+  ssize_t read_len = getxattr(in, acl, value, len);
+  if (read_len < 0)
+    return -1;
+  if (read_len != len) {
+    errno = EAGAIN;
+    return -1;
+  }
+  return setxattr(out, acl, value, len, 0);
+}
+
+static int finish_fifo(const char *from, const char *temp, const struct stat *original)
+{
+  /* A data fd on either end changes pipe semantics and can require permissions
+   * the user does not have. O_PATH pins the inode without opening the pipe. */
+  g_autofd int in = open(from, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (in < 0)
+    return -1;
+  g_autofd int out = open(temp, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (out < 0)
+    return -1;
+  struct stat src, dst;
+  if (fstat(in, &src) || fstat(out, &dst))
+    return -1;
+  if (!S_ISFIFO(src.st_mode) || !S_ISFIFO(dst.st_mode) || !same_state(original, &src)) {
+    errno = EBUSY;
+    return -1;
+  }
+  /* xattr and chmod cannot use an O_PATH descriptor directly. These proc
+   * paths name the pinned inodes, not the original directory entries. */
+  g_autofree char *src_ref = g_strdup_printf("/proc/self/fd/%d", in);
+  g_autofree char *dst_ref = g_strdup_printf("/proc/self/fd/%d", out);
+  mode_t mode = src.st_mode & 07777;
+  if (geteuid() == 0) {
+    if (fchownat(out, "", src.st_uid, src.st_gid, AT_EMPTY_PATH))
+      mode &= 0777;
+  } else if (src.st_uid != geteuid()) {
+    mode &= 0777;
+  }
+  struct timespec times[] = { src.st_atim, src.st_mtim };
+  if (copy_fifo_acl(src_ref, dst_ref) || chmod(dst_ref, mode) || utimensat(out, "", times, AT_EMPTY_PATH))
+    return -1;
+  struct stat after;
+  if (fstat(in, &after))
+    return -1;
+  if (src.st_ctim.tv_sec != after.st_ctim.tv_sec || src.st_ctim.tv_nsec != after.st_ctim.tv_nsec) {
+    errno = EBUSY;
+    return -1;
+  }
+  return 0;
+}
+
+static gboolean copy_fifo(const char *from, const char *to, gboolean replace, const struct stat *st, GError **error)
+{
+  g_autofree char *temp = temp_name(to);
+  if (mkfifo(temp, 0600))
+    return fail(error, errno, to, "Cannot create");
+  if (finish_fifo(from, temp, st)) {
+    int e = errno;
+    unlink(temp);
+    return fail(error, e, to, "Cannot copy named pipe to");
+  }
+  return commit(temp, to, replace, error);
+}
+
 static GPtrArray *list_dir(const char *path, GError **error)
 {
   int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -587,6 +666,18 @@ static gboolean inside(const char *path, const char *dir)
   }
 }
 
+/* A move cannot remove its source until the destination names are on disk.
+ * Pass the result of open() directly so a failed open is reported too. */
+static gboolean sync_folder(int fd, const char *path, GError **error)
+{
+  if (fd < 0)
+    return fail(error, errno, path, "Original kept. Cannot open");
+  while (fsync(fd))
+    if (errno != EINTR)
+      return fail(error, errno, path, "Original kept. Cannot save changes to");
+  return TRUE;
+}
+
 /* Copy one item of any type. `to` receives the final path. FALSE without error: skipped.
  * `copied` lists everything whose copy is complete, contents before their directory. */
 static gboolean copy_item(FileOp *op, const char *from, char **to, GPtrArray *copied, gboolean *clean, GError **error)
@@ -640,7 +731,7 @@ retry_stat:
     else if (S_ISDIR(st.st_mode))
       ok = merge || mkdir(*to, 0700) == 0 || fail(error, errno, *to, "Cannot create the folder");
     else if (S_ISFIFO(st.st_mode))
-      ok = (!replace && mkfifo(*to, st.st_mode & 0777) == 0) || fail(error, replace ? EEXIST : errno, *to, "Cannot create");
+      ok = copy_fifo(from, *to, replace, &st, error);
     else {
       g_autofree char *name = g_filename_display_name(from);
       g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "“%s” is a device or socket and cannot be copied", name);
@@ -679,12 +770,13 @@ retry_stat:
       int out = open(*to, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
       if (in >= 0 && out >= 0 && !merge)
         copy_metadata(in, out, &st);
-      if (out >= 0 && op->kind != OP_COPY)
-        fsync(out);
+      gboolean synced = op->kind == OP_COPY || sync_folder(out, *to, error);
       if (in >= 0)
         close(in);
       if (out >= 0)
         close(out);
+      if (!synced)
+        return FALSE;
     }
   }
   progress_add(op, 0, 1);
@@ -832,11 +924,10 @@ static gboolean transfer(FileOp *op, const char *from, const char *wanted, GErro
     /* The names must be on the disk too before the sources go away. */
     g_autofree char *parent = g_path_get_dirname(to);
     int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd >= 0) {
-      fsync(fd);
+    gboolean synced = sync_folder(fd, parent, error);
+    if (fd >= 0)
       close(fd);
-    }
-    if (!remove_copied(copied, error))
+    if (!synced || !remove_copied(copied, error))
       return FALSE;
   }
   /* Only what is whole and new can be undone. */
@@ -866,14 +957,31 @@ static gboolean delete_at(FileOp *op, int dirfd, const char *name, const char *p
     if (st.st_uid == geteuid() && (st.st_mode & 0700) != 0700)
       fchmod(fd, 0700); /* read-only folders of our own, as in the Go module cache */
     int dup_fd = dup(fd);
-    DIR *d = dup_fd < 0 ? NULL : fdopendir(dup_fd);
+    if (dup_fd < 0) {
+      int e = errno;
+      close(fd);
+      return fail(error, e, path, "Cannot read the folder");
+    }
+    DIR *d = fdopendir(dup_fd);
+    if (!d) {
+      int e = errno;
+      close(dup_fd);
+      close(fd);
+      return fail(error, e, path, "Cannot read the folder");
+    }
     g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
     struct dirent *e;
-    while (d && (e = readdir(d)))
+    errno = 0;
+    while ((e = readdir(d)))
       if (strcmp(e->d_name, ".") && strcmp(e->d_name, ".."))
         g_ptr_array_add(names, g_strdup(e->d_name));
-    if (d)
-      closedir(d);
+    int read_errno = errno;
+    if (closedir(d) && !read_errno)
+      read_errno = errno;
+    if (read_errno) {
+      close(fd);
+      return fail(error, read_errno, path, "Cannot read the folder");
+    }
     for (guint i = 0; i < names->len; i++) {
       g_autofree char *p = g_build_filename(path, names->pdata[i], NULL);
       while (!delete_at(op, fd, names->pdata[i], p, error))
@@ -1056,12 +1164,26 @@ void trash_item_free(TrashItem *item)
   g_free(item);
 }
 
-char *trash_info_path(const char *trashed)
+/* An ordinary project can also have files/ and info/ directories. Only
+ * top-level items in an actual trash directory have associated metadata. */
+static char *item_trash(const char *trashed)
 {
-  g_autofree char *files = g_path_get_dirname(trashed), *name = g_path_get_basename(trashed);
+  g_autofree char *files = g_path_get_dirname(trashed);
   if (!g_str_has_suffix(files, "/files"))
     return NULL;
-  g_autofree char *trash = g_path_get_dirname(files), *info = g_strconcat(name, ".trashinfo", NULL);
+  g_autofree char *trash = g_path_get_dirname(files), *home = home_trash();
+  if (!strcmp(trash, home))
+    return g_steal_pointer(&trash);
+  g_auto(GStrv) dirs = trash_dirs();
+  return g_strv_contains((const char *const *)dirs, trash) ? g_steal_pointer(&trash) : NULL;
+}
+
+char *trash_info_path(const char *trashed)
+{
+  g_autofree char *trash = item_trash(trashed);
+  if (!trash)
+    return NULL;
+  g_autofree char *name = g_path_get_basename(trashed), *info = g_strconcat(name, ".trashinfo", NULL);
   char *path = g_build_filename(trash, "info", info, NULL);
   if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
     return path;
@@ -1084,14 +1206,50 @@ static char *trash_top(const char *trash)
   return up;
 }
 
+#define TRASH_INFO_MAX (64 << 10)
+
+/* Read the metadata without following a link, blocking on a pipe or reading an
+ * endless device that happens to be named .trashinfo. */
+static char *read_trash_info(const char *path)
+{
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0)
+    return NULL;
+  struct stat st;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > TRASH_INFO_MAX) {
+    close(fd);
+    return NULL;
+  }
+  size_t size = (size_t)st.st_size, got = 0;
+  char *text = g_malloc(size + 1);
+  while (got < size) {
+    ssize_t n = read(fd, text + got, size - got);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n < 0) {
+      close(fd);
+      g_free(text);
+      return NULL;
+    }
+    if (n == 0)
+      break;
+    got += (size_t)n;
+  }
+  close(fd);
+  text[got] = 0;
+  return text;
+}
+
 static TrashItem *read_info(const char *trash, const char *name)
 {
   g_autofree char *base = g_strconcat(name, ".trashinfo", NULL);
   g_autofree char *info = g_build_filename(trash, "info", base, NULL);
-  g_autofree char *text = NULL;
+  g_autofree char *home = home_trash();
+  gboolean at_home = !strcmp(trash, home);
+  g_autofree char *text = read_trash_info(info);
   TrashItem *item = g_new0(TrashItem, 1);
   item->path = g_build_filename(trash, "files", name, NULL);
-  if (!g_file_get_contents(info, &text, NULL, NULL))
+  if (!text)
     return item;
   /* Not GKeyFile: it would unescape backslashes in Path. */
   g_auto(GStrv) lines = g_strsplit(text, "\n", 0);
@@ -1099,10 +1257,14 @@ static TrashItem *read_info(const char *trash, const char *name)
     g_strchomp(lines[i]);
     if (!item->original && g_str_has_prefix(lines[i], "Path=")) {
       g_autofree char *p = g_uri_unescape_string(lines[i] + 5, NULL);
-      if (p && *p == '/') {
-        item->original = clean_path(p);
-      } else if (p && *p) {
-        /* must stay below the top directory */
+      if (!p || !*p)
+        continue;
+      if (at_home) {
+        /* The home trash stores absolute paths only. */
+        if (*p == '/')
+          item->original = clean_path(p);
+      } else if (*p != '/') {
+        /* Other trash folders store paths relative to the top of their drive. */
         g_autofree char *top = trash_top(trash), *full = g_canonicalize_filename(p, top);
         size_t n = strcmp(top, "/") ? strlen(top) : 0;
         if (g_str_has_prefix(full, top) && full[n] == '/')
@@ -1119,10 +1281,10 @@ static TrashItem *read_info(const char *trash, const char *name)
 
 char *trash_original_path(const char *trashed)
 {
-  g_autofree char *files = g_path_get_dirname(trashed), *name = g_path_get_basename(trashed);
-  if (!g_str_has_suffix(files, "/files"))
+  g_autofree char *trash = item_trash(trashed);
+  if (!trash)
     return NULL;
-  g_autofree char *trash = g_path_get_dirname(files);
+  g_autofree char *name = g_path_get_basename(trashed);
   TrashItem *item = read_info(trash, name);
   char *original = g_steal_pointer(&item->original);
   trash_item_free(item);
@@ -1174,14 +1336,30 @@ GPtrArray *trash_list(void)
 
 gboolean trash_path_is_inside(const char *path)
 {
-  g_autofree char *home = home_trash();
-  size_t n = strlen(home);
-  if (!strncmp(path, home, n) && (!path[n] || path[n] == '/'))
+  /* Compare against real trash folders: an ordinary project can contain a
+   * folder that happens to be named like a trash folder. */
+  g_auto(GStrv) dirs = trash_dirs();
+  for (int i = 0; dirs[i]; i++) {
+    size_t n = strlen(dirs[i]);
+    if (!strncmp(path, dirs[i], n) && (!path[n] || path[n] == '/'))
+      return TRUE;
+  }
+  return FALSE;
+}
+
+static char *fold_name(const char *text)
+{
+  g_autofree char *n = g_utf8_normalize(text, -1, G_NORMALIZE_ALL);
+  return n ? g_utf8_casefold(n, -1) : g_ascii_strdown(text, -1);
+}
+
+gboolean trash_item_matches(const TrashItem *item, const char *query)
+{
+  if (!query || !*query)
     return TRUE;
-  g_autofree char *own = g_strdup_printf("/.Trash-%u/", (unsigned)getuid());
-  g_autofree char *shared = g_strdup_printf("/.Trash/%u/", (unsigned)getuid());
-  g_autofree char *slashed = g_strconcat(path, "/", NULL);
-  return strstr(slashed, own) || strstr(slashed, shared);
+  g_autofree char *name = g_filename_display_basename(item->original ? item->original : item->path);
+  g_autofree char *folded_name = fold_name(name), *folded_query = fold_name(query);
+  return folded_name && folded_query && strstr(folded_name, folded_query);
 }
 
 static gboolean restore_item(FileOp *op, const char *path, const char *wanted, GError **error)

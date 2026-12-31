@@ -7,5 +7,6 @@ configure_file(input: 'org.freedesktop.FileManager1.service.in', output: 'org.fr
   configuration: {'bindir': get_option('prefix') / get_option('bindir')},
   install: true, install_dir: get_option('datadir') / 'dbus-1/services')
 
-test('file operations', executable('test-ops', 'test-ops.c', 'ops.c', dependencies: gio),
+test('file operations', executable('test-ops', 'test-ops.c', 'ops.c', dependencies: gio,
+    link_args: ['-Wl,--wrap=g_cancellable_set_error_if_cancelled', '-Wl,--wrap=fsync', '-Wl,--wrap=dup', '-Wl,--wrap=utimensat']),
   protocol: 'tap', timeout: 300)

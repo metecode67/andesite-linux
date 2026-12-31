@@ -2,6 +2,7 @@
  * The desktop with a dock has the same parts in two other forms: all programs on the whole screen, and the
  * search field alone. */
 #include "shell.h"
+#include "start-query.h"
 
 static Panel *panel, *run_panel;
 static GtkWidget *entry, *stack, *pins, *recent, *recent_title, *all_list, *results, *all_button;
@@ -9,7 +10,7 @@ static GtkWidget *person, *person_name;
 static GtkWidget *sections[RESULT_COMMAND + 1];
 static GtkWidget *run_entry, *run_error, *body, *footer, *results_scroll;
 static enum { START, LAUNCHER, SEARCH } form;
-static GCancellable *search;
+static StartQuery query;
 
 gboolean start_is_open(void) { return panel && panel_is_open(panel); }
 gboolean start_covers_screen(void) { return start_is_open() && form == LAUNCHER; }
@@ -192,7 +193,7 @@ static void set_icon(GtkImage *image, GIcon *icon)
         gtk_image_set_from_icon_name(image, "application-x-executable");
 }
 
-static GtkWidget *result_row(SearchResult *r)
+static GtkWidget *result_row(SearchResult *r, gboolean search_result)
 {
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     GtkWidget *icon = gtk_image_new(), *button = gtk_button_new(), *title = gtk_label_new(r->title);
@@ -222,7 +223,8 @@ static GtkWidget *result_row(SearchResult *r)
     gtk_widget_set_hexpand(button, TRUE);
     g_object_set_data_full(G_OBJECT(button), "target", g_strdup(r->target), g_free);
     g_object_set_data_full(G_OBJECT(button), "name", g_strdup(r->title), g_free);
-    g_signal_connect(button, "clicked", G_CALLBACK(on_result), GINT_TO_POINTER(r->kind));
+    if (search_result)
+        start_query_connect(&query, button, G_CALLBACK(on_result), GINT_TO_POINTER(r->kind));
     if (r->kind == RESULT_APP)
         add_app_menu(button, r->target);
     if (r->kind != RESULT_PACKAGE)
@@ -231,21 +233,10 @@ static GtkWidget *result_row(SearchResult *r)
     gtk_widget_set_valign(install, GTK_ALIGN_CENTER);
     gtk_widget_set_margin_end(install, 6);
     g_object_set_data_full(G_OBJECT(install), "target", g_strdup(r->target), g_free);
-    g_signal_connect(install, "clicked", G_CALLBACK(on_install), NULL);
+    start_query_connect(&query, install, G_CALLBACK(on_install), NULL);
     gtk_box_append(GTK_BOX(line), button);
     gtk_box_append(GTK_BOX(line), install);
     return line;
-}
-
-static GtkWidget *first_result(void)
-{
-    /* In the order shown. */
-    for (GtkWidget *s = gtk_widget_get_first_child(results); s; s = gtk_widget_get_next_sibling(s)) {
-        GtkWidget *title = gtk_widget_get_first_child(s), *row = title ? gtk_widget_get_next_sibling(title) : NULL;
-        if (row)
-            return GTK_IS_BUTTON(row) ? row : gtk_widget_get_first_child(row);
-    }
-    return NULL;
 }
 
 static void mark_first(void)
@@ -256,7 +247,7 @@ static void mark_first(void)
         gtk_widget_remove_css_class(marked, "first");
         g_object_remove_weak_pointer(G_OBJECT(marked), (gpointer *)&marked);
     }
-    marked = first_result();
+    marked = start_query_first(&query);
     if (marked) {
         gtk_widget_add_css_class(marked, "first");
         g_object_add_weak_pointer(G_OBJECT(marked), (gpointer *)&marked);
@@ -271,6 +262,8 @@ static void mark_first(void)
 
 static void on_results(ResultKind source, GPtrArray *list, gpointer data)
 {
+    if (GPOINTER_TO_UINT(data) != query.generation)
+        return; /* answer to an earlier query, which finished late */
     GtkWidget *box = sections[source];
     clear(box);
     gtk_widget_set_visible(box, list->len > 0);
@@ -280,19 +273,16 @@ static void on_results(ResultKind source, GPtrArray *list, gpointer data)
         gtk_widget_add_css_class(title, "section");
         gtk_box_append(GTK_BOX(box), title);
         for (guint i = 0; i < list->len; i++)
-            gtk_box_append(GTK_BOX(box), result_row(list->pdata[i]));
+            gtk_box_append(GTK_BOX(box), result_row(list->pdata[i], TRUE));
     }
     mark_first();
     if (form == SEARCH)
-        gtk_widget_set_visible(stack, first_result() != NULL);
+        gtk_widget_set_visible(stack, start_query_first(&query) != NULL);
 }
 
 static void on_search(GtkEditable *e, gpointer data)
 {
     const char *text = gtk_editable_get_text(e);
-    if (search)
-        g_cancellable_cancel(search);
-    g_clear_object(&search);
     if (form == SEARCH && !*text)
         gtk_widget_set_visible(stack, FALSE); /* else on_results() decides */
     if (!*text) {
@@ -300,21 +290,12 @@ static void on_search(GtkEditable *e, gpointer data)
         gtk_widget_set_visible(all_button, TRUE);
         return;
     }
-    search = g_cancellable_new();
+    if (!start_is_open())
+        return; /* a pending search-changed timeout after the panel closed */
+    query.pending = g_cancellable_new();
     gtk_stack_set_visible_child_name(GTK_STACK(stack), "results");
     gtk_widget_set_visible(all_button, FALSE);
-    if (g_utf8_strlen(text, -1) < 2) {
-        clear(sections[RESULT_FILE]);
-        clear(sections[RESULT_PACKAGE]);
-    }
-    search_run(text, search, on_results, NULL);
-}
-
-static void on_search_enter(GtkSearchEntry *e, gpointer data)
-{
-    GtkWidget *first = gtk_stack_get_visible_child(GTK_STACK(stack)) && *gtk_editable_get_text(GTK_EDITABLE(e)) ? first_result() : NULL;
-    if (first)
-        gtk_widget_activate(first);
+    search_run(text, query.pending, on_results, GUINT_TO_POINTER(query.generation));
 }
 
 static void on_search_escape(GtkSearchEntry *e, gpointer data)
@@ -413,8 +394,7 @@ static void fill_recent(void)
         g_autoptr(GIcon) icon = gtk_recent_info_get_gicon(l->data);
         g_autofree char *dir = g_path_get_dirname(path), *folder = g_path_get_basename(dir);
         SearchResult r = { RESULT_FILE, (char *)gtk_recent_info_get_display_name(l->data), folder, path, icon, 0 };
-        GtkWidget *row = result_row(&r);
-        g_signal_handlers_disconnect_by_func(row, on_result, GINT_TO_POINTER(RESULT_FILE));
+        GtkWidget *row = result_row(&r, FALSE);
         g_signal_connect(row, "clicked", G_CALLBACK(on_recent), NULL);
         gtk_grid_attach(GTK_GRID(recent), row, n % 2, n / 2, 1, 1);
         n++;
@@ -530,9 +510,7 @@ static void on_opened(gpointer p)
 static void on_closed(gpointer p)
 {
     gtk_search_entry_set_key_capture_widget(GTK_SEARCH_ENTRY(entry), NULL);
-    if (search)
-        g_cancellable_cancel(search);
-    g_clear_object(&search);
+    start_query_clear(&query);
 }
 
 static GtkWidget *heading(const char *text)
@@ -607,7 +585,6 @@ void start_init(void)
     g_object_set(entry, "placeholder-text", "Search apps, settings, files and software", NULL);
     andesite_label(entry, "Search apps, settings, files and software");
     g_signal_connect(entry, "search-changed", G_CALLBACK(on_search), NULL);
-    g_signal_connect(entry, "activate", G_CALLBACK(on_search_enter), NULL);
     g_signal_connect(entry, "stop-search", G_CALLBACK(on_search_escape), NULL);
     gtk_box_append(GTK_BOX(body), entry);
 
@@ -639,6 +616,7 @@ void start_init(void)
         sections[order[i]] = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
         gtk_box_append(GTK_BOX(results), sections[order[i]]);
     }
+    start_query_bind(&query, GTK_SEARCH_ENTRY(entry), results);
     results_scroll = scrolled(results);
     gtk_stack_add_named(GTK_STACK(stack), results_scroll, "results");
     gtk_box_append(GTK_BOX(body), stack);

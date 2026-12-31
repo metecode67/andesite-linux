@@ -15,10 +15,10 @@ help:
 	@echo '  make repo        rebuild, sign and check the repository index'
 	@echo '  make iso         live and installer image in build/images'
 	@echo '  make run         boot the image in QEMU'
-	@echo '  make test        lint, image planning, installer, initramfs, VM tools and quarry'
+	@echo '  make test        lint, image planning, installer, initramfs, splash, sysuser, service, quarry'
 	@echo '                   also boot tests if there is an image and daemon tests as root'
 	@echo '  Quick checks without root or an ISO'
-	@echo '  make test-image test-installer test-installer-ui test-initramfs test-boot-tools'
+	@echo '  make test-image test-installer test-installer-ui test-initramfs test-boot-tools test-sysuser test-service test-splash'
 	@echo '  make clean       remove work directories and images; keeps sources, seed and packages'
 	@echo '  make distclean   remove build/ altogether'
 	@echo
@@ -50,11 +50,23 @@ iso: $(QUARRY)
 test-image:
 	python3 tests/image/test_plan.py
 
-test: test-image test-tools
+test: test-image test-tools test-sysuser test-service test-splash
 
 .PHONY: test-tools
 test-tools:
 	for t in tests/tools/test_*.py; do python3 -B $$t || exit 1; done
+
+.PHONY: test-sysuser
+test-sysuser:
+	sh tests/sysuser/run.sh
+
+.PHONY: test-service
+test-service:
+	python3 -B tests/service/test_service.py
+
+.PHONY: test-splash
+test-splash:
+	$(MAKE) -C src/splash check
 
 run:
 	image/run

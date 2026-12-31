@@ -260,7 +260,7 @@ static void account_check(Flow *f)
 	const char *host = gtk_editable_get_text(GTK_EDITABLE(ac_host)), *note = "";
 	gboolean ok = FALSE;
 	if (*user && !good_user(user))
-		note = _("The account name needs small letters, digits, - or _, and must start with a letter.");
+		note = _("The account name needs small letters, digits, - or _, and must start with a letter or _.");
 	else if (*host && !good_host(host))
 		note = _("The computer name can have letters, digits and hyphens.");
 	else if (strpbrk(full, ":,"))

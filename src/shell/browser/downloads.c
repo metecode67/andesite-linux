@@ -37,16 +37,8 @@ static gboolean on_destination(WebKitDownload *d, const char *suggested, Downloa
 {
     const char *special = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
     g_autofree char *dir = special ? g_strdup(special) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
-    g_autofree char *name = address_file_name(suggested);
-    const char *dot = strrchr(name, '.');
-    int stem = dot && dot != name ? (int)(dot - name) : (int)strlen(name);
     g_mkdir_with_parents(dir, 0755);
-    char *path = g_build_filename(dir, name, NULL);
-    for (int n = 2; g_file_test(path, G_FILE_TEST_EXISTS) && n < 1000; n++) {
-        g_autofree char *other = g_strdup_printf("%.*s (%d)%s", stem, name, n, name + stem);
-        g_free(path);
-        path = g_build_filename(dir, other, NULL);
-    }
+    char *path = address_download_path(dir, suggested);
     webkit_download_set_allow_overwrite(d, FALSE);
     webkit_download_set_destination(d, path);
     g_free(i->path);

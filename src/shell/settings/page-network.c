@@ -17,8 +17,8 @@ static void on_password(GtkButton *ok, gpointer row)
     AdwDialog *dialog = g_object_get_data(G_OBJECT(ok), "dialog");
     GtkWidget *entry = g_object_get_data(G_OBJECT(dialog), "entry");
     const char *password = gtk_editable_get_text(GTK_EDITABLE(entry));
-    if (strlen(password) < 8 || strlen(password) > 64) {
-        andesite_toast(entry, "A Wi-Fi password has 8 to 64 characters");
+    if (strlen(password) < 8 || strlen(password) > 63) {
+        andesite_toast(entry, "A Wi-Fi password has 8 to 63 characters");
         return;
     }
     andesite_call("Network", "ConnectWifi", g_variant_new("(ss)", g_object_get_data(row, "ssid"), password), NULL, NULL, show_done, g_object_ref(row));
@@ -121,16 +121,22 @@ static void on_addressing(GtkButton *ok, gpointer row)
     }
     if (!dhcp) {
         g_auto(GStrv) parts = g_strsplit(address, "/", 2);
-        if (g_strv_length(parts) != 2 || !g_hostname_is_ip_address(parts[0]) || !*parts[1] || strspn(parts[1], "0123456789") != strlen(parts[1]) || atoi(parts[1]) > (strchr(parts[0], ':') ? 128 : 32)) {
+        guint64 prefix;
+        if (g_strv_length(parts) != 2 || !g_hostname_is_ip_address(parts[0]) || strchr(parts[0], ':') ||
+            !g_ascii_string_to_unsigned(parts[1], 10, 1, 32, &prefix, NULL)) {
             andesite_toast(GTK_WIDGET(ok), "Write the address like 192.168.1.20/24");
             return;
         }
-        if (*gateway && !g_hostname_is_ip_address(gateway)) {
+        if (*gateway && (!g_hostname_is_ip_address(gateway) || strchr(gateway, ':'))) {
             andesite_toast(GTK_WIDGET(ok), "The router needs an address like 192.168.1.1");
             return;
         }
     }
     g_auto(GStrv) list = g_strv_builder_end(servers);
+    if (g_strv_length(list) > 4) {
+        andesite_toast(GTK_WIDGET(ok), "Use at most four name servers");
+        return;
+    }
     GVariantBuilder b;
     g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&b, "{sv}", "dhcp", g_variant_new_boolean(dhcp));

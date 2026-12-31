@@ -1,5 +1,6 @@
 /* The notification server (org.freedesktop.Notifications): pop-ups and history. */
 #include "shell.h"
+#include "notify-timeout.h"
 
 enum { MAX_POPUPS = 4, MAX_HISTORY = 100 };
 
@@ -457,7 +458,7 @@ static guint notify_received(const char *sender, GVariant *params)
     n->transient = n->resident = FALSE;
     g_variant_lookup(hints, "transient", "b", &n->transient);
     g_variant_lookup(hints, "resident", "b", &n->resident);
-    n->timeout = n->urgent ? 0 : timeout > 0 ? CLAMP(timeout, 1000, 30000) : urgency == 0 ? 4000 : 6000;
+    n->timeout = notify_timeout_ms(n->urgent, timeout, urgency);
     g_clear_object(&n->image);
     n->image = image_from_hint(hints);
     if (!n->image && g_path_is_absolute(icon))

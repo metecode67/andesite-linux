@@ -637,6 +637,27 @@ def install_graphical(ctx, work):
         power_off_seen(vm)
 
 
+def check_first_start_desktop(vm):
+    """Check the account, chosen style and active reader from the installed user session."""
+    vm.key("meta_l", "ret")
+    time.sleep(4 * SLOW)
+    # Match Orca itself, not the command looking for it or a greeter's process.
+    reader = "pgrep -u $(id -u) -f '/usr/bin/[o]rca([[:space:]]|$)' >/dev/null"
+    vm.type("(cat /etc/hostname; id; gsettings get org.andesite.desktop desktop-style; readlink /etc/localtime; "
+            f"for i in $(seq 60); do if {reader}; then echo orca-running; break; fi; sleep 1; done; "
+            "echo screen-reader=$(gsettings get org.andesite.desktop screen-reader); "
+            "test ! -e /etc/andesite/first-start && pidof labwc >/dev/null && pidof andesite-shell >/dev/null && "
+            "echo setup-complete) 2>&1 | doas tee /dev/ttyS0 >/dev/null\n")
+    # tee asks for the password while the unprivileged side waits for Orca.
+    time.sleep(2 * SLOW)
+    vm.type(PASSWORD + "\n")
+    m = vm.expect(r"(?ms)^grace-pc\n(.*?)^setup-complete$", 120)
+    check(re.search(r"\buid=\d+\(grace\)", m[1]) and "10(wheel)" in m[1]
+          and "'dock'" in m[1].splitlines() and "New_York" in m[1], f"wrong first-start session: {m[0]}")
+    check({"screen-reader=true", "orca-running"} <= set(m[1].splitlines()),
+          f"the installed user has no active screen reader: {m[0]}")
+
+
 @test("desktop")
 def first_start(ctx, work):
     disk = ctx.disk("first-start", "24G")
@@ -654,16 +675,21 @@ def first_start(ctx, work):
         vm.type(PASSWORD)
         shoot(973, 684, "6-look")
         shoot(724, 521, "6-look-dock")  # "Menu bar and dock"
+        # Ask for the reader after entering the account details. Neither of the
+        # installed VMs has an audio recording or playback device: this checks
+        # the native process and settings, not intelligible speech or passwords.
+        vm.key("meta_l", "alt", "s")
+        time.sleep(2 * SLOW)
         shoot(973, 684, "desktop", 12)
-        vm.key("meta_l", "ret")
-        time.sleep(4 * SLOW)
-        vm.type("doas sh -c 'cat /etc/hostname; id grace; grep style /home/grace/.config/glib-2.0/settings/keyfile; readlink /etc/localtime; ls /etc/andesite' >/tmp/o 2>&1\n")
-        time.sleep(1 * SLOW)
+        check_first_start_desktop(vm)
+        power_off_seen(vm)
+    # The chosen look and screen reader must still be active after a disk-only boot.
+    with VM(work, "first-start-reboot", disks=[disk], memory=3072, log=say) as vm:
+        wait_desktop(vm, "login-screen", 120)
         vm.type(PASSWORD + "\n")
-        time.sleep(1 * SLOW)
-        vm.type("doas cp /tmp/o /dev/ttyS0\n")
-        m = vm.expect(r"(?s)grace-pc(.*New_York.*)", 30)
-        check("10(wheel)" in m[1] and "style='dock'" in m[1] and "first-start" not in m[1], f"the assistant left this: {m[0]}")
+        time.sleep(20 * SLOW)
+        vm.screenshot("desktop")
+        check_first_start_desktop(vm)
         power_off_seen(vm)
 
 

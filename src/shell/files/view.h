@@ -21,6 +21,7 @@ void        files_view_back(FilesView *v);
 void        files_view_forward(FilesView *v);
 void        files_view_up(FilesView *v);
 void        files_view_search(FilesView *v, const char *text);   /* NULL ends it */
+const char *files_view_get_search(FilesView *v);
 void        files_view_focus(FilesView *v);
 /* Apply the shared preferences (view, size, hidden files, sorting) again. */
 void        files_view_refresh_prefs(FilesView *v);

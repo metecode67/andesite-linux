@@ -79,40 +79,68 @@ static void put_scale(const char *output, double value)
 }
 
 /* A mode the screen cannot show must not lock anybody out: go back unless confirmed. */
-typedef struct { AdwDialog *dialog; char *output, *old; int left; guint timer; } Confirm;
+typedef struct { AdwDialog *dialog; AdwComboRow *row; char *output, *old; guint previous; int left; guint timer; } Confirm;
 
-static void on_confirm(AdwAlertDialog *dialog, const char *response, Confirm *c)
+static void confirm_revert(Confirm *c)
+{
+    put_string("display-mode", c->output, *c->old ? c->old : NULL);
+    /* The row kept the unconfirmed choice; show the setting again without asking twice. */
+    g_object_set_data(G_OBJECT(c->row), "updating", GINT_TO_POINTER(1));
+    adw_combo_row_set_selected(c->row, c->previous);
+    g_object_set_data(G_OBJECT(c->row), "updating", NULL);
+    g_object_set_data(G_OBJECT(c->row), "old", GUINT_TO_POINTER(c->previous));
+}
+
+static void confirm_free(Confirm *c)
 {
     if (c->timer)
         g_source_remove(c->timer);
-    if (!g_str_equal(response, "keep"))
-        put_string("display-mode", c->output, *c->old ? c->old : NULL);
+    g_clear_object(&c->row);
     g_free(c->output);
     g_free(c->old);
     g_free(c);
 }
 
+static void on_confirm_gone(gpointer data, GObject *dialog)
+{
+    Confirm *c = data;
+    /* The dialog was destroyed without a response (for example the window closed): go back. */
+    confirm_revert(c);
+    confirm_free(c);
+}
+
+static void on_confirm(AdwAlertDialog *dialog, const char *response, Confirm *c)
+{
+    g_object_weak_unref(G_OBJECT(c->dialog), on_confirm_gone, c);
+    if (!g_str_equal(response, "keep"))
+        confirm_revert(c);
+    confirm_free(c);
+}
+
 static gboolean confirm_tick(gpointer data)
 {
     Confirm *c = data;
-    g_autofree char *body = g_strdup_printf("The old resolution comes back in %d seconds.", c->left);
-    if (c->left-- > 0) {
-        adw_alert_dialog_set_body(ADW_ALERT_DIALOG(c->dialog), body);
-        return G_SOURCE_CONTINUE;
+    if (c->left <= 0) {
+        c->timer = 0;
+        adw_dialog_close(c->dialog); /* gives the close response, "back" */
+        return G_SOURCE_REMOVE;
     }
-    c->timer = 0;
-    adw_dialog_close(c->dialog); /* gives the close response, "back" */
-    return G_SOURCE_REMOVE;
+    g_autofree char *body = g_strdup_printf("The old resolution comes back in %d second%s.", c->left, c->left == 1 ? "" : "s");
+    adw_alert_dialog_set_body(ADW_ALERT_DIALOG(c->dialog), body);
+    c->left--;
+    return G_SOURCE_CONTINUE;
 }
 
 static void on_mode(AdwComboRow *row, GParamSpec *pspec, gpointer data)
 {
     GStrv values = g_object_get_data(G_OBJECT(row), "values");
     guint i = adw_combo_row_get_selected(row), old = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "old"));
-    if (i == old || i >= g_strv_length(values))
+    if (g_object_get_data(G_OBJECT(row), "updating") || i == old || i >= g_strv_length(values))
         return;
     const char *output = g_object_get_data(G_OBJECT(row), "output");
     Confirm *c = g_new0(Confirm, 1);
+    c->row = g_object_ref(row);
+    c->previous = old;
     c->output = g_strdup(output);
     c->old = g_strdup(values[old]);
     c->left = 15;
@@ -123,6 +151,7 @@ static void on_mode(AdwComboRow *row, GParamSpec *pspec, gpointer data)
     adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(c->dialog), "keep", ADW_RESPONSE_SUGGESTED);
     adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(c->dialog), "back");
     g_signal_connect(c->dialog, "response", G_CALLBACK(on_confirm), c);
+    g_object_weak_ref(G_OBJECT(c->dialog), on_confirm_gone, c);
     confirm_tick(c);
     c->timer = g_timeout_add_seconds(1, confirm_tick, c);
     adw_dialog_present(c->dialog, GTK_WIDGET(row));

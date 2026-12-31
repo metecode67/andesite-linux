@@ -21,17 +21,23 @@ local index without fetching sources or building the distribution. Restrict
 the plan with a package name, for example `tools/buildall -n andesite-shell`.
 The build tool tests create their own temporary recipes and package cache.
 
-`make test` runs lint, the build tool tests and two builds of the Quarry
-suite, one plain and one with sanitizers. As root it also runs the daemon suite. An ISO in
-`build/images` enables the QEMU tests. For the desktop build and the exact
-test dependencies used on Ubuntu, see [the checks workflow](../.github/workflows/check.yml).
+`make test` runs lint, image planning, the build tool, installer, initramfs,
+boot-tool, boot-splash, sysuser, service and CA certificate tests, plus two
+builds of the Quarry suite, one plain and one with sanitizers. As root it also runs the daemon
+suite. An ISO in `build/images` enables the QEMU tests. For the desktop build
+and the exact test dependencies used on Ubuntu, see
+[the checks workflow](../.github/workflows/check.yml).
 
 ## Build a local image
 
 Use a dedicated checkout on a build machine or VM you control. The build
 executes recipes as root and needs working mount and network namespaces,
-chroot and OverlayFS. Keep the default `build/` location throughout the
-bootstrap. The [build host action](../.github/actions/prepare/action.yml)
+chroot and OverlayFS. To put the build tree outside the checkout, set
+`ANDESITE_BUILD` to the same absolute directory for all steps, including
+under sudo. The bootstrap uses `ANDESITE_JOBS` for parallelism unless
+`MAKEFLAGS` is already set. On a container filesystem that cannot host
+an OverlayFS upper layer, see [package build options](packaging.md).
+The [build host action](../.github/actions/prepare/action.yml)
 lists the compiler, archive, filesystem and image tools. Its disk cleanup
 step removes preinstalled SDKs on disposable CI runners, so skip that step
 on a development machine.
@@ -61,7 +67,9 @@ sudo make iso
 ```
 
 - Bootstrap builds the cross compiler and checks the native seed. After an
-  interruption, rerun the same command to skip completed steps.
+  interruption, rerun the same command to skip completed steps. On a seed
+  from before the Bash working directory fix, remove the `bash` and `check`
+  stamps in `build/stage1.stamps/` and rerun bootstrap to refresh the shell.
 - `--self-host` rebuilds the packages compiled with the stage1 seed using
   Andesite's own packages. Check that `build/repo/.seed-built` is empty
   before assembling the image.
@@ -76,8 +84,24 @@ sudo make iso
 ## Boot in QEMU
 
 Install QEMU for x86, qemu-img and xorriso. UEFI tests also need OVMF.
-KVM speeds up the tests when available. To see the available tests and run
-a single BIOS boot against the newest image, use
+To try an installation on a disposable virtual disk, run the first command,
+install Andesite in the guest, then shut it down. The second command boots
+only the installed disk, even while the ISO is still in `build/images`.
+
+```sh
+image/run -u -d ./test.qcow2
+image/run -u -D -d ./test.qcow2
+```
+
+Omit `-u` for BIOS. Without `-D` the launcher picks the newest ISO unless
+you supply its path. It creates a 12 GiB disk only when an ISO is available.
+Paths you supply are relative to your current directory. Use `-s` for a
+serial console and `--` for extra QEMU options, as in
+`image/run -s -- -snapshot`. KVM is used when available. Set
+`ANDESITE_NO_KVM=1` to run with software emulation.
+
+To see the available tests and run a single BIOS boot against the newest
+image, use
 
 ```sh
 tests/boot/run --list

@@ -3,7 +3,7 @@
 # stage1, or another root, with private /proc, /dev, /sys and /tmp.
 set -euo pipefail
 TOP=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-root=$TOP/build/stage1
+root=$(realpath -m "${ANDESITE_BUILD:-$TOP/build}/stage1")
 if [ "${1:-}" = --root ]; then root=$(realpath "$2"); shift 2; fi
 [ -d "$root/usr/bin" ] || { echo "enter: $root is not a root" >&2; exit 1; }
 [ $# -gt 0 ] || set -- /usr/bin/bash -l

@@ -68,9 +68,10 @@ login screen, `andesite-session greeter` does the same with the settings of the 
 **The keys.** On Wayland a program sees only the keys that are for it, but Orca needs
 its commands from everywhere. It asks the compositor over D-Bus, through
 `org.freedesktop.a11y.Manager`, as GNOME's Mutter offers it. labwc has a patch for this
-in `packages/labwc`. The name is on the bus only while the screen reader is on, it
-answers only the program that has Orca's own name, and it passes nothing on while the
-screen is locked. Orca looks for it once, when it starts, so the session waits for it.
+in `packages/labwc`. In a user's session the name
+is on the bus only while the screen reader is on; the login screen's compositor offers it
+all the time, because its configuration is a fixed file. It answers only the
+program that has Orca's own name, and it passes nothing on while the screen is locked. Orca looks for it once, when it starts, so the session waits for it.
 
 **Introspection.** The recipes of glib, harfbuzz, pango and gdk-pixbuf turn
 introspection off, so that the base system does not need Python to be built.

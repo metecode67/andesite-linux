@@ -58,8 +58,11 @@ static char *device_name(Bt *bt, const char *path)
 
 static void reject(GDBusMethodInvocation *invocation) { g_dbus_method_invocation_return_dbus_error(invocation, "org.bluez.Error.Rejected", "Rejected"); }
 
-static void on_answer(AdwAlertDialog *dialog, const char *response, GDBusMethodInvocation *invocation)
+static void on_answer(AdwAlertDialog *dialog, const char *response, gpointer data)
 {
+    GDBusMethodInvocation *invocation = g_object_steal_data(G_OBJECT(dialog), "invocation");
+    if (!invocation)
+        return;
     GtkEditable *entry = g_object_get_data(G_OBJECT(dialog), "entry");
     const char *method = g_dbus_method_invocation_get_method_name(invocation);
     if (!g_str_equal(response, "yes")) {
@@ -80,27 +83,35 @@ static void on_answer(AdwAlertDialog *dialog, const char *response, GDBusMethodI
 static void close_question(Bt *bt)
 {
     AdwDialog *open = g_object_steal_data(G_OBJECT(bt->page), "question");
-    if (open)
-        adw_dialog_force_close(open);
+    if (!open)
+        return;
+    GDBusMethodInvocation *invocation = g_object_steal_data(G_OBJECT(open), "invocation");
+    if (invocation)
+        reject(invocation);
+    adw_dialog_force_close(open);
 }
 
 static void on_question_closed(AdwDialog *dialog, gpointer page)
 {
     if (g_object_get_data(page, "question") == dialog)
         g_object_set_data(page, "question", NULL);
+    GDBusMethodInvocation *invocation = g_object_steal_data(G_OBJECT(dialog), "invocation");
+    if (invocation) /* closed without a response */
+        reject(invocation);
 }
 
 static void ask(Bt *bt, GDBusMethodInvocation *invocation, const char *title, const char *body, gboolean with_entry, const char *yes)
 {
-    AdwDialog *dialog = adw_alert_dialog_new(title, NULL);
     close_question(bt);
+    AdwDialog *dialog = adw_alert_dialog_new(title, NULL);
     adw_alert_dialog_set_body(ADW_ALERT_DIALOG(dialog), body);
     adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "no", invocation ? "Cancel" : "Close");
     if (invocation) {
         adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "yes", yes);
         adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "yes", ADW_RESPONSE_SUGGESTED);
         adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "yes");
-        g_signal_connect(dialog, "response", G_CALLBACK(on_answer), invocation);
+        g_object_set_data(G_OBJECT(dialog), "invocation", invocation);
+        g_signal_connect(dialog, "response", G_CALLBACK(on_answer), NULL);
     }
     adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "no");
     if (with_entry) {
@@ -342,6 +353,7 @@ static void on_unmap(GtkWidget *page, Bt *bt) { scan(bt, FALSE); }
 static void bt_free(gpointer p)
 {
     Bt *bt = p;
+    close_question(bt);
     if (bt->idle)
         g_source_remove(bt->idle);
     if (bt->manager) {

@@ -3,21 +3,39 @@
 
 static const char *const web_types[] = { "x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml" };
 
+static gboolean is_ours(GAppInfo *app)
+{
+    return app && g_strcmp0(g_app_info_get_id(app), "org.andesite.Browser.desktop") == 0;
+}
+
+static GAppInfo *default_for(const char *type)
+{
+    const char *prefix = "x-scheme-handler/";
+    return g_str_has_prefix(type, prefix) ? g_app_info_get_default_for_uri_scheme(type + strlen(prefix))
+                                          : g_app_info_get_default_for_type(type, FALSE);
+}
+
 static gboolean is_default(void)
 {
-    g_autoptr(GAppInfo) app = g_app_info_get_default_for_uri_scheme("https");
-    return app && g_strcmp0(g_app_info_get_id(app), "org.andesite.Browser.desktop") == 0;
+    for (gsize i = 0; i < G_N_ELEMENTS(web_types); i++) {
+        g_autoptr(GAppInfo) app = default_for(web_types[i]);
+        if (!is_ours(app))
+            return FALSE;
+    }
+    return TRUE;
 }
 
 static void on_default(GtkButton *b, GtkWidget *row)
 {
     g_autoptr(GDesktopAppInfo) app = g_desktop_app_info_new("org.andesite.Browser.desktop");
-    g_autoptr(GError) error = NULL;
-    for (gsize i = 0; app && i < G_N_ELEMENTS(web_types); i++)
-        if (!g_app_info_set_as_default_for_type(G_APP_INFO(app), web_types[i], &error)) {
-            andesite_toast(GTK_WIDGET(b), "%s", error->message);
-            return;
-        }
+    g_autofree char *failure = NULL;
+    for (gsize i = 0; app && i < G_N_ELEMENTS(web_types); i++) {
+        g_autoptr(GError) error = NULL;
+        if (!g_app_info_set_as_default_for_type(G_APP_INFO(app), web_types[i], &error) && !failure)
+            failure = g_strdup(error->message);
+    }
+    if (failure)
+        andesite_toast(GTK_WIDGET(b), "%s", failure);
     gtk_widget_set_visible(GTK_WIDGET(b), !is_default());
     adw_action_row_set_subtitle(ADW_ACTION_ROW(row), is_default() ? "Links open here" : "Another browser opens links");
 }
@@ -32,19 +50,9 @@ static void on_switch(AdwSwitchRow *row, GParamSpec *spec, const char *key)
         session_changed();
 }
 
-static void on_cleared(GObject *source, GAsyncResult *result, gpointer data)
-{
-    g_autoptr(GtkWidget) widget = data;
-    g_autoptr(GError) error = NULL;
-    if (webkit_website_data_manager_clear_finish(WEBKIT_WEBSITE_DATA_MANAGER(source), result, &error))
-        andesite_toast(widget, "Cookies and site data are gone");
-    else
-        andesite_toast(widget, "%s", error->message);
-}
-
 static void on_clear_data(GtkButton *b, gpointer data)
 {
-    webkit_website_data_manager_clear(webkit_network_session_get_website_data_manager(browser_session(FALSE)), WEBKIT_WEBSITE_DATA_ALL, 0, NULL, on_cleared, g_object_ref(b));
+    browser_clear_website_data(GTK_WIDGET(b));
 }
 
 static void on_clear_sites(GtkButton *b, gpointer data)
@@ -103,7 +111,7 @@ void prefs_show(BrowserWindow *window)
 
     adw_preferences_group_add(privacy, switch_row("Block ads and trackers", "Turn it off for a single site from the lock in the address bar", "block"));
     adw_preferences_group_add(privacy, button_row("Cookies and site data", "Signs you out of all sites", "Clear", G_CALLBACK(on_clear_data)));
-    adw_preferences_group_add(privacy, button_row("Site permissions", "Camera, location, notifications, zoom", "Forget", G_CALLBACK(on_clear_sites)));
+    adw_preferences_group_add(privacy, button_row("Site permissions", "Camera, microphone, location, notifications, clipboard, screen sharing, zoom", "Forget", G_CALLBACK(on_clear_sites)));
     adw_preferences_page_add(page, general);
     adw_preferences_page_add(page, privacy);
     adw_preferences_dialog_add(ADW_PREFERENCES_DIALOG(dialog), page);

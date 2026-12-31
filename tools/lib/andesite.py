@@ -2,6 +2,7 @@
 
 Standard library only. Needs on the host: bash, curl, tar, patch, zstd, unshare.
 """
+import collections
 import contextlib
 import ctypes
 import fcntl
@@ -11,6 +12,7 @@ import io
 import json
 import lzma
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -373,30 +375,170 @@ def check_member(name):
         raise Error(f"unsafe path in archive: {name}")
 
 
+def check_zip_link(root, member, target):
+    # Check both the lexical target and its resolution through existing links.
+    check_member(posixpath.normpath(posixpath.join(str(member.relative_to(root).parent), target)))
+    try:
+        if target and (member.parent / target).resolve().is_relative_to(root):
+            return
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise Error(f"unsafe path in archive: {member.relative_to(root)}")
+
+
+def check_tar(archive, dest):
+    """Check tar members before extraction; return its symbolic links."""
+    root = Path(dest).resolve()
+    entries, links, hardlinks = [], [], []
+    try:
+        members = _tar_members(archive)
+        for m in members:
+            name = m.name
+            check_member(name)
+            raw = name.split("/")
+            parts = [p for p in raw if p not in ("", ".")]
+            if ".." in raw:
+                raise Error(f"unsafe path in archive: {name}")
+            if not parts:
+                if m.isdir():
+                    continue
+                raise Error(f"unsafe path in archive: {name}")
+            rel = "/".join(parts)
+            for i in range(1, len(parts) + 1):
+                # Other archives may already have populated the source tree.
+                if root.joinpath(*parts[:i]).is_symlink():
+                    raise Error(f"unsafe path in archive: {name}")
+            if m.issym():
+                target = m.linkname
+                if not target:
+                    raise Error(f"unsafe path in archive: {rel}")
+                if not target.startswith("/"):
+                    try:
+                        check_member(posixpath.normpath(posixpath.join(posixpath.dirname(rel), target)))
+                        if not (root / rel).parent.joinpath(target).resolve().is_relative_to(root):
+                            raise Error
+                    except (Error, OSError, RuntimeError, ValueError):
+                        raise Error(f"unsafe path in archive: {rel}") from None
+                # Absolute links are left alone: kmod's archive links to
+                # /usr/share/automake, which is inside the build root.
+                links.append((rel, target))
+                entries.append((rel, "l"))
+            elif m.islnk():
+                target = m.linkname
+                tparts = [p for p in target.split("/") if p not in ("", ".")]
+                try:
+                    if ".." in target.split("/") or not tparts:
+                        raise Error
+                    check_member(target)
+                    if not root.joinpath(*tparts).resolve().is_relative_to(root):
+                        raise Error
+                except (Error, OSError, RuntimeError, ValueError):
+                    raise Error(f"unsafe path in archive: {rel}") from None
+                hardlinks.append((rel, "/".join(tparts)))
+                entries.append((rel, "h"))
+            elif m.isfile() or m.isdir():
+                entries.append((rel, "d" if m.isdir() else "f"))
+            else:
+                raise Error(f"unsupported member type in archive: {name}")
+    except Error:
+        raise
+    except (tarfile.TarError, EOFError, OSError, ValueError, zlib.error, lzma.LZMAError) as e:
+        raise Error(f"cannot unpack {archive.name}: {e}") from None
+    symlinks = {rel for rel, kind in entries if kind == "l"}
+    counts = collections.Counter(rel for rel, kind in entries if kind == "l")
+    for rel, count in counts.items():
+        if count > 1:
+            raise Error(f"unsafe path in archive: {rel}")
+    for rel, kind in entries:
+        parts = rel.split("/")
+        end = len(parts) if kind == "l" else len(parts) + 1
+        if any("/".join(parts[:i]) in symlinks for i in range(1, end)):
+            raise Error(f"unsafe path in archive: {rel}")
+    for rel, target in hardlinks:
+        tparts = target.split("/")
+        if any("/".join(tparts[:i]) in symlinks for i in range(1, len(tparts) + 1)):
+            raise Error(f"unsafe path in archive: {rel}")
+    return links
+
+
+def _tar_members(archive):
+    with open(archive, "rb") as f:
+        magic = f.read(4)
+    if magic == b"\x28\xb5\x2f\xfd":  # Zstandard, not supported by Python 3.12 tarfile
+        p = subprocess.Popen(["zstd", "-dcq", "--", str(archive)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=p.stdout, mode="r|") as t:
+                yield from t
+        finally:
+            p.stdout.close()
+            err = p.stderr.read().decode(errors="replace").strip()
+            p.stderr.close()
+            rc = p.wait()
+        if rc:
+            raise Error(f"cannot unpack {archive.name}: {err or 'zstd failed'}")
+    else:
+        with tarfile.open(archive, "r:*") as t:
+            yield from t
+
+
 def extract(archive, dest):
     """Unpack an upstream archive; True if it was one."""
     n = archive.name
     if n.endswith(".zip"):
+        root = Path(dest).resolve()
+        links = []
         with zipfile.ZipFile(archive) as z:
             for i in z.infolist():
                 check_member(i.filename)
-                out = z.extract(i, dest)
+                parts = Path(i.filename).parts
+                # ZipFile silently strips parent components, which changes
+                # where a checked member (and any relative link) is placed.
+                if not parts or ".." in parts:
+                    raise Error(f"unsafe path in archive: {i.filename}")
+                member = root
+                for part in parts:
+                    member /= part
+                    # Other archives may already have populated the source
+                    # tree. Never write through an existing symbolic link.
+                    if member.is_symlink():
+                        raise Error(f"unsafe path in archive: {i.filename}")
                 mode = i.external_attr >> 16
                 if stat.S_ISLNK(mode):
-                    target = Path(out).read_text()
+                    target = z.read(i).decode()
+                    check_zip_link(root, member, target)
+                    links.append((member, target))
+                out = z.extract(i, root)
+                if stat.S_ISLNK(mode):
                     os.unlink(out)
                     os.symlink(target, out)
                 elif mode & 0o777 and not i.is_dir():
                     os.chmod(out, mode & 0o777)
+        # A forward link can resolve differently after later entries exist.
+        for member, target in links:
+            check_zip_link(root, member, target)
         return True
     if not re.search(r"\.(tar(\.[a-z0-9]+)?|tgz|tbz2?|txz|tzst|crate)$", n):
         return False
+    links = check_tar(archive, dest)
     cmd = ["tar", "-x", "--no-same-owner", "--no-same-permissions", "-C", str(dest), "-f", str(archive)]
     if n.endswith(".crate"):
         cmd.insert(1, "-z")
     r = subprocess.run(cmd, capture_output=True, text=True, umask=0o022)
     if r.returncode:
         raise Error(f"cannot unpack {n}: {r.stderr.strip()}")
+    # An earlier link can change what a later relative link points to.
+    root = Path(dest).resolve()
+    for rel, target in links:
+        if target.startswith("/"):
+            continue
+        p = root / rel
+        try:
+            safe = p.is_symlink() and p.resolve().is_relative_to(root)
+        except (OSError, RuntimeError, ValueError):
+            safe = False
+        if not safe:
+            p.unlink(missing_ok=True)
+            raise Error(f"unsafe path in archive: {rel}")
     return True
 
 
@@ -590,8 +732,12 @@ def signing_key():
     return sec
 
 
-def update_index(repo=None):
-    """Bring andesite.db up to date with the packages present, and sign it."""
+def update_index(repo=None, published=None):
+    """Bring andesite.db up to date with the packages present, and sign it.
+
+    A builder supplies the filenames it just published. Other known archives
+    must retain their expected checksum even after cache restoration.
+    """
     repo = repo or REPO
     db = repo / DB
     old = {}
@@ -612,11 +758,19 @@ def update_index(repo=None):
         stamp = [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
         was, text = stamps.get(q.name, [None, None]) if q.name in old else (None, None)
         if was != stamp:
-            digest = f"sha256 = {sha256_file(q)}\n"
-            if was and was[:2] == stamp[:2] and digest not in text:
-                # A rebuilt package has a new mtime. This one was damaged, for example in a cache.
-                # Under its old checksum buildall builds it again, and quarry refuses it.
+            checksum = sha256_file(q)
+            digest = f"sha256 = {checksum}\n"
+            # A damaged cached archive may also have a different size or mtime.
+            # Only the files just published by the builder are intentional
+            # replacements. Preserve the expected checksum of other known
+            # files, without trying to read metadata from the damaged archive.
+            if published is not None:
+                damaged = q.name not in published and q.name in old and old[q.name].get("sha256") != [checksum]
+            else:
+                damaged = was and was[:2] == stamp[:2] and digest not in text
+            if damaged:
                 warn(f"{q.name} is damaged: its content changed since it was built")
+                text = "".join(f"{k} = {v}\n" for k, values in old[q.name].items() for v in values)
                 stamp = was
             else:
                 text = read_pkginfo(q).strip() + f"\nfile = {q.name}\ncsize = {st.st_size}\n{digest}"
@@ -725,20 +879,28 @@ def mount(src, dst, fstype=None, flags=0, data=None):
         raise Error(f"mount {src} on {dst}: {os.strerror(e)}")
 
 
+def overlay_options(lower, writable):
+    """The old mount API has a page-sized limit for all layer paths together."""
+    if any(c in str(p) for p in [*lower, writable] for c in (",", ":", "\\")):
+        raise Error("overlay paths cannot contain commas, colons or backslashes")
+    opts = f"lowerdir={':'.join(lower)},upperdir={writable}/upper,workdir={writable}/ovl"
+    if len(os.fsencode(opts)) >= os.sysconf("SC_PAGE_SIZE"):
+        raise Error("too many dependency layers for one overlay mount")
+    return opts
+
+
 def enter_main(cfg_file):
     """Runs as PID 1 of the new namespaces: assemble the root and run the driver."""
     cfg = json.loads(Path(cfg_file).read_text())
     w = Path(cfg["work"])
     root = w / "root"
-    shutil.rmtree(w / "ovl", ignore_errors=True)
-    for d in (root, w / "upper", w / "ovl"):
+    writable = Path(cfg["writable"])
+    shutil.rmtree(writable / "ovl", ignore_errors=True)
+    for d in (root, writable / "upper", writable / "ovl"):
         d.mkdir(exist_ok=True)
     # Relative lower paths keep the option string under the kernel's one page limit.
     os.chdir(LAYERS)
-    opts = f"lowerdir={':'.join(cfg['lower'])},upperdir={w}/upper,workdir={w}/ovl"
-    if len(opts) >= 4096:
-        raise Error("too many dependency layers for one overlay mount")
-    mount("overlay", root, "overlay", 0, opts)
+    mount("overlay", root, "overlay", 0, overlay_options(cfg["lower"], writable))
     for d in ("proc", "sys", "dev", "tmp", "run", "build", "etc", "usr/bin", "usr/lib", "var/tmp", "root"):
         (root / d).mkdir(parents=True, exist_ok=True)
     for link, target in MERGED:
@@ -803,16 +965,26 @@ def layer_for(info):
     """Unpack a package once into the layer cache; returns the layer's directory name."""
     lid = info["sha256"][0][:10]
     d = LAYERS / lid
+    archive = REPO / info["file"][0]
     with lock("layer." + lid):
         if not d.exists():
+            try:
+                st = archive.stat()
+                verified = (stat.S_ISREG(st.st_mode) and
+                            info.get("csize") == [str(st.st_size)] and
+                            info.get("sha256") == [sha256_file(archive)])
+            except OSError as e:
+                raise Error(f"cannot read {archive.name}: {e}")
+            if not verified:
+                raise Error(f"{archive.name} is damaged: its content changed since it was built")
             tmp = LAYERS / f".{lid}.{os.getpid()}"
             shutil.rmtree(tmp, ignore_errors=True)
             tmp.mkdir()
             r = subprocess.run(["tar", "-x", "-p", "--numeric-owner", "-I", "zstd -dq", "-C", str(tmp),
-                                "-f", str(REPO / info["file"][0])], capture_output=True, text=True)
+                                "-f", str(archive)], capture_output=True, text=True)
             if r.returncode:
                 shutil.rmtree(tmp, ignore_errors=True)
-                raise Error(f"cannot unpack {info['file'][0]}: {r.stderr.strip()}")
+                raise Error(f"cannot unpack {archive.name}: {r.stderr.strip()}")
             tmp.chmod(0o755)
             tmp.rename(d)
         else:
@@ -946,6 +1118,7 @@ class Builder:
         started = time.time()
         self.logf = open(LOGS / f"{r.name}.log", "w", errors="replace")
         self.w = Path(tempfile.mkdtemp(prefix=f"{r.name}.", dir=WORK))
+        self.writable = self.w
         self.w.chmod(0o755)
         for d in ("src", "pkg", "subpkg", "meta"):
             (self.w / d).mkdir()
@@ -961,6 +1134,14 @@ class Builder:
                 self.clean = True
                 self.closure = []
             else:
+                # On a nested overlay, put only the writable layer on a
+                # separate filesystem. Keep it across the build and strip runs.
+                parent = os.environ.get("ANDESITE_OVERLAY_WORK")
+                if parent:
+                    try:
+                        self.writable = Path(tempfile.mkdtemp(prefix=f"{r.name}.", dir=Path(parent).resolve()))
+                    except OSError as e:
+                        raise Error(f"cannot create overlay in {parent}: {e.strerror}") from None
                 self.prepare_sources()
                 self.prepare_root()
                 if self.shell:
@@ -982,6 +1163,11 @@ class Builder:
                 say(f"work directory: {self.w}")
             else:
                 shutil.rmtree(self.w, ignore_errors=True)
+            if self.writable != self.w:
+                if self.keep:
+                    say(f"overlay directory: {self.writable}")
+                else:
+                    shutil.rmtree(self.writable, ignore_errors=True)
             self.logf.close()
 
     def prepare_sources(self):
@@ -1087,7 +1273,7 @@ class Builder:
 
     def run(self, cmd, interactive=False):
         cfg = {"work": str(self.w), "lower": self._lower, "recipe": str(self.r.dir), "net": "net" in self.r.options,
-               "cmd": cmd, "env": self.env}
+               "cmd": cmd, "env": self.env, "writable": str(self.writable)}
         (self.w / "enter.json").write_text(json.dumps(cfg))
         ns = ["unshare", "--mount", "--pid", "--ipc", "--uts", "--fork", "--kill-child=KILL",
               "--propagation", "private"]
@@ -1116,8 +1302,9 @@ class Builder:
         if rc:
             tail = ""
             if not self.verbose:
-                lines = Path(self.logf.name).read_text(errors="replace").splitlines()[-40:]
-                tail = "\n".join("  | " + x[:300] for x in lines) + "\n"
+                with open(self.logf.name, errors="replace") as log:
+                    lines = collections.deque(log, maxlen=40)
+                tail = "\n".join("  | " + x.rstrip()[:300] for x in lines) + "\n"
             raise Error(f"{self.r.name}: build failed (exit {rc})\n{tail}  full log: {self.logf.name}"
                         + ("" if self.keep else "\n  use --keep to keep the tree, --shell for a shell in the build root"))
         return 0
@@ -1168,7 +1355,7 @@ class Builder:
                     (REPO / i["file"][0]).unlink(missing_ok=True)
             seeded = [n for n in seed_built() if n != r.name] + ([] if self.clean else [r.name])
             write_atomic(REPO / SEEDED, "".join(n + "\n" for n in seeded).encode())
-            update_index()
+            update_index(published={dest.name for dest in dests})
             collect_layers()
         return dests
 

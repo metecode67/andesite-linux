@@ -1,16 +1,18 @@
 #!/bin/bash
-# Sign the index of build/repo and build the images that are published. The key leaves the disk before anything else runs.
+# Sign the repository index, build both images, and remove the private key on exit.
 set -euo pipefail
 unset ANDESITE_UNSIGNED
 trap 'sudo rm -f keys/andesite.sec' EXIT
-if [ -n "${SIGNING_KEY:-}" ]; then
+if [ "${PUBLISH:-}" = true ]; then
+	if [ -z "${SIGNING_KEY:-}" ]; then
+		echo "::error::no signing key"
+		exit 1
+	fi
 	.github/scripts/check-key.sh
 	(umask 077 && printf '%s\n' "$SIGNING_KEY" | tr -d '\r' >keys/andesite.sec)
-elif [ "${PUBLISH:-}" = true ]; then
-	echo "::error::no signing key"
-	exit 1
 else
-	echo "::notice::No signing key: this test build signs with a key of its own."
+	unset SIGNING_KEY
+	echo "::notice::This test build signs with a key of its own."
 	rm keys/andesite.pub
 	build/host/bin/quarry keygen keys/andesite.sec keys/andesite.pub
 	sudo tools/buildall -p 1 # quarry, which carries the public key

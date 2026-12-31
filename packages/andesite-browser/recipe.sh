@@ -1,12 +1,12 @@
 name=andesite-browser
 version=$DISTRO_VERSION
-release=4
+release=6
 summary="Web Browser, on WebKit"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
 sources=("tree::src/shell")
 provides=(web-browser)
-depends=(glib gtk4 libadwaita webkitgtk sqlite wireplumber andesite-shell)
+depends=(glib gtk4 libadwaita webkitgtk sqlite wireplumber pipewire andesite-shell)
 makedepends=(meson ninja)
 
 build() {
