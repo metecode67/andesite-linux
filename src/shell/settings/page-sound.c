@@ -9,7 +9,13 @@ typedef struct {
     char *shape;      /* which rows exist; volumes alone do not rebuild them */
 } Sound;
 
-static void sound_free(gpointer p) { Sound *s = p; g_free(s->shape); g_free(s); }
+static void sound_free(gpointer p)
+{
+    Sound *s = p;
+    g_signal_handlers_disconnect_by_data(andesite_audio_get(), s);
+    g_free(s->shape);
+    g_free(s);
+}
 
 static void on_volume(GtkRange *range, Sound *s)
 {
