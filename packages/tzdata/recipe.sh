@@ -3,7 +3,7 @@ version=2026f
 release=2
 summary="Time zone data"
 url="https://www.iana.org/time-zones"
-license="Public-Domain BSD-3-Clause"
+license="Public-Domain AND BSD-3-Clause"
 sources=(
 	"https://data.iana.org/time-zones/releases/tzcode$version.tar.gz"
 	"https://data.iana.org/time-zones/releases/tzdata$version.tar.gz"
