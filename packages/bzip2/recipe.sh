@@ -1,6 +1,6 @@
 name=bzip2
 version=1.0.8
-release=2
+release=3
 summary="Block-sorting file compressor"
 url="https://sourceware.org/bzip2/"
 license="bzip2-1.0.6"
@@ -17,7 +17,10 @@ build() {
 	make clean # leaves the shared library
 	make bzip2 bzip2recover libbz2.a
 }
-check() { make test; }
+check() {
+	make test
+	sh "$RECIPE/test-bzdiff-status.sh"
+}
 package() {
 	make PREFIX="$PKG/usr" install
 	rm -rf "$PKG/usr/man" "$PKG"/usr/bin/bz{cmp,egrep,fgrep,less}

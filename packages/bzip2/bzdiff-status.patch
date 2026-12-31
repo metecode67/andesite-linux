@@ -1,0 +1,58 @@
+Andesite: do not report equality after an input decompression error.
+
+The comparison was the last pipeline command, so it could return success
+for empty or partial output from a damaged archive. Check both the streamed
+input and the existing temporary file used for a second compressed input.
+
+--- a/bzdiff
++++ b/bzdiff
+@@ -20,0 +21,20 @@
++
++# Feed bzip2's output to the comparator in one pass. The pipe status is the
++# comparator's; return bzip2's status separately on fd 4 while the comparator
++# writes its normal output on fd 3. SIGPIPE is normal if cmp stops early.
++compare_stream() {
++    bz_options=$1 bz_file=$2
++    shift 2
++    bz_status=$(
++        exec 4>&1
++        # Some launchers ignore SIGPIPE. Keep a normal short comparison from
++        # making bzip2 report a generic I/O error when the read end closes.
++        { env --default-signal=PIPE bzip2 "$bz_options" -- "$bz_file" 3>&- 4>&-; printf '%s\n' "$?" >&4; } |
++            "$@" >&3 3>&- 4>&-
++    )
++    cmp_status=$?
++    case $bz_status in
++        0|141) return "$cmp_status" ;;
++        *) printf '%s: cannot decompress %s\n' "$prog" "$bz_file" >&2; return 2 ;;
++    esac
++} 3>&1
+@@ -43 +63 @@
+-	bzip2 -cd "$FILE.bz2" | $comp $OPTIONS - "$FILE"
++	compare_stream -cd "$FILE.bz2" $comp $OPTIONS - "$FILE"
+@@ -56,3 +76,7 @@
+-                        bzip2 -cdfq "$2" > "$tmp"
+-                        bzip2 -cdfq "$1" | $comp $OPTIONS - "$tmp"
+-                        STAT="$?"
++                        if bzip2 -cdfq -- "$2" > "$tmp"; then
++                            compare_stream -cdfq "$1" $comp $OPTIONS - "$tmp"
++                            STAT=$?
++                        else
++                            printf '%s: cannot decompress %s\n' "$prog" "$2" >&2
++                            STAT=2
++                        fi
+@@ -61 +85 @@
+-                *)      bzip2 -cdfq "$1" | $comp $OPTIONS - "$2"
++                *)      compare_stream -cdfq "$1" $comp $OPTIONS - "$2"
+@@ -66 +90 @@
+-                        bzip2 -cdfq "$2" | $comp $OPTIONS "$1" -
++                        compare_stream -cdfq "$2" $comp $OPTIONS "$1" -
+--- a/bzdiff.1
++++ b/bzdiff.1
+@@ -37,5 +37,5 @@
+ or
+ .I diff
+-is preserved.
++is preserved. If bzip2 reports a decompression failure, the exit status is 2.
+ .SH "SEE ALSO"
+ cmp(1), diff(1), bzmore(1), bzless(1), bzgrep(1), bzip2(1)
