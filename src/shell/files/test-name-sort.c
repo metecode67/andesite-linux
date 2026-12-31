@@ -1,0 +1,78 @@
+#include "name-sort.h"
+#include <string.h>
+
+/* The order this replaced, kept to check that caching changed only the speed. */
+static int old_compare(GFileInfo *a, GFileInfo *b)
+{
+  const char *x = g_file_info_get_display_name(a), *y = g_file_info_get_display_name(b);
+  g_autofree char *kx = g_utf8_collate_key_for_filename(x, -1), *ky = g_utf8_collate_key_for_filename(y, -1);
+  g_autofree char *fx = g_utf8_casefold(x, -1), *fy = g_utf8_casefold(y, -1);
+  g_autofree char *cx = g_utf8_collate_key_for_filename(fx, -1), *cy = g_utf8_collate_key_for_filename(fy, -1);
+  int c = strcmp(cx, cy);
+  return c ? c : strcmp(kx, ky);
+}
+
+static int compare_new(gconstpointer pa, gconstpointer pb)
+{
+  return files_name_compare(*(GFileInfo *const *)pa, *(GFileInfo *const *)pb, NULL);
+}
+
+static int compare_old(gconstpointer pa, gconstpointer pb)
+{
+  return old_compare(*(GFileInfo *const *)pa, *(GFileInfo *const *)pb);
+}
+
+static GPtrArray *make_infos(void)
+{
+  static const char *const names[] = {
+    "README", "readme", "ReadMe", "a10", "a2", "a02", "A2",
+    "Café.txt", "cafe\xcc\x81.txt", "CAFÉ.TXT", "café.txt",
+    "file.tar.gz", "File.tar.gz", "file-1.txt", "file_1.txt", "file 1.txt",
+    "Äpfel", "Zebra", "ängel", "Angst", "10", "2", ".hidden", "~note",
+  };
+  GPtrArray *a = g_ptr_array_new_with_free_func(g_object_unref);
+  for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
+    GFileInfo *info = g_file_info_new();
+    g_file_info_set_display_name(info, names[i]);
+    g_ptr_array_add(a, info);
+  }
+  return a;
+}
+
+static void test_matches_old_order(void)
+{
+  GPtrArray *new_list = make_infos(), *old_list = make_infos();
+  g_ptr_array_sort(new_list, compare_new);
+  g_ptr_array_sort(old_list, compare_old);
+  g_assert_cmpuint(new_list->len, ==, old_list->len);
+  for (guint i = 0; i < new_list->len; i++) {
+    const char *a = g_file_info_get_display_name(new_list->pdata[i]);
+    const char *b = g_file_info_get_display_name(old_list->pdata[i]);
+    g_assert_cmpstr(a, ==, b);
+  }
+  /* Repeated comparisons use the cached keys and stay consistent. */
+  g_assert_cmpint(files_name_compare(new_list->pdata[0], new_list->pdata[1], NULL), ==,
+                  files_name_compare(new_list->pdata[0], new_list->pdata[1], NULL));
+  g_ptr_array_unref(new_list);
+  g_ptr_array_unref(old_list);
+}
+
+static void test_tie_break(void)
+{
+  GFileInfo *a = g_file_info_new(), *b = g_file_info_new();
+  g_file_info_set_display_name(a, "readme");
+  g_file_info_set_display_name(b, "README");
+  int c = files_name_compare(a, b, NULL);
+  g_assert_cmpint(c, ==, old_compare(a, b));
+  g_assert_cmpint(files_name_compare(b, a, NULL), ==, -c);
+  g_object_unref(a);
+  g_object_unref(b);
+}
+
+int main(int argc, char **argv)
+{
+  g_test_init(&argc, &argv, NULL);
+  g_test_add_func("/name-sort/order", test_matches_old_order);
+  g_test_add_func("/name-sort/tie-break", test_tie_break);
+  return g_test_run();
+}
