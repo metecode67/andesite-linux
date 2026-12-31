@@ -888,6 +888,22 @@ class Upgrades(Base):
                 self.assert_clean()
                 self.q("remove", "a", "b")
 
+    def test_shared_directories(self):
+        for n in "abc":
+            self.pkg(n, files={"usr/share/x": D(), f"usr/share/x/{n}": F(n), f"usr/share/{n}/f": F(n)})
+        self.install("a", "b", "c")
+        self.pkg("a", "2.0-1", files={"usr/share/x/a2": F("a")})
+        self.pkg("b", "2.0-1", files={"usr/share/b/f": F("b")})
+        self.index()
+        self.r("upgrade")
+        self.assertEqual(sorted(str(p.relative_to(self.root / "usr/share")) for p in (self.root / "usr/share").rglob("*")),
+                         ["b", "b/f", "c", "c/f", "x", "x/a2", "x/c"])
+        self.assert_clean()
+        self.q("remove", "a", "c")
+        self.assertEqual([p.name for p in (self.root / "usr/share").iterdir()], ["b"])
+        self.q("remove", "b")
+        self.assertFalse((self.root / "usr").exists())
+
     def test_hardlinks_upgrade(self):
         for v in ("1-1", "2-1", "3-1"):
             self.pkg("a", v, files={"usr/bin/a": F(v), "usr/bin/b": H("usr/bin/a"), "usr/bin/c": H("usr/bin/a")})

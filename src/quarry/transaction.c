@@ -292,28 +292,55 @@ static int pending_run(void)
 
 /* --- who owns a path --- */
 
-static map owners;
+struct owner {
+	pkg *p;     /* the package that had the path when the transaction began */
+	unsigned n; /* installed packages that have it now */
+};
+static map owners; /* path -> struct owner */
 static bool owners_ready;
+
+static void owners_add(pkg *p, bool first)
+{
+	manifest *m = db_files(p);
+	struct owner *fresh = xcalloc(m->n, sizeof *fresh);
+	for (size_t i = 0; i < m->n; i++) {
+		struct owner *o = map_get(&owners, m->e[i].path);
+		if (!o)
+			map_set(&owners, m->e[i].path, o = &fresh[i]);
+		if (first && (m->e[i].type != 'd' || !o->p))
+			o->p = p;
+		o->n++;
+	}
+}
+
+static void owners_drop(pkg *p)
+{
+	manifest *m = db_files(p);
+	for (size_t i = 0; owners_ready && i < m->n; i++)
+		((struct owner *)map_get(&owners, m->e[i].path))->n--;
+}
 
 static void owners_load(void)
 {
 	if (owners_ready)
 		return;
 	owners_ready = true;
-	for (size_t i = 0; i < ninstalled; i++) {
-		manifest *m = db_files(installed[i]);
-		for (size_t j = 0; j < m->n; j++)
-			if (m->e[j].type != 'd' || !map_get(&owners, m->e[j].path))
-				map_set(&owners, m->e[j].path, installed[i]);
-	}
+	for (size_t i = 0; i < ninstalled; i++)
+		owners_add(installed[i], true);
 }
 
-static bool owned_by_other(const char *name, const char *path)
+static pkg *owner_before(const char *path)
 {
-	for (size_t i = 0; i < ninstalled; i++)
-		if (strcmp(installed[i]->name, name) && map_get(&db_files(installed[i])->index, path))
-			return true;
-	return false;
+	struct owner *o = map_get(&owners, path);
+	return o ? o->p : NULL;
+}
+
+/* mine: the manifest of an installed package that does not count, or NULL. */
+static bool owned_by_other(const manifest *mine, const char *path)
+{
+	owners_load();
+	struct owner *o = map_get(&owners, path);
+	return o && o->n > (mine && map_get(&mine->index, path) ? 1 : 0);
 }
 
 static bool hash_at(int dir, const char *base, char hex[65])
@@ -363,7 +390,7 @@ static size_t check_files(plan *t)
 			}
 			if (fstatat(dir, base, &st, AT_SYMLINK_NOFOLLOW))
 				continue; /* nothing there */
-			pkg *own = map_get(&owners, real);
+			pkg *own = owner_before(real);
 			if (e->type == 'd') {
 				int fd = fs_open(e->path, O_PATH | O_DIRECTORY, 0);
 				if (fd >= 0)
@@ -420,7 +447,7 @@ static char *decide(pkg *p, pkg *old)
 		struct stat st;
 		entry *o = om ? map_get(&om->index, e->path) : NULL;
 		if (!o) { /* the file may be moving here from another package */
-			pkg *own = map_get(&owners, e->path);
+			pkg *own = owner_before(e->path);
 			if (own)
 				o = map_get(&db_files(own)->index, e->path);
 		}
@@ -454,14 +481,14 @@ static void flush_disk(void)
 }
 
 /* Remove what the old manifest has and the new one (if any) does not. */
-static void remove_old_files(const char *name, manifest *old, manifest *new, const list *conf)
+static void remove_old_files(manifest *old, manifest *new, const list *conf)
 {
 	for (size_t k = old->n; k-- > 0;) { /* backwards: contents before directories */
 		entry *e = &old->e[k];
 		const char *base;
 		if (new && map_get(&new->index, e->path))
 			continue;
-		if (owned_by_other(name, e->path))
+		if (owned_by_other(old, e->path))
 			continue;
 		int dir = fs_parent(e->path, false, &base);
 		if (dir < 0)
@@ -481,7 +508,7 @@ static void remove_old_files(const char *name, manifest *old, manifest *new, con
 		}
 		/* Reached through a link: the real file may be another package's. */
 		char *real = fs_real(e->path);
-		if (strcmp(real, e->path) && ((new && map_get(&new->index, real)) || owned_by_other("", real)))
+		if (strcmp(real, e->path) && ((new && map_get(&new->index, real)) || owned_by_other(NULL, real)))
 			continue;
 		if (e->type == 'f' && list_has(conf, e->path) && hash_at(dir, base, hex) && strcmp(hex, e->sha256)) {
 			char *saved = xasprintf("%s.saved", base);
@@ -582,7 +609,7 @@ static void commit(const char *name)
 	}
 	crash_point("renamed");
 	if (old)
-		remove_old_files(name, db_files(old), m, &old->conffile);
+		remove_old_files(db_files(old), m, &old->conffile);
 	if (!faccessat(state_fd, "journal/install", F_OK, 0))
 		pending_add(name, old ? "post_upgrade" : "post_install", old ? old->version : "");
 	flush_disk();
@@ -616,11 +643,14 @@ static void replace_installed(pkg *p)
 	n->installed = true;
 	for (size_t i = 0; i < ninstalled; i++)
 		if (!strcmp(installed[i]->name, p->name)) {
+			owners_drop(installed[i]);
 			installed[i] = n;
+			owners_add(n, false);
 			return;
 		}
 	installed = xrealloc(installed, ninstalled + 1, sizeof *installed);
 	installed[ninstalled++] = n;
+	owners_add(n, false);
 }
 
 static void install_one(pkg *p)
@@ -660,13 +690,14 @@ static void remove_one(pkg *p)
 	if (script)
 		run_script(p->name, script, "pre_remove", p->version);
 	note_changes(db_files(p), NULL);
-	remove_old_files(p->name, db_files(p), NULL, &p->conffile);
+	remove_old_files(db_files(p), NULL, &p->conffile);
 	crash_point("removing");
 	/* The info file goes first: without it the package does not exist. */
 	unlinkat(state_fd, xasprintf("installed/%s/info", p->name), 0);
 	remove_tree_at(state_fd, xasprintf("installed/%s", p->name));
 	for (size_t i = 0; i < ninstalled; i++)
 		if (installed[i] == p || !strcmp(installed[i]->name, p->name)) {
+			owners_drop(installed[i]);
 			memmove(installed + i, installed + i + 1, (ninstalled - i - 1) * sizeof *installed);
 			ninstalled--;
 			break;
@@ -701,6 +732,8 @@ void transaction_recover(void)
 		}
 		fs_forget();
 		db_reload();
+		owners = (map){ 0 };
+		owners_ready = false;
 	}
 	if (!faccessat(state_fd, "replaced", F_OK, 0))
 		remove_tree_at(state_fd, "replaced");
