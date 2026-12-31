@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -63,6 +64,74 @@ class BuildDeadline(unittest.TestCase):
                     mock.patch("subprocess.Popen", side_effect=AssertionError("started after deadline")):
                 self.assertEqual(main(), status)
 
+    def test_deadline_expires_while_preparing_next_launch(self):
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        clock = SimpleNamespace(monotonic=lambda: 0)
+
+        class SlowRecipe:
+            @property
+            def hash(self):
+                clock.monotonic = lambda: 60
+                return "fixture"
+
+        plan = {"demo": SlowRecipe()}, {}, {}, ["demo"], {"demo": set()}, set()
+        with mock.patch.dict(main.__globals__, time=clock, survey=lambda _: plan), \
+                mock.patch.object(sys, "argv", ["buildall", "--time-limit", "1"]), \
+                mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
+                mock.patch("subprocess.Popen", side_effect=AssertionError("started after deadline")):
+            self.assertEqual(main(), 3)
+
+
+class BuildDispatch(unittest.TestCase):
+    def test_fill_slots_and_wait_for_dependencies(self):
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        edges = {"lib": set(), "app": {"lib"}, "other": set(), "extra": set()}
+        recipes = {n: SimpleNamespace(hash=n) for n in edges}
+        plan = recipes, {}, {}, list(edges), edges, set()
+        running, waits = [], []
+
+        def start(cmd):
+            name = cmd[-1]
+            running.append(name)
+            return SimpleNamespace(poll=lambda: None if name in running else 0)
+
+        def finish_one(*args):
+            waits.append(tuple(running))
+            running.pop()  # the second worker finishes before lib
+
+        # After the first slot frees up, load briefly prevents starting extra.
+        loads = iter([0, 2, 0])
+        with mock.patch.dict(main.__globals__, survey=lambda _: plan), \
+                mock.patch.object(sys, "argv", ["buildall", "-p", "2", "-l", "1"]), \
+                mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
+                mock.patch("subprocess.Popen", start), mock.patch("os.getloadavg", lambda: (next(loads), 0, 0)), \
+                mock.patch("os.waitid", finish_one), mock.patch("time.sleep", side_effect=[None]) as pause:
+            self.assertEqual(main(), 0)
+        pause.assert_called_once()
+        self.assertEqual(waits, [("lib", "other"), ("lib", "extra"), ("lib",), ("app",)])
+
+    def test_worker_failure_skips_dependent(self):
+        # Use a real child. Waiting for an exit must not consume its status.
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        edges = {"lib": set(), "app": {"lib"}}
+        recipes = {n: SimpleNamespace(hash=n) for n in edges}
+        plan = recipes, {}, {}, list(edges), edges, set()
+        started = []
+
+        def start(cmd):
+            started.append(cmd[-1])
+            return subprocess.Popen(["false"])
+
+        with mock.patch.dict(main.__globals__, survey=lambda _: plan, subprocess=SimpleNamespace(Popen=start)), \
+                mock.patch.object(sys, "argv", ["buildall"]), mock.patch.object(a, "make_dirs"), \
+                mock.patch.object(a, "say"), mock.patch("builtins.print") as output:
+            self.assertEqual(main(), 1)
+        self.assertEqual(started, ["lib"])
+        output.assert_any_call("skipped app: needs lib")
+
 
 class BuildCheck(unittest.TestCase):
     def test_check_rebuilds_up_to_date_packages(self):
@@ -86,6 +155,7 @@ class BuildCheck(unittest.TestCase):
         with mock.patch.dict(main.__globals__, time=clock, survey=survey,
                              subprocess=SimpleNamespace(Popen=Proc)), \
                 mock.patch.object(sys, "argv", ["buildall", "--check"]), \
+                mock.patch("os.waitid"), \
                 mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"):
             self.assertEqual(main(), 0)
         self.assertEqual(started, [[sys.executable, str(TOP / "tools/mkpkg"),
@@ -116,15 +186,16 @@ class BuildCheck(unittest.TestCase):
             built = {"kept"} if edited else set(seq)
             return recipes, {}, {}, seq, edges, built
 
-        def sleep(_):
+        def advance(*_):
             nonlocal elapsed
             elapsed += 6
 
-        clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep)
+        clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
         with mock.patch.dict(main.__globals__, time=clock, survey=survey,
                              changed=lambda n, _h: n == "app",
                              subprocess=SimpleNamespace(Popen=Proc)), \
                 mock.patch.object(sys, "argv", ["buildall", "--check"]), \
+                mock.patch("os.waitid", advance), \
                 mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"):
             self.assertEqual(main(), 0)
         self.assertEqual(started, ["kept", "lib", "app", "lib", "app"])
@@ -154,6 +225,7 @@ class BuildCheck(unittest.TestCase):
         with mock.patch.dict(main.__globals__, time=clock, survey=survey,
                              subprocess=SimpleNamespace(Popen=Proc, run=run)), \
                 mock.patch.object(sys, "argv", ["buildall", "--check", "--self-host"]), \
+                mock.patch("os.waitid"), \
                 mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
                 mock.patch.object(a, "seed_built", return_value=["app"]):
             self.assertEqual(main(), 0)
@@ -165,7 +237,6 @@ class BuildCheck(unittest.TestCase):
                      "native build test needs root and a stage1 seed")
 class NativeBuild(unittest.TestCase):
     def test_separate_overlay_through_compilation_and_strip(self):
-        import subprocess
         with tempfile.TemporaryDirectory(dir=a.BUILD) as tmp:
             build = Path(tmp)
             (build / "stage1").symlink_to(a.STAGE1)
