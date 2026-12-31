@@ -187,10 +187,10 @@ the checkout's dispatcher. LibreOffice used the explicit loader instead.
 
 | Program | Observed result |
 | --- | --- |
-| Debian git 2.47.3 | Version and rev-parse in the checkout succeeded. Network and credential helpers untested. |
+| Debian git 2.47.3 | Version and rev-parse passed. In a temporary repository, init, add and show :hello.txt returned the staged contents. Network and credential helpers untested. |
 | Debian htop 3.4.1 and Ubuntu htop 3.3.0 | Both version probes passed. Debian drew the terminal UI and exited 0 on q. |
-| GIMP 3.0.4 | Version passed. The batch attempt stopped because GTK could not open a display. |
-| VLC 3.0.24 | Version passed. Dummy interface with vlc://quit exited 0 with bus warnings. Playback untested. |
+| GIMP 3.0.4 | Version passed. The graphical binary needed a display even in batch mode. GIMP Console and Script-Fu created a 91×53 image, reported those dimensions and deleted it. The batch exited 0 with a GLib assertion and font warnings. |
+| VLC 3.0.24 | Version and dummy quit passed. The WAV demuxer and raw audio decoder reached EOF on a one-second silent file with dummy output. D-Bus and global hotkeys failed. Audible playback untested. |
 | LibreOffice 26.8.3.1 | The missing registry caused a UNO exception. With the packaged default, a clean 295-package install and refresh passed --version and --help. Seven desktop entries validated and removal cleaned the tree and links. Headless text-to-PDF conversion exited 1 without a PDF. Editing untested. |
 | QTerminal 2.1.0 (Qt 6) | Version passed and offscreen -e /usr/bin/true exited 0 with D-Bus and translation warnings. |
 | XTerm 398 (X11) | -version passed. Launch selected Xwayland 24.1.6, which could not open a local socket. |
@@ -198,6 +198,19 @@ the checkout's dispatcher. LibreOffice used the explicit loader instead.
 | appimagetool build 370 AppImage | Extraction and AppRun --version passed using ISO Bash. |
 | LocalSend 1.19.1 AppImage | Reproduced missing AppRun.env. The private interpreter fix reached GTK, then display connection failed. |
 | Joplin 3.7.27 (Electron AppImage) | Direct payload failed to locate ICU data. A separate path experiment got as far as a denied bus socket. No successful Electron launch. |
+
+The GIMP Console probe used the private loader and a temporary plug-in
+directory with a copy of Script-Fu pointed at the test interpreter bridge.
+This kept the child process on the same Debian runtime. The graphical
+editor still needs a session test.
+
+Font choices differed even with the same ISO font files and configuration.
+With `FONTCONFIG_SYSROOT` pointing at a temporary copy of the layout,
+Andesite Fontconfig 2.18.4 chose WenQuanYi Micro Hei for `fc-match sans`.
+Debian 2.15.0 chose JetBrains Mono and warned about unsupported constants.
+Both selected JetBrains Mono for monospace and Noto Color Emoji for emoji.
+Check the configuration against the older library before promising matching
+font preferences.
 
 The AppImage downloads matched upstream GitHub asset digests for these
 tests. There is no AppImage signature verification in the handler. Never
