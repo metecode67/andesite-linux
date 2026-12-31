@@ -5,7 +5,8 @@ defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with i
 
 ## A new package
 
-1. Write the recipe:
+1. Write the recipe. Here is the [GNU which recipe](../packages/which/recipe.sh)
+   with its checksum left for the next step:
 
    ```sh
    name=which
@@ -19,8 +20,9 @@ defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with i
    depends=(musl)
 
    build() {
-   	./configure --prefix=/usr
-   	make
+       # which 2.26 has a pre-C23 getopt declaration on musl.
+       ./configure --prefix=/usr CFLAGS="$CFLAGS -std=gnu17"
+       make
    }
    package() { make DESTDIR="$PKG" install; }
    ```
