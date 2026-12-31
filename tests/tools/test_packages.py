@@ -175,6 +175,12 @@ runpy.run_path("tools/buildall", run_name="__main__")
         self.assertEqual(self.tool("buildall", "-n"),
                          "ok    another 1-1\nok    cached 1-1\nok    unrelated 1-1\n")
 
+    def test_check_plans_to_rebuild_built_package(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c", "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        self.assertEqual(self.tool("buildall", "-n"), "ok    app 1-1\n")
+        self.assertEqual(self.tool("buildall", "-n", "--check"), "build app 1-1\n")
+
     def test_ties_use_output_name_and_real_packages_win(self):
         self.recipe("bundle", "subpackages=(zzz)\nprovides_zzz=(api)\npackage_zzz() { :; }")
         self.recipe("lib", "provides=(api)")
