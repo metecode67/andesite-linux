@@ -62,6 +62,17 @@ static char *doc_name(Doc *d)
 
 static gboolean modified(Doc *d) { return gtk_text_buffer_get_modified(GTK_TEXT_BUFFER(d->buffer)); }
 
+/* Shorten a folder inside the home directory to ~, but not a sibling whose
+ * name merely starts with the same characters (for example /home/alice2). */
+static char *short_directory(const char *dir)
+{
+  const char *home = g_get_home_dir();
+  size_t n = strlen(home);
+  if (g_str_has_prefix(dir, home) && (dir[n] == '\0' || dir[n] == '/' || (n == 1 && home[0] == '/')))
+    return g_strconcat("~", dir + n, NULL);
+  return g_strdup(dir);
+}
+
 static void update_position(Editor *e)
 {
   Doc *d = current(e);
@@ -93,9 +104,8 @@ static void update_title(Doc *d)
     return;
   Editor *e = d->editor;
   g_autofree char *title = g_strconcat(modified(d) ? "• " : "", name, NULL);
-  const char *home = g_get_home_dir();
   g_autofree char *dir = f && g_file_peek_path(f) ? g_path_get_dirname(g_file_peek_path(f)) : NULL;
-  g_autofree char *shown = !dir ? g_strdup(modified(d) ? "Not saved" : "") : g_str_has_prefix(dir, home) ? g_strconcat("~", dir + strlen(home), NULL) : g_strdup(dir);
+  g_autofree char *shown = !dir ? g_strdup(modified(d) ? "Not saved" : "") : short_directory(dir);
   gtk_window_set_title(GTK_WINDOW(e->window), title);
   adw_window_title_set_title(ADW_WINDOW_TITLE(e->title), title);
   adw_window_title_set_subtitle(ADW_WINDOW_TITLE(e->title), shown);

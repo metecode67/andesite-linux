@@ -63,6 +63,7 @@ typedef struct {
   GHashTable *apps;               /* executable name -> GAppInfo */
   GHashTable *users;              /* uid -> name */
   GHashTable *old;                /* pid -> Proc */
+  guint64 old_total;              /* machine CPU ticks at the last process list update */
   Machine last;
   gint64 last_time;
   Graph cpu, memory, disk, net;
@@ -262,6 +263,8 @@ static void refresh_list(Monitor *m, guint64 ticks)
     g_hash_table_insert(m->old, GINT_TO_POINTER(((Proc *)now->pdata[i])->pid), now->pdata[i]);
   /* The list view keeps the row at the top in sight when the order changes. Somebody
    * who looks at the top wants to see the busiest, not the row that was there. */
+  if (!m->list || !m->sorter || !m->selection)
+    return;
   GtkAdjustment *a = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(m->list));
   gboolean top = !a || gtk_adjustment_get_value(a) < 1 || !m->last_time || m->at_top;
   gtk_sorter_changed(m->sorter, GTK_SORTER_CHANGE_DIFFERENT);
@@ -271,6 +274,18 @@ static void refresh_list(Monitor *m, guint64 ticks)
     if (a)
       gtk_adjustment_set_value(a, 0);
   }
+}
+
+/* The process list is not refreshed while it is hidden. When it becomes visible
+ * again, compare the new snapshot with the previous one over the whole time that
+ * passed, not over one second, or every busy process looks stuck at 100%. */
+static void refresh_processes(Monitor *m, gboolean visible, const Machine *now)
+{
+  if (!visible && m->last_time)
+    return;
+  guint64 ticks = m->old_total && now->all_total > m->old_total ? now->all_total - m->old_total : 0;
+  refresh_list(m, ticks);
+  m->old_total = now->all_total;
 }
 
 static char *rate(double bytes)
@@ -315,8 +330,7 @@ static gboolean refresh(gpointer data)
     guint64 d = now.total[i] - m->last.total[i];
     m->cores[i] = m->last_time && d ? 100.0 * (now.busy[i] - m->last.busy[i]) / d : 0;
   }
-  if (gtk_widget_get_mapped(m->list) || !m->last_time)
-    refresh_list(m, m->last_time ? ticks : 0);
+  refresh_processes(m, gtk_widget_get_mapped(m->list), &now);
   if (m->last_time) {
     double rd = per_second(now.disk_read, m->last.disk_read, secs), wr = per_second(now.disk_written, m->last.disk_written, secs);
     double rx = per_second(now.net_received, m->last.net_received, secs), tx = per_second(now.net_sent, m->last.net_sent, secs);
