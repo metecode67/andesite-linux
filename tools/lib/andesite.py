@@ -1014,6 +1014,23 @@ def signing_key():
     return sec
 
 
+def index_header(head, changed):
+    """Keep unchanged indexes stable and advance even within one clock tick."""
+    previous = 0
+    if head.startswith("serial = "):
+        match = re.fullmatch(r"serial = 0*([0-9]{1,20})", head)
+        if not match or int(match[1]) >= 1 << 64:
+            raise Error("invalid repository index serial")
+        if not changed:
+            return head
+        previous = int(match[1])
+    # Quarry stores an unsigned 64-bit serial and rejects older indexes.
+    serial = max(int(time.time()), previous + 1)
+    if serial >= 1 << 64:
+        raise Error("repository index serial exhausted")
+    return f"serial = {serial}"
+
+
 def update_index(repo=None, published=None):
     """Bring andesite.db up to date with the packages present, and sign it.
 
@@ -1062,9 +1079,8 @@ def update_index(repo=None, published=None):
         blocks[name] = (ver, text)
         new_stamps[q.name] = [stamp, text]
     body = "\n".join(blocks[n][1] for n in sorted(blocks))
-    # quarry refuses an index with a lower serial than the one it has.
     head, _, was = db.read_text().partition("\n\n") if db.exists() else ("", "", "")
-    serial = head if was == body and head.startswith("serial = ") else f"serial = {int(time.time())}"
+    serial = index_header(head, was != body)
     data = f"{serial}\n\n{body}".encode()
     sig = repo / (DB + ".sig")
     # ANDESITE_UNSIGNED: machines that only build packages need not have the secret key.
