@@ -217,6 +217,17 @@ def shell(d):
             d.bus.said = []
             d.bus.type(d.bus.tree(p.pid).find("search box", "Search"), "storage")
             yield "start menu: what Enter opens is announced", d.bus.hears("Storage")
+    d.call("org.andesite.Shell1", "/org/andesite/Shell1", "org.andesite.Shell1", "ShowOsd", "(sd)", "volume", 0.5)
+    yield "on-screen display: a change is announced", d.bus.hears("Volume 50%")
+    d.bus.said = []
+    for value in (0.1, 0.2, 0.3, 0.4, 0.9):
+        d.call("org.andesite.Shell1", "/org/andesite/Shell1", "org.andesite.Shell1", "ShowOsd", "(sd)", "volume", value)
+    end = time.time() + 0.5
+    while time.time() < end:
+        GLib.MainContext.default().iteration(False)
+        time.sleep(0.01)
+    said = list(d.bus.said)
+    yield f"on-screen display: key repeats announce only the last value ({said})", len(said) == 1 and "Volume 90%" in said[0]
 
 
 def reader(d):
