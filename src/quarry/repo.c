@@ -293,17 +293,22 @@ int repos_sync(void)
 	return failed;
 }
 
-void repos_load(void)
+bool repos_load(void)
 {
+	bool loaded = false;
 	int dir = fs_dir(STATE_DIR "/repos", false);
 	for (size_t i = 0; i < nrepos; i++) {
 		size_t len;
 		char *db = dir < 0 ? NULL : read_at(dir, xasprintf("%s.db", repos[i].name), &len);
-		if (db)
+		if (db && len) {
 			repo_parse(&repos[i], db, len);
+			/* A synced repository can have just a serial and no packages. */
+			loaded = true;
+		}
 	}
 	if (dir >= 0)
 		close(dir);
+	return loaded;
 }
 
 pkg *repo_find(const char *name)

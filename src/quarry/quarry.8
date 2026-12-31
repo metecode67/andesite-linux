@@ -112,6 +112,12 @@ Do not run install scripts.
 With
 .Cm upgrade ,
 use the indexes already present.
+If there is no cached index, the command fails and suggests running
+.Cm quarry sync .
+This option cannot be combined with
+.Fl -repo
+for an upgrade because a one-off repository has no cached index.
+Package archives may still be downloaded.
 .It Fl -no-sync
 Do not force data to disk.
 For building images; unsafe on a running system.
