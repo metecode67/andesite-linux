@@ -449,13 +449,67 @@ static void offer_delete(FilesJob *j, const char *why)
   confirm_delete(j->parent, g_strv_builder_end(b), why);
 }
 
+/* Listing the trash can take time on a full or slow drive. Count it in a
+ * worker, then ask on the main loop; a destroyed window cancels the request. */
+typedef struct {
+  GWeakRef parent;
+  GCancellable *cancel;
+  char **paths;
+} EmptyTrash;
+
+static void empty_trash_free(gpointer p)
+{
+  EmptyTrash *e = p;
+  g_weak_ref_clear(&e->parent);
+  g_clear_object(&e->cancel);
+  g_strfreev(e->paths);
+  g_free(e);
+}
+
+static void empty_trash_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+  EmptyTrash *e = data;
+  if (g_cancellable_is_cancelled(cancel)) {
+    g_task_return_boolean(task, FALSE);
+    return;
+  }
+  g_autoptr(GPtrArray) items = trash_list();
+  if (g_cancellable_is_cancelled(cancel)) {
+    g_task_return_boolean(task, FALSE);
+    return;
+  }
+  e->paths = g_new0(char *, items->len + 1);
+  for (guint i = 0; i < items->len; i++)
+    e->paths[i] = g_strdup(((TrashItem *)items->pdata[i])->path);
+  g_task_return_boolean(task, TRUE);
+}
+
+static void on_empty_trash_listed(GObject *source, GAsyncResult *res, gpointer data)
+{
+  GTask *task = G_TASK(res);
+  EmptyTrash *e = g_task_get_task_data(task);
+  gboolean ok = g_task_propagate_boolean(task, NULL);
+  GtkWidget *parent = g_weak_ref_get(&e->parent);
+  if (!parent)
+    return;
+  g_object_set_data(G_OBJECT(parent), "files-empty-trash", NULL);
+  if (ok && !g_cancellable_is_cancelled(e->cancel))
+    confirm_delete(parent, g_steal_pointer(&e->paths), NULL);
+  g_object_unref(parent);
+}
+
 void files_jobs_empty_trash(GtkWidget *parent)
 {
-  g_autoptr(GPtrArray) items = trash_list();
-  char **paths = g_new0(char *, items->len + 1);
-  for (guint i = 0; i < items->len; i++)
-    paths[i] = g_strdup(((TrashItem *)items->pdata[i])->path);
-  confirm_delete(parent, paths, NULL);
+  if (!parent || g_object_get_data(G_OBJECT(parent), "files-empty-trash"))
+    return;
+  EmptyTrash *e = g_new0(EmptyTrash, 1);
+  g_weak_ref_init(&e->parent, parent);
+  e->cancel = g_cancellable_new();
+  g_object_set_data_full(G_OBJECT(parent), "files-empty-trash", g_object_ref(e->cancel), g_object_unref);
+  g_signal_connect_object(parent, "destroy", G_CALLBACK(g_cancellable_cancel), e->cancel, G_CONNECT_SWAPPED);
+  g_autoptr(GTask) task = g_task_new(NULL, e->cancel, on_empty_trash_listed, NULL);
+  g_task_set_task_data(task, e, empty_trash_free);
+  g_task_run_in_thread(task, empty_trash_thread);
 }
 
 /* --- Undo ---------------------------------------------------------------- */

@@ -11,3 +11,7 @@ test('file operations', executable('test-ops', 'test-ops.c', 'ops.c', dependenci
     link_args: ['-Wl,--wrap=g_cancellable_set_error_if_cancelled', '-Wl,--wrap=fsync', '-Wl,--wrap=dup', '-Wl,--wrap=utimensat']),
   protocol: 'tap', timeout: 300)
 test('name sorting', executable('test-name-sort', 'test-name-sort.c', 'name-sort.c', dependencies: gio), protocol: 'tap')
+if desktop_tests
+  jobs_test = executable('test-jobs', 'test-jobs.c', 'jobs.c', 'ops.c', dependencies: [andesite_dep])
+  test('empty trash', test_session, args: [jobs_test], env: ['G_DEBUG=fatal-criticals'], timeout: 45)
+endif
