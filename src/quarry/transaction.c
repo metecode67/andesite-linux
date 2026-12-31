@@ -529,6 +529,14 @@ static void flush_disk(void)
 /* Remove what the old manifest has and the new one (if any) does not. */
 static void remove_old_files(manifest *old, manifest *new, const list *conf)
 {
+	map landed = { 0 }; /* where files of the new version really are, if a link leads there */
+	for (size_t k = 0; new && k < new->n; k++) {
+		char *real = new->e[k].type == 'd' ? NULL : fs_real(new->e[k].path);
+		if (real && strcmp(real, new->e[k].path))
+			map_set(&landed, real, real);
+		else
+			free(real);
+	}
 	for (size_t k = old->n; k-- > 0;) { /* backwards: contents before directories */
 		entry *e = &old->e[k];
 		const char *base;
@@ -552,9 +560,9 @@ static void remove_old_files(manifest *old, manifest *new, const list *conf)
 			warn("/%s has become a directory; left alone", e->path);
 			continue;
 		}
-		/* Reached through a link: the real file may be another package's. */
+		/* Reached through a link: the real file may be another package's, or one just installed. */
 		char *real = fs_real(e->path);
-		if (map_get(&moving, real))
+		if (map_get(&landed, real) || map_get(&moving, real))
 			continue;
 		if (strcmp(real, e->path) && ((new && map_get(&new->index, real)) || owned_by_other(NULL, real)))
 			continue;

@@ -904,6 +904,16 @@ class Upgrades(Base):
         self.q("remove", "b")
         self.assertFalse((self.root / "usr").exists())
 
+    def test_link_becomes_directory(self):
+        self.pkg("a", "1-1", files={"usr/lib/a-1/x": F("1"), "usr/lib/a-1/y": F("1"), "usr/lib/a": L("a-1")})
+        self.install("a")
+        self.pkg("a", "2-1", files={"usr/lib/a/x": F("2"), "usr/lib/a/z": F("2")})
+        self.index()
+        self.r("upgrade")
+        self.assertEqual((self.read("usr/lib/a/x"), self.read("usr/lib/a/z")), ("2", "2"))
+        self.assertFalse((self.root / "usr/lib/a/y").exists())
+        self.assert_clean()
+
     def test_conffile_moves_between_packages(self):
         # Which of the two comes first in the transaction must not matter.
         for first, second in (("a", "b"), ("b", "a")):
