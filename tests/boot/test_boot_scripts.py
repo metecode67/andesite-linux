@@ -88,6 +88,29 @@ class BootScripts(unittest.TestCase):
         # The login screen waits for this. It used to be eight processes for a line.
         self.assertEqual(self.log.read_text().split(), ["mkdir"] * 4 + ["chmod"])
 
+    def test_login_screen_waits_only_for_what_it_needs(self):
+        """Any other service may take its time, or hang until dinit gives up on it after a minute."""
+        top = INIT.parents[1]
+        files = {f.name: f for f in (INIT / "services").iterdir()}
+        files.update({name: top / path for name, path in {
+            "andesited": "src/shell/daemon/andesited.dinit.in", "dbus": "packages/dbus/dbus",
+            "dhcpcd": "packages/dhcpcd/dhcpcd.service", "greeter": "src/shell/greeter/greeter.service",
+            "iwd": "packages/iwd/iwd.service", "seatd": "packages/seatd/seatd.service",
+            "splash": "packages/andesite-splash/splash", "syslogd": "packages/sysklogd/syslogd",
+            "udevd": "packages/eudev/udevd"}.items()})
+        waits, todo = set(), ["greeter"]
+        while todo:
+            found = re.findall(r"^(?:depends-on|depends-ms|waits-for|after)\s*[:=]\s*(\S+)", files[todo.pop()].read_text(), re.M)
+            todo += set(found) - waits
+            waits |= set(found)
+        early = set((INIT / "services/sysinit").read_text().split()) & set(files)
+        self.assertEqual(waits - early, {"sysinit", "early-fs", "root-fs", "udevd", "udev-coldplug", "splash", "dbus",
+                                         "seatd", "andesited",
+                                         # andesited comes after these; dinit only starts them.
+                                         "dhcpcd", "iwd"})
+        # Decides about the automatic login of the live system, which the login screen reads.
+        self.assertIn("before: greeter\n", (top / "image/live/usr/lib/dinit.d/live-setup").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,6 +42,8 @@ the installer puts administrators.
 5. `login` starts the login prompts on tty1 to tty6, the graphical login if it is
    installed, and prompts on serial lines named by `console=ttyS0` and the like on
    the kernel command line.
+   The graphical login starts as soon as the services it names are there; it does not
+   wait for the others of step 3 and 4.
 
 At shutdown the services stop in the reverse order; then
 `/usr/lib/dinit/shutdown-hook` turns off swap and unmounts the file systems.
