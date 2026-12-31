@@ -66,6 +66,9 @@ sha256=("{sha256(GOOD).hexdigest()}")
         return subprocess.run([TOP / "tools/fetch", *args, "package"], env=self.env,
                               capture_output=True, text=True, timeout=20)
 
+    def rename_source(self, alias):
+        self.recipe.write_text(self.recipe.read_text().replace('sources=("', f'sources=("{alias}::'))
+
     def test_primary_success_stops_and_cached_fetch_does_not_download(self):
         result = self.fetch()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -103,6 +106,40 @@ sha256=("{sha256(GOOD).hexdigest()}")
         self.assertEqual(self.requests, ["/upstream/" + SOURCE, "/mirror/" + SOURCE])
         self.assertEqual(self.dest.read_bytes(), GOOD)
         self.assertFalse(self.mismatch.exists())
+
+    def test_mirror_uses_recipe_cache_filename_for_renamed_sources(self):
+        alias = "package+1.tar.gz"
+        self.rename_source(alias)
+        self.responses = {"/mirror/package%2B1.tar.gz": GOOD}
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE, "/mirror/package%2B1.tar.gz"])
+        self.assertEqual(self.dest.with_name(alias).read_bytes(), GOOD)
+
+    def test_legacy_upstream_basename_mirror_still_works_for_renamed_sources(self):
+        alias = "package-1.tar.gz"
+        self.rename_source(alias)
+        del self.responses["/upstream/" + SOURCE]
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE, "/mirror/" + alias, "/mirror/" + SOURCE])
+        self.assertEqual(self.dest.with_name(alias).read_bytes(), GOOD)
+
+    def test_hash_mode_does_not_pin_an_unrelated_legacy_basename(self):
+        alias = "package-1.tar.gz"
+        self.rename_source(alias)
+        self.responses = {"/mirror/" + SOURCE: b"another project, same upstream basename"}
+        result = self.fetch("--hash")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE, "/mirror/" + alias])
+        self.assertFalse(self.dest.with_name(alias).exists())
+
+    def test_query_string_is_not_part_of_the_mirror_filename(self):
+        self.recipe.write_text(self.recipe.read_text().replace(SOURCE, SOURCE + "?download=1"))
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE + "?download=1", "/mirror/" + SOURCE])
+        self.assertEqual(self.dest.read_bytes(), GOOD)
 
     def test_cache_mismatch_replaced_and_preserved_for_diagnosis(self):
         self.dest.parent.mkdir(parents=True)
