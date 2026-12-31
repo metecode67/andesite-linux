@@ -229,6 +229,64 @@ static void test_keys_escape_sequences(void)
 	close(tin[1]);
 }
 
+/* Linux tty1 uses ESC [[ A through ESC [[ E for F1 through F5.
+ * Neither the function key nor a malformed prefix should eat typed input. */
+static void test_keys_linux_function_sequences(void)
+{
+	for (unsigned char key = 'A'; key <= 'E'; key++) {
+		for (size_t split = 0; split < 4; split++) {
+			int tin[2], tout[2];
+			char got[64];
+			unsigned char input[] = { 27, '[', '[', key, 'o', 'k', '\n' };
+			reset_globals();
+			assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tin) == 0);
+			assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tout) == 0);
+			tty = tin[0];
+			asker = tout[0];
+			if (split) {
+				assert(write(tin[1], input, split) == (ssize_t)split);
+				keys();
+				assert(secret_len == 0);
+			}
+			assert(write(tin[1], input + split, sizeof input - split) ==
+			       (ssize_t)(sizeof input - split));
+			keys();
+			assert(asker == -1);
+			assert(read_all(tout[1], got, sizeof got) == 3);
+			assert(strcmp(got, "ok\n") == 0);
+			assert(secret_len == 0);
+			close(tin[1]);
+			close(tout[1]);
+		}
+	}
+
+	/* A truncated or malformed key must not silently eat the next real
+	 * input, even if the first letter could finish an escape sequence. */
+	for (int expired = 0; expired <= 1; expired++) {
+		int tin[2], tout[2];
+		char got[64];
+		const char *typed = expired ? "Able\n" : "xyz\n";
+		reset_globals();
+		assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tin) == 0);
+		assert(socketpair(AF_UNIX, SOCK_STREAM, 0, tout) == 0);
+		tty = tin[0];
+		asker = tout[0];
+		assert(write(tin[1], "\x1b[[", 3) == 3);
+		keys();
+		assert(secret_len == 0);
+		if (expired)
+			keys_timeout();
+		assert(!hidden);
+		assert(write(tin[1], typed, strlen(typed)) == (ssize_t)strlen(typed));
+		keys();
+		assert(asker == -1);
+		assert(read_all(tout[1], got, sizeof got) == (ssize_t)strlen(typed));
+		assert(strcmp(got, typed) == 0);
+		close(tin[1]);
+		close(tout[1]);
+	}
+}
+
 static ssize_t simple_command(const char *line, char *reply, size_t size)
 {
 	int c[2];
@@ -447,6 +505,7 @@ int main(void)
 	test_keys_passphrase();
 	test_keys_without_asker();
 	test_keys_escape_sequences();
+	test_keys_linux_function_sequences();
 	test_commands();
 	test_hide_show();
 	test_scale_background();

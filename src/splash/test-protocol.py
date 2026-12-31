@@ -172,6 +172,8 @@ def run(binary, run_dir, dev_dir, master, slave):
     t.ask("password", "Clear the line", b"discard\x15ok\x7f!\n", b"o!")
     t.ask("retry", "Try again", b"caf\xc3\xa9\n", b"caf\xc3\xa9")
     t.expect_pty("That was not right. Try again: ")
+    # The Linux console's F1-F5 sequences are not passphrase characters.
+    t.ask("password", "Function key", b"\x1b[[Aok\x1b[[E\n", b"ok")
 
     t.quit()
 
