@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -465,6 +466,31 @@ class Users(Base):
         log = (self.t / "log").read_text()
         for word in ("reset", "hunter2"):
             self.assertNotIn(word, log)
+
+    def test_password_wait_does_not_block_daemon(self):
+        self.unlock(self.anna)
+        (self.root / "etc/shadow.lock").write_text(f"{os.getpid()}\n")
+        out = {}
+
+        def change():
+            try:
+                self.anna.call("Users.SetPassword", "sss", "ben", "", "new")
+                out["error"] = None
+            except CallError as e:
+                out["error"] = e.name
+
+        thread = threading.Thread(target=change)
+        thread.start()
+        worst = 0.0
+        while thread.is_alive():
+            start = time.monotonic()
+            self.ben.get("Host.OsName")
+            worst = max(worst, time.monotonic() - start)
+            time.sleep(0.01)
+        thread.join()
+        self.assertEqual(out.get("error"), "Failed")
+        self.assertLess(worst, 0.5, "another call waited for the shadow lock")
+        self.assertEqual((self.root / "etc/shadow.lock").read_text().strip(), str(os.getpid()))
 
     def test_names_and_admin(self):
         self.ben.signals(0)

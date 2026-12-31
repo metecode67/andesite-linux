@@ -131,7 +131,9 @@ static guint count_admins(void)
 static char *shadow_lock(void)
 {
 	char *lock = root_path("/etc/shadow.lock");
-	g_autofree char *mine = g_strdup_printf("%s.%d", lock, getpid()), *pid = g_strdup_printf("%d", getpid());
+	static gint serial;
+	g_autofree char *mine = g_strdup_printf("%s.%d.%u", lock, getpid(), g_atomic_int_add(&serial, 1)),
+			      *pid = g_strdup_printf("%d", getpid());
 	for (int tries = 0; tries < 20; tries++) {
 		unlink(mine);
 		int fd = open(mine, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
@@ -208,16 +210,73 @@ static gboolean store_password(const char *user, const char *password, GError **
 	return ok;
 }
 
+typedef struct { Call *c; char *name, *password; gboolean announce, changed_on_failure; } PasswordJob;
+
+static void password_job_free(gpointer p)
+{
+	PasswordJob *j = p;
+	wipe(j->password);
+	g_free(j->password);
+	g_free(j->name);
+	g_free(j);
+}
+
+static void password_thread(GTask *t, gpointer src, gpointer data, GCancellable *cancel)
+{
+	PasswordJob *j = data;
+	g_autoptr(GError) error = NULL;
+	if (!store_password(j->name, j->password, &error)) {
+		if (!error)
+			g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot store the password");
+		g_task_return_error(t, g_steal_pointer(&error));
+		return;
+	}
+	g_task_return_boolean(t, TRUE);
+}
+
+static void password_done(GObject *o, GAsyncResult *res, gpointer user)
+{
+	GTask *t = G_TASK(res);
+	PasswordJob *j = g_task_get_task_data(t);
+	g_autoptr(GError) error = NULL;
+	gboolean ok = g_task_propagate_boolean(t, &error);
+	if (ok) {
+		if (j->announce)
+			g_message("uid %u changed the password of %s", j->c->uid, j->name);
+		changed();
+		call_return(j->c, NULL);
+	} else {
+		if (j->changed_on_failure)
+			changed();
+		call_fail(j->c, ERR_FAILED, "%s", error ? error->message : "Cannot store the password");
+	}
+}
+
+/* The lock wait, hashing and disk write must not hold up the main loop. */
+static void store_password_async(Call *c, const char *name, const char *password, gboolean announce, gboolean changed_on_failure)
+{
+	PasswordJob *j = g_new0(PasswordJob, 1);
+	j->c = c;
+	j->name = g_strdup(name);
+	j->password = g_strdup(password);
+	j->announce = announce;
+	j->changed_on_failure = changed_on_failure;
+	g_autoptr(GTask) t = g_task_new(NULL, NULL, password_done, NULL);
+	g_task_set_task_data(t, j, password_job_free);
+	g_task_run_in_thread(t, password_thread);
+}
+
 typedef struct { Call *c; char *name, *password; } Creation;
 
 static void created(gboolean ok, const char *out, const char *err, gpointer user)
 {
 	Creation *n = user;
-	g_autoptr(GError) error = NULL;
-	if (ok && *n->password)
-		ok = store_password(n->name, n->password, &error);
-	changed();
-	run_answers_call(ok, "", error ? error->message : err, n->c);
+	if (ok && *n->password) {
+		store_password_async(n->c, n->name, n->password, FALSE, TRUE);
+	} else {
+		changed();
+		run_answers_call(ok, "", err, n->c);
+	}
 	wipe(n->password);
 	g_free(n->password);
 	g_free(n->name);
@@ -308,7 +367,6 @@ static void delete_user(Call *c)
 static void set_password(Call *c)
 {
 	const char *name, *old, *new;
-	g_autoptr(GError) error = NULL;
 	guint wait = 0;
 	g_variant_get(c->args, "(&s&s&s)", &name, &old, &new);
 	g_autoptr(User) u = person_arg(c, name);
@@ -325,13 +383,8 @@ static void set_password(Call *c)
 		return;
 	if (!valid_password(new))
 		call_fail(c, ERR_INVALID, *new ? "The new password has characters that are not allowed" : "The new password is empty");
-	else if (!store_password(name, new, &error))
-		call_fail(c, ERR_FAILED, "%s", error ? error->message : "Cannot store the password");
-	else {
-		g_message("uid %u changed the password of %s", c->uid, name);
-		changed();
-		call_return(c, NULL);
-	}
+	else
+		store_password_async(c, name, new, TRUE, FALSE);
 }
 
 static void set_full_name(Call *c)
