@@ -11,4 +11,5 @@ if ! /usr/lib/andesite/gpu-check; then export WLR_RENDERER=pixman GSK_RENDERER=c
 mkdir -p "$XDG_CONFIG_HOME/labwc"
 cp /usr/share/andesite/greeter/labwc/* "$XDG_CONFIG_HOME/labwc/"
 rm -f "$XDG_CONFIG_HOME/labwc/environment"
-exec labwc -C "$XDG_CONFIG_HOME/labwc" -s "/usr/lib/andesite/greeter-session-run $program"
+# The compositor needs the bus as well: it gives a screen reader its keys through it.
+exec dbus-run-session -- labwc -C "$XDG_CONFIG_HOME/labwc" -s "/usr/lib/andesite/greeter-session-run $program"

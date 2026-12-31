@@ -32,11 +32,12 @@ ROOT_PASSWORD=       # empty: root cannot log in, the administrator uses doas
 SSH=no               # yes: start the SSH server at boot
 AUTOLOGIN=no         # yes: the first user needs no password to log in
 COLOR_SCHEME= ACCENT= DESKTOP_STYLE= # look of the first user's desktop, for example dark, ember and dock
+SCREEN_READER=no     # yes: speech is on at the login screen and in the first user's desktop
 KERNEL_OPTIONS=      # added to the kernel command line
 REPO=                # default: the medium, else the configured repositories
 FINISH=              # reboot, poweroff or nothing; empty: ask, or nothing with an answer file
 ANSWER_KEYS="MODE DISK MOUNTS BOOT_DISK ENCRYPT PASSPHRASE SWAP HOSTNAME TIMEZONE KEYMAP XKB_LAYOUT XKB_VARIANT LANGUAGE PROFILE PACKAGES
-	USER_NAME USER_FULLNAME USER_PASSWORD USER_ADMIN ROOT_PASSWORD SSH AUTOLOGIN COLOR_SCHEME ACCENT DESKTOP_STYLE KERNEL_OPTIONS REPO FINISH"
+	USER_NAME USER_FULLNAME USER_PASSWORD USER_ADMIN ROOT_PASSWORD SSH AUTOLOGIN COLOR_SCHEME ACCENT DESKTOP_STYLE SCREEN_READER KERNEL_OPTIONS REPO FINISH"
 
 usage() {
 	cat <<U
@@ -316,6 +317,7 @@ validate() { # prints what is wrong
 	[[ $USER_ADMIN == @(yes|no) ]] || echo "USER_ADMIN must be yes or no"
 	[[ $SSH == @(yes|no) ]] || echo "SSH must be yes or no"
 	[[ $AUTOLOGIN == @(yes|no) ]] || echo "AUTOLOGIN must be yes or no"
+	[[ $SCREEN_READER == @(yes|no) ]] || echo "SCREEN_READER must be yes or no"
 	[[ $COLOR_SCHEME == @(|dark|light|auto) ]] || echo "COLOR_SCHEME must be dark, light or auto"
 	[[ $ACCENT == @(|ember|blue|teal|green|yellow|red|pink|purple|slate) ]] || echo "unknown ACCENT $ACCENT"
 	[[ $DESKTOP_STYLE == @(|taskbar|dock) ]] || echo "DESKTOP_STYLE must be taskbar or dock"
@@ -565,6 +567,12 @@ configure_system() {
 	fi
 	if [[ $SSH == yes ]]; then in_target service enable sshd || fail "Cannot enable the SSH server."; fi
 	if [[ $PROFILE == desktop ]]; then
+		if [[ $SCREEN_READER == yes ]]; then
+			g=$T/var/lib/greeter/config/glib-2.0/settings
+			mkdir -p "$g"
+			printf '[org/andesite/desktop]\nscreen-reader=true\n' >"$g/keyfile"
+			in_target chown -R greeter: /var/lib/greeter || fail "Cannot prepare the login screen."
+		fi
 		if [[ -z $USER_NAME ]]; then
 			: >"$T/etc/andesite/first-start" # the assistant makes the account
 		else
@@ -576,6 +584,7 @@ configure_system() {
 				[[ -z $COLOR_SCHEME ]] || echo "color-scheme='$COLOR_SCHEME'"
 				[[ -z $ACCENT ]] || echo "accent='$ACCENT'"
 				[[ -z $DESKTOP_STYLE ]] || echo "desktop-style='$DESKTOP_STYLE'"
+				[[ $SCREEN_READER != yes ]] || echo "screen-reader=true"
 				echo "setup-done=true"
 			} >"$g/keyfile"
 			chmod 700 "$T/home/$USER_NAME/.config"

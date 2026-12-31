@@ -154,6 +154,7 @@ doas andesite-install --answers ./answers --check
 | `USER_NAME`, `USER_FULLNAME`, `USER_PASSWORD` | the first user | none |
 | `USER_ADMIN` | may administer the system | `yes` |
 | `AUTOLOGIN` | log the first user in without a password | `no` |
+| `SCREEN_READER` | `yes`: speech is on at the graphical login screen and in the first user's desktop | `no` |
 | `ROOT_PASSWORD` | empty: root cannot log in | |
 | `SSH` | start the SSH server at boot | `no` |
 | `KERNEL_OPTIONS` | added to the kernel command line | |

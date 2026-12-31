@@ -7,6 +7,8 @@
     <keybind key="W-Return"><action name="None"/></keybind>
     <keybind key="A-F3"><action name="None"/></keybind>
     <keybind key="A-Space"><action name="None"/></keybind>
+    <keybind key="W-A-s"><action name="Execute" command="andesite-session screen-reader"/></keybind>
+    <screenReader>yes</screenReader>
   </keyboard>
   <windowRules><windowRule identifier="*" serverDecoration="no"/></windowRules>
 </labwc_config>

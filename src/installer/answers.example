@@ -23,6 +23,8 @@ USER_ADMIN=yes
 ROOT_PASSWORD=
 SSH=no
 AUTOLOGIN=no
+# yes: speech is on at the graphical login screen and for the first user
+SCREEN_READER=no
 KERNEL_OPTIONS=
 # reboot, poweroff or nothing
 FINISH=nothing

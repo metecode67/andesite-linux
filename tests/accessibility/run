@@ -204,6 +204,72 @@ def shell(d):
             yield "start menu: what Enter opens is announced", d.bus.hears("Storage")
 
 
+def reader(d):
+    """When the session runs the screen reader. Programs that only write down that they ran stand in for it and for the sound."""
+    places, ran = d.t / "stand-ins", d.t / "ran"
+    places.mkdir()
+    ran.write_text("")
+    for name, text in {
+        "orca": f"""#!/bin/sh
+echo start >>{ran}
+trap 'echo stop >>{ran}; exit 0' TERM
+while sleep 0.05; do
+    if rm {d.t}/crash 2>/dev/null; then kill -9 $$; fi
+    if rm {d.t}/quit 2>/dev/null; then exit 0; fi
+    if rm {d.t}/hang 2>/dev/null; then trap '' TERM; echo $$ >{d.t}/hangs; fi
+done
+""",
+        "pipewire": f"#!{sys.executable}\nimport os, socket, time\ns = socket.socket(socket.AF_UNIX)\n"
+                    "s.bind(os.environ['XDG_RUNTIME_DIR'] + '/pipewire-0')\ns.listen(50)\ntime.sleep(600)\n",
+        "wireplumber": f"#!/bin/sh\nwhile sleep 0.05; do if rm {d.t}/mute 2>/dev/null; then exit 0; fi; done\n",
+    }.items():
+        (places / name).write_text(text)
+        (places / name).chmod(0o755)
+    path = f"{places}:{os.environ['PATH']}"
+
+    def switch(*argv):
+        return d.start("shell/andesite-session", "screen-reader", *argv, PATH=path).wait(10)
+
+    def comes(*lines, seconds=10):
+        end = time.time() + seconds
+        while time.time() < end and ran.read_text().split() != list(lines):
+            time.sleep(0.05)
+        return ran.read_text().split() == list(lines)
+
+    def on():
+        return any("screen-reader=true" in p.read_text() for p in d.home.rglob("keyfile"))
+    d.start("shell/andesite-session", "greeter", "sleep", "600", PATH=path)
+    time.sleep(1)
+    yield "screen reader: silent until it is asked for", comes()
+    switched = switch() == 0 and on()
+    time.sleep(1)
+    yield "screen reader: waits until the compositor offers its keys", switched and comes()
+    d.session.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+                        GLib.Variant("(su)", ("org.freedesktop.a11y.Manager", 0)), None, 0, 5000, None)
+    yield "screen reader: then starts", comes("start")
+    (d.t / "crash").touch()
+    yield "screen reader: comes back after a crash", comes("start", "start") and on()
+    (d.t / "mute").touch()
+    time.sleep(1)
+    yield "screen reader: stays when a part of the sound ends", comes("start", "start") and on()
+    (d.t / "quit").touch()
+    time.sleep(1.5)
+    yield "screen reader: stays away when it was told to quit", comes("start", "start") and not on()
+    yield "screen reader: turned on and off", switch("on") == 0 and comes(*["start"] * 3) and switch("off") == 0 and comes(*["start"] * 3, "stop") and not on()
+    hangs = d.t / "hangs"
+    switch("on")
+    (d.t / "hang").touch()
+    d.wait(hangs.exists)
+    switch("off")
+    end = time.time() + 10
+    while time.time() < end and Path(f"/proc/{hangs.read_text().strip()}").exists():
+        time.sleep(0.1)
+    yield "screen reader: ends even when it hangs", not Path(f"/proc/{hangs.read_text().strip()}").exists()
+    (places / "orca").unlink()
+    missing = d.start("shell/andesite-session", "screen-reader", PATH=str(places)).wait(10)
+    yield "screen reader: says so when it is not installed", missing == 1 and not on()
+
+
 def screenshots(d):
     """Drive the same D-Bus entry used by Print, with predictable frames on the private desktop."""
     tools = d.t / "screenshot-tools"
@@ -246,7 +312,7 @@ def screenshots(d):
 GROUPS = [app("apps/andesite-calculator"), app("apps/andesite-image-viewer"), app("apps/andesite-monitor"), editor, files, settings,
           app("software/andesite-software"), app("browser/andesite-browser"), app("setup/andesite-welcome", ANDESITE_WELCOME="1"),
           flow("setup/andesite-setup", "src/shell/setup/assistant.c"), flow("setup/andesite-installer", "src/shell/setup/installer.c"),
-          greeter, shell, dock, screenshots]
+          greeter, shell, dock, screenshots, reader]
 
 
 def visit(number):

@@ -1,0 +1,546 @@
+Give the screen reader Orca the keys for its commands, over D-Bus.
+
+On Wayland a program sees only the keys that are for it. Orca asks the compositor
+for the others through org.freedesktop.a11y.Manager, which only GNOME's Mutter
+answers. This is the same interface for labwc, written for Andesite. It is off
+unless rc.xml has <keyboard><screenReader>yes</screenReader>, and answers nobody
+but the program that has Orca's name on the bus. While the screen is locked it
+passes nothing on: Orca says the keys it sees, and those are a password.
+Not upstream.
+
+--- a/docs/labwc-config.5.scd
++++ b/docs/labwc-config.5.scd
+@@ -907,6 +907,12 @@ overrideInhibition="">*
+ 	Set the delay before keypresses are repeated in milliseconds.
+ 	Default is 600.
+ 
++*<keyboard><screenReader>* [yes|no]
++	Offer the D-Bus interface org.freedesktop.a11y.KeyboardMonitor, through
++	which the screen reader Orca gets the keys for its commands. Orca, and
++	no other program, then sees all keys. Start it after this is set.
++	Default is no.
++
+ ## MOUSE
+ 
+ This section relates to mice and touchpads - which are both considered pointer
+--- a/docs/rc.xml.all
++++ b/docs/rc.xml.all
+@@ -273,6 +273,8 @@
+     <layoutScope>global</layoutScope>
+     <repeatRate>25</repeatRate>
+     <repeatDelay>600</repeatDelay>
++    <!-- Give keys to the screen reader Orca -->
++    <screenReader>no</screenReader>
+     <keybind key="A-Tab">
+       <action name="NextWindow" />
+     </keybind>
+--- a/include/config/rcxml.h
++++ b/include/config/rcxml.h
+@@ -133,6 +133,7 @@ struct rcxml {
+ 	int repeat_delay;
+ 	enum lab_tristate kb_numlock_enable;
+ 	bool kb_layout_per_window;
++	bool kb_screen_reader;
+ 	struct wl_list keybinds;   /* struct keybind.link */
+ 
+ 	/* mouse */
+--- /dev/null
++++ b/include/input/a11y.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_A11Y_H
++#define LABWC_A11Y_H
++
++#include <stdbool.h>
++
++struct keyboard;
++struct wlr_keyboard_key_event;
++
++/*
++ * Keys for a screen reader: on Wayland it cannot see those that go to other
++ * programs. This is the D-Bus interface org.freedesktop.a11y.KeyboardMonitor,
++ * which Orca uses through libatspi. It exists only while the configuration has
++ * <keyboard><screenReader>yes</screenReader>.
++ */
++
++/* Start or stop, as the configuration says. */
++void a11y_reconfigure(void);
++void a11y_finish(void);
++
++/* Returns true if the key is for the screen reader alone. */
++bool a11y_handle_key(struct keyboard *keyboard,
++	struct wlr_keyboard_key_event *event);
++
++#endif /* LABWC_A11Y_H */
+--- a/meson.build
++++ b/meson.build
+@@ -69,6 +69,7 @@ drm_full = dependency('libdrm', required: wlroots.get_variable('have_drm_backend
+ drm = drm_full.partial_dependency(compile_args: true, includes: true)
+ xml2 = dependency('libxml-2.0')
+ glib = dependency('glib-2.0')
++gio = dependency('gio-2.0', version: '>=2.72')
+ cairo = dependency('cairo')
+ pangocairo = dependency('pangocairo')
+ input = dependency('libinput', version: '>=1.26', required: wlroots.get_variable('have_libinput_backend') == 'true')
+@@ -167,6 +168,7 @@ labwc_deps = [
+   xcb_icccm,
+   xml2,
+   glib,
++  gio,
+   cairo,
+   drm,
+   pangocairo,
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1270,6 +1270,8 @@ entry(xmlNode *node, char *nodename, char *content)
+ 		rc.repeat_rate = atoi(content);
+ 	} else if (!strcasecmp(nodename, "repeatDelay.keyboard")) {
+ 		rc.repeat_delay = atoi(content);
++	} else if (!strcasecmp(nodename, "screenReader.keyboard")) {
++		set_bool(content, &rc.kb_screen_reader);
+ 	} else if (!strcasecmp(nodename, "numlock.keyboard")) {
+ 		bool value;
+ 		set_bool(content, &value);
+@@ -1616,6 +1618,7 @@ rcxml_init(void)
+ 	rc.repeat_delay = 600;
+ 	rc.kb_numlock_enable = LAB_STATE_UNSPECIFIED;
+ 	rc.kb_layout_per_window = false;
++	rc.kb_screen_reader = false;
+ 	rc.screen_edge_strength = 20;
+ 	rc.window_edge_strength = 20;
+ 	rc.unsnap_threshold = 20;
+--- /dev/null
++++ b/src/input/a11y.c
+@@ -0,0 +1,366 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "input/a11y.h"
++#include <gio/gio.h>
++#include <wayland-server-core.h>
++#include <wlr/types/wlr_keyboard.h>
++#include <wlr/util/log.h>
++#include <xkbcommon/xkbcommon.h>
++#include "common/macros.h"
++#include "common/set.h"
++#include "config/rcxml.h"
++#include "input/keyboard.h"
++#include "labwc.h"
++#include "session-lock.h"
++
++#define A11Y_NAME "org.freedesktop.a11y.Manager"
++#define A11Y_PATH "/org/freedesktop/a11y/Manager"
++#define A11Y_INTERFACE "org.freedesktop.a11y.KeyboardMonitor"
++
++/*
++ * Reading all keys is not for every program on the session bus. As in Mutter,
++ * only the owner of this name may.
++ */
++#define A11Y_CLIENT "org.gnome.Orca.KeyboardMonitor"
++
++static const char introspection[] =
++	"<node><interface name='" A11Y_INTERFACE "'>"
++	"<method name='GrabKeyboard'/><method name='UngrabKeyboard'/>"
++	"<method name='WatchKeyboard'/><method name='UnwatchKeyboard'/>"
++	"<method name='SetKeyGrabs'>"
++	"<arg type='au' name='modifiers' direction='in'/>"
++	"<arg type='a(uu)' name='keystrokes' direction='in'/>"
++	"</method>"
++	"<signal name='KeyEvent'>"
++	"<arg type='b' name='released'/><arg type='u' name='state'/>"
++	"<arg type='u' name='keysym'/><arg type='u' name='unichar'/>"
++	"<arg type='q' name='keycode'/>"
++	"</signal>"
++	"</interface></node>";
++
++struct keystroke {
++	uint32_t keysym;
++	uint32_t modifiers;
++};
++
++static struct {
++	/*
++	 * GDBus talks to the bus in a thread of its own and hands everything
++	 * over through this context, so its wakeup is all there is to poll.
++	 */
++	GMainContext *context;
++	struct wl_event_source *wakeup;
++	GDBusConnection *bus;
++	GDBusNodeInfo *node;
++	guint object_id, name_id, watch_id;
++
++	char *client;        /* unique name of the screen reader */
++	bool grab_all, watch_all;
++	GArray *modifiers;   /* keysyms that make a command of other keys */
++	GArray *keystrokes;  /* struct keystroke */
++
++	/* Keycodes that went to the screen reader alone and are still down */
++	struct lab_set taken;
++	uint32_t held_modifier; /* keycode of one of the modifiers, or 0 */
++
++	/* A modifier pressed twice in a row is an ordinary key */
++	uint32_t last_modifier;
++	uint32_t last_modifier_msec;
++} a11y;
++
++static void
++forget_client(void)
++{
++	g_clear_pointer(&a11y.client, g_free);
++	a11y.grab_all = false;
++	a11y.watch_all = false;
++	g_array_set_size(a11y.modifiers, 0);
++	g_array_set_size(a11y.keystrokes, 0);
++	a11y.held_modifier = 0;
++	a11y.last_modifier = 0;
++	/* a11y.taken stays: programs did not see those keys go down */
++}
++
++static void
++handle_client_appeared(GDBusConnection *bus, const char *name,
++		const char *owner, gpointer data)
++{
++	forget_client();
++	a11y.client = g_strdup(owner);
++}
++
++static void
++handle_client_vanished(GDBusConnection *bus, const char *name, gpointer data)
++{
++	forget_client();
++}
++
++static void
++set_key_grabs(GVariant *parameters)
++{
++	g_autoptr(GVariantIter) modifiers = NULL;
++	g_autoptr(GVariantIter) keystrokes = NULL;
++	uint32_t modifier;
++	struct keystroke k;
++
++	g_array_set_size(a11y.modifiers, 0);
++	g_array_set_size(a11y.keystrokes, 0);
++	g_variant_get(parameters, "(aua(uu))", &modifiers, &keystrokes);
++	while (g_variant_iter_next(modifiers, "u", &modifier)) {
++		g_array_append_val(a11y.modifiers, modifier);
++	}
++	while (g_variant_iter_next(keystrokes, "(uu)", &k.keysym, &k.modifiers)) {
++		g_array_append_val(a11y.keystrokes, k);
++	}
++}
++
++static void
++handle_method(GDBusConnection *bus, const char *sender, const char *path,
++		const char *interface, const char *method, GVariant *parameters,
++		GDBusMethodInvocation *invocation, gpointer data)
++{
++	if (g_strcmp0(sender, a11y.client)) {
++		g_dbus_method_invocation_return_error_literal(invocation,
++			G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED,
++			"Only the screen reader may read all keys");
++		return;
++	}
++
++	if (!strcmp(method, "GrabKeyboard")) {
++		a11y.grab_all = true;
++	} else if (!strcmp(method, "UngrabKeyboard")) {
++		a11y.grab_all = false;
++	} else if (!strcmp(method, "WatchKeyboard")) {
++		a11y.watch_all = true;
++	} else if (!strcmp(method, "UnwatchKeyboard")) {
++		a11y.watch_all = false;
++	} else if (!strcmp(method, "SetKeyGrabs")) {
++		set_key_grabs(parameters);
++	}
++	g_dbus_method_invocation_return_value(invocation, NULL);
++}
++
++static int
++handle_wakeup(int fd, uint32_t mask, void *data)
++{
++	while (g_main_context_iteration(a11y.context, /*may_block*/ FALSE)) {
++		; /* until nothing is left */
++	}
++	return 0; /* ignored per wl_event_loop docs */
++}
++
++static void
++stop(void)
++{
++	if (!a11y.context) {
++		return;
++	}
++	if (a11y.wakeup) {
++		wl_event_source_remove(a11y.wakeup);
++		a11y.wakeup = NULL;
++	}
++	forget_client();
++	g_clear_handle_id(&a11y.name_id, g_bus_unown_name);
++	g_clear_handle_id(&a11y.watch_id, g_bus_unwatch_name);
++	if (a11y.object_id) {
++		g_dbus_connection_unregister_object(a11y.bus, a11y.object_id);
++		a11y.object_id = 0;
++	}
++	if (a11y.bus) {
++		/* The name has to be gone by the time that we go on */
++		g_dbus_connection_flush_sync(a11y.bus, NULL, NULL);
++		g_clear_object(&a11y.bus);
++	}
++	while (g_main_context_iteration(a11y.context, /*may_block*/ FALSE)) {
++		; /* release what the calls above left behind */
++	}
++	g_clear_pointer(&a11y.context, g_main_context_unref);
++	g_clear_pointer(&a11y.node, g_dbus_node_info_unref);
++	g_clear_pointer(&a11y.modifiers, g_array_unref);
++	g_clear_pointer(&a11y.keystrokes, g_array_unref);
++}
++
++static bool
++poll_context(void)
++{
++	GPollFD fd;
++	int timeout, priority;
++
++	if (!g_main_context_acquire(a11y.context)) {
++		return false;
++	}
++	g_main_context_prepare(a11y.context, &priority);
++	int nr_fds = g_main_context_query(a11y.context, G_MAXINT, &timeout, &fd, 1);
++	g_main_context_release(a11y.context);
++	if (nr_fds != 1) {
++		return false;
++	}
++	a11y.wakeup = wl_event_loop_add_fd(server.wl_event_loop, fd.fd,
++		WL_EVENT_READABLE, handle_wakeup, NULL);
++	return a11y.wakeup != NULL;
++}
++
++static void
++start(void)
++{
++	static const GDBusInterfaceVTable vtable = {
++		.method_call = handle_method,
++	};
++	g_autoptr(GError) error = NULL;
++
++	/* The flag: we poll it without being its owner, and want to be woken */
++	a11y.context = g_main_context_new_with_flags(
++		G_MAIN_CONTEXT_FLAGS_OWNERLESS_POLLING);
++	a11y.modifiers = g_array_new(FALSE, FALSE, sizeof(uint32_t));
++	a11y.keystrokes = g_array_new(FALSE, FALSE, sizeof(struct keystroke));
++	a11y.node = g_dbus_node_info_new_for_xml(introspection, NULL);
++
++	g_main_context_push_thread_default(a11y.context);
++	a11y.bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
++	if (a11y.bus) {
++		g_dbus_connection_set_exit_on_close(a11y.bus, FALSE);
++		a11y.object_id = g_dbus_connection_register_object(a11y.bus,
++			A11Y_PATH, a11y.node->interfaces[0], &vtable, NULL, NULL,
++			&error);
++	}
++	if (a11y.object_id) {
++		/* Before our own name, whose appearance is what a client waits for */
++		a11y.watch_id = g_bus_watch_name_on_connection(a11y.bus,
++			A11Y_CLIENT, G_BUS_NAME_WATCHER_FLAGS_NONE,
++			handle_client_appeared, handle_client_vanished,
++			NULL, NULL);
++		a11y.name_id = g_bus_own_name_on_connection(a11y.bus, A11Y_NAME,
++			G_BUS_NAME_OWNER_FLAGS_NONE, NULL, NULL, NULL, NULL);
++	}
++	g_main_context_pop_thread_default(a11y.context);
++
++	if (!a11y.object_id || !poll_context()) {
++		wlr_log(WLR_ERROR, "no keys for screen readers: %s",
++			error ? error->message : "cannot poll");
++		stop();
++		return;
++	}
++	handle_wakeup(-1, 0, NULL);
++}
++
++void
++a11y_reconfigure(void)
++{
++	if (rc.kb_screen_reader && !a11y.context) {
++		start();
++	} else if (!rc.kb_screen_reader) {
++		stop();
++	}
++}
++
++void
++a11y_finish(void)
++{
++	stop();
++}
++
++static bool
++is_modifier(uint32_t keysym)
++{
++	for (guint i = 0; i < a11y.modifiers->len; i++) {
++		if (g_array_index(a11y.modifiers, uint32_t, i) == keysym) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static bool
++is_keystroke(uint32_t keysym, uint32_t modifiers)
++{
++	for (guint i = 0; i < a11y.keystrokes->len; i++) {
++		struct keystroke *k =
++			&g_array_index(a11y.keystrokes, struct keystroke, i);
++		if (k->keysym == keysym && k->modifiers == modifiers) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static bool
++is_lock(uint32_t keysym)
++{
++	return keysym == XKB_KEY_Caps_Lock || keysym == XKB_KEY_Shift_Lock
++		|| keysym == XKB_KEY_Num_Lock || keysym == XKB_KEY_Scroll_Lock;
++}
++
++/* Whether a key that goes down now is for the screen reader alone */
++static bool
++take_press(struct wlr_keyboard *kb, struct wlr_keyboard_key_event *event,
++		uint32_t keysym, uint32_t modifiers)
++{
++	uint32_t last = a11y.last_modifier;
++	a11y.last_modifier = 0;
++
++	if (keysym >= XKB_KEY_XF86Switch_VT_1 && keysym <= XKB_KEY_XF86Switch_VT_12) {
++		return false;
++	}
++	if (a11y.grab_all) {
++		return true;
++	}
++	if (is_modifier(keysym)) {
++		uint32_t delay = kb->repeat_info.delay > 0 ? kb->repeat_info.delay : 600;
++		if (last == event->keycode
++				&& event->time_msec - a11y.last_modifier_msec < delay) {
++			return false;
++		}
++		a11y.last_modifier = event->keycode;
++		a11y.last_modifier_msec = event->time_msec;
++		a11y.held_modifier = event->keycode;
++		return true;
++	}
++	return a11y.held_modifier || is_keystroke(keysym, modifiers);
++}
++
++bool
++a11y_handle_key(struct keyboard *keyboard, struct wlr_keyboard_key_event *event)
++{
++	struct wlr_keyboard *kb = keyboard->wlr_keyboard;
++	bool released = event->state == WL_KEYBOARD_KEY_STATE_RELEASED;
++	bool taken = lab_set_contains(&a11y.taken, event->keycode);
++	xkb_keycode_t keycode = event->keycode + 8;
++
++	/*
++	 * A screen reader says the keys it sees, and does not know that the ones
++	 * for the screen locker are a password.
++	 */
++	bool listening = a11y.client && !server.session_lock_manager->locked;
++
++	if (!kb->xkb_state || (!listening && !taken)) {
++		return false;
++	}
++
++	/* The keyboard updates its state after this event, if we let it */
++	uint32_t keysym = xkb_state_key_get_one_sym(kb->xkb_state, keycode);
++	uint32_t modifiers = wlr_keyboard_get_modifiers(kb);
++
++	if (released) {
++		lab_set_remove(&a11y.taken, event->keycode);
++		if (a11y.held_modifier == event->keycode) {
++			a11y.held_modifier = 0;
++		}
++	} else if (listening) {
++		taken = take_press(kb, event, keysym, modifiers)
++			&& a11y.taken.size < LAB_SET_MAX_SIZE;
++		if (taken) {
++			lab_set_add(&a11y.taken, event->keycode);
++		}
++	}
++	if (taken && is_lock(keysym)) {
++		event->update_state = false;
++	}
++
++	if (a11y.client && (taken || (listening && a11y.watch_all))) {
++		g_dbus_connection_emit_signal(a11y.bus, a11y.client, A11Y_PATH,
++			A11Y_INTERFACE, "KeyEvent",
++			g_variant_new("(buuuq)", released, modifiers, keysym,
++				xkb_state_key_get_utf32(kb->xkb_state, keycode),
++				(uint16_t)keycode), NULL);
++	}
++	return taken;
++}
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -14,6 +14,7 @@
+ #include "cycle.h"
+ #include "idle.h"
+ #include "input/ime.h"
++#include "input/a11y.h"
+ #include "input/key-state.h"
+ #include "labwc.h"
+ #include "menu/menu.h"
+@@ -642,6 +643,12 @@ handle_key(struct wl_listener *listener, void *data)
+ 	/* any new press/release cancels current keybind repeat */
+ 	keyboard_cancel_keybind_repeat(keyboard);
+ 
++	if (a11y_handle_key(keyboard, event)) {
++		/* A command like Super+key must not end in what Super alone does */
++		keyboard_reset_current_keybind();
++		return;
++	}
++
+ 	enum lab_key_handled handled =
+ 		handle_compositor_keybindings(keyboard, event);
+ 
+--- a/src/input/meson.build
++++ b/src/input/meson.build
+@@ -1,4 +1,5 @@
+ labwc_sources += files(
++  'a11y.c',
+   'cursor.c',
+   'tablet.c',
+   'tablet-pad.c',
+--- a/src/server.c
++++ b/src/server.c
+@@ -61,6 +61,7 @@
+ #include "decorations.h"
+ #include "desktop-entry.h"
+ #include "idle.h"
++#include "input/a11y.h"
+ #include "input/keyboard.h"
+ #include "labwc.h"
+ #include "layers.h"
+@@ -117,6 +118,7 @@ reload_config_and_theme(void)
+ 	cycle_finish(/*switch_focus*/ false);
+ 	menu_reconfigure();
+ 	seat_reconfigure();
++	a11y_reconfigure();
+ 	regions_reconfigure();
+ 	resize_indicator_reconfigure();
+ 	kde_server_decoration_update_default();
+@@ -871,6 +873,8 @@ server_start(void)
+ 	} else {
+ 		wlr_log(WLR_DEBUG, "WAYLAND_DISPLAY=%s", socket);
+ 	}
++
++	a11y_reconfigure();
+ }
+ 
+ void
+@@ -890,6 +894,7 @@ server_finish(void)
+ 	wl_display_destroy_clients(server.wl_display);
+ 
+ 	nag_finish();
++	a11y_finish();
+ 	seat_finish();
+ 	output_finish();
+ 	xdg_shell_finish();

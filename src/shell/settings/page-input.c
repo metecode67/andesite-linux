@@ -174,7 +174,7 @@ static void on_shortcuts(GtkWidget *row, gpointer data)
         { "Super+Ctrl+Shift+Left / Right", "Take the window to another workspace" },
         { "Super+1 … 9", "Workspace" }, { "Super+Shift+1 … 9", "Move the window to a workspace" },
         { "Super+Space", "Next keyboard layout" }, { "Print", "Picture of the screen" }, { "Alt+Print", "Picture of the window" },
-        { "Super+Shift+S", "Picture of an area" }, { "Ctrl+Shift+Esc", "System Monitor" },
+        { "Super+Shift+S", "Picture of an area" }, { "Super+Alt+S", "Screen reader on or off" }, { "Ctrl+Shift+Esc", "System Monitor" },
     };
     AdwPreferencesPage *page = page_new();
     AdwPreferencesGroup *group = group_new(page, NULL, NULL);

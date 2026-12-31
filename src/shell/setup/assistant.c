@@ -199,7 +199,8 @@ static void work(Flow *f)
 		/* fall through */
 	default:
 		gtk_label_set_text(GTK_LABEL(work_label), _("Starting your desktop"));
-		sessiond_call(f->cancel, session_ready, f, "setup-done", a->user, a->password, a->scheme, a->accent, a->style, NULL);
+		sessiond_call(f->cancel, session_ready, f, "setup-done", a->user, a->password, a->scheme, a->accent, a->style,
+			      g_settings_get_boolean(andesite_settings(), "screen-reader") ? "yes" : "no", NULL);
 	}
 }
 

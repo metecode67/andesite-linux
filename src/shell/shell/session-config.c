@@ -40,9 +40,9 @@ static void run(GString *s, const char *keys, const char *command)
 
 static void keyboard(GString *s, int workspaces)
 {
-    g_string_append_printf(s, "  <keyboard>\n    <repeatRate>%d</repeatRate>\n    <repeatDelay>%d</repeatDelay>\n",
+    g_string_append_printf(s, "  <keyboard>\n    <repeatRate>%d</repeatRate>\n    <repeatDelay>%d</repeatDelay>\n    <screenReader>%s</screenReader>\n",
                            g_settings_get_int(session_settings(), "keyboard-repeat-rate"),
-                           g_settings_get_int(session_settings(), "keyboard-repeat-delay"));
+                           g_settings_get_int(session_settings(), "keyboard-repeat-delay"), yes("screen-reader"));
     /* The Super key alone opens Start, when it is let go without another key. */
     g_string_append(s, "    <keybind key=\"Super_L\" onRelease=\"yes\"><action name=\"Execute\" command=\"andesite-session call ToggleStart\"/></keybind>\n");
     g_string_append(s, "    <keybind key=\"Super_R\" onRelease=\"yes\"><action name=\"Execute\" command=\"andesite-session call ToggleStart\"/></keybind>\n");
@@ -64,6 +64,8 @@ static void keyboard(GString *s, int workspaces)
         { "XF86PowerOff", "andesite-session power-button" }, { "XF86Sleep", "andesite-session suspend" } };
     for (gsize i = 0; i < G_N_ELEMENTS(commands); i++)
         run(s, commands[i][0], commands[i][1]);
+    /* Also on the lock screen, which is silent without it. */
+    g_string_append(s, "    <keybind key=\"W-A-s\" allowWhenLocked=\"yes\"><action name=\"Execute\" command=\"andesite-session screen-reader\"/></keybind>\n");
     key(s, "A-Tab", "<action name=\"NextWindow\"/>");
     key(s, "A-S-Tab", "<action name=\"PreviousWindow\"/>");
     key(s, "W-Tab", "<action name=\"NextWindow\"/>");

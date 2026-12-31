@@ -33,6 +33,20 @@ static void show_today(GDateTime *now)
 #endif
 }
 
+/* GTK's calendar tells a screen reader nothing: neither what it is, nor which day or month is chosen in it. */
+static void say_date(const char *format)
+{
+    if (!gtk_widget_has_focus(calendar))
+        return;
+    g_autoptr(GDateTime) chosen = gtk_calendar_get_date(GTK_CALENDAR(calendar));
+    g_autofree char *text = g_date_time_format(chosen, format);
+    andesite_say(calendar, text);
+}
+
+static void on_day(void) { say_date("%A, %-d %B %Y"); }
+static void on_month(void) { say_date("%B %Y"); }
+static void on_calendar(void) { say_date("Calendar, %A, %-d %B %Y"); }
+
 static void on_today(GtkButton *b, gpointer data)
 {
     g_autoptr(GDateTime) now = g_date_time_new_now_local();
@@ -115,6 +129,11 @@ void center_init(void)
     gtk_box_append(GTK_BOX(line), names);
     gtk_box_append(GTK_BOX(line), today);
     calendar = gtk_calendar_new();
+    andesite_label(calendar, "Calendar");
+    g_signal_connect(calendar, "day-selected", G_CALLBACK(on_day), NULL);
+    g_signal_connect(calendar, "notify::month", G_CALLBACK(on_month), NULL);
+    g_signal_connect(calendar, "notify::year", G_CALLBACK(on_month), NULL);
+    g_signal_connect(calendar, "notify::has-focus", G_CALLBACK(on_calendar), NULL);
     gtk_box_append(GTK_BOX(bottom), line);
     gtk_box_append(GTK_BOX(bottom), calendar);
     gtk_box_append(GTK_BOX(root), bottom);
