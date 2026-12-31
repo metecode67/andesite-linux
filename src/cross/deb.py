@@ -20,7 +20,7 @@ BLOCKED = {"systemd", "systemd-sysv", "init", "dbus-daemon", "udev", "systemd-us
 SESSION = {"default-dbus-session-bus", "dbus-session-bus"}
 
 
-def download(url, path, size, digest=None):
+def _transfer(url, path, size):
     if not url.startswith("https://") or size <= 0 or size > 2**31:
         raise ValueError("Invalid archive location or size")
     h = hashlib.sha256()
@@ -35,7 +35,13 @@ def download(url, path, size, digest=None):
                 raise ValueError("Archive exceeds declared length")
             out.write(block)
             h.update(block)
-    if digest and (size or h.hexdigest() != digest):
+    return size, h.hexdigest()
+
+
+def download(url, path, size, digest):
+    if not digest or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise ValueError("Missing or invalid archive SHA-256")
+    if _transfer(url, path, size) != (0, digest):
         raise ValueError(f"Package size or SHA-256 mismatch for {url}")
 
 
@@ -219,7 +225,8 @@ class Catalogue:
             source = f"{base}/dists/{code if suite.startswith('stable') else suite}"
             with tempfile.TemporaryDirectory(dir=work) as folder:
                 release = Path(folder) / "InRelease"
-                download(source + "/InRelease", release, 4 * 1024 * 1024)
+                # Only InRelease is authenticated directly by gpgv instead of a parent digest.
+                _transfer(source + "/InRelease", release, 4 * 1024 * 1024)
                 size, digest = check_release(release, keys, adapter.ORIGIN,
                                              code, suite, days)
                 if cancelled():

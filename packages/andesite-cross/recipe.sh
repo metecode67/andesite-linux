@@ -1,6 +1,6 @@
 name=andesite-cross
 version=1.0
-release=1
+release=2
 summary="Optional private Debian and Ubuntu applications for Software"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
