@@ -27,6 +27,8 @@ const struct SearchEngine search_engines[] = {
     {"test", "Test", "https://example.invalid/"}, {NULL, NULL, NULL},
 };
 GtkApplication *browser_app(void) { return GTK_APPLICATION(app); }
+GType browser_window_get_type(void) { return ADW_TYPE_APPLICATION_WINDOW; }
+AdwTabView *browser_window_tabs(BrowserWindow *self) { (void)self; return NULL; }
 char *pref_get(const char *key, const char *fallback) { return g_strdup(fallback); }
 gboolean pref_bool(const char *key, gboolean fallback) { return fallback; }
 void pref_set(const char *key, const char *value) {}
