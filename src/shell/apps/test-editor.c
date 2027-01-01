@@ -404,6 +404,20 @@ static void test_search_tabs(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+/* gtk_editable_set_text() may emit an intermediate empty change.
+ * Keep both edits nonempty to exercise GtkSearchEntry's real debounce. */
+static void nonempty_query_edit(Editor *e, const char *text)
+{
+  GtkEditable *entry = GTK_EDITABLE(e->search);
+  int old = g_utf8_strlen(gtk_editable_get_text(entry), -1);
+  g_assert_cmpint(old, >, 0);
+  g_assert_true(*text != '\0');
+  int position = old;
+  gtk_editable_insert_text(entry, text, -1, &position);
+  gtk_editable_delete_text(entry, 0, old);
+  g_assert_cmpstr(gtk_editable_get_text(entry), ==, text);
+}
+
 static void test_search_debounce(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorDebounce", G_APPLICATION_NON_UNIQUE);
@@ -423,7 +437,7 @@ static void test_search_debounce(void)
 
   /* The entry changes immediately; the old query is still committed until
    * its GtkSearchEntry delay expires. Replace must use what the user sees. */
-  gtk_editable_set_text(GTK_EDITABLE(e->search), "two");
+  nonempty_query_edit(e, "two");
   g_assert_true(e->query_pending);
   g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "one");
   g_assert_null(d->search);
@@ -437,10 +451,27 @@ static void test_search_debounce(void)
   wait_matches(d, 0);
 
   gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "one two one two", -1);
+  /* Whole-entry replacement/clear can run the synchronous empty-query
+   * notification first. That path must also leave no stale work. */
+  gtk_editable_set_text(GTK_EDITABLE(e->search), "");
+  g_assert_false(e->query_pending);
+  g_assert_null(gtk_source_search_settings_get_search_text(e->search_settings));
+  g_assert_null(d->search);
+  g_assert_true(g_queue_is_empty(&d->search_actions));
   gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &it);
   gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
-  gtk_editable_set_text(GTK_EDITABLE(e->search), "one");
+  act_find_next(NULL, NULL, e);
+  act_replace_all(NULL, NULL, e);
+  g_assert_false(gtk_text_buffer_get_has_selection(GTK_TEXT_BUFFER(d->buffer)));
+  check_text(d, "one two one two");
+
+  set_query(e, "two");
+  wait_matches(d, 2);
+  gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &it);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
+  nonempty_query_edit(e, "one");
   g_assert_true(e->query_pending);
+  g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "two");
   g_signal_emit_by_name(e->search, "activate"); /* Enter before debounce */
   wait_matches(d, 2);
   assert_match(d, 8, "one"); /* automatic first result, then explicit Next */
