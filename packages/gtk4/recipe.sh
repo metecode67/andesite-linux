@@ -1,6 +1,6 @@
 name=gtk4
 version=4.24.2
-release=2
+release=3
 summary="GTK 4, toolkit for graphical programs"
 url="https://www.gtk.org/"
 license="LGPL-2.1-or-later"
@@ -18,4 +18,5 @@ build() {
 package() {
 	DESTDIR="$PKG" meson install -C build --no-rebuild
 	install -Dm644 "$RECIPE/icon-cache.trigger" "$PKG/usr/lib/quarry/triggers/icon-cache"
+	install -Dm644 "$RECIPE/adwaita-icon-cache.trigger" "$PKG/usr/lib/quarry/triggers/adwaita-icon-cache"
 }
