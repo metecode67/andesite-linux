@@ -1,0 +1,115 @@
+--- a/src/validate.h
++++ b/src/validate.h
+@@ -42,4 +42,13 @@
+ gboolean desktop_file_fixup    (GKeyFile   *keyfile,
+                                 const char *filename);
+
++/* Validate serialized entry data using its final filename for diagnostics and
++ * filename-specific rules. The parser may modify the buffer on invalid CRs. */
++gboolean desktop_file_validate_data (const char *filename,
++                                     char       *data,
++                                     gsize       length,
++                                     gboolean    warn_kde,
++                                     gboolean    no_warn_deprecated,
++                                     gboolean    no_hints);
++
+ #endif /* __DFU_VALIDATE_H__ */
+--- a/src/validate.c
++++ b/src/validate.c
+@@ -3011,9 +3011,9 @@
+ static void
+ validate_parse_data (kf_validator *kf,
+                      char         *data,
+-                     int           length)
++                     gsize         length)
+ {
+-  int i;
++  gsize i;
+
+   for (i = 0; i < length; i++) {
+     if (data[i] == '\n') {
+@@ -3162,6 +3162,18 @@
+                        gboolean    no_warn_deprecated,
+                        gboolean    no_hints)
+ {
++  return desktop_file_validate_data (filename, NULL, 0, warn_kde,
++                                     no_warn_deprecated, no_hints);
++}
++
++gboolean
++desktop_file_validate_data (const char *filename,
++                            char       *data,
++                            gsize       length,
++                            gboolean    warn_kde,
++                            gboolean    no_warn_deprecated,
++                            gboolean    no_hints)
++{
+   kf_validator kf;
+
+   /* just a consistency check */
+@@ -3200,7 +3212,14 @@
+   kf.use_colors       = FALSE;
+ #endif
+
+-  validate_load_and_parse (&kf);
++  if (data == NULL)
++    validate_load_and_parse (&kf);
++  else if (length == 0)
++    print_fatal (&kf, "file is empty\n");
++  else {
++    validate_parse_data (&kf, data, length);
++    validate_flush_parse_buffer (&kf);
++  }
+   //FIXME: this does not work well if there are both a Desktop Entry and a KDE
+   //Desktop Entry groups since only the last one will be validated for this.
+   if (kf.main_group) {
+--- a/src/keyfileutils.c
++++ b/src/keyfileutils.c
+@@ -22,7 +22,10 @@
+
+ #include <string.h>
+
++#include <glib/gi18n.h>
++
+ #include "keyfileutils.h"
++#include "validate.h"
+
+ gboolean
+ dfu_key_file_rename_group (GKeyFile   *keyfile,
+@@ -267,6 +270,14 @@
+     return FALSE;
+   }
+
++  /* Validate the exact serialized entry before replacing an existing launcher. */
++  if (!desktop_file_validate_data (path, data, length, FALSE, TRUE, TRUE)) {
++    g_set_error_literal (error, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_PARSE,
++                         _("Failed to validate the created desktop file"));
++    g_free (data);
++    return FALSE;
++  }
++
+   filename = g_filename_from_utf8 (path, -1, NULL, NULL, &write_error);
+
+   if (write_error) {
+--- a/src/install.c
++++ b/src/install.c
+@@ -248,19 +248,6 @@
+
+   g_key_file_free (kf);
+
+-  /* Load and validate the file we just wrote */
+-  if (!desktop_file_validate (new_filename, FALSE, TRUE, TRUE))
+-    {
+-      g_set_error (err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_PARSE,
+-                   _("Failed to validate the created desktop file"));
+-
+-      if (!files_are_the_same (filename, new_filename))
+-        g_unlink (new_filename);
+-
+-      g_free (new_filename);
+-      return;
+-    }
+-
+   if (!edit_mode)
+     {
+       if (g_chmod (new_filename, permissions) < 0)

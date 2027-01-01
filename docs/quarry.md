@@ -65,6 +65,15 @@ default may still appear as `file.new` if the package changed it. When a package
 is removed, or no longer marks a changed file as configuration, the changed file
 is kept as `file.saved`.
 
+With `mandoc` installed, package changes to files under `/usr/share/man/`
+normally rebuild a quick manual index for name and description searches such
+as `man -k` and ordinary `apropos` queries. Advanced `apropos` macro-key
+searches (for example, command options with `Fl=`) may need a full index. To
+rebuild the full index for that manual tree as an administrator, run
+`doas makewhatis -T utf8 /usr/share/man`. The next package transaction that
+changes files under `/usr/share/man/` and runs the trigger rebuilds the quick
+index again.
+
 ## Repositories
 
 Each `*.repo` file in `/etc/quarry.d/` describes one repository; files are read
