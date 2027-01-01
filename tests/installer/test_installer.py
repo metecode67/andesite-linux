@@ -1,6 +1,7 @@
 """Exercise the installer's storage plan without root or real block devices."""
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -388,31 +389,53 @@ install_boot
         self.assertIn("SWAP=0", log)
 
     def test_partition_disk_gpt_plans_and_wipe_order(self):
+        # Never use a conventional /dev path, even with most commands mocked.
+        # partition_disk probes for real block nodes before calling cryptsetup directly.
+        with tempfile.TemporaryDirectory(prefix="andesite-test-disks-") as devices:
+            self.partition_plans(Path(devices))
+
+    def partition_plans(self, devices):
         for disk, resolved, encrypt in (
-            ("/dev/data", "/dev/data", False),
-            ("/dev/disk/by-id/ata-disk", "/dev/nvme0n1", True),
+            (devices / "disk", devices / "disk", False),
+            (devices / "by-id/ata-disk", devices / "nvme0n1", True),
         ):
             with self.subTest(disk=disk, encrypt=encrypt):
+                prefix = f"{resolved}{'p' if encrypt else ''}"
+                last = 4 if encrypt else 3
                 out = self.shell(f'''
-readlink() {{ printf '%s\\n' "{resolved}"; }}
-lsblk() {{ case $1 in -nrpo) printf '%s\\n' "{resolved}" "{resolved}1" "{resolved}2" ;; *) exit 90 ;; esac; }}
+requested={shlex.quote(str(disk))}
+resolved={shlex.quote(str(resolved))}
+prefix={shlex.quote(prefix)}
+readlink() {{ [[ $# == 3 && $1 == -f && $2 == -- && $3 == "$requested" ]] || return 90; printf '%s\\n' "$resolved"; }}
+lsblk() {{ [[ $* == "-nrpo NAME $resolved" ]] || return 90; printf '%s\\n' "$resolved" "${{prefix}}1" "${{prefix}}2"; }}
 sleep() {{ :; }}
+# The fake listing and sfdisk script are insufficient protection if the
+# installer unexpectedly gets as far as formatting. These calls cannot run.
+forbidden() {{ printf '%s\\n' "UNEXPECTED disk operation" >&2; return 94; }}
+cryptsetup() {{ forbidden; }}
+wipefs() {{ forbidden; }}
+mkfs.fat() {{ forbidden; }}
+mkfs.ext4() {{ forbidden; }}
+mount() {{ forbidden; }}
+partprobe() {{ forbidden; }}
+udevadm() {{ forbidden; }}
 run() {{ echo "RUN $*"; }}
 sfdisk() {{ printf 'SFDISK_ARGS %s\\n' "$*"; cat; }}
 fail() {{ echo "FAIL $*"; cat "$LOG"; exit 1; }}
-DISK={disk}
+DISK=$requested
+printf 'LAST_PART %s\\n' "$(part "$resolved" {last})"
 ENCRYPT={'yes' if encrypt else 'no'}
 PASSPHRASE=secret
 partition_disk
 ''', success=False)
                 lines = out.splitlines()
-                for expected in (f"RUN wipefs -a {resolved}1", f"RUN wipefs -a {resolved}2",
+                for expected in (f"LAST_PART {prefix}{last}", f"RUN wipefs -a {prefix}1", f"RUN wipefs -a {prefix}2",
                                  f"wipefs -a {resolved}", f"RUN partprobe {resolved}",
                                  "RUN udevadm settle --timeout=20",
                                  f"SFDISK_ARGS --wipe always --wipe-partitions always {resolved}"):
                     self.assertIn(expected, lines)
-                self.assertLess(lines.index(f"RUN wipefs -a {resolved}1"), lines.index(f"wipefs -a {resolved}"))
-                self.assertLess(lines.index(f"RUN wipefs -a {resolved}2"), lines.index(f"wipefs -a {resolved}"))
+                self.assertLess(lines.index(f"RUN wipefs -a {prefix}1"), lines.index(f"wipefs -a {resolved}"))
+                self.assertLess(lines.index(f"RUN wipefs -a {prefix}2"), lines.index(f"wipefs -a {resolved}"))
                 for text in ("label: gpt", "BIOS boot", "EFI system", "Andesite root"):
                     self.assertIn(text, out)
                 if encrypt:
@@ -423,6 +446,10 @@ partition_disk
                     self.assertNotIn("size=1GiB", out)
                     self.assertIn("4F68BCE3", out)
                 self.assertIn(f"FAIL The new partitions of {resolved} did not appear.", out)
+                self.assertNotIn("UNEXPECTED disk operation", out)
+                # The partition suffix check was reached using real shell -b,
+                # but every possible path inside the private directory is absent.
+                self.assertFalse(Path(f"{prefix}{last}").exists())
 
     def test_mount_manual_formats_and_fstab(self):
         out = self.shell(r'''
@@ -520,7 +547,7 @@ cat() {
     case "$*" in *"/sys/bus/pci/devices/"*) echo 0x8086 ;; *) command cat "$@" ;; esac
 }
 find_repo() { :; }
-REPO=/srv/repo
+REPO="$T/repo"
 PROFILE=standard
 ENCRYPT=yes
 PACKAGES="vim htop"
@@ -528,7 +555,7 @@ select_packages
 printf 'ARGS=%s\n' "${REPO_ARGS[*]}"
 printf 'LIST=%s\n' "${INSTALL_LIST[*]}"
 ''')
-        self.assertIn("ARGS=--repo /srv/repo", out)
+        self.assertRegex(out, r"(?m)^ARGS=--repo .*?/repo$")
         self.assertIn("LIST=" + " ".join(standard + ["linux-firmware-intel", "cryptsetup", "vim", "htop"]), out)
 
         minimal = [word for line in (LIB / "profiles/minimal").read_text().splitlines()
@@ -536,7 +563,7 @@ printf 'LIST=%s\n' "${INSTALL_LIST[*]}"
         out = self.shell(r'''
 cat() { echo 0x8086; }
 find_repo() { :; }
-REPO=/srv/repo
+REPO="$T/repo"
 PROFILE=minimal
 ENCRYPT=yes
 PACKAGES=
@@ -549,7 +576,7 @@ printf 'LIST=%s\n' "${INSTALL_LIST[*]}"
             with self.subTest(package=bad):
                 out = self.shell(f'''
 find_repo() {{ :; }}
-REPO=/srv/repo
+REPO="$T/repo"
 PROFILE=minimal
 PACKAGES='{bad}'
 select_packages 2>&1
@@ -691,6 +718,14 @@ BOOT_DISK=none
 USER_NAME=ada
 USER_PASSWORD=pw
 check_profile() { :; }
+# Keep baseline account validation independent of names on the test host.
+awk() {
+    case "${@: -1}" in
+        /etc/passwd) builtin command awk "${@:1:$#-1}" <<< 'root:x:0:0::/:/bin/sh' ;;
+        /etc/group) builtin command awk "${@:1:$#-1}" <<< 'root:x:0:' ;;
+        *) builtin command awk "$@" ;;
+    esac
+}
 '''
 
     def validate(self, extra=""):
@@ -743,7 +778,21 @@ class Configuration(unittest.TestCase):
             t = Path(target)
             setup(t)
             env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), ANDESITE_TARGET=target)
-            r = subprocess.run(["bash", "-c", STUBS + commands], env=env,
+            # Ignore the host's live network state; do not copy host credentials.
+            isolated = r"""
+cp() {
+    case "$*" in
+        *"/etc/dhcpcd.conf"*|*"/etc/resolv.conf.head"*) return 0 ;;
+        *"/var/lib/iwd/"*) echo "Unexpected live Wi-Fi copy" >&2; return 91 ;;
+        *) echo "Unexpected copy from live system" >&2; return 91 ;;
+    esac
+}
+compgen() {
+    if [[ $* == *'/var/lib/iwd/'* ]]; then return 1; fi
+    builtin compgen "$@"
+}
+"""
+            r = subprocess.run(["bash", "-c", STUBS + isolated + commands], env=env,
                                text=True, capture_output=True, timeout=5)
             files = {}
             for p in t.rglob("*"):
