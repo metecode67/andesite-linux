@@ -215,6 +215,35 @@ class VM:
         _, _, px = self._screen(name)
         return len({px[i:i + 3] for i in range(0, len(px), 3 * 97)})
 
+    def is_text_console(self):
+        """A visible, low-palette VT: text contrast, not a minimum colour count."""
+        _, _, px = self._screen("console-probe")
+        palette = {}
+        for i in range(0, len(px), 3):
+            color = px[i:i + 3]
+            palette[color] = palette.get(color, 0) + 1
+            # Linux's virtual console uses at most 16 colours; the graphical
+            # splash has many more. Stop scanning as soon as it cannot be a VT.
+            if len(palette) > 16:
+                return False
+        background = max(palette, key=palette.get)
+        # Require visible foreground strokes, not a blank frame or a stray
+        # pixel. A real monochrome console may only have two colours.
+        contrast = sum(n for color, n in palette.items()
+                       if max(abs(a - b) for a, b in zip(color, background)) >= 64)
+        return contrast >= 16
+
+    def wait_text_console(self, name, timeout):
+        end = time.monotonic() + timeout * SLOW
+        while time.monotonic() < end:
+            if self.proc.poll() is not None:
+                raise Failure(f"{self.name}: the machine ended waiting for the text console")
+            if self.is_text_console():
+                return self.screenshot(name)
+            time.sleep(1)
+        self.screenshot(name + "-timeout")
+        raise Failure(f"{self.name}: the text console did not come back")
+
     def is_splash(self):
         """The logo of the boot menu or the splash: orange, in the middle, at a known height."""
         w, h, px = self._screen("splash-probe")

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -62,6 +62,83 @@ class Harness(unittest.TestCase):
         self.assertTrue(vm.accent_at(640, 451))
         self.assertFalse(vm.accent_at(650, 451))
         self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_text_console_sparse_palette_and_rejection(self):
+        w, h = 1280, 800
+        pixels = bytearray(w * h * 3)
+        header = f"P6\n{w} {h}\n255\n".encode()
+
+        def rect(x0, y0, color):
+            for y in range(y0, y0 + 10):
+                for x in range(x0, x0 + 40):
+                    off = (y * w + x) * 3
+                    pixels[off:off + 3] = color
+
+        # Reproduce build #19's black console, sparse gray and green text,
+        # and a rare blue pixel missed by the old 97-pixel sampling stride.
+        rect(8, 20, b"\xaa\xaa\xaa")
+        rect(8, 40, b"U\xffU")
+        pixels[3:6] = b"UU\xff"
+        vm = self.probe(header + pixels)
+        self.assertEqual(vm.colors("probe"), 3)
+        self.assertTrue(vm.is_text_console())
+        # A monochrome VT is also valid.
+        rect(8, 40, b"\xaa\xaa\xaa")
+        pixels[3:6] = b"\0\0\0"
+        vm = self.probe(header + pixels)
+        self.assertEqual(vm.colors("probe"), 2)
+        self.assertTrue(vm.is_text_console())
+
+        # Blank, one stray pixel, low-contrast and high-palette splash-like
+        # images must not satisfy the visual console check.
+        small = b"P6\n32 32\n255\n"
+        cases = (b"\0" * 3072,
+                 b"\xff\xff\xff" + b"\0" * 3069,
+                 b"\x01\x01\x01" * 32 + b"\0" * (3072 - 96),
+                 b"".join(bytes((i, i * 3, 255 - i)) for i in range(32)) + b"\0" * (3072 - 96))
+        for data in cases:
+            with self.subTest(data=data[:12]):
+                self.assertFalse(self.probe(small + data).is_text_console())
+
+    def test_text_console_wait_is_bounded(self):
+        vm = self.probe(b"")
+        vm.proc = SimpleNamespace(poll=lambda: None)
+        vm.is_text_console = Mock(side_effect=[False, True])
+        vm.screenshot = Mock()
+        with patch("vm.time.monotonic", side_effect=[0, 1, 2]), patch("vm.time.sleep"):
+            vm.wait_text_console("console", 30)
+        vm.screenshot.assert_called_once_with("console")
+
+        vm.is_text_console = Mock(return_value=False)
+        vm.screenshot.reset_mock()
+        with patch("vm.time.monotonic", side_effect=[0, 1, 1000]), patch("vm.time.sleep"):
+            with self.assertRaisesRegex(Failure, "text console"):
+                vm.wait_text_console("console", 30)
+        vm.screenshot.assert_called_once_with("console-timeout")
+
+    def test_live_splash_checks_keyboard_marker_before_shutdown(self):
+        for shell_ok in (True, False):
+            with self.subTest(shell_ok=shell_ok):
+                vm = Mock()
+                vm.colors.return_value = 250
+                vm.expect.side_effect = None if shell_ok else Failure("no keyboard response")
+                ctx = Mock()
+                ctx.vm.return_value = nullcontext(vm)
+                poweroff = Mock()
+                token = "0123456789abcdef"
+                with patch.dict(boot["live_splash"].__globals__,
+                                {"SLOW": 1, "time": Mock(), "power_off_seen": poweroff,
+                                 "secrets": SimpleNamespace(token_hex=lambda n: token)}):
+                    if shell_ok:
+                        boot["live_splash"](ctx, HERE)
+                        poweroff.assert_called_once_with(vm)
+                    else:
+                        with self.assertRaisesRegex(Failure, "keyboard response"):
+                            boot["live_splash"](ctx, HERE)
+                        poweroff.assert_not_called()
+                vm.wait_text_console.assert_called_once_with("console", 30)
+                self.assertIn("echo splash-shell-" + token, vm.type.call_args.args[0])
+                vm.expect.assert_called_once_with("^splash-shell-" + token + "$", 30)
 
     def test_bad_screendump(self):
         for data in (b"", b"P6\n0 0\n255\n", b"P6\n800 600\n255\nabc"):
