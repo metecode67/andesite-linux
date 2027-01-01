@@ -364,7 +364,10 @@ def live_splash(ctx, work):
                 vm.screenshot("splash")
             time.sleep(1)
         check(seen >= 5, "the splash did not stay until the login")
-        vm.wait_text_console("console", 30)
+        # The former PPM probe slept 0.3 seconds on each of 9*SLOW
+        # observations. Allow that settling time, rounded up, rather than
+        # another 30*SLOW seconds; leave immediately when the VT is ready.
+        vm.wait_text_console("console", 3)
         # A text-looking frame alone is not proof of a usable login. Send a
         # unique marker through the actual keyboard and await its serial reply.
         marker = "splash-shell-" + secrets.token_hex(8)
