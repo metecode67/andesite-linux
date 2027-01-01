@@ -55,15 +55,7 @@ static void on_filter(GObject *store, GAsyncResult *result, gpointer data)
         g_warning("content filter: %s", error->message);
     } else {
         /* Restored and already-open tabs were created before the filter finished compiling. */
-        for (GList *l = gtk_application_get_windows(GTK_APPLICATION(app)); l; l = l->next) {
-            if (!BROWSER_IS_WINDOW(l->data))
-                continue;
-            AdwTabView *tabs = browser_window_tabs(BROWSER_WINDOW(l->data));
-            for (int i = 0; i < adw_tab_view_get_n_pages(tabs); i++) {
-                AdwTabPage *page = adw_tab_view_get_nth_page(tabs, i);
-                browser_tab_refresh_filter(BROWSER_TAB(adw_tab_page_get_child(page)));
-            }
-        }
+        browser_refresh_blocking(NULL, NULL);
     }
     g_object_unref(store);
 }

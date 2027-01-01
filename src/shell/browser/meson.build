@@ -14,6 +14,14 @@ if webkit.found() and sqlite.found()
     dependencies: [andesite_dep, webkit, sqlite], install: true)
   install_data('org.andesite.Browser.desktop', install_dir: get_option('datadir') / 'applications')
   if desktop_tests
+    block_ui_test = executable('test-browser-blocking', 'test-blocking.c', 'prefs.c', 'tab.c', 'window.c', 'address.c', 'store.c',
+      dependencies: [andesite_dep, webkit, sqlite],
+      link_args: ['-Wl,--wrap=webkit_user_content_manager_new', '-Wl,--wrap=webkit_user_content_manager_add_filter',
+                  '-Wl,--wrap=webkit_user_content_manager_remove_filter', '-Wl,--wrap=g_app_info_get_default_for_uri_scheme',
+                  '-Wl,--wrap=g_key_file_save_to_file', '-Wl,--wrap=g_file_set_contents_full'])
+    foreach mode : ['global', 'site', 'forget', 'persist']
+      test('browser blocking ' + mode, test_session, args: [block_ui_test, mode])
+    endforeach
     prefs_ui_test = executable('test-browser-prefs-ui', 'test-prefs-ui.c', 'prefs.c', 'tab.c', 'address.c',
       include_directories: include_directories('../lib'),
       dependencies: [gio, gtk, adw, webkit],

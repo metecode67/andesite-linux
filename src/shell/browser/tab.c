@@ -45,8 +45,11 @@ char *browser_tab_title(BrowserTab *self)
 static void apply_blocking(BrowserTab *self)
 {
     WebKitUserContentFilter *filter = browser_filter();
-    g_autofree char *origin = origin_of(self->uri), *choice = store_site(origin, "block");
-    self->blocking = pref_bool("block", TRUE) && !g_str_equal(choice, "off");
+    self->blocking = pref_bool("block", TRUE);
+    if (self->blocking) {
+        g_autofree char *origin = origin_of(self->uri), *choice = store_site(origin, "block");
+        self->blocking = !g_str_equal(choice, "off");
+    }
     if (!filter || self->blocking == self->filtered)
         return;
     if (self->blocking) webkit_user_content_manager_add_filter(self->content, filter);
@@ -56,9 +59,15 @@ static void apply_blocking(BrowserTab *self)
 
 void browser_tab_set_blocking(BrowserTab *self, gboolean on)
 {
+    /* Ignore an activation queued from a site panel since global blocking was disabled. */
+    if (!pref_bool("block", TRUE))
+        return;
     g_autofree char *origin = origin_of(self->uri);
     store_set_site(origin, "block", on ? NULL : "off");
     apply_blocking(self);
+    if (origin)
+        browser_refresh_blocking(origin, self);
+    /* Reload only the tab the user explicitly changed. */
     if (self->view) webkit_web_view_reload(self->view);
     changed(self);
 }

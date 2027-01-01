@@ -160,6 +160,8 @@ G_GNUC_UNUSED static GtkWidget *adw_tab_page_get_child(AdwTabPage *page)
 {
     return (GtkWidget *)g_object_get_data(G_OBJECT(page), "child");
 }
+G_GNUC_UNUSED static const char *browser_tab_uri(BrowserTab *tab) { return ""; }
+G_GNUC_UNUSED static char *origin_of(const char *uri) { return NULL; }
 G_GNUC_UNUSED static void browser_tab_refresh_filter(BrowserTab *tab)
 {
     blocking_refreshes++;

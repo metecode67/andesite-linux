@@ -60,4 +60,6 @@ AdwTabView *browser_window_tabs(BrowserWindow *self);
 void downloads_watch(WebKitNetworkSession *session);
 void downloads_bind(GtkMenuButton *button, WebKitNetworkSession *session);
 void library_show(BrowserWindow *window, const char *page);      /* "history", "bookmarks" */
+/* Reapply the filter to live tabs (all sites when origin is NULL), except the initiator. */
+void browser_refresh_blocking(const char *origin, BrowserTab *except);
 void prefs_show(BrowserWindow *window);

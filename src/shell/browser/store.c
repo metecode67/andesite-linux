@@ -8,6 +8,15 @@ static char *history_path;
 static GKeyFile *config;
 static char *config_path, *session_path;
 
+/* One worker writes immutable snapshots in order. While the filesystem is
+ * busy only the newest pending snapshot is needed. No worker touches the
+ * live GKeyFile, and no filesystem operation takes place under this lock. */
+static GMutex config_lock;
+static GCond config_idle;
+static gboolean config_writing;
+static char *config_next;
+static gsize config_next_len;
+
 static void forget_session(void)
 {
     if (g_unlink(session_path) != 0 && errno != ENOENT)
@@ -128,6 +137,11 @@ void store_init(void)
 
 void store_close(void)
 {
+    /* Called after g_application_run() returns; no window waits for disk. */
+    g_mutex_lock(&config_lock);
+    while (config_writing)
+        g_cond_wait(&config_idle, &config_lock);
+    g_mutex_unlock(&config_lock);
     if (db)
         sqlite3_close(db);
     db = NULL;
@@ -500,11 +514,40 @@ void store_set_bookmark(const char *uri, const char *title, gboolean on)
 
 /* --- Preferences and site choices ------------------------------------------ */
 
+static gpointer write_config(gpointer data)
+{
+    g_autofree char *path = data;
+    for (;;) {
+        g_mutex_lock(&config_lock);
+        g_autofree char *bytes = g_steal_pointer(&config_next);
+        gsize len = config_next_len;
+        if (!bytes) {
+            config_writing = FALSE;
+            g_cond_signal(&config_idle);
+        }
+        g_mutex_unlock(&config_lock);
+        if (!bytes)
+            return NULL;
+        g_autoptr(GError) error = NULL;
+        if (!g_file_set_contents_full(path, bytes, len, G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_ONLY_EXISTING, 0600, &error))
+            g_warning("%s", error->message);
+    }
+}
+
 static void save(void)
 {
-    g_autoptr(GError) error = NULL;
-    if (!g_key_file_save_to_file(config, config_path, &error))
-        g_warning("%s", error->message);
+    gsize len;
+    char *bytes = g_key_file_to_data(config, &len, NULL);
+    g_mutex_lock(&config_lock);
+    char *old = config_next;
+    config_next = bytes;
+    config_next_len = len;
+    gboolean start = !config_writing;
+    config_writing = TRUE;
+    g_mutex_unlock(&config_lock);
+    g_free(old);
+    if (start)
+        g_thread_unref(g_thread_new("browser-config", write_config, g_strdup(config_path)));
 }
 
 char *origin_of(const char *uri)
