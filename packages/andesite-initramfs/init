@@ -146,6 +146,67 @@ unlock() { # spec DEV:NAME[:options]; UUID=... has no colon of its own
 	rescue "The disk could not be unlocked."
 }
 
+# Keep a working medium on every fallback. An abandoned copy in tmpfs
+# otherwise retains RAM for the whole live session.
+copy_live_to_ram() {
+	local base=$1 dev=$2 size free
+	if ! size=$(du -sk "$base/medium/andesite"); then
+		warn "cannot measure the live medium, going on without copytoram"
+		return 0
+	fi
+	size=${size%%[[:space:]]*}
+	free=$(sed -n 's/^MemAvailable: *\([0-9]*\).*/\1/p' /proc/meminfo)
+	case $size in ''|*[!0-9]*)
+		warn "cannot measure the live medium, going on without copytoram"; return 0 ;;
+	esac
+	case $free in ''|*[!0-9]*)
+		warn "cannot measure available memory, going on without copytoram"; return 0 ;;
+	esac
+	if [ $((size + 400000)) -ge "$free" ]; then
+		warn "not enough memory for copytoram, going on without it"
+		return 0
+	fi
+
+	echo ":: copying the system to memory ($((size / 1024)) MiB)"
+	splash message "Copying the system to memory"
+	if ! mkdir -p "$base/ram" ||
+	   ! mount -t tmpfs -o size=$((size + 20480))k,mode=0755 tmpfs "$base/ram"; then
+		warn "cannot allocate the memory copy, going on without copytoram"
+		splash message ""
+		return 0
+	fi
+
+	if cp -a "$base/medium/andesite" "$base/ram/" && umount "$base/medium"; then
+		while :; do
+			if mount --bind "$base/ram" "$base/medium"; then
+				splash message ""
+				return 0
+			fi
+			# The original was detached only after a complete copy.
+			# Restore it before releasing RAM if the bind cannot be made.
+			if mount -o ro "$dev" "$base/medium"; then
+				[ -f "$base/medium/andesite/rootfs.sfs" ] && break
+				while ! umount "$base/medium"; do rescue "Cannot detach the wrong live medium."; done
+			fi
+			# If the original is gone, keep the completed RAM copy; try
+			# the bind once more before asking for help.
+			if mount --bind "$base/ram" "$base/medium"; then
+				splash message ""
+				return 0
+			fi
+			rescue "Cannot restore the live medium or use its memory copy."
+		done
+	fi
+
+	# At this point the original medium is still (or again) mounted.
+	# Only detach the private temporary RAM mount, never the live source.
+	umount "$base/ram" || umount -l "$base/ram" ||
+		warn "cannot release the unused memory copy"
+	warn "copytoram failed, going on without it"
+	splash message ""
+	return 0
+}
+
 mount_live() {
 	modprobe -q -a loop squashfs overlay isofs vfat
 	base=/run/live
@@ -167,21 +228,7 @@ mount_live() {
 		rescue "$dev has no Andesite live system."
 	done
 	img=$base/medium/andesite/rootfs.sfs
-	if [ -n "$copytoram" ]; then
-		size=$(du -sk $base/medium/andesite | cut -f1)
-		free=$(sed -n 's/^MemAvailable: *\([0-9]*\).*/\1/p' /proc/meminfo)
-		if [ $((size + 400000)) -lt "$free" ]; then
-			echo ":: copying the system to memory ($((size / 1024)) MiB)"
-			splash message "Copying the system to memory"
-			mkdir -p $base/ram
-			mount -t tmpfs -o size=$((size + 20480))k,mode=0755 tmpfs $base/ram
-			cp -a $base/medium/andesite $base/ram/ && umount $base/medium &&
-				mount --bind $base/ram $base/medium && img=$base/medium/andesite/rootfs.sfs
-			splash message ""
-		else
-			warn "not enough memory for copytoram, going on without it"
-		fi
-	fi
+	[ -n "$copytoram" ] && copy_live_to_ram "$base" "$dev"
 	mount -t squashfs -o ro,loop "$img" $base/rootfs || { rescue "cannot mount $img"; }
 	mount -t tmpfs -o mode=0755,size=75% tmpfs $base/cow
 	mkdir -p $base/cow/upper $base/cow/work

@@ -116,6 +116,7 @@ test-boot-tools:
 	python3 -B tests/boot/test_boot_scripts.py
 
 test-initramfs:
+	python3 -B tests/initramfs/test_copytoram.py
 	tests/initramfs/test_cmdline.sh
 	tests/initramfs/test_kernel_hook.sh
 

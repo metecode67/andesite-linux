@@ -1,6 +1,6 @@
 name=andesite-initramfs
 version=$DISTRO_VERSION
-release=9
+release=10
 summary="Generator for the initial RAM file system"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
