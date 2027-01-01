@@ -9,8 +9,6 @@ sha256=("4401d4e231d842c2de8242395a74a395ca468cd96f5f610d822df33594898a70")
 depends=(glib)
 makedepends=(meson)
 
-prepare() { patch -Np1 -i "$RECIPE/validate-before-write.patch"; }
-
 build() {
 	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --localstatedir=/var --sbindir=bin --buildtype=plain --wrap-mode=nodownload
 	ninja -C build -j"$JOBS"
