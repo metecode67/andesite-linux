@@ -21,7 +21,8 @@ from versions import for_quarry
 LIBS, LIBS32 = "usr/lib/x86_64-linux-gnu", "usr/lib/i386-linux-gnu"
 PLACES = ("usr/", "etc/", "opt/")
 MERGED = (("bin/", "usr/bin/"), ("sbin/", "usr/bin/"), ("lib/", "usr/lib/"), ("lib64/", "usr/lib/"),
-          ("usr/sbin/", "usr/bin/"), ("usr/lib64/", "usr/lib/"), ("var/lib/tex-common/", "usr/share/tex-common/parts/"))
+          ("usr/sbin/", "usr/bin/"), ("usr/lib64/", "usr/lib/"), ("var/lib/tex-common/", "usr/share/tex-common/parts/"),
+          ("var/lib/ghc/", "usr/lib/ghc/lib/"))
 # The same places as in foreign.c, and a few that are of no use here. tests/debian compares the two.
 DROP = re.compile(r"""(
     etc/(andesite|apparmor|apt|audit|bash|binfmt\.d|cron|crypttab|dbus-1|default|dinit\.d|doas|dpkg|environment|fstab|group|gshadow|host|init|iwd|ld|
@@ -102,8 +103,7 @@ def links(script):
     return made, copies
 
 
-def application(name, text):
-    """A line for Software, as tools/lib/andesite.py makes it for Andesite's own packages."""
+def desktop_keys(text):
     keys, section = {}, ""
     for line in text.decode("utf-8", "replace").splitlines():
         if line.startswith("["):
@@ -111,6 +111,30 @@ def application(name, text):
         elif section == "[Desktop Entry]" and "=" in line and not line.startswith("#"):
             k, _, v = line.partition("=")
             keys.setdefault(k.strip(), re.sub(r"[\x00-\x1f\x7f]", " ", v.strip()))
+    return keys
+
+
+def starts_through_pkexec(text):
+    """Whether this menu entry runs through pkexec, which Andesite does not have."""
+    keys = desktop_keys(text)
+    if posixpath.basename(keys.get("TryExec", "").strip()) == "pkexec":
+        return True
+    try:
+        words = shlex.split(keys.get("Exec", ""))
+    except ValueError:
+        words = keys.get("Exec", "").split()
+    while words and posixpath.basename(words[0]) == "env":
+        words = words[1:]
+        while words and "=" in words[0]:
+            words = words[1:]
+    return bool(words) and posixpath.basename(words[0]) == "pkexec"
+
+
+def application(name, text):
+    """A line for Software, as tools/lib/andesite.py makes it for Andesite's own packages."""
+    if starts_through_pkexec(text):
+        return None
+    keys = desktop_keys(text)
     if keys.get("Type") != "Application" or "true" in (keys.get("NoDisplay"), keys.get("Hidden")) or not keys.get("Name"):
         return None
     return "\t".join([name, keys["Name"], keys.get("Comment", ""), keys.get("Categories", "").strip(";"), keys.get("Icon", "")])
@@ -155,7 +179,20 @@ def unpack(deb, system, work, libs=LIBS):
                 target = m.linkname
                 if path.startswith(libs) and raw.startswith("./usr/lib/lib") or "\n" in target or "\t" in target:
                     target = "/" + place(posixpath.join(posixpath.dirname(raw), target), libs)
-                entries[path] = ("l", 0o777, None, target)
+                resolved = posixpath.normpath(target if target.startswith("/") else posixpath.join("/" + posixpath.dirname(raw), target))
+                for old, new in MERGED:
+                    if not old.startswith("var/"):
+                        continue
+                    base = "/" + old.rstrip("/")
+                    if resolved == base or resolved.startswith(base + "/"):
+                        moved = "/" + new.rstrip("/") + resolved[len(base):]
+                        if moved == "/" + path:
+                            target = None  # the moved files make this a real directory
+                        else:
+                            target = moved
+                        break
+                if target is not None:
+                    entries[path] = ("l", 0o777, None, target)
                 continue
             mode = m.mode & 0o755
             if m.islnk():
@@ -171,6 +208,8 @@ def unpack(deb, system, work, libs=LIBS):
                     first = first.replace(SEARCH, NOWHERE)
                 elif path.startswith("usr/share/applications/") and path.endswith(".desktop") and m.size < 1 << 18:
                     first = file.read()
+                    if starts_through_pkexec(first):
+                        continue  # no pkexec here; the normal entry still opens the program
                     line = application(path[23:], first) if "/" not in path[23:] else None
                     if line:
                         app.append((path, line))
@@ -225,6 +264,8 @@ def unpack(deb, system, work, libs=LIBS):
             entries.setdefault("usr/bin/" + m[1], ("l", 0o777, None, m[1] + "-stable"))
         elif m := re.fullmatch(r"usr/games/([^/]+)", path):  # not in Andesite's PATH; some games find their files from there
             entries.setdefault("usr/bin/" + m[1], ("l", 0o777, None, "../games/" + m[1]))
+        elif m := re.fullmatch(r"usr/share/games/([^/]+)/.*", path):  # SuperTux looks from /usr/bin/share/games/...
+            entries.setdefault("usr/bin/share/games/" + m[1], ("l", 0o777, None, "/usr/share/games/" + m[1]))
         elif m := re.fullmatch(r"(usr/lib(?:exec)?/gcc/([^/]+)/[^/]+/)collect2", path):  # before /usr/bin, where Andesite's own may be
             for tool in ("as", "ld"):
                 entries.setdefault(m[1] + tool, ("l", 0o777, None, f"/usr/bin/{m[2]}-{tool}"))
