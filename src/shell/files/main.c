@@ -1,5 +1,6 @@
 /* Andesite Files. */
 #include "andesite.h"
+#include "properties.h"
 #include "view.h"
 #include "window.h"
 #include <string.h>
@@ -12,9 +13,21 @@ static const char manager_xml[] =
   "<method name='ShowItemProperties'><arg type='as' name='uris' direction='in'/><arg type='s' name='startup_id' direction='in'/></method>"
   "</interface></node>";
 
-typedef struct { char *location, *select; gboolean not_local; } OpenLocation;
+typedef struct { char *location, *select; gboolean not_local; GPtrArray *properties; } OpenLocation;
 
-static void add_file(GArray *open, GFile *f, gboolean show_item)
+static void add_property(OpenLocation *o, const char *path)
+{
+  if (!path)
+    return;
+  if (!o->properties)
+    o->properties = g_ptr_array_new_with_free_func(g_free);
+  for (guint i = 0; i < o->properties->len; i++)
+    if (!strcmp(o->properties->pdata[i], path))
+      return;
+  g_ptr_array_add(o->properties, g_strdup(path));
+}
+
+static void add_file(GArray *open, GFile *f, gboolean show_item, gboolean show_properties)
 {
   g_autofree char *path = g_file_get_path(f), *uri = g_file_get_uri(f);
   const char *location;
@@ -41,9 +54,13 @@ static void add_file(GArray *open, GFile *f, gboolean show_item)
     if (!o->select && select)
       o->select = g_strdup(select);
     o->not_local |= not_local;
+    if (show_properties && path)
+      add_property(o, path);
     return;
   }
-  OpenLocation o = { g_strdup(location), g_strdup(select), not_local };
+  OpenLocation o = { g_strdup(location), g_strdup(select), not_local, NULL };
+  if (show_properties && path)
+    add_property(&o, path);
   g_array_append_val(open, o);
 }
 
@@ -56,23 +73,31 @@ static void show_opens(GtkApplication *app, GArray *open)
     if (o->not_local)
       andesite_toast(GTK_WIDGET(w), "Files can only show folders of this computer");
     gtk_window_present(GTK_WINDOW(w));
+    if (o->properties && o->properties->len) {
+      g_autofree const char **paths = g_new0(const char *, o->properties->len + 1);
+      for (guint j = 0; j < o->properties->len; j++)
+        paths[j] = o->properties->pdata[j];
+      files_properties(GTK_WIDGET(w), paths);
+    }
+    if (o->properties)
+      g_ptr_array_unref(o->properties);
     g_free(o->location);
     g_free(o->select);
   }
   g_array_free(open, TRUE);
 }
 
-static void open_files(GtkApplication *app, GFile **files, int n, gboolean show_item)
+static void open_files(GtkApplication *app, GFile **files, int n, gboolean show_item, gboolean show_properties)
 {
   GArray *open = g_array_new(FALSE, FALSE, sizeof(OpenLocation));
   for (int i = 0; i < n; i++)
-    add_file(open, files[i], show_item);
+    add_file(open, files[i], show_item, show_properties);
   show_opens(app, open);
 }
 
 static void on_open(GApplication *app, GFile **files, int n, const char *hint, gpointer data)
 {
-  open_files(GTK_APPLICATION(app), files, n, FALSE);
+  open_files(GTK_APPLICATION(app), files, n, FALSE, FALSE);
 }
 
 static void on_activate(GApplication *app, gpointer data)
@@ -87,10 +112,12 @@ static void on_manager_call(GDBusConnection *c, const char *sender, const char *
 {
   g_autofree const char **uris = NULL;
   g_variant_get(params, "(^a&s&s)", &uris, NULL);
+  gboolean folders = !strcmp(method, "ShowFolders");
+  gboolean properties = !strcmp(method, "ShowItemProperties");
   GArray *open = g_array_new(FALSE, FALSE, sizeof(OpenLocation));
   for (int i = 0; uris[i] && i < 10; i++) {
     g_autoptr(GFile) f = g_file_new_for_uri(uris[i]);
-    add_file(open, f, strcmp(method, "ShowFolders") != 0);
+    add_file(open, f, !folders, properties);
   }
   show_opens(app, open);
   g_dbus_method_invocation_return_value(inv, NULL);
