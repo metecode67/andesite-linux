@@ -1,6 +1,6 @@
 name=mandoc
 version=1.14.6
-release=2
+release=3
 summary="Manual page tools: man, apropos, mandoc"
 url="https://mandoc.bsd.lv/"
 license="ISC"
@@ -45,18 +45,18 @@ check_manual_index() (
 	package
 	local trigger="$PKG/usr/lib/quarry/triggers/man-database"
 	grep -Fxq 'path = usr/share/man/' "$trigger"
-	grep -Fxq 'run = /usr/bin/makewhatis -T utf8 /usr/share/man' "$trigger"
+	grep -Fxq 'run = /usr/bin/makewhatis -Q -T utf8 /usr/share/man' "$trigger"
 
 	# Run the actual packaged indexer against only the staged manual tree.
 	local page="$PKG/usr/share/man/man1/andesite-index-test.1.gz"
 	local db="$PKG/usr/share/man"
 	local bin="$PKG/usr/bin"
-	"$bin/makewhatis" -T utf8 "$db"
+	"$bin/makewhatis" -Q -T utf8 "$db"
 	printf '.TH ANDESITE-INDEX-TEST 1\n.SH NAME\nandesite-index-test \\- andesiteindextesttoken\n' | gzip > "$page"
-	"$bin/makewhatis" -T utf8 "$db"
+	"$bin/makewhatis" -Q -T utf8 "$db"
 	"$bin/apropos" -M "$db" andesiteindextesttoken | grep -Fq 'andesite-index-test(1)'
 	rm "$page"
-	"$bin/makewhatis" -T utf8 "$db"
+	"$bin/makewhatis" -Q -T utf8 "$db"
 	local status=0
 	"$bin/apropos" -M "$db" andesiteindextesttoken || status=$?
 	test "$status" -eq 5
