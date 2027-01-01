@@ -44,6 +44,9 @@ void flow_go(Flow *f, guint page)
 	flow_set_ready(f, TRUE);
 	if (p->enter)
 		p->enter(f);
+	/* An enter callback may have taken us back (e.g. a failed installer launch). */
+	if (f->at != page)
+		return;
 	/* The focus stays on the button, so nothing else tells that the page has changed. */
 	g_autofree char *spoken = g_strjoin(". ", _(p->title), p->lead ? _(p->lead) : NULL, NULL);
 	if (gtk_widget_get_mapped(GTK_WIDGET(f->window))) {
