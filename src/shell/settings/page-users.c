@@ -174,27 +174,59 @@ static void on_delete(GtkWidget *row, gpointer data)
 
 static void reload(GVariant *params, gpointer page);
 
+typedef struct {
+    GWeakRef page;
+    gboolean has_page;
+} ToggleJob;
+
+static void toggle_job_free(gpointer data)
+{
+    ToggleJob *job = data;
+    if (job->has_page)
+        g_weak_ref_clear(&job->page);
+    g_free(job);
+}
+
+static ToggleJob *toggle_job_new(GtkWidget *row)
+{
+    ToggleJob *job = g_new0(ToggleJob, 1);
+    GtkWidget *page = gtk_widget_get_ancestor(row, ADW_TYPE_PREFERENCES_PAGE);
+    if (!page)
+        page = (GtkWidget *)gtk_widget_get_root(row);
+    if (page) {
+        g_weak_ref_init(&job->page, page);
+        job->has_page = TRUE;
+    }
+    return job;
+}
+
 static void on_toggled(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GtkWidget) row = data;
+    ToggleJob *job = data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
     g_autofree char *text = andesite_error_text(error);
-    if (text)
-        andesite_toast(row, "%s", text);
-    GtkWidget *page = gtk_widget_get_ancestor(row, ADW_TYPE_PREFERENCES_PAGE);
+    g_autoptr(GObject) object = job->has_page ? g_weak_ref_get(&job->page) : NULL;
+    GtkWidget *page = object ? GTK_WIDGET(object) : NULL;
+    if (text) {
+        if (page)
+            andesite_toast(page, "%s", text);
+        else
+            g_message("%s", text);
+    }
     if (!reply && page)
         reload(NULL, page);
+    toggle_job_free(job);
 }
 
 static void on_admin(AdwSwitchRow *row, GParamSpec *pspec, gpointer data)
 {
-    andesite_call("Users", "SetAdmin", g_variant_new("(sb)", g_object_get_data(G_OBJECT(row), "name"), adw_switch_row_get_active(row)), "Change who is an administrator", NULL, on_toggled, g_object_ref(row));
+    andesite_call("Users", "SetAdmin", g_variant_new("(sb)", g_object_get_data(G_OBJECT(row), "name"), adw_switch_row_get_active(row)), "Change who is an administrator", NULL, on_toggled, toggle_job_new(GTK_WIDGET(row)));
 }
 
 static void on_autologin(AdwSwitchRow *row, GParamSpec *pspec, gpointer data)
 {
-    andesite_call("Users", "SetAutologin", g_variant_new("(s)", adw_switch_row_get_active(row) ? g_object_get_data(G_OBJECT(row), "name") : ""), "Change automatic login", NULL, on_toggled, g_object_ref(row));
+    andesite_call("Users", "SetAutologin", g_variant_new("(s)", adw_switch_row_get_active(row) ? g_object_get_data(G_OBJECT(row), "name") : ""), "Change automatic login", NULL, on_toggled, toggle_job_new(GTK_WIDGET(row)));
 }
 
 static void on_rename(AdwEntryRow *row, gpointer data)
@@ -454,25 +486,25 @@ static GdkTexture *texture_of(GdkPixbuf *picture)
                                   bytes, gdk_pixbuf_get_rowstride(picture));
 }
 
-typedef struct { GtkWidget *widget; char *name; GCancellable *cancel; } Picture;
+typedef struct { GWeakRef page; char *name; GCancellable *cancel; } Picture;
 
 static void picture_free(Picture *p)
 {
     if (!p)
         return;
-    g_clear_object(&p->widget);
+    g_weak_ref_clear(&p->page);
     g_clear_object(&p->cancel);
     g_free(p->name);
     g_free(p);
 }
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(Picture, picture_free)
 
-typedef struct { GtkWidget *widget; char *name; char *path; } PictureJob;
+typedef struct { GWeakRef page; char *name; char *path; } PictureJob;
 
 static void picture_job_free(gpointer data)
 {
     PictureJob *job = data;
-    g_clear_object(&job->widget);
+    g_weak_ref_clear(&job->page);
     g_free(job->name);
     g_free(job->path);
     g_free(job);
@@ -524,17 +556,36 @@ static void on_picture_ready(GObject *source, GAsyncResult *result, gpointer dat
     if (g_cancellable_is_cancelled(g_task_get_cancellable(task)) ||
         g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
-    if (!gtk_widget_get_root(job->widget))
+    g_autoptr(GObject) object = g_weak_ref_get(&job->page);
+    if (!object || !gtk_widget_get_root(GTK_WIDGET(object)))
         return;
+    GtkWidget *page = GTK_WIDGET(object);
     if (!png) {
-        andesite_toast(job->widget, "This picture cannot be read");
+        andesite_toast(page, "This picture cannot be read");
         return;
     }
     gsize size;
     const void *bytes = g_bytes_get_data(png, &size);
-    andesite_run(job->widget, "Users", "SetIcon",
+    andesite_run(page, "Users", "SetIcon",
                  g_variant_new("(s@ay)", job->name, g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, bytes, size, 1)),
                  g_str_equal(job->name, g_get_user_name()) ? NULL : "Change another account");
+}
+
+static void picture_file_ready(Picture *p, const char *path)
+{
+    if (!path || g_cancellable_is_cancelled(p->cancel))
+        return;
+    g_autoptr(GObject) object = g_weak_ref_get(&p->page);
+    if (!object || !gtk_widget_get_root(GTK_WIDGET(object)))
+        return;
+    PictureJob *job = g_new0(PictureJob, 1);
+    g_weak_ref_init(&job->page, GTK_WIDGET(object));
+    job->name = g_strdup(p->name);
+    job->path = g_strdup(path);
+    GTask *task = g_task_new(NULL, p->cancel, on_picture_ready, NULL);
+    g_task_set_task_data(task, job, picture_job_free);
+    g_task_run_in_thread(task, picture_thread);
+    g_object_unref(task);
 }
 
 static void on_picture_file(GObject *source, GAsyncResult *result, gpointer data)
@@ -544,16 +595,7 @@ static void on_picture_file(GObject *source, GAsyncResult *result, gpointer data
         return;
     g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
     g_autofree char *path = file ? g_file_get_path(file) : NULL;
-    if (!path || g_cancellable_is_cancelled(p->cancel) || !gtk_widget_get_root(p->widget))
-        return;
-    PictureJob *job = g_new0(PictureJob, 1);
-    job->widget = g_object_ref(p->widget);
-    job->name = g_strdup(p->name);
-    job->path = g_strdup(path);
-    GTask *task = g_task_new(NULL, p->cancel, on_picture_ready, NULL);
-    g_task_set_task_data(task, job, picture_job_free);
-    g_task_run_in_thread(task, picture_thread);
-    g_object_unref(task);
+    picture_file_ready(p, path);
 }
 
 static void on_picture(GtkWidget *button, gpointer data)
@@ -563,13 +605,13 @@ static void on_picture(GtkWidget *button, gpointer data)
     GtkRoot *root = gtk_widget_get_root(button);
     if (!root)
         return;
-    Picture *p = g_new0(Picture, 1);
-    p->widget = g_object_ref(button);
-    p->name = g_strdup(g_object_get_data(G_OBJECT(button), "name"));
-    p->cancel = g_cancellable_new();
     GtkWidget *page = gtk_widget_get_ancestor(button, ADW_TYPE_PREFERENCES_PAGE);
     if (!page)
         page = GTK_WIDGET(root);
+    Picture *p = g_new0(Picture, 1);
+    g_weak_ref_init(&p->page, page);
+    p->name = g_strdup(g_object_get_data(G_OBJECT(button), "name"));
+    p->cancel = g_cancellable_new();
     g_object_set_data_full(G_OBJECT(page), "picture-cancel", g_object_ref(p->cancel), cancel_free);
     gtk_file_filter_set_name(filter, "Pictures");
     gtk_file_filter_add_mime_type(filter, "image/*");

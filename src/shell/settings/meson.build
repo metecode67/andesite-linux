@@ -33,6 +33,15 @@ if desktop_tests
 endif
 
 if desktop_tests
+  users_test = executable('test-users', 'test-users.c', 'rows.c',
+    include_directories: include_directories('../lib'),
+    dependencies: [dependency('gtk4'), dependency('libadwaita-1'), dependency('libpng'),
+      dependency('gdk-pixbuf-2.0'), dependency('gio-2.0'), meson.get_compiler('c').find_library('m')])
+  test('users page', test_session, args: [users_test],
+    env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data', 'G_DEBUG=fatal-criticals'], timeout: 60)
+endif
+
+if desktop_tests
   about_focus_test = executable('test-about-focus', 'test-about-focus.c', 'page-about.c', 'rows.c',
     c_args: ['-Dandesite_watch=fixture_watch', '-Dandesite_get_string=fixture_string',
              '-Dandesite_get_int=fixture_int'],
