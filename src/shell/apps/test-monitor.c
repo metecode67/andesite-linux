@@ -443,6 +443,9 @@ static void test_sampling_off_main_loop(void)
   g_assert_true(procs_thread == machine_thread);
   g_assert_cmpuint(procs_calls, ==, 1);
 
+  /* Machine counters were read before this blocked process scan. */
+  gint64 counters_already_read = g_get_monotonic_time();
+
   /* The worker is still blocked in procs_read, yet a main-loop timeout ran. */
   gint64 deadline = g_get_monotonic_time() + G_USEC_PER_SEC;
   while (!ticked && g_get_monotonic_time() < deadline) {
@@ -463,6 +466,8 @@ static void test_sampling_off_main_loop(void)
 
   release_slow_sample();
   g_assert_true(pump_main_until(m, sample_applied, 2000));
+  g_assert_cmpint(m->last_time, >=, started);
+  g_assert_cmpint(m->last_time, <=, counters_already_read);
   g_assert_cmpuint(procs_calls, ==, 1);
   g_autoptr(Item) it = one_item(m);
   g_assert_cmpint(it->pid, ==, 77);

@@ -357,9 +357,8 @@ static void draw_cores(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer
   }
 }
 
-static void apply_sample(Monitor *m, const Machine *now, GPtrArray *procs)
+static void apply_sample(Monitor *m, const Machine *now, GPtrArray *procs, gint64 t)
 {
-  gint64 t = g_get_monotonic_time();
   double secs = m->last_time ? (t - m->last_time) / 1e6 : 0;
   guint64 ticks = now->all_total - m->last.all_total;
   double cpu = m->last_time && ticks ? 100.0 * (now->all_busy - m->last.all_busy) / ticks : 0;
@@ -423,6 +422,7 @@ static void apply_sample(Monitor *m, const Machine *now, GPtrArray *procs)
 typedef struct {
   GWeakRef window;
   Machine machine;
+  gint64 sampled_at;
   GPtrArray *procs;
   gboolean want_procs;
 } Sample;
@@ -442,6 +442,9 @@ static void sample_thread(GTask *task, gpointer source, gpointer data, GCancella
   Sample *s = data;
   if (g_task_return_error_if_cancelled(task))
     return;
+  /* Rate intervals belong to the counter reads, not to GUI delivery after
+   * a variable-length process scan or a delayed main-context callback. */
+  s->sampled_at = g_get_monotonic_time();
   machine_read(&s->machine);
   if (g_task_return_error_if_cancelled(task))
     return;
@@ -468,7 +471,7 @@ static void on_sample_done(GObject *source, GAsyncResult *result, gpointer data)
   if (!m || m->sample_task != task)
     return;
   if (ok && m->active && m->sample_cancel && !g_cancellable_is_cancelled(m->sample_cancel))
-    apply_sample(m, &s->machine, s->procs);
+    apply_sample(m, &s->machine, s->procs, s->sampled_at);
   g_clear_object(&m->sample_task);
   g_clear_object(&m->sample_cancel);
 }
