@@ -125,7 +125,7 @@ static void rc(void)
     g_string_append_printf(s, "  <desktops number=\"%d\"><popupTime>700</popupTime></desktops>\n", workspaces);
     g_string_append(s, "  <windowSwitcher preview=\"yes\" outlines=\"yes\">\n    <osd show=\"yes\" style=\"thumbnail\" thumbnailLabelFormat=\"%T\"/>\n    <fields>\n"
         "      <field content=\"desktop_entry_name\" width=\"30%\"/>\n      <field content=\"title\" width=\"70%\"/>\n    </fields>\n  </windowSwitcher>\n");
-    g_string_append(s, "  <snapping>\n    <range>24</range>\n    <overlay><enabled>yes</enabled><delay inner=\"300\" outer=\"300\"/></overlay>\n"
+    g_string_append(s, "  <snapping>\n    <range inner=\"24\" outer=\"24\"/>\n    <overlay><enabled>yes</enabled><delay inner=\"300\" outer=\"300\"/></overlay>\n"
         "    <topMaximize>yes</topMaximize>\n    <notifyClient>always</notifyClient>\n  </snapping>\n"
         "  <resistance><screenEdgeStrength>20</screenEdgeStrength></resistance>\n");
     keyboard(s, workspaces);
