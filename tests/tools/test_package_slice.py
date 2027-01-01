@@ -31,7 +31,7 @@ class PackageSlice(unittest.TestCase):
                         f"from tools.lib import andesite as a; a.Builder(a.Recipe({name!r})).build()"],
                        cwd=TOP, env=self.env, capture_output=True, check=True, timeout=15)
 
-    def ready(self, expected, cwd=TOP, env=None):
+    def ready(self, expected, cwd=TOP, env=None, diagnostic=None):
         output = "ready=" + ("true" if expected else "false") + "\n"
         for required in (False, True):
             with self.subTest(required=required):
@@ -39,6 +39,8 @@ class PackageSlice(unittest.TestCase):
                 p = subprocess.run(args, cwd=cwd, env=self.env if env is None else env, text=True,
                                    capture_output=True, timeout=15)
                 self.assertEqual(p.returncode, int(required and not expected), p.stderr)
+                if diagnostic is not None:
+                    self.assertIn(diagnostic, p.stderr)
                 if required:
                     # The final check also logs the plan when the index and marker are valid.
                     self.assertTrue(p.stdout.endswith(output), p.stdout)
@@ -46,12 +48,12 @@ class PackageSlice(unittest.TestCase):
                     self.assertEqual(p.stdout, output, p.stderr)
 
     def test_cold_then_complete_then_recipe_changed(self):
-        self.ready(False)
+        self.ready(False, diagnostic="missing, empty or non-regular package index")
         self.build_cache()
-        self.ready(True)
+        self.ready(True, diagnostic="verified seed-free plan")
         with self.recipe.open("a") as f:
             f.write("# changed input even with the same version\n")
-        self.ready(False)
+        self.ready(False, diagnostic="dry-run plan incomplete or invalid")
 
     def test_all_other_packages_current_but_base_devel_missing(self):
         other = self.packages / "other"
@@ -59,7 +61,7 @@ class PackageSlice(unittest.TestCase):
         recipe = other / "recipe.sh"
         recipe.write_text(recipe.read_text().replace("name=base-devel", "name=other"))
         self.build_cache("other")
-        self.ready(False)
+        self.ready(False, diagnostic="base-devel=missing, noncurrent or malformed rows=0")
 
     def test_equal_size_corrupt_or_missing_subpackage(self):
         self.build_cache()
@@ -74,13 +76,13 @@ class PackageSlice(unittest.TestCase):
         self.build_cache()
         marker = self.build / "repo/.seed-built"
         marker.write_text("base-devel\n")
-        self.ready(False)
+        self.ready(False, diagnostic="seed-built marker is nonempty")
         marker.unlink()
-        self.ready(False)
+        self.ready(False, diagnostic="missing or non-regular seed marker")
         target = self.root / "empty"
         target.touch()
         marker.symlink_to(target)
-        self.ready(False)
+        self.ready(False, diagnostic="missing or non-regular seed marker")
 
     def test_index_must_be_a_regular_file_not_a_symlink(self):
         self.build_cache()
@@ -88,7 +90,7 @@ class PackageSlice(unittest.TestCase):
         moved = self.root / "old-index"
         db.rename(moved)
         db.symlink_to(moved)
-        self.ready(False)
+        self.ready(False, diagnostic="missing, empty or non-regular package index")
 
     def test_probe_before_installing_host_tools(self):
         # Exercise the Bash recipe fallback as well as Python's archive digest
@@ -275,12 +277,53 @@ class PackageSlice(unittest.TestCase):
         # Even a planner that prints plausible rows before it fails is not proof.
         planner = self.root / "tools/buildall"
         planner.parent.mkdir()
-        for script in (":", "echo 'ok base-devel 1-1'; exit 1",
-                       "echo 'build app 1-1'; echo 'ok base-devel 1-1'"):
+        for script, diagnostic in (
+                (":", "base-devel=missing, noncurrent or malformed rows=0"),
+                ("echo 'ok base-devel 1-1'; exit 7", "dry-run planner failed (exit 7)"),
+                ("echo 'build app 1-1'; echo 'ok base-devel 1-1'",
+                 "base-devel=present, noncurrent or malformed rows=1")):
             with self.subTest(script=script):
                 planner.write_text("#!/bin/sh\n" + script + "\n")
                 planner.chmod(0o755)
-                self.ready(False, self.root)
+                self.ready(False, self.root, diagnostic=diagnostic)
+
+    def test_default_diagnostics_are_bounded_and_do_not_log_plan_rows(self):
+        self.build_cache()
+        planner = self.root / "tools/buildall"
+        planner.parent.mkdir()
+        count = self.root / "calls"
+        planner.write_text("#!/bin/sh\nprintf '%s\\n' call >> calls\n"
+                           "echo 'ok base-devel 1-1'\n"
+                           "echo 'fixture-row-not-for-log'\n")
+        planner.chmod(0o755)
+        p = subprocess.run(["bash", str(PROBE)], cwd=self.root, env=self.env,
+                           text=True, capture_output=True, timeout=15)
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(p.stdout, "ready=false\n")
+        self.assertEqual(count.read_text(), "call\n")  # no second planner pass
+        self.assertIn("base-devel=present, noncurrent or malformed rows=1", p.stderr)
+        self.assertIn("dry-run plan incomplete or invalid", p.stderr)
+        self.assertNotIn("fixture-row-not-for-log", p.stderr)
+        self.assertLess(len(p.stderr), 300)
+
+    def test_closed_stderr_keeps_ready_protocol(self):
+        def closed_stderr(expected):
+            for required in (False, True):
+                args = [str(PROBE)] + (["--require-ready"] if required else [])
+                p = subprocess.run(["bash", "-c", 'exec 2>&-; exec bash "$@"', "probe", *args],
+                                   cwd=TOP, env=self.env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(p.returncode, int(required and not expected))
+                output = "ready=" + ("true" if expected else "false") + "\n"
+                if required:
+                    self.assertTrue(p.stdout.endswith(output), p.stdout)
+                else:
+                    self.assertEqual(p.stdout, output)
+        closed_stderr(False)  # missing index
+        self.build_cache()
+        closed_stderr(True)
+        with self.recipe.open("a") as f:
+            f.write("# stale cache\n")
+        closed_stderr(False)  # invalid plan also emits an AWK diagnostic
 
 
 if __name__ == "__main__":
