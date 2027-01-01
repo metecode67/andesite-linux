@@ -15,6 +15,8 @@ exec unshare --mount --pid --fork --propagation private bash -c '
 	mkdir -p "$root"/{proc,dev,sys,tmp}
 	mount -t proc proc "$root/proc"
 	mount -t tmpfs -o mode=755 dev "$root/dev"
+	mount -t sysfs sysfs "$root/sys"
+	mount -t tmpfs -o mode=1777 tmp "$root/tmp"
 	for n in null zero full random urandom tty; do
 		: >"$root/dev/$n"; mount --bind "/dev/$n" "$root/dev/$n"
 	done
@@ -24,7 +26,6 @@ exec unshare --mount --pid --fork --propagation private bash -c '
 	ln -s pts/ptmx "$root/dev/ptmx"
 	ln -s /proc/self/fd "$root/dev/fd"
 	ln -s fd/0 "$root/dev/stdin"; ln -s fd/1 "$root/dev/stdout"; ln -s fd/2 "$root/dev/stderr"
-	chmod 1777 "$root/tmp"
 	# the PATH is that of the new root, where the host may keep chroot elsewhere
 	chroot=$(command -v chroot)
 	exec env -i PATH=/usr/bin HOME=/root TERM="${TERM:-dumb}" LC_ALL=C \
