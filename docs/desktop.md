@@ -165,6 +165,63 @@ draws on the processor. `eglinfo -B` from the package `mesa-demos` tells which o
 in use. Programs that use Vulkan pull in `vulkan-loader` and with it `mesa-vulkan`
 (Intel, AMD, virtual cards and the processor; there is no Vulkan for NVIDIA).
 
+### Checking graphics performance
+
+A working picture alone does not tell whether a GPU is doing the drawing. From
+a terminal in the desktop session, as your normal user, run:
+
+```sh
+timeout 15s /usr/lib/andesite/gpu-check
+printf 'GPU probe exit: %s\n' "$?"
+eglinfo -B  # optional: from mesa-demos, if already available
+```
+
+A probe exit of 0 means that at least one render node made a usable OpenGL ES
+context without a recognized software renderer. Exit 1 means the probe did not
+find one; 124 means it timed out. Other failures are worth noting, too. If
+`eglinfo` is available, record its EGL driver and renderer names (including
+the platform). Names such as llvmpipe indicate CPU rendering. Neither a render
+node nor a successful probe measures utilization, frame time or the particular
+GPU a program will choose on a computer with more than one. A QEMU boot using
+virtual graphics or the safe, non-accelerated menu entry checks the fallback,
+not physical GPU performance.
+
+For video, mpv is already included in the desktop. If you have a local,
+non-sensitive video clip at least one minute long, compare software decoding
+with automatically selected hardware decoding. Use Bash in the terminal:
+
+```sh
+clip='/path/to/your/local-video.mp4'
+for mode in no auto; do
+    printf '\nRequested decoder: %s\n' "$mode"
+    time mpv --no-config --hwdec="$mode" --framedrop=vo --length=60 \
+        --term-status-msg='hwdec=${hwdec-current} output-drops=${frame-drop-count}' \
+        "$clip"
+done
+```
+
+The status line reports the decoder actually in use (`no` is software) and
+frames dropped by mpv's video output. Note the final counters and the user and
+system CPU times printed by Bash. The requested hardware mode may fall back
+to software: support depends on the actual GPU, driver and video codec, not
+just OpenGL acceleration. This comparison measures playback, not the peak
+throughput or power consumption of the entire computer.
+
+Run the same clip at the same window size or full-screen resolution at least
+three times per mode; alternate which mode goes first, keeping the power mode,
+display refresh rate, background work and cooling conditions as similar as
+possible. Compare the typical CPU time and dropped frames, not just a single
+run. A useful desktop should have low idle work and use available resources when
+a workload needs them; constant 100% CPU or GPU use is not itself a speed goal.
+
+In a hardware report, include the ISO or commit, CPU/GPU, memory, live or
+installed session, renderer, display mode, and video codec/resolution if tested.
+Mark acceleration separately from basic display success. The live system does
+not include the dedicated NVIDIA firmware package in its running filesystem
+(the installer can use it from the medium's repository), so results can differ
+after installation. Do not install or change firmware just for a report. Do not
+include private paths, video data or unredacted logs.
+
 ## Sound
 
 PipeWire and WirePlumber run inside the session. `wpctl status` lists devices,
