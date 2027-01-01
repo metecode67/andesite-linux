@@ -20,6 +20,16 @@ LAUNCHER = HERE.parents[1] / "image/run"
 boot = runpy.run_path(str(RUNNER))
 
 
+def network_repo(repo, package="bc"):
+    repo.mkdir(exist_ok=True)
+    (repo / "andesite.db.sig").write_bytes(b"fixture")
+    with (repo / "andesite.db").open("w") as db:
+        for name in ("linux", package):
+            filename = f"{name}-1-1.x86_64.qpk"
+            (repo / filename).write_bytes(b"fixture")
+            db.write(f"name = {name}\nversion = 1-1\nfile = {filename}\n\n")
+
+
 class Harness(unittest.TestCase):
     def probe(self, data):
         tmp = tempfile.TemporaryDirectory()
@@ -116,6 +126,20 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
             self.assertIn("require a desktop image", result.stderr)
             self.assertIn("screen_reader", result.stderr)
             self.assertNotIn("PASS", result.stdout)
+            # A missing host repository must not cost an installation or
+            # erase a previous log. Live tests need only the ISO.
+            previous = root / "build/test/boot/install_bios/serial.log"
+            previous.parent.mkdir(parents=True)
+            previous.write_text("previous result")
+            result = run(runner, "-k", "install_bios", standard)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("andesite.db", result.stderr)
+            self.assertNotIn("testing ", result.stdout)
+            self.assertEqual(previous.read_text(), "previous result")
+            result = run(runner, "-k", "live_bios", standard)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            network_repo(root / "build/repo")
             result = run(wrapper, "standard")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("PASS  live_bios ", result.stdout)
@@ -158,6 +182,25 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn("expected desktop", result.stderr)
             self.assertNotIn("PASS", result.stdout)
+
+    def test_network_repository_uses_the_requested_package_and_indexed_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            network_repo(repo, "sonic")
+            check = boot["check_network_repo"]
+            check(repo, "sonic")
+            with self.assertRaisesRegex(Failure, "--package"):
+                check(repo, "bc")
+            for name in ("andesite.db.sig", "linux-1-1.x86_64.qpk", "sonic-1-1.x86_64.qpk"):
+                with self.subTest(name=name):
+                    path = repo / name
+                    path.unlink()
+                    with self.assertRaisesRegex(Failure, name):
+                        check(repo, "sonic")
+                    path.touch()
+                    with self.assertRaisesRegex(Failure, name):
+                        check(repo, "sonic")
+                    path.write_bytes(b"fixture")
 
     def test_unreadable_repository(self):
         with patch("subprocess.run", return_value=SimpleNamespace(returncode=1, stderr="bad image")):

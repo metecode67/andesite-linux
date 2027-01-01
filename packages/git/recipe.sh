@@ -1,6 +1,6 @@
 name=git
 version=2.98.0
-release=2
+release=3
 summary="Distributed version control system"
 url="https://git-scm.com/"
 license="GPL-2.0-only"
@@ -8,7 +8,7 @@ sources=("https://cdn.kernel.org/pub/software/scm/git/git-$version.tar.xz"
 	"https://cdn.kernel.org/pub/software/scm/git/git-manpages-$version.tar.xz")
 sha256=("e47d8a27b093a7f1c3bb7dd0b11af9a9f187b14b62349033f45e7e3c7ad15725"
         "36be2202577841bf61fbf5c7fe52bc82e9ad0656df4d01633353396c0df2b39d")
-depends=(musl curl openssl expat zlib pcre2 perl less nano)
+depends=(musl bash coreutils grep sed curl openssl expat zlib pcre2 perl less nano)
 makedepends=(gettext)
 
 _make() {

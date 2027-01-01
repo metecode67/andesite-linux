@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vm import VM, Failure, SLOW  # noqa: E402
 
 TOP = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(TOP / "tools/lib"))
 BUILD = Path(os.environ.get("ANDESITE_BUILD", TOP / "build")).resolve()
 OUT = BUILD / "test/boot"
 PASSWORD = "stone-7-columns"
@@ -268,6 +269,30 @@ def check_installed(ctx, vm):
     time.sleep(2 * SLOW)
     check(vm.run("doas id -u").split()[-1:] == ["0"], f"{vm.name}: doas does not work")
     check_services(vm)
+
+
+def check_network_repo(repo, package):
+    """The package and kernel tests serve the host repository, not the ISO."""
+    import andesite
+
+    db = repo / andesite.DB
+
+    def require(path):
+        if not path.is_file() or not path.stat().st_size:
+            raise Failure(f"install_bios needs a signed host repository. Missing or empty file {path}")
+
+    try:
+        require(db)
+        require(repo / (andesite.DB + ".sig"))
+        index = andesite.Index(db)
+        for name in ("linux", package):
+            files = index.pkgs.get(name, {}).get("file", [])
+            if len(files) != 1 or Path(files[0]).name != files[0]:
+                hint = " Choose an uninstalled package with --package." if name == package else ""
+                raise Failure(f"install_bios cannot find {name} in {db}.{hint}")
+            require(repo / files[0])
+    except (OSError, UnicodeError, andesite.Error) as e:
+        raise Failure(f"install_bios cannot read {repo}: {e}") from None
 
 
 def check_package(ctx, vm):
@@ -864,6 +889,12 @@ def main():
         contents = f"{ctx.text} text profile, desktop packages {'present' if ctx.desktop else 'absent'}"
         print(f"{iso}: expected {a.expect_profile} release image ({contents})", file=sys.stderr)
         return 1
+    if "install_bios" in names:
+        try:
+            check_network_repo(BUILD / "repo", a.package)
+        except Failure as e:
+            print(e, file=sys.stderr)
+            return 1
     OUT.mkdir(parents=True, exist_ok=True)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     ctx.port, ctx.package = server.server_port, a.package

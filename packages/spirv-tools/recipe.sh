@@ -1,12 +1,12 @@
 name=spirv-tools
 version=1.4.370.0
-release=1
+release=2
 summary="Assembler, optimizer and validator for SPIR-V"
 url="https://github.com/KhronosGroup/SPIRV-Tools"
 license="Apache-2.0"
 sources=("spirv-tools-$version.tar.gz::https://github.com/KhronosGroup/SPIRV-Tools/archive/refs/tags/vulkan-sdk-$version.tar.gz")
 sha256=("0be17a836252c1337b9a9a77a77d3d9fcc7bf6f6c9b13b8c5106639b96a838a7")
-depends=(gcc-libs)
+depends=(gcc-libs bash coreutils)
 makedepends=(cmake ninja python spirv-headers)
 
 build() {
