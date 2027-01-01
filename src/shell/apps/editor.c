@@ -58,6 +58,17 @@ static void pref_set(const char *key, gboolean v)
 static Doc *page_doc(AdwTabPage *p) { return p ? g_object_get_data(G_OBJECT(adw_tab_page_get_child(p)), "doc") : NULL; }
 static Doc *current(Editor *e) { return page_doc(adw_tab_view_get_selected_page(ADW_TAB_VIEW(e->tabs))); }
 
+/* GtkSourceSearchContext listens to the shared query and scans the
+ * whole buffer even if highlighting is off. Destroy an inactive context,
+ * cancelling its idle scan and releasing its match tags. */
+static void clear_doc_search(Doc *d)
+{
+  if (d->search) {
+    g_signal_handlers_disconnect_by_data(d->search, d);
+    g_clear_object(&d->search);
+  }
+}
+
 static char *file_name(GFile *f)
 {
   g_autofree char *base = g_file_get_basename(f);
@@ -257,8 +268,7 @@ static void finish_load(Loaded *l, gboolean long_lines)
     /* Before swapping: a very long line must never be laid out wrapped. */
     apply_prefs(d);
     g_signal_handlers_disconnect_by_data(d->buffer, d);
-    g_signal_handlers_disconnect_by_data(d->search, d);
-    g_clear_object(&d->search);
+    clear_doc_search(d);
     g_set_object(&d->buffer, incoming);
     gtk_text_view_set_buffer(GTK_TEXT_VIEW(d->view), GTK_TEXT_BUFFER(d->buffer));
     connect_buffer(d);
@@ -544,6 +554,7 @@ static gboolean on_close_page(AdwTabView *t, AdwTabPage *p, gpointer data)
   Doc *d = page_doc(p);
   if (!modified(d) && !d->saving) {
     d->page = NULL;
+    clear_doc_search(d);
     g_clear_object(&d->monitor);
     adw_tab_view_close_page_finish(t, p, TRUE);
     return GDK_EVENT_STOP;
@@ -588,6 +599,7 @@ static gboolean on_close_window(GtkWindow *w, gpointer data)
   for (int i = 0; i < adw_tab_view_get_n_pages(t); i++) {
     Doc *d = page_doc(adw_tab_view_get_nth_page(t, i));
     d->page = NULL;
+    clear_doc_search(d);
     g_clear_object(&d->monitor);
   }
   return FALSE;
@@ -599,8 +611,7 @@ static void doc_free(gpointer data)
 {
   Doc *d = data;
   g_clear_object(&d->monitor);
-  g_signal_handlers_disconnect_by_data(d->search, d);
-  g_clear_object(&d->search);
+  clear_doc_search(d);
   g_clear_object(&d->incoming);
   g_signal_handlers_disconnect_by_data(d->buffer, d);
   g_object_unref(d->file);
@@ -627,16 +638,46 @@ static void update_count(Editor *e)
 }
 static void on_occurrences(GObject *o, GParamSpec *p, Doc *d)
 {
-  if (d->page)
+  if (d->page && current(d->editor) == d)
     update_count(d->editor);
+}
+
+static gboolean start_doc_search(Doc *d, gboolean highlight)
+{
+  /* GtkSourceView schedules even the initial empty-query tag scan. With
+   * no search text, tab changes and buffer loads need no context at all. */
+  if (!gtk_source_search_settings_get_search_text(d->editor->search_settings)) {
+    clear_doc_search(d);
+    return FALSE;
+  }
+  if (!d->search) {
+    d->search = gtk_source_search_context_new(d->buffer, d->editor->search_settings);
+    g_signal_connect(d->search, "notify::occurrences-count", G_CALLBACK(on_occurrences), d);
+  }
+  gtk_source_search_context_set_highlight(d->search, highlight);
+  return TRUE;
+}
+
+static void sync_doc_search(Editor *e)
+{
+  Doc *selected = current(e);
+  AdwTabView *tabs = ADW_TAB_VIEW(e->tabs);
+  /* Drop hidden contexts before creating the selected context, so there is
+   * never more than one listener to a new search query. */
+  for (int i = 0; i < adw_tab_view_get_n_pages(tabs); i++) {
+    Doc *d = page_doc(adw_tab_view_get_nth_page(tabs, i));
+    if (d != selected)
+      clear_doc_search(d);
+  }
+  if (selected)
+    start_doc_search(selected, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
 }
 
 static void connect_buffer(Doc *d)
 {
   Editor *e = d->editor;
-  d->search = gtk_source_search_context_new(d->buffer, e->search_settings);
-  gtk_source_search_context_set_highlight(d->search, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
-  g_signal_connect(d->search, "notify::occurrences-count", G_CALLBACK(on_occurrences), d);
+  if (current(e) == d)
+    start_doc_search(d, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
   g_signal_connect(d->buffer, "modified-changed", G_CALLBACK(on_modified), d);
   g_signal_connect(d->buffer, "notify::cursor-position", G_CALLBACK(on_cursor), d);
   g_signal_connect(d->buffer, "notify::has-selection", G_CALLBACK(on_cursor), d);
@@ -710,7 +751,7 @@ static void find(Editor *e, gboolean forward, gboolean from_start)
 {
   Doc *d = current(e);
   GtkTextIter a, b, ma, mb;
-  if (!d)
+  if (!d || !start_doc_search(d, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar))))
     return;
   gtk_text_buffer_get_selection_bounds(GTK_TEXT_BUFFER(d->buffer), &a, &b);
   gboolean ok = forward ? gtk_source_search_context_forward(d->search, from_start ? &a : &b, &ma, &mb, NULL)
@@ -722,7 +763,13 @@ static void find(Editor *e, gboolean forward, gboolean from_start)
 static void on_search_text(GtkSearchEntry *s, gpointer data)
 {
   Editor *e = data;
-  gtk_source_search_settings_set_search_text(e->search_settings, gtk_editable_get_text(GTK_EDITABLE(s)));
+  Doc *d = current(e);
+  const char *text = gtk_editable_get_text(GTK_EDITABLE(s));
+  if (d && !*text)
+    clear_doc_search(d);
+  gtk_source_search_settings_set_search_text(e->search_settings, text);
+  if (d)
+    start_doc_search(d, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
   update_count(e);
   find(e, TRUE, TRUE);
 }
@@ -731,10 +778,12 @@ static void on_search_mode(GObject *o, GParamSpec *p, gpointer data)
 {
   Editor *e = data;
   gboolean on = gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar));
-  for (int i = 0; i < adw_tab_view_get_n_pages(ADW_TAB_VIEW(e->tabs)); i++)
-    gtk_source_search_context_set_highlight(page_doc(adw_tab_view_get_nth_page(ADW_TAB_VIEW(e->tabs), i))->search, on);
-  if (!on && current(e))
-    gtk_widget_grab_focus(current(e)->view);
+  Doc *d = current(e);
+  if (d) {
+    start_doc_search(d, on);
+    if (!on)
+      gtk_widget_grab_focus(d->view);
+  }
 }
 
 static void on_search_enter(GtkSearchEntry *s, gpointer e) { find(e, TRUE, FALSE); }
@@ -760,6 +809,8 @@ static void act_replace_one(GSimpleAction *x, GVariant *p, gpointer data)
   GtkTextIter a, b;
   if (!d || !gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
     return;
+  if (!start_doc_search(d, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar))))
+    return;
   gtk_text_buffer_get_selection_bounds(GTK_TEXT_BUFFER(d->buffer), &a, &b);
   /* does nothing unless a match is selected, then goes to the next one */
   gtk_source_search_context_replace(d->search, &a, &b, gtk_editable_get_text(GTK_EDITABLE(e->replace)), -1, NULL);
@@ -772,7 +823,8 @@ static void act_replace_all(GSimpleAction *x, GVariant *p, gpointer data)
   Doc *d = current(e);
   if (!d || !gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
     return;
-  guint n = gtk_source_search_context_replace_all(d->search, gtk_editable_get_text(GTK_EDITABLE(e->replace)), -1, NULL);
+  guint n = start_doc_search(d, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)))
+    ? gtk_source_search_context_replace_all(d->search, gtk_editable_get_text(GTK_EDITABLE(e->replace)), -1, NULL) : 0;
   andesite_toast(e->tabs, n == 1 ? "%u place replaced" : "%u places replaced", n);
 }
 
@@ -899,10 +951,10 @@ static void on_switched(GObject *o, GParamSpec *p, gpointer data)
 {
   Editor *e = data;
   Doc *d = current(e);
+  sync_doc_search(e);
   if (d) {
     update_title(d);
     update_count(e);
-    gtk_source_search_context_set_highlight(d->search, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
   } else if (!e->quitting) {
     gtk_window_close(GTK_WINDOW(e->window));
   }
