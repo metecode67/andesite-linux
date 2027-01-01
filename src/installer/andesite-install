@@ -184,6 +184,14 @@ valid_keymap() {
 	[[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$ ]]
 }
 
+# zoneinfo also holds plain-text indexes such as zone.tab and tzdata.zi; only TZif files are zones.
+valid_timezone() {
+	local magic=
+	[[ $1 != *..* && $1 != /* && -f /usr/share/zoneinfo/$1 ]] || return 1
+	IFS= read -r -N 4 magic 2>/dev/null < "/usr/share/zoneinfo/$1" || :
+	[[ $magic == TZif ]]
+}
+
 valid_mount() {
 	# mount_kernel supplies these trees inside the target.
 	case $1 in /dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/run|/run/*) return 1 ;; esac
@@ -321,7 +329,7 @@ validate() { # prints what is wrong
 	[[ $ENCRYPT == yes && $MODE == manual ]] && echo "ENCRYPT works only with MODE=disk"
 	[[ $SWAP == auto || $SWAP =~ ^[0-9]+$ ]] || echo "SWAP must be auto or a number of MiB"
 	valid_hostname "$HOSTNAME" || echo "\"$HOSTNAME\" is not a valid host name"
-	[[ $TIMEZONE != *..* && -f /usr/share/zoneinfo/$TIMEZONE ]] || echo "unknown time zone $TIMEZONE"
+	valid_timezone "$TIMEZONE" || echo "unknown time zone $TIMEZONE"
 	[[ -z $KEYMAP ]] || valid_keymap "$KEYMAP" || echo "bad keymap name $KEYMAP"
 	if [[ $PROFILE != @(minimal|standard|desktop) ]]; then echo "PROFILE must be minimal, standard or desktop"
 	else check_profile "$PROFILE" verify; fi
