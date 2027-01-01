@@ -240,6 +240,15 @@ GPU a program will choose on a computer with more than one. A QEMU boot using
 virtual graphics or the safe, non-accelerated menu entry checks the fallback,
 not physical GPU performance.
 
+If the optional `vainfo` package is already installed, run
+`timeout 15s vainfo --display wayland` as your normal user in the active
+desktop session. It reports the initialized VA-API driver's version and
+advertised video profiles and entrypoints. `vainfo` is a diagnostic, not a
+driver; these capabilities do not prove that mpv uses them. A failed or
+timed-out query describes this session's display/driver path, not every
+capability of the GPU. Record the result without forcing a driver or changing
+permissions.
+
 For video, mpv is already included in the desktop. If you have a local,
 non-sensitive video clip at least one minute long, compare software decoding
 with automatically selected hardware decoding. Use Bash in the terminal:
