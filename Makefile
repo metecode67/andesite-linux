@@ -72,9 +72,14 @@ test-debian:
 
 .PHONY: test-tools
 test-tools:
-	@shopt -s nullglob; tests=(tests/tools/test_*.py); \
+	@[[ -d tests && ! -L tests && -d tests/tools && ! -L tests/tools ]] || { printf '%s\n' 'test-tools: expected regular tests/tools directory' >&2; exit 1; }; \
+	  shopt -s nullglob; \
+	  had_lc_all=$${LC_ALL+x}; old_lc_all=$${LC_ALL-}; export LC_ALL=C; \
+	  tests=(tests/tools/test_*.py); \
+	  if [[ $$had_lc_all ]]; then export LC_ALL="$$old_lc_all"; else unset LC_ALL; fi; \
 	  (($${#tests[@]})) || { echo 'test-tools: no test modules found' >&2; exit 1; }; \
 	  for t in "$${tests[@]}"; do \
+	    [[ -f "$$t" && ! -L "$$t" ]] || { printf 'test-tools: not a regular test file: %s\n' "$$t" >&2; exit 1; }; \
 	    printf '==> test-tools: %s\n' "$$t"; \
 	    python3 -B "$$t" || exit 1; \
 	  done
