@@ -308,7 +308,7 @@ static void refresh_list(Monitor *m, guint64 ticks)
  * passed, not over one second, or every busy process looks stuck at 100%. */
 static void refresh_processes(Monitor *m, gboolean visible, const Machine *now)
 {
-  if (!visible && m->last_time)
+  if (!visible && m->gen)
     return;
   guint64 ticks = m->old_total && now->all_total > m->old_total ? now->all_total - m->old_total : 0;
   refresh_list(m, ticks);
@@ -713,11 +713,13 @@ static GtkWidget *resource_page(Monitor *m)
   return scroll;
 }
 
-static void on_destroy(GtkWidget *w, gpointer data)
+static void pause_sampling(Monitor *m)
 {
-  Monitor *m = data;
   g_clear_handle_id(&m->initial, g_source_remove);
   g_clear_handle_id(&m->timer, g_source_remove);
+  /* Never turn time spent hidden into a one-second throughput sample. */
+  m->last_time = 0;
+  m->old_total = 0;
 }
 
 static void monitor_free(gpointer data)
@@ -741,8 +743,25 @@ static gboolean initial_refresh(gpointer data)
 {
   Monitor *m = data;
   m->initial = 0;
+  m->timer = g_timeout_add_seconds(1, refresh, m);
   refresh(m);
   return G_SOURCE_REMOVE;
+}
+
+/* A mapped window can also be suspended on an inactive workspace. Neither
+ * case needs /proc scans, sensor reads or graph updates. Resume from idle so
+ * the window can be shown before taking its first fresh sample. */
+static void set_sampling(Monitor *m, gboolean active)
+{
+  if (!active)
+    pause_sampling(m);
+  else if (!m->initial && !m->timer)
+    m->initial = g_idle_add(initial_refresh, m);
+}
+
+static void sync_sampling(Monitor *m)
+{
+  set_sampling(m, gtk_widget_get_mapped(m->window) && !gtk_window_is_suspended(GTK_WINDOW(m->window)));
 }
 
 static void on_activate(GApplication *app, gpointer data)
@@ -771,7 +790,10 @@ static void on_activate(GApplication *app, gpointer data)
   gtk_window_set_default_size(GTK_WINDOW(m->window), 860, 620);
   gtk_widget_set_size_request(m->window, 420, 360);
   g_action_map_add_action_entries(G_ACTION_MAP(m->window), actions, G_N_ELEMENTS(actions), m);
-  g_signal_connect(m->window, "destroy", G_CALLBACK(on_destroy), m);
+  g_signal_connect_swapped(m->window, "destroy", G_CALLBACK(pause_sampling), m);
+  g_signal_connect_swapped(m->window, "unmap", G_CALLBACK(pause_sampling), m);
+  g_signal_connect_swapped(m->window, "map", G_CALLBACK(sync_sampling), m);
+  g_signal_connect_swapped(m->window, "notify::suspended", G_CALLBACK(sync_sampling), m);
 
   m->stack = adw_view_stack_new();
   adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(m->stack), process_page(m), "processes", "Processes", "view-list-symbolic");
@@ -785,12 +807,8 @@ static void on_activate(GApplication *app, gpointer data)
   adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(overlay), view);
   adw_application_window_set_content(ADW_APPLICATION_WINDOW(m->window), overlay);
   on_selected(m);
-  /* the first real values soon, then once a second */
-  m->timer = g_timeout_add(1000, refresh, m);
   gtk_window_present(GTK_WINDOW(m->window));
   gtk_widget_grab_focus(m->list);
-  /* Fill the empty window after it is on screen. */
-  m->initial = g_idle_add(initial_refresh, m);
 }
 
 int main(int argc, char **argv)
