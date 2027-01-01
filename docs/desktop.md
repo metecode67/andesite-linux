@@ -216,9 +216,9 @@ a workload needs them; constant 100% CPU or GPU use is not itself a speed goal.
 
 In a hardware report, include the ISO or commit, CPU/GPU, memory, live or
 installed session, renderer, display mode, and video codec/resolution if tested.
-Mark acceleration separately from basic display success. The live system does
-not include the dedicated NVIDIA firmware package in its running filesystem
-(the installer can use it from the medium's repository), so results can differ
+Mark acceleration separately from basic display success. By default the live
+system does not include the dedicated NVIDIA firmware in its running filesystem
+(the installer can use it if available in the medium's repository), so results can differ
 after installation. Do not install or change firmware just for a report. Do not
 include private paths, video data or unredacted logs.
 
