@@ -143,7 +143,7 @@ Four ways were tried on the same programs, or ruled out:
 
 | | Runs | Cost | Why not |
 |---|---|---|---|
-| **Packages at their own places** (chosen) | GIMP, VLC, Inkscape, LibreOffice, Firefox, Meld, Qt and X11 programs, AppImages | none: the kernel starts the program | |
+| **Packages at their own places** (chosen) | GIMP, VLC, Inkscape, LibreOffice, Firefox, Meld, Qt and X11 programs, AppImages | No extra compatibility container or emulator for a dynamically linked Debian ELF; uses its glibc loader | |
 | A tree of its own, and a wrapper that starts the loader with a list of libraries | 1 of 6 of the same programs | 36 ms more at every start | `/proc/self/exe` is then the loader, so Electron and others do not find their files; absolute paths such as `/usr/lib/libreoffice` lead nowhere; a program that starts another one leaves the tree |
 | A container (bubblewrap) with a whole Debian | most | 3 ms at a start; a second system on disk | not wanted: programs are shut in, or see a system that is not this one |
 | `gcompat`, which pretends to be glibc on musl | small command-line programs | none | no C++ library, no versioned symbols, none of the libraries that a program with a window needs |
@@ -153,14 +153,17 @@ what was there twice was the same in both: icons, MIME types, translations.
 
 ## What it costs
 
-Measured on GitHub's machines with Debian 13 (1 January 2027):
+Historical trial on GitHub's machines using Debian 13's packages (1 January
+2027). The reported installation and compositor timings describe that test
+environment, not expected results on older or newer physical computers.
+They are not paired application startup measurements against native Debian:
 
 | | |
 |---|---|
 | Turning it on | 6 s from the click in Software, with the list of 68,922 packages and 2,045 programs |
 | GIMP, LibreOffice Writer and Calc, VLC, Inkscape, Meld, FeatherPad, Chromium, Firefox and xterm at once | 589 packages, 2.1 GiB on the disk, about a minute with the download |
 | GIMP alone, from Software | 183 MB to download, 776 MB on the disk, 18 s |
-| Starting a program | as on Debian: nothing stands between the kernel and the program |
+| Starting a Debian program | Kernel execution with the glibc loader for a dynamically linked ELF; no paired app startup-time comparison with Debian is established here |
 | A system that never turns it on | no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
 
 ## What is checked

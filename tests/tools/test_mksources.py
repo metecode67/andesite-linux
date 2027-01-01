@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise tools/mksources with small local recipes and source archives."""
+import errno
 import fcntl
 import hashlib
 import io
@@ -335,6 +336,40 @@ except OSError:
         self.assertEqual(old_list.read_text(), "old complete list\n")
         self.assertEqual(sorted(p.name for p in self.out.iterdir()),
                          ["andesite-1.0-sources-1.tar", "andesite-1.0-sources.txt"])
+
+    def test_non_directory_output_path_is_a_clean_error(self):
+        existing = self.root / "outfile"
+        existing.write_text("not a directory\n")
+        parent_file = self.root / "parent-file"
+        parent_file.write_text("not a directory\n")
+        for path, problem in ((existing, str(existing)), (parent_file / "out", "parent-file/out")):
+            with self.subTest(path=path):
+                output = self.run_tool(path, status=1)
+                self.assertNotIn("Traceback", output)
+                self.assertIn(problem, output)
+                self.assertIn("directory", output)
+
+    def test_inaccessible_output_path_is_a_clean_error(self):
+        main = runpy.run_path(str(TOP / "tools/mksources"))["main"]
+        # Some pathlib versions propagate stat errors from exists() or
+        # is_dir(). Simulate those failures portably, without changing modes
+        # on any directory, and prove no source lookup or output creation.
+        for failing in ("exists", "is_dir"):
+            with (
+                self.subTest(failing=failing),
+                mock.patch.object(sys, "argv", ["mksources", str(self.out)]),
+                mock.patch.object(Path, "exists", return_value=True),
+                mock.patch.object(Path, failing, side_effect=PermissionError(errno.EACCES, "Permission denied")),
+                mock.patch.object(Path, "mkdir") as mkdir,
+                mock.patch.object(andesite, "all_recipes") as recipes,
+            ):
+                with self.assertRaises(andesite.Error) as raised:
+                    main()
+                self.assertIn(str(self.out), str(raised.exception))
+                self.assertIn("Permission denied", str(raised.exception))
+                mkdir.assert_not_called()
+                recipes.assert_not_called()
+        self.assertFalse(self.out.exists())
 
 
 if __name__ == "__main__":
