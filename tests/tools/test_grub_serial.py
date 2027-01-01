@@ -42,6 +42,14 @@ class GrubSerial(unittest.TestCase):
                 self.assertRegex(body, r"(?m)^\s*terminal_output gfxterm serial$")
                 self.assertRegex(body, r"(?m)^\s*terminal_output gfxterm$")
 
+    def test_serial_entry_stays_in_text_mode(self):
+        # sessiond and getty only stay off the desktop when the command line
+        # says "text"; the serial entry sets a text gfxpayload and must pass it.
+        serial = re.search(r'(?ms)^menuentry "Serial console[^\n]*\{\n(.*?)^\}', render(True))
+        self.assertIsNotNone(serial, "serial console menu entry is missing")
+        self.assertRegex(serial.group(1), r"(?m)^\s*set gfxpayload=text$")
+        self.assertRegex(serial.group(1), r"(?m)^\s*start text console=tty0 console=ttyS0,115200$")
+
     @unittest.skipUnless(shutil.which("grub-script-check"), "needs grub-script-check")
     def test_generated_configs_pass_grub_script_check(self):
         with tempfile.TemporaryDirectory(prefix="grub-serial.") as tmp:

@@ -3,11 +3,13 @@
 import hashlib
 import io
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+import zlib
 from unittest import mock
 
 TOP = Path(__file__).resolve().parents[2]
@@ -18,6 +20,20 @@ import andesite as a  # noqa: E402
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def png(size, rgb):
+    """A small genuine RGB PNG, reproducible without Pillow or GTK."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    rows = (b"\0" + bytes(rgb) * size) * size
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def svg(rgb):
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">'
+            f'<rect width="32" height="32" fill="#{bytes(rgb).hex()}"/></svg>').encode()
 
 
 class DesktopApps(unittest.TestCase):
@@ -55,9 +71,9 @@ class DesktopApps(unittest.TestCase):
                 "noname.desktop": "Type=Application\nComment=No name\n",
                 "other.txt": "Type=Application\nName=Text\n",
             }.items():
-                (apps / name).write_text(text)
+                (apps / name).write_text("[Desktop Entry]\n" + text)
             (apps / "sub").mkdir()
-            (apps / "sub/nested.desktop").write_text("Type=Application\nName=Nested\n")
+            (apps / "sub/nested.desktop").write_text("[Desktop Entry]\nType=Application\nName=Nested\n")
 
             self.assertEqual(a.desktop_apps(tree), [
                 "a.desktop\tFirst name\tFirst\tGraphics\talpha",
@@ -127,22 +143,22 @@ class AppIcons(unittest.TestCase):
         return r.stdout
 
     def test_builds_best_icons_for_apps_and_subpackages(self):
-        paint_128 = b"<paint 128>"
-        term_pixmap = b"term pixmap"
-        term_64 = b"term 64"
-        sib_64 = b"sib 64"
-        sib_scalable = b"<svg>sib</svg>"
+        paint_128 = png(128, (220, 20, 40))
+        term_pixmap = png(16, (20, 40, 220))
+        term_64 = png(64, (20, 40, 220))
+        sib_64 = png(64, (20, 180, 70))
+        sib_scalable = svg((20, 180, 70))
         source = self.qpk("app-1.0-1.x86_64.qpk", "app", "1.0-1", "app", {
             "usr/share/icons/hicolor/128x128/apps/paint.png": paint_128,
             "usr/share/icons/hicolor/64x64/apps/term.png": term_64,
             "usr/share/pixmaps/term.png": term_pixmap,
-            "usr/share/doc/paint.svg": b"<svg>ignored</svg>",
-            "usr/share/icons/hicolor/64x64/apps/paint.png": b"decoy",
+            "usr/share/doc/paint.svg": svg((150, 50, 50)),
+            "usr/share/icons/hicolor/64x64/apps/paint.png": png(64, (230, 210, 20)),
         })
         self.qpk("app-sub-1.0-1.x86_64.qpk", "app-sub", "1.0-1", "app", {
             "usr/share/icons/hicolor/64x64/apps/sib.png": sib_64,
             "usr/share/icons/hicolor/scalable/apps/sib.svg": sib_scalable,
-            "usr/share/icons/hicolor/64x64/apps/sibdecoy.png": b"decoy",
+            "usr/share/icons/hicolor/64x64/apps/sibdecoy.png": png(64, (230, 210, 20)),
         })
         apps = (
             "paint.desktop\tPaint\tDraw\tGraphics;\tpaint",
@@ -186,7 +202,7 @@ class AppIcons(unittest.TestCase):
         # Changing an icon's content makes a new release and removes the old package.
         self.qpk("app-1.0-1.x86_64.qpk", "app", "1.0-1", "app", {
             "usr/share/icons/hicolor/128x128/apps/paint.png": paint_128,
-            "usr/share/icons/hicolor/64x64/apps/term.png": b"changed term 64",
+            "usr/share/icons/hicolor/64x64/apps/term.png": png(64, (100, 40, 220)),
             "usr/share/pixmaps/term.png": term_pixmap,
         })
         self.assertTrue(self.build())
@@ -195,11 +211,42 @@ class AppIcons(unittest.TestCase):
         self.assertFalse(built.exists())
         new_info = a.parse_info(a.read_meta(self.repo / new_name, ".PKGINFO"))
         self.assertEqual(new_info["version"], ["1.0-2"])
-        self.assertEqual(self.read_member(self.repo / new_name, "usr/share/andesite/app-icons/term.png"), b"changed term 64")
+        self.assertEqual(self.read_member(self.repo / new_name, "usr/share/andesite/app-icons/term.png"), png(64, (100, 40, 220)))
+
+    def test_explicit_icon_paths(self):
+        # Icon values may be absolute filenames instead of theme names. The
+        # exact archive member must win over another icon with the same stem.
+        desktop_root = self.base / "desktop"
+        desktop = desktop_root / "usr/share/applications"
+        desktop.mkdir(parents=True)
+        (desktop / "paint.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Paint\n"
+            "Icon=/usr/share/pixmaps/paint.png\n")
+        (desktop / "sibling.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Sibling\n"
+            "Icon=/usr/share/icons/hicolor/scalable/apps/sibling.svg\n")
+        apps = a.desktop_apps(desktop_root)
+        src = self.qpk("app-1.0-1.x86_64.qpk", "app", "1.0-1", "app", {
+            "usr/share/pixmaps/paint.png": png(16, (220, 20, 40)),
+            "usr/share/icons/hicolor/128x128/apps/paint.png": png(128, (40, 20, 220)),
+        })
+        sib = self.qpk("app-sub-1.0-1.x86_64.qpk", "app-sub", "1.0-1", "app", {
+            "usr/share/icons/hicolor/scalable/apps/sibling.svg": svg((20, 180, 70)),
+        })
+        self.index([
+            {"name": "app", "version": "1.0-1", "base": "app", "file": src.name, "apps": apps},
+            {"name": "app-sub", "version": "1.0-1", "base": "app", "file": sib.name},
+        ])
+        self.assertTrue(self.build())
+        built = self.repo / a.package_file(a.APP_ICONS, "1.0-1", self.conf["DISTRO_ARCH"])
+        self.assertEqual(self.read_member(built, "usr/share/andesite/app-icons/paint.png"),
+                         png(16, (220, 20, 40)))
+        self.assertEqual(self.read_member(built, "usr/share/andesite/app-icons/sibling.svg"),
+                         svg((20, 180, 70)))
 
     def test_no_icons_builds_nothing(self):
         source = self.qpk("app-1.0-1.x86_64.qpk", "app", "1.0-1", "app", {
-            "usr/share/pixmaps/other.png": b"other",
+            "usr/share/pixmaps/other.png": png(16, (100, 100, 100)),
         })
         self.index([{"name": "app", "version": "1.0-1", "base": "app", "file": source.name,
                      "apps": ("paint.desktop\tPaint\tDraw\tGraphics;\tpaint",)}])
