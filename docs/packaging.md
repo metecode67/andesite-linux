@@ -126,6 +126,11 @@ A bare `provides=(runtime)` satisfies only unversioned requests.
 a different version of its own. Use `tools/buildall -n <name>` to see which
 recipes will build.
 
+When breaking a build cycle, `tools/buildall` can start a recipe before a
+package in `depends` is ready. If the build needs that package even during
+bootstrap, list it in `makedepends` too. For example, `less` links against
+`ncurses` and its configure script needs the terminal library to run.
+
 ## What mkpkg does
 
 * **Root.** An overlay of the installed files of `depends` and `makedepends`,

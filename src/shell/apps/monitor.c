@@ -8,7 +8,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define HISTORY 60   /* seconds shown */
+#define HISTORY 60   /* recent samples, not elapsed seconds */
+static const char history_note[] = "Recent samples; time while this window is hidden or suspended is omitted.";
 
 /* --- One row of the list ------------------------------------------------- */
 
@@ -163,7 +164,9 @@ static GtkWidget *graph_card(Graph *g, const char *title)
   g->area = gtk_drawing_area_new();
   gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(g->area), 110);
   gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(g->area), draw_graph, g, NULL);
-  gtk_accessible_update_property(GTK_ACCESSIBLE(g->area), GTK_ACCESSIBLE_PROPERTY_LABEL, title, -1);
+  gtk_widget_set_tooltip_text(g->area, history_note);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(g->area), GTK_ACCESSIBLE_PROPERTY_LABEL, title,
+                                 GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, history_note, -1);
   g->detail = gtk_label_new("");
   gtk_label_set_xalign(GTK_LABEL(g->detail), 0);
   gtk_label_set_wrap(GTK_LABEL(g->detail), TRUE);
@@ -212,10 +215,18 @@ static void load_apps(Monitor *m)
 static int compare(gconstpointer a, gconstpointer b, gpointer column);
 static gboolean order_is_sorted(Monitor *m);
 
+static gboolean list_should_follow_top(const Monitor *m, GtkAdjustment *a, gboolean first_list)
+{
+  return !a || gtk_adjustment_get_value(a) < 1 || first_list || m->at_top;
+}
+
 static void refresh_list(Monitor *m, guint64 ticks)
 {
   g_autoptr(GPtrArray) now = procs_read();
   g_autoptr(GPtrArray) added = g_ptr_array_new_with_free_func(g_object_unref);
+  /* A rate baseline also resets after a pause; only the first list
+   * population should force the initial scroll position. */
+  gboolean first_list = !m->gen;
   guint gen = ++m->gen;
   if (!gen)
     gen = ++m->gen;
@@ -292,7 +303,7 @@ static void refresh_list(Monitor *m, guint64 ticks)
   if (!m->list || !m->sorter || !m->selection)
     return;
   GtkAdjustment *a = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(m->list));
-  gboolean top = !a || gtk_adjustment_get_value(a) < 1 || !m->last_time || m->at_top;
+  gboolean top = list_should_follow_top(m, a, first_list);
   if (!order_is_sorted(m))
     gtk_sorter_changed(m->sorter, GTK_SORTER_CHANGE_DIFFERENT);
   m->at_top = FALSE;
