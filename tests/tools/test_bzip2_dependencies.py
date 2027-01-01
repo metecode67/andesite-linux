@@ -16,13 +16,15 @@ COMMAND_PACKAGES = {
     "mktemp": "coreutils",
     "rm": "coreutils",
     "tr": "coreutils",
+    "stty": "coreutils",
+    "dd": "coreutils",
     "cmp": "diffutils",
     "diff": "diffutils",
     "egrep": "grep",
     "grep": "grep",
     "sed": "sed",
     "less": "less",
-    "more": "util-linux",
+    # bzmore uses native more if available; packaged less is the fallback.
 }
 
 
@@ -93,7 +95,14 @@ class Bzip2Dependencies(unittest.TestCase):
             andesite.DEP_RE.fullmatch(dep)[1] for dep in self.recipes["bzip2"].depends
             if andesite.DEP_RE.fullmatch(dep)
         }
-        self.assertLessEqual({"grep", "sed", "less", "util-linux"}, direct)
+        self.assertLessEqual({"grep", "sed", "less"}, direct)
+        self.assertNotIn("util-linux", direct)
+
+    def test_optional_more_does_not_create_runtime_cycle(self):
+        # file requires bzip2 and util-linux requires file. Requiring more's
+        # package from bzip2 would form a cycle and expand the standalone install.
+        self.assertNotIn("util-linux", self.closure)
+        self.assertNotIn("file", self.closure)
 
 
 if __name__ == "__main__":

@@ -185,6 +185,99 @@ configure_system
         self.assertIn("SCREEN_READER must be yes or no", r.stdout)
 
 
+class KeymapMenu(unittest.TestCase):
+    def menu(self, catalog, *, cancelled=False, keymap="de", selected="us", fallback=True):
+        # Source actual installer functions, then redirect only the two
+        # catalog reads and intercept the UI and loadkeys. Never change a
+        # real keyboard or run any installer/storage action.
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "catalog").write_text(catalog)
+            maps = t / "keymaps"
+            maps.mkdir()
+            if fallback:
+                for path in ("a/us.map.gz", "a/extra.map.gz",
+                             "b/extra.map.gz", "b/zzz.map.gz", "b/include/hidden.map.gz"):
+                    f = maps / path
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.touch()
+            harness = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+KEYMAP=$FIXTURE_KEYMAP
+awk() {
+    [[ ${@: -1} == /usr/share/andesite/keyboards ]] || exit 90
+    command awk "${@:1:$#-1}" "$MARK/catalog"
+}
+find() {
+    [[ $1 == /usr/share/kbd/keymaps ]] || exit 91
+    shift; command find "$MARK/keymaps" "$@"
+}
+printf() {
+    if [[ $1 == '%-32s %s' || ( $1 == -v && ${3-} == '%-32s %s' ) ]]; then
+        if [[ $BASHPID == $$ ]]; then builtin printf 'parent\n' >> "$MARK/format"
+        else builtin printf 'child\n' >> "$MARK/format"; fi
+    fi
+    builtin printf "$@"
+}
+ui_menu() {
+    builtin printf '%s\0' "$@" > "$MARK/menu"
+    REPLY=$FIXTURE_REPLY
+    return "$FIXTURE_STATUS"
+}
+loadkeys() { builtin printf '%s\0' "$@" > "$MARK/load"; }
+ask_keymap
+status=$?
+builtin printf '%s\n%s\n' "$status" "$KEYMAP"
+'''
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(t),
+                       FIXTURE_KEYMAP=keymap, FIXTURE_REPLY=selected,
+                       FIXTURE_STATUS="1" if cancelled else "0")
+            r = subprocess.run(["bash", "-c", harness], env=env, capture_output=True,
+                               text=True, timeout=5, check=True)
+            menu = (t / "menu").read_bytes().decode().split("\0")[:-1] if (t / "menu").exists() else []
+            load = (t / "load").read_bytes().decode().split("\0")[:-1] if (t / "load").exists() else []
+            formats = (t / "format").read_text().splitlines() if (t / "format").exists() else []
+            return menu, load, formats, r.stdout.splitlines()
+
+    def test_named_layout_labels_are_formatted_in_the_menu_shell(self):
+        catalog = ("# catalog\n"
+                   "English (US)\tus\t\tus\n"
+                   "First duplicate\tde\t\tde\n"
+                   "Second duplicate\tde\tother\tde\n"
+                   "Nested layout\tus\tcolemak\tcolemak/en-latin9\n"
+                   "No console layout\tx\t\t\n")
+        menu, load, formats, result = self.menu(catalog, keymap="", selected="extra")
+        self.assertEqual(menu[:3], ["-f", "-d", "us"])
+        self.assertEqual(menu[5:], [
+            "us", "%-32s %s" % ("English (US)", "us"),
+            "de", "%-32s %s" % ("First duplicate", "de"),
+            "en-latin9", "%-32s %s" % ("Nested layout", "en-latin9"),
+            "extra", "extra", "zzz", "zzz",
+        ])
+        self.assertEqual(formats, ["parent"] * 3)
+        self.assertEqual(load, ["-q", "extra"])
+        self.assertEqual(result, ["0", "extra"])
+
+    def test_fallback_only_and_empty_catalog(self):
+        menu, load, formats, result = self.menu("# empty\n")
+        self.assertEqual(menu[5:], ["extra", "extra", "us", "us", "zzz", "zzz"])
+        self.assertEqual(load, ["-q", "us"])
+        self.assertEqual(formats, [])
+        self.assertEqual(result, ["0", "us"])
+        menu, load, formats, result = self.menu("# empty\n", fallback=False)
+        self.assertEqual((menu, load, formats), ([], [], []))
+        self.assertEqual(result, ["0", "de"])
+
+    def test_cancel_keeps_previous_layout_without_loading_anything(self):
+        catalog = (LIB.parents[1] / "packages/andesite-base/files/keyboards").read_text()
+        menu, load, formats, result = self.menu(catalog, cancelled=True, keymap="de")
+        self.assertEqual(menu[:3], ["-f", "-d", "de"])
+        self.assertEqual(load, [])
+        self.assertEqual(result, ["1", "de"])
+        self.assertGreater(len(formats), 40)
+        self.assertTrue(all(f == "parent" for f in formats))
+
+
 class Storage(unittest.TestCase):
     def shell(self, commands, *, success=True):
         with tempfile.TemporaryDirectory() as target:
