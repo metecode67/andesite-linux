@@ -651,6 +651,16 @@ static GHashTable *pixbuf_mime_types(void)
   return types;
 }
 
+static void pixbuf_filter_add_formats(GtkFileFilter *filter)
+{
+  g_autoptr(GHashTable) types = pixbuf_mime_types();
+  GHashTableIter iter;
+  gpointer mime;
+  g_hash_table_iter_init(&iter, types);
+  while (g_hash_table_iter_next(&iter, &mime, NULL))
+    gtk_file_filter_add_mime_type(filter, mime);
+}
+
 /* Only the worker touches the list until it is sorted and the position of
  * the opened picture is known. Build each natural sort key just once. */
 static void folder_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -826,7 +836,7 @@ static void act_open(GSimpleAction *a, GVariant *p, gpointer data)
   Viewer *v = data;
   g_autoptr(GtkFileDialog) d = gtk_file_dialog_new();
   g_autoptr(GtkFileFilter) f = gtk_file_filter_new();
-  gtk_file_filter_add_pixbuf_formats(f);
+  pixbuf_filter_add_formats(f);
   gtk_file_filter_set_name(f, "Pictures");
   gtk_file_dialog_set_default_filter(d, f);
   if (v->file) {
