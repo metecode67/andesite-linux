@@ -168,12 +168,16 @@ static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpoin
         adw_navigation_view_pop_to_tag(ui.nav, "main");
         show_details(text);
     } else if (g_variant_dict_lookup(o, "search", "&s", &text)) {
+        adw_navigation_view_pop_to_tag(ui.nav, "main");
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ui.button), TRUE);
         gtk_editable_set_text(GTK_EDITABLE(ui.entry), text);
-    } else if (g_variant_dict_contains(o, "updates"))
+    } else if (g_variant_dict_contains(o, "updates")) {
+        adw_navigation_view_pop_to_tag(ui.nav, "main");
         adw_view_stack_set_visible_child_name(ui.stack, "updates");
-    else if (g_variant_dict_contains(o, "installed"))
+    } else if (g_variant_dict_contains(o, "installed")) {
+        adw_navigation_view_pop_to_tag(ui.nav, "main");
         adw_view_stack_set_visible_child_name(ui.stack, "installed");
+    }
     if (g_variant_dict_lookup(o, G_OPTION_REMAINING, "^aay", &files))
         for (char **f = files; *f; f++) {
             if (g_str_has_prefix(*f, "andesite-software:")) {
