@@ -43,7 +43,7 @@ static void item_class_init(ItemClass *c)
 {
   G_OBJECT_CLASS(c)->finalize = item_finalize;
   item_changed = g_signal_new("changed", TYPE_ITEM, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
-  /* The name and tooltip only depend on the command, not CPU or memory. */
+  /* The name, icon and tooltip change independently of CPU or memory. */
   item_info_changed = g_signal_new("info-changed", TYPE_ITEM, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 static void item_init(Item *i) {}
@@ -64,7 +64,8 @@ typedef struct {
   GtkSorter *sorter;
   GtkSingleSelection *selection;
   GHashTable *items;              /* pid -> Item, owned by the store */
-  GHashTable *apps;               /* executable name -> GAppInfo */
+  GHashTable *apps;               /* executable name -> AppLabel, NULL until ready */
+  GCancellable *apps_cancel;      /* one optional catalogue worker per window */
   GHashTable *users;              /* uid -> name */
   guint64 old_total;              /* machine CPU ticks at the last process list update */
   Machine last;
@@ -198,22 +199,106 @@ static const char *user_name(Monitor *m, guint uid)
   return n;
 }
 
-static void load_apps(Monitor *m)
+typedef struct {
+  char *title;
+  GIcon *icon;
+} AppLabel;
+
+static void app_label_free(gpointer data)
 {
-  g_hash_table_remove_all(m->apps);
+  AppLabel *label = data;
+  g_free(label->title);
+  g_clear_object(&label->icon);
+  g_free(label);
+}
+
+/* Copy only the visible title and icon, not every complete desktop entry.
+ * All discovery and file-backed getters run off the GTK thread. */
+static void read_apps(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+  if (g_task_return_error_if_cancelled(task))
+    return;
+  g_autoptr(GHashTable) apps = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, app_label_free);
   GList *all = g_app_info_get_all();
-  for (GList *l = all; l; l = l->next) {
+  for (GList *l = all; l && !g_cancellable_is_cancelled(cancel); l = l->next) {
     const char *exe = g_app_info_get_executable(l->data);
     if (!exe || !g_app_info_should_show(l->data))
       continue;
-    char *base = g_path_get_basename(exe);
+    g_autofree char *base = g_path_get_basename(exe);
     if (!strcmp(base, "sh") || !strcmp(base, "env") || !strcmp(base, "bash") || g_str_has_prefix(base, "python") ||
         !strcmp(base, "andesite-session")) /* starts programs, but is the session itself */
-      g_free(base);
-    else
-      g_hash_table_insert(m->apps, base, g_object_ref(l->data));
+      continue;
+    AppLabel *label = g_new0(AppLabel, 1);
+    label->title = g_strdup(g_app_info_get_display_name(l->data));
+    GIcon *icon = g_app_info_get_icon(l->data);
+    label->icon = icon ? g_object_ref(icon) : NULL;
+    g_hash_table_insert(apps, g_steal_pointer(&base), label);
   }
   g_list_free_full(all, g_object_unref);
+  if (!g_task_return_error_if_cancelled(task))
+    g_task_return_pointer(task, g_steal_pointer(&apps), (GDestroyNotify)g_hash_table_unref);
+}
+
+/* A matching label is applied once, on insertion or when the catalogue arrives. */
+static gboolean apply_app_label(Monitor *m, Item *it)
+{
+  AppLabel *label = m->apps ? g_hash_table_lookup(m->apps, it->name) : NULL;
+  if (!label)
+    return FALSE;
+  it->title = g_strdup(label->title);
+  it->icon = label->icon ? g_object_ref(label->icon) : NULL;
+  return TRUE;
+}
+
+static void start_apps(Monitor *m);
+
+static void on_apps_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+  GTask *task = G_TASK(result);
+  g_autoptr(GHashTable) apps = g_task_propagate_pointer(task, NULL);
+  g_autoptr(GObject) owner = g_weak_ref_get(data);
+  g_weak_ref_clear(data);
+  g_free(data);
+  if (!owner)
+    return;
+  Monitor *m = g_object_get_data(owner, "monitor");
+  if (!m || m->apps_cancel != g_task_get_cancellable(task))
+    return;
+  g_clear_object(&m->apps_cancel);
+  if (!apps) {
+    /* The window may already have remapped during the cancelled scan. */
+    if (m->active)
+      start_apps(m);
+    return;
+  }
+  m->apps = g_steal_pointer(&apps);
+  GHashTableIter iter;
+  gpointer value;
+  gboolean changed = FALSE;
+  g_hash_table_iter_init(&iter, m->items);
+  while (g_hash_table_iter_next(&iter, NULL, &value)) {
+    if (apply_app_label(m, value)) {
+      g_signal_emit(value, item_info_changed, 0);
+      changed = TRUE;
+    }
+  }
+  if (changed) {
+    if (*gtk_editable_get_text(GTK_EDITABLE(m->search)))
+      gtk_filter_changed(m->filter, GTK_FILTER_CHANGE_DIFFERENT);
+    gtk_sorter_changed(gtk_column_view_column_get_sorter(m->columns[0]), GTK_SORTER_CHANGE_DIFFERENT);
+  }
+}
+
+static void start_apps(Monitor *m)
+{
+  if (m->apps || m->apps_cancel || !m->active)
+    return;
+  GWeakRef *owner = g_new0(GWeakRef, 1);
+  g_weak_ref_init(owner, m->window);
+  m->apps_cancel = g_cancellable_new();
+  g_autoptr(GTask) task = g_task_new(NULL, m->apps_cancel, on_apps_ready, owner);
+  g_task_set_priority(task, G_PRIORITY_LOW);
+  g_task_run_in_thread(task, read_apps);
 }
 
 static int compare(gconstpointer a, gconstpointer b, gpointer column);
@@ -258,11 +343,7 @@ static void refresh_list(Monitor *m, GPtrArray *now, guint64 ticks)
       it->user = g_strdup(user_name(m, p->uid));
       it->own = p->uid == getuid();
       it->kernel = p->kernel;
-      GAppInfo *app = g_hash_table_lookup(m->apps, it->name);
-      if (app) {
-        it->title = g_strdup(g_app_info_get_display_name(app));
-        it->icon = g_app_info_get_icon(app) ? g_object_ref(g_app_info_get_icon(app)) : NULL;
-      }
+      apply_app_label(m, it);
       it->cpu = cpu;
       it->memory = p->memory;
       it->state = p->state;
@@ -823,6 +904,8 @@ static void pause_sampling(Monitor *m)
   g_clear_handle_id(&m->timer, g_source_remove);
   if (m->sample_cancel)
     g_cancellable_cancel(m->sample_cancel);
+  if (m->apps_cancel)
+    g_cancellable_cancel(m->apps_cancel);
   m->active = FALSE;
   m->sample_pending = FALSE;
   /* Never turn time spent hidden into a one-second throughput sample. */
@@ -837,7 +920,8 @@ static void monitor_free(gpointer data)
   g_clear_object(&m->sample_task);
   g_clear_object(&m->sample_cancel);
   g_hash_table_unref(m->items);
-  g_hash_table_unref(m->apps);
+  g_clear_object(&m->apps_cancel);
+  g_clear_pointer(&m->apps, g_hash_table_unref);
   g_hash_table_unref(m->users);
   g_object_unref(m->store);
   g_free(m);
@@ -856,6 +940,7 @@ static gboolean initial_refresh(gpointer data)
   m->initial = 0;
   m->timer = g_timeout_add_seconds(1, refresh, m);
   start_sample(m);
+  start_apps(m);
   return G_SOURCE_REMOVE;
 }
 
@@ -893,10 +978,8 @@ static void on_activate(GApplication *app, gpointer data)
 
   Monitor *m = g_new0(Monitor, 1);
   m->items = g_hash_table_new(NULL, NULL);
-  m->apps = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
   m->users = g_hash_table_new_full(NULL, NULL, NULL, g_free);
   m->store = g_list_store_new(TYPE_ITEM);
-  load_apps(m);
   m->window = adw_application_window_new(GTK_APPLICATION(app));
   g_object_set_data_full(G_OBJECT(m->window), "monitor", m, monitor_free);
   gtk_window_set_title(GTK_WINDOW(m->window), "System Monitor");

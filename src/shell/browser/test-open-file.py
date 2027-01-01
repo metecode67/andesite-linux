@@ -260,6 +260,29 @@ def main(binary):
             ping_max = max(during) if during else None
             assert second_exit < 0.8, f"remote command line blocked for {second_exit:.3f}s"
             assert ping_max is not None and ping_max < 0.5, f"main loop blocked for {ping_max}s during on_command_line"
+
+            # A missing absolute path takes the address_from_input() fallback
+            # after the async GFile query fails; that fallback must not block
+            # the main loop on another stat of the slow path.
+            pings, stop = [], threading.Event()
+            mon = threading.Thread(target=ping_loop, args=(pings, stop), daemon=True)
+            mon.start()
+            time.sleep(0.2)
+            t0 = time.monotonic()
+            missing = root / "slow/missing.txt"
+            second = subprocess.Popen([browser, str(missing)], env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            procs.append(second)
+            second.wait(timeout=DELAY_MS / 1000 + 4)
+            second_exit = time.monotonic() - t0
+            time.sleep(max(0.0, 1.2 * DELAY_MS / 1000 - (time.monotonic() - t0)))
+            stop.set()
+            mon.join(timeout=10)
+            during = [d for ts, d, e in pings if ts >= t0 and ts - t0 < 1.15 * DELAY_MS / 1000 and e is None]
+            ping_max = max(during) if during else None
+            assert second_exit < 0.8, f"missing path command line blocked for {second_exit:.3f}s"
+            assert ping_max is not None and ping_max < 0.5, \
+                f"main loop blocked for {ping_max}s during missing path fallback"
             assert app.poll() is None, "browser exited during test"
         finally:
             browser_log.close()

@@ -91,7 +91,11 @@ char *address_from_input(const char *text, const char *search)
     g_autofree char *t = g_strstrip(g_strdup(text));
     if (!*t)
         return NULL;
-    if (*t == '/' && g_file_test(t, G_FILE_TEST_EXISTS))
+    /* Absolute paths are local files. Do not stat them here: callers run on
+     * the GTK/D-Bus main loop, and a slow mount must not block typing,
+     * suggestions, activation or command-line opening. A missing path opens
+     * as a file URI and shows the browser's normal load error. */
+    if (*t == '/')
         return g_filename_to_uri(t, NULL, NULL);
     if (!strpbrk(t, " \t\n")) {
         g_autofree char *scheme = g_uri_parse_scheme(t);
