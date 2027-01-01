@@ -156,7 +156,7 @@ def f4_observe(vm, name, command, seconds, state=None, save=lambda: None):
     wrapper = 'd=$1; shift; echo $$ > "$d/group"; "$@" >"$d/app.log" 2>&1; echo $? > "$d/exit"'
     vm.run(f"mkdir {q}")
     before = vm.screenshot(name + "-before")
-    state["before"] = before.name
+    state["before"] = before.relative_to(vm.dir.parent).as_posix()
     save()
     vm.run("(setsid sh -c " + shlex.quote(wrapper) + " f4 " + q + " " +
            shlex.join(command) + " </dev/null >/dev/null 2>&1 &)")
@@ -175,7 +175,7 @@ def f4_observe(vm, name, command, seconds, state=None, save=lambda: None):
             time.sleep(delay * SLOW)
             picture = vm.screenshot(f"{name}-{number}")
             observation = {"after_seconds": round(time.monotonic() - launch_time, 1),
-                           "picture": picture.name}
+                           "picture": picture.relative_to(vm.dir.parent).as_posix()}
             state["observations"].append(observation)
             save()
             observation["launcher"] = vm.run(f"if test -f {q}/exit; then printf 'launcher-exit='; cat {q}/exit; "
