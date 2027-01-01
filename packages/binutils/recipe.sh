@@ -1,12 +1,14 @@
 name=binutils
 version=2.47
-release=1
+release=2
 summary="Assembler, linker and tools for object files"
 url="https://www.gnu.org/software/binutils/"
 license="GPL-3.0-or-later AND LGPL-3.0-or-later"
 sources=("https://mirrors.kernel.org/gnu/binutils/binutils-$version.tar.xz")
 sha256=("154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff")
 depends=(musl zlib zstd)
+# --with-zstd requires libzstd.pc. The bootstrap seed only supplies the zstd command.
+makedepends=(zstd)
 
 build() {
 	mkdir build && cd build
