@@ -46,6 +46,21 @@ F4_SOUND = ("-audiodev", "none,id=f4", "-device", "intel-hda",
             "-device", "hda-output,audiodev=f4")
 
 
+class F4Blocked(Failure):
+    """A completed command or known prerequisite failed; other apps can still be tried."""
+
+
+def f4_guest_command(vm, command, timeout):
+    # A normal command failure is evidence. A lost/timed-out serial shell is
+    # not safe to continue using: the previous install might still be running.
+    out = vm.run(command + '; rc=$?; printf "\\nF4-command-exit=%s\\n" "$rc"', timeout)
+    match = re.search(r"(?:^|\n)F4-command-exit=(\d+)\Z", out)
+    if not match:
+        raise Failure("no F4 command status from the guest")
+    if match[1] != "0":
+        raise F4Blocked(f"guest command exited {match[1]}: {out[:match.start()][-1500:]}")
+
+
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -218,28 +233,33 @@ def f4_main(a):
                 package, candidates, seconds = F4[name]
                 try:
                     if package:
-                        vm.run(f"doas quarry --yes install debian-{package}", 600)
+                        f4_guest_command(vm, f"doas quarry --yes install debian-{package}", 600)
                         command = vm.run("for c in " + shlex.join(candidates) +
                                          '; do if command -v "$c" >/dev/null 2>&1; then echo "$c"; break; fi; done')
                         if command not in candidates:
-                            raise Failure(f"installed package, no known executable ({', '.join(candidates)})")
+                            raise F4Blocked(f"installed package, no known executable ({', '.join(candidates)})")
                         args = [command]
                     else:
                         if not a.cura_appimage:
-                            raise Failure("no explicitly supplied SHA-pinned free Cura AppImage")
-                        vm.run("doas quarry --yes install debian-runtime", 600)
-                        vm.run(f"curl --fail --silent --show-error --max-time 300 -o /tmp/f4-cura.AppImage "
-                               f"http://10.0.2.2:{server.server_port}/f4-cura.AppImage && "
-                               f"printf '%s  /tmp/f4-cura.AppImage\\n' {shlex.quote(a.cura_sha256)} | sha256sum -c", 360)
+                            raise F4Blocked("no explicitly supplied SHA-pinned free Cura AppImage")
+                        f4_guest_command(vm, "doas quarry --yes install debian-runtime", 600)
+                        f4_guest_command(vm, f"curl --fail --silent --show-error --max-time 300 -o /tmp/f4-cura.AppImage "
+                                         f"http://10.0.2.2:{server.server_port}/f4-cura.AppImage && "
+                                         f"printf '%s  /tmp/f4-cura.AppImage\\n' {shlex.quote(a.cura_sha256)} | sha256sum -c", 360)
                         args = ["andesite-appimage", "start", "/tmp/f4-cura.AppImage"]
                     record["applications"][name] = f4_observe(vm, name, args, seconds)
                     if package:
                         record["applications"][name]["installed"] = vm.run(
                             f"quarry list | grep '^debian-{package} '", check=False)
                     say(f"{name}: observations saved (not a compatibility verdict)")
-                except Failure as e:
+                except F4Blocked as e:
                     record["applications"][name] = {"blocked": str(e)[-1800:]}
                     say(f"{name}: blocked")
+                except Failure as e:
+                    record["applications"][name] = {"blocked": str(e)[-1800:]}
+                    # Abort the suite rather than starting another package
+                    # manager or GUI command on a lost guest/session.
+                    raise
                 save()
             vm.send("doas poweroff\n")
             vm.wait_off(90)
