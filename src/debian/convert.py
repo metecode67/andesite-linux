@@ -21,7 +21,7 @@ from versions import for_quarry
 LIBS, LIBS32 = "usr/lib/x86_64-linux-gnu", "usr/lib/i386-linux-gnu"
 PLACES = ("usr/", "etc/", "opt/")
 MERGED = (("bin/", "usr/bin/"), ("sbin/", "usr/bin/"), ("lib/", "usr/lib/"), ("lib64/", "usr/lib/"),
-          ("usr/sbin/", "usr/bin/"), ("usr/games/", "usr/bin/"), ("usr/lib64/", "usr/lib/"))
+          ("usr/sbin/", "usr/bin/"), ("usr/lib64/", "usr/lib/"), ("var/lib/tex-common/", "usr/share/tex-common/parts/"))
 # The same places as in foreign.c, and a few that are of no use here. tests/debian compares the two.
 DROP = re.compile(r"""(
     etc/(andesite|apparmor|apt|audit|bash|binfmt\.d|cron|crypttab|dbus-1|default|dinit\.d|doas|dpkg|environment|fstab|group|gshadow|host|init|iwd|ld|
@@ -56,23 +56,48 @@ def place(name, libs=LIBS):
 
 
 def links(script):
-    """(link, target) pairs that a postinst makes with update-alternatives or ln, as far as they are written
-    out. The script itself never runs."""
-    out = []
+    """What a postinst does with update-alternatives, ln -s and ucf, as far as it is written out:
+    (link, target) pairs, and (copy, original) pairs. Fixed variables and loops over fixed words
+    count as written out. The script itself never runs."""
+    made, copies, fixed, loops = [], [], {}, {}
+
+    def fill(text, values):
+        return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: values.get(m[1] or m[2], m[0]), text)
+
     for line in script.replace("\\\n", " ").splitlines():
-        if "update-alternatives" not in line and not re.match(r"\s*ln\s", line):
+        if m := re.fullmatch(r"\s*(\w+)=(?:'([^'$`]*)'|\"([^\"`]*)\"|([^\s'\"`;]*))\s*;?", line):
+            value = fill(m[2] or m[3] or m[4] or "", fixed)
+            fixed.pop(m[1], None)
+            if "$(" not in value:
+                fixed[m[1]] = value
+        elif m := re.match(r"\s*for\s+(\w+)\s+in\s+([^;]*)", line):
+            words = fill(m[2], fixed).replace('"', "").split()
+            loops.pop(m[1], None)
+            if len(words) < 100 and not re.search(r"[$`*'(]", " ".join(words)):
+                loops[m[1]] = words
+        if "update-alternatives" not in line and not re.match(r"\s*(ln|ucf)\s", line):
             continue
-        try:
-            words = shlex.split(line.strip().rstrip(";"), comments=True)
-        except ValueError:
-            continue
-        if words[:1] == ["ln"] and len(words) == 4 and re.fullmatch(r"-[sfnT]+", words[1]) and "s" in words[1]:
-            words = ["--slave", words[3], "", words[2]]
-        for i, w in enumerate(words):
-            if w in ("--install", "--slave") and len(words) > i + 3 and words[i + 1][:1] == "/" and words[i + 3][:1] == "/" and \
-                    not re.search(r"[$`*]", words[i + 1] + words[i + 3]):
-                out.append((words[i + 1], words[i + 3]))
-    return out
+        line = fill(line, fixed)
+        lines = [line]
+        for name, words in loops.items():
+            if re.search(rf"\$(\{{{name}\}}|{name}\b)", line):
+                lines = [fill(x, {name: w}) for x in lines for w in words][:1000]
+        for line in lines:
+            try:
+                words = shlex.split(line.strip().rstrip(";"), comments=True)
+            except ValueError:
+                continue
+            whole = lambda *names: all(n[:1] == "/" and not re.search(r"[$`*]", n) for n in names)
+            if words[:1] == ["ucf"]:
+                if len(words) > 2 and whole(*words[-2:]):
+                    copies.append((words[-1], words[-2]))
+                continue
+            if words[:1] == ["ln"] and len(words) == 4 and re.fullmatch(r"-[sfnT]+", words[1]) and "s" in words[1]:
+                words = ["--slave", words[3], "", words[2]]
+            for i, w in enumerate(words):
+                if w in ("--install", "--slave") and len(words) > i + 3 and whole(words[i + 1], words[i + 3]):
+                    made.append((words[i + 1], words[i + 3]))
+    return made, copies
 
 
 def application(name, text):
@@ -177,13 +202,26 @@ def unpack(deb, system, work, libs=LIBS):
     with member(deb, "control") as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
         for m in tar:
             if posixpath.normpath(m.name) == "postinst" and m.isreg() and m.size < 1 << 20:
-                for link, target in links(tar.extractfile(m).read().decode("utf-8", "replace")):
+                made, copies = links(tar.extractfile(m).read().decode("utf-8", "replace"))
+                for copy, original in copies:  # settings that the script puts into /etc
+                    if place(copy).startswith("etc/") and not DROP.match(place(copy)) and place(original) in entries:
+                        entries.setdefault(place(copy), entries[place(original)])
+                for link, target in made:
                     path = place(link)
                     if path.startswith(PLACES) and not DROP.match(path) and place(target) in entries:
                         entries.setdefault(path, ("l", 0o777, None, "/" + place(target)))
-    for path in list(entries):  # Wine's commands, which get their usual names from a tool of Debian's
-        if m := re.fullmatch(r"usr/bin/([^/]+)-stable", path):
+    for path in list(entries):
+        if m := re.fullmatch(r"usr/bin/([^/]+)-stable", path):  # Wine's commands: a tool of Debian's makes the usual names
             entries.setdefault("usr/bin/" + m[1], ("l", 0o777, None, m[1] + "-stable"))
+        elif m := re.fullmatch(r"usr/games/([^/]+)", path):  # not in Andesite's PATH; some games find their files from there
+            entries.setdefault("usr/bin/" + m[1], ("l", 0o777, None, "../games/" + m[1]))
+        elif m := re.fullmatch(r"(usr/lib(?:exec)?/gcc/([^/]+)/[^/]+/)collect2", path):  # before /usr/bin, where Andesite's own may be
+            for tool in ("as", "ld"):
+                entries.setdefault(m[1] + tool, ("l", 0o777, None, f"/usr/bin/{m[2]}-{tool}"))
+        elif (m := re.fullmatch(r"(etc/php/[^/]+/)mods-available/([^/]+\.ini)", path)) and entries[path][0] == "f":
+            blob.seek(entries[path][2][0])
+            order = re.search(rb"^; *priority *= *(\d\d)", blob.read(min(entries[path][2][1], 4096)), re.M)
+            entries.setdefault(f"{m[1]}cli/conf.d/{order[1].decode() if order else 20}-{m[2]}", ("l", 0o777, None, "/" + path))
     return _through_links(entries), app, blob
 
 

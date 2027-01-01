@@ -1,6 +1,6 @@
 name=quarry-debian
 version=1.0
-release=2
+release=3
 summary="Programs from Debian, and AppImages"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
@@ -11,7 +11,7 @@ sources=("tree::src/debian"
 	debian.repo quarry-debian.conf trigger andesite-appimage.desktop)
 sha256=("9ea7778e443144ca490668737a8ab22dd3e748bb99e805e22ec055abeb3c7fac"
 	"b2e7ed48431bf9e7978ae810bbdaf253093570d6e3f864e575b7c13554b81174")
-depends=(quarry python gpgv curl zstd squashfs-tools ca-certificates andesite-base)
+depends=(quarry python gpgv curl zstd squashfs-tools ca-certificates which andesite-base)
 conffiles=(/etc/quarry-debian.conf /etc/quarry.d/debian.repo)
 
 package() {

@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -1328,6 +1329,16 @@ class Foreign(Base):
         self.assertEqual(set(self.installed()), {"native"})
         self.assertFalse((self.root / "usr/lib").exists())
         self.assert_clean()
+
+    def test_times(self):
+        """Guile takes a compiled file that is older than its source for an old one, and compiles again at every start."""
+        self.made_pkg("deb-a", {f"usr/share/a/{i}": F("x" * 100000) for i in range(40)})
+        self.q("sync")
+        before = time.time()
+        self.q("install", "deb-a")
+        times = {(self.root / f"usr/share/a/{i}").stat().st_mtime_ns for i in range(40)}
+        self.assertEqual(len(times), 1)
+        self.assertLess(abs(times.pop() / 1e9 - before), 60)
 
     def test_deb_file(self):
         deb = self.t / "app.deb"

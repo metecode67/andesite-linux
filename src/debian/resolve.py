@@ -30,6 +30,8 @@ ALSO = {
     "libgtk-3-0t64": ("librsvg2-common",),
     "libgtk-4-1": ("librsvg2-common",),
     "libreoffice-core": ("libreoffice-gtk3",),
+    "texlive-latex-recommended": ("texlive-pictures", "texlive-fonts-recommended"),
+    **dict.fromkeys(("texstudio", "texmaker", "kile", "gummi", "lyx"), ("texlive-latex-recommended",)),
     "wine": (I386 + "wine32",),  # most Windows programs still are, or bring, a 32-bit one
 }
 ONCE = ("xwayland", "libc-bin")  # programs, which serve the 32-bit ones as well
@@ -109,6 +111,11 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
         if rec is None:
             raise Unavailable(f"{title} has no package {name}")
         take(rec)
+        # Some menu entries are in a package of their own, and the program is in the one that needs it
+        base = catalogue.get(re.sub("-(common|data)$", "", rec["name"]))
+        if base is not None and base["name"] != rec["name"] and base["name"] not in NATIVE and catalogue.has_app(rec["name"]):
+            take(base)
+            needs[rec["name"]].append(base["name"])
     while queue or later:
         by, group = queue.pop() if queue else later.pop(0)
         got = pick(group, by)
