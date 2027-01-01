@@ -11,6 +11,5 @@ jobs:
       - uses: actions/checkout@v7
       - run: |
           xargs -P 6 -I{} curl -sSL -o /dev/null --connect-timeout 20 -m 40 -r 0-3000000 -w '%{http_code} %{speed_download} %{time_total} %{size_download} %{exitcode} {}\n' {} < probe-urls > out 2>/dev/null || true
-          awk '$5 != 0 || $1 !~ /^20/ || $3 > 12' out | sort -k6 | split -l 12 - bad.
-          echo "::notice title=all::$(wc -l < out) asked"
-          for f in bad.*; do [ -e "$f" ] && echo "::notice title=$f::$(sed 's/$/%0A/' "$f" | tr -d '\n')"; done
+          echo "::notice title=alpine::$(grep alpinelinux out | awk '$1 ~ /^20/' | wc -l) of $(grep -c alpinelinux probe-urls) there: $(grep alpinelinux out | awk '$1 ~ /^20/{n=split($6,a,"/"); printf "%s ", a[n]}')"
+          echo "::notice title=gnu::$(grep -v alpinelinux out | sed 's/$/%0A/' | tr -d '\n')"
