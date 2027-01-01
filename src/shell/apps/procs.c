@@ -125,15 +125,6 @@ GPtrArray *procs_read(void)
   return all;
 }
 
-void procs_diff(GPtrArray *now, GHashTable *old, guint64 machine_ticks)
-{
-  for (guint i = 0; i < now->len; i++) {
-    Proc *p = now->pdata[i], *before = g_hash_table_lookup(old, GINT_TO_POINTER(p->pid));
-    if (before && before->start == p->start && p->ticks > before->ticks && machine_ticks)
-      p->cpu = MIN(100.0 * (p->ticks - before->ticks) / machine_ticks, 100.0);
-  }
-}
-
 const char *proc_state_text(char state)
 {
   switch (state) {

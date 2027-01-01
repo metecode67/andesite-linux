@@ -17,7 +17,7 @@ G_DECLARE_FINAL_TYPE(Item, item, MONITOR, ITEM, GObject)
 struct _Item {
   GObject parent_instance;
   int pid;
-  guint64 start;
+  guint64 start, ticks;
   char *name, *command, *user, *title;   /* title: name of the app, if it is one */
   GIcon *icon;
   gboolean kernel, own;
@@ -65,7 +65,6 @@ typedef struct {
   GHashTable *items;              /* pid -> Item, owned by the store */
   GHashTable *apps;               /* executable name -> GAppInfo */
   GHashTable *users;              /* uid -> name */
-  GHashTable *old;                /* pid -> Proc */
   guint64 old_total;              /* machine CPU ticks at the last process list update */
   Machine last;
   gint64 last_time;
@@ -216,7 +215,6 @@ static gboolean order_is_sorted(Monitor *m);
 static void refresh_list(Monitor *m, guint64 ticks)
 {
   g_autoptr(GPtrArray) now = procs_read();
-  procs_diff(now, m->old, ticks);
   g_autoptr(GPtrArray) added = g_ptr_array_new_with_free_func(g_object_unref);
   guint gen = ++m->gen;
   if (!gen)
@@ -225,6 +223,9 @@ static void refresh_list(Monitor *m, guint64 ticks)
     Proc *p = now->pdata[i];
     Item *it = g_hash_table_lookup(m->items, GINT_TO_POINTER(p->pid));
     gboolean same = it && it->start == p->start;
+    /* An exec may change the name without changing the process or its CPU baseline. */
+    double cpu = same && ticks && p->ticks > it->ticks ?
+      MIN(100.0 * (p->ticks - it->ticks) / ticks, 100.0) : 0;
     if (it && (!same || strcmp(it->name, p->name))) {
       /* a recycled number, or the process became another program */
       guint pos;
@@ -238,17 +239,17 @@ static void refresh_list(Monitor *m, guint64 ticks)
       it->pid = p->pid;
       it->start = p->start;
       it->seen = gen;
-      it->name = g_strdup(p->name);
-      it->command = g_strdup(p->command);
+      it->name = g_steal_pointer(&p->name);
+      it->command = g_steal_pointer(&p->command);
       it->user = g_strdup(user_name(m, p->uid));
       it->own = p->uid == getuid();
       it->kernel = p->kernel;
-      GAppInfo *app = g_hash_table_lookup(m->apps, p->name);
+      GAppInfo *app = g_hash_table_lookup(m->apps, it->name);
       if (app) {
         it->title = g_strdup(g_app_info_get_display_name(app));
         it->icon = g_app_info_get_icon(app) ? g_object_ref(g_app_info_get_icon(app)) : NULL;
       }
-      it->cpu = p->cpu;
+      it->cpu = cpu;
       it->memory = p->memory;
       it->state = p->state;
       g_hash_table_insert(m->items, GINT_TO_POINTER(p->pid), it);
@@ -258,10 +259,10 @@ static void refresh_list(Monitor *m, guint64 ticks)
       gboolean command_changed = g_strcmp0(it->command, p->command) != 0;
       if (command_changed) {
         g_free(it->command);
-        it->command = g_strdup(p->command);
+        it->command = g_steal_pointer(&p->command);
       }
-      gboolean changed = it->cpu != p->cpu || it->memory != p->memory;
-      it->cpu = p->cpu;
+      gboolean changed = it->cpu != cpu || it->memory != p->memory;
+      it->cpu = cpu;
       it->memory = p->memory;
       it->state = p->state;
       if (changed)
@@ -269,6 +270,7 @@ static void refresh_list(Monitor *m, guint64 ticks)
       if (command_changed)
         g_signal_emit(it, item_info_changed, 0);
     }
+    it->ticks = p->ticks;
   }
   GHashTableIter it;
   gpointer key, value;
@@ -285,10 +287,6 @@ static void refresh_list(Monitor *m, guint64 ticks)
   }
   if (added->len)
     g_list_store_splice(m->store, g_list_model_get_n_items(G_LIST_MODEL(m->store)), 0, added->pdata, added->len);
-  g_hash_table_remove_all(m->old);
-  g_ptr_array_set_free_func(now, NULL);
-  for (guint i = 0; i < now->len; i++)
-    g_hash_table_insert(m->old, GINT_TO_POINTER(((Proc *)now->pdata[i])->pid), now->pdata[i]);
   /* The list view keeps the row at the top in sight when the order changes. Somebody
    * who looks at the top wants to see the busiest, not the row that was there. */
   if (!m->list || !m->sorter || !m->selection)
@@ -728,7 +726,6 @@ static void monitor_free(gpointer data)
   g_hash_table_unref(m->items);
   g_hash_table_unref(m->apps);
   g_hash_table_unref(m->users);
-  g_hash_table_unref(m->old);
   g_object_unref(m->store);
   g_free(m);
 }
@@ -765,7 +762,6 @@ static void on_activate(GApplication *app, gpointer data)
   m->items = g_hash_table_new(NULL, NULL);
   m->apps = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
   m->users = g_hash_table_new_full(NULL, NULL, NULL, g_free);
-  m->old = g_hash_table_new_full(NULL, NULL, NULL, (GDestroyNotify)proc_free);
   m->store = g_list_store_new(TYPE_ITEM);
   load_apps(m);
   m->window = adw_application_window_new(GTK_APPLICATION(app));
