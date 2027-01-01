@@ -60,7 +60,16 @@ static void test_reload(void)
   g_assert_cmpint(g_unlink(path), ==, 0);
   g_autoptr(GtkSourceBuffer) old = g_object_ref(d->buffer);
   on_reload_answer(NULL, "reload", d->root);
+  g_autoptr(GCancellable) modified_read = g_object_ref(d->read_cancel);
+  /* A modified reload keeps its old buffer. Neither close request accepts
+   * losing those edits while the read is in progress. */
+  gtk_window_close(GTK_WINDOW(e->window));
+  adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), d->page);
+  g_assert_nonnull(d->page);
+  g_assert_false(g_cancellable_is_cancelled(modified_read));
+  check_text(d, "unsaved");
   wait_for_io(d);
+  g_assert_null(d->read_cancel);
   g_assert_true(old == d->buffer);
   g_assert_true(modified(d));
   check_text(d, "unsaved");
@@ -90,8 +99,12 @@ static void test_reload(void)
   Doc *other = doc_new(e);
   g_autoptr(GtkWidget) hold = g_object_ref(other->root);
   load(other, file);
+  g_autoptr(GCancellable) abandoned = g_object_ref(other->read_cancel);
   adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), other->page);
+  g_assert_true(g_cancellable_is_cancelled(abandoned));
   wait_for_io(other);
+  g_assert_null(other->read_cancel);
+  g_assert_null(other->incoming);
   g_assert_null(other->page);
   g_assert_true(current(e) == d);
 
@@ -624,6 +637,60 @@ static void test_long_line(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void test_close_loading(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorCloseLoading", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-close-load-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "reading.txt", NULL);
+  g_autofree char *contents = g_strnfill(65536, 'x');
+  for (guint i = 63; i < 65536; i += 64)
+    contents[i] = '\n';
+  g_assert_true(g_file_set_contents(path, contents, -1, NULL));
+  g_autoptr(GFile) file = g_file_new_for_path(path);
+
+  for (guint mode = 0; mode < 3; mode++) {
+    Editor *e = editor_new(GTK_APPLICATION(app));
+    Doc *d = doc_new(e);
+    g_autoptr(GtkWidget) hold = g_object_ref(d->root);
+    gtk_window_present(GTK_WINDOW(e->window));
+    load(d, file);
+    g_autoptr(GCancellable) read = g_object_ref(d->read_cancel);
+    if (mode == 1) {
+      /* The loader has finished but its worker scan result has not yet
+       * been dispatched; closing must invalidate this result too. */
+      while (d->incoming && d->loading)
+        g_main_context_iteration(NULL, TRUE);
+      g_assert_true(d->loading);
+      g_assert_null(d->incoming);
+    }
+    if (mode == 0) {
+      /* Hiding an ordinary window must not cancel its active read. */
+      gtk_widget_set_visible(e->window, FALSE);
+      g_assert_false(g_cancellable_is_cancelled(read));
+      gtk_window_present(GTK_WINDOW(e->window));
+    }
+    /* Keep a reference in the forced-destroy case, proving cancellation
+     * does not depend on the window's final dispose. */
+    g_autoptr(GtkWindow) keep_window = mode == 2 ? g_object_ref(GTK_WINDOW(e->window)) : NULL;
+    if (mode == 2) {
+      g_assert_true(gtk_widget_get_realized(e->window));
+      gtk_window_destroy(GTK_WINDOW(e->window));
+    } else {
+      gtk_window_close(GTK_WINDOW(e->window));
+    }
+    g_assert_null(d->page);
+    g_assert_true(g_cancellable_is_cancelled(read));
+    wait_for_io(d);
+    g_assert_null(d->incoming);
+    g_assert_null(d->read_cancel);
+    g_assert_null(d->page);
+  }
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void test_home_directory(void)
 {
   const char *home = g_get_home_dir();
@@ -647,6 +714,7 @@ int main(int argc, char **argv)
   adw_init();
   gtk_source_init();
   g_test_add_func("/editor/reload", test_reload);
+  g_test_add_func("/editor/close-loading", test_close_loading);
   g_test_add_func("/editor/home-directory", test_home_directory);
   g_test_add_func("/editor/open-failure", test_open_failure);
   g_test_add_func("/editor/language", test_language);
