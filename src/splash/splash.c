@@ -963,17 +963,8 @@ static void keys(void)
 
 /* --- daemon -------------------------------------------------------------------- */
 
-static void command(int fd)
+static void command(int fd, char *b)
 {
-	char b[512];
-	struct timeval tv = { .tv_sec = 1 };
-	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-	ssize_t n = recv(fd, b, sizeof b - 1, 0);
-	if (n <= 0) {
-		close(fd);
-		return;
-	}
-	b[n] = 0;
 	b[strcspn(b, "\n")] = 0;
 	char *arg = strchr(b, ' ');
 	if (arg)
@@ -1044,7 +1035,7 @@ static int daemon_main(void)
 	if (!connect(s, (struct sockaddr *)&a, sizeof a))
 		return 0; /* one is running */
 	close(s);
-	s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	unlink(SOCKET);
 	if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 8)) {
 		perror("andesite-splash: " SOCKET);
@@ -1081,8 +1072,19 @@ static int daemon_main(void)
 		close(null);
 
 	double start = now(), checked = start;
+	enum { MAX_CLIENTS = 16 };
+	struct Client { int fd; char buf[512]; size_t len; double since; } clients[MAX_CLIENTS];
+	for (int i = 0; i < MAX_CLIENTS; i++)
+		clients[i].fd = -1;
 	for (;;) {
-		struct pollfd f[3] = { { s, POLLIN, 0 }, { tty, POLLIN, 0 }, { asker, 0, 0 } };
+		struct pollfd f[3 + MAX_CLIENTS];
+		int slot[3 + MAX_CLIENTS];
+		double t = now();
+		for (int i = 0; i < MAX_CLIENTS; i++)
+			if (clients[i].fd >= 0 && t - clients[i].since >= 1.0) {
+				close(clients[i].fd);
+				clients[i].fd = -1;
+			}
 		/* The three hexagons move; a progress bar stands still; an empty
 		 * passphrase field only blinks, so wake at each change, not 14 times a second. */
 		bool animate = !hidden && nouts && asker < 0 && progress < 0;
@@ -1108,11 +1110,69 @@ static int daemon_main(void)
 			if (ms < timeout)
 				timeout = ms;
 		}
-		int r = poll(f, 3, timeout);
+		f[0] = (struct pollfd){ s, POLLIN, 0 };
+		f[1] = (struct pollfd){ tty, POLLIN, 0 };
+		f[2] = (struct pollfd){ asker, 0, 0 };
+		int nfds = 3;
+		for (int i = 0; i < MAX_CLIENTS; i++)
+			if (clients[i].fd >= 0) {
+				slot[nfds] = i;
+				f[nfds++] = (struct pollfd){ clients[i].fd, POLLIN, 0 };
+			}
+		int r = poll(f, (nfds_t)nfds, timeout);
+		if (r > 0) {
+			for (int k = 3; k < nfds; k++) {
+				if (!(f[k].revents & (POLLIN | POLLHUP | POLLERR)))
+					continue;
+				int idx = slot[k];
+				struct Client *cl = &clients[idx];
+				if (cl->fd < 0)
+					continue;
+				ssize_t n = recv(cl->fd, cl->buf + cl->len, sizeof cl->buf - 1 - cl->len, MSG_DONTWAIT);
+				if (n > 0) {
+					cl->len += (size_t)n;
+					cl->buf[cl->len] = 0;
+					if (memchr(cl->buf, '\n', cl->len) || cl->len == sizeof cl->buf - 1) {
+						int fd = cl->fd;
+						cl->fd = -1;
+						command(fd, cl->buf);
+					}
+				} else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
+					if (n == 0 && cl->len) {
+						int fd = cl->fd;
+						cl->fd = -1;
+						cl->buf[cl->len] = 0;
+						command(fd, cl->buf);
+					} else {
+						close(cl->fd);
+						cl->fd = -1;
+					}
+				}
+			}
+		}
 		if (r > 0 && f[0].revents & POLLIN) {
-			int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
-			if (c >= 0)
-				command(c);
+			for (;;) {
+				int c = accept4(s, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+				if (c < 0) {
+					if (errno == EINTR)
+						continue;
+					break;
+				}
+				int use = -1, oldest = -1;
+				for (int i = 0; i < MAX_CLIENTS; i++) {
+					if (clients[i].fd < 0) {
+						use = i;
+						break;
+					}
+					if (oldest < 0 || clients[i].since < clients[oldest].since)
+						oldest = i;
+				}
+				if (use < 0) {
+					use = oldest;
+					close(clients[use].fd);
+				}
+				clients[use] = (struct Client){ .fd = c, .len = 0, .since = now() };
+			}
 		}
 		if (r > 0 && f[1].revents & POLLIN)
 			keys();
