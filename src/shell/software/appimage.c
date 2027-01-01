@@ -13,7 +13,10 @@ typedef struct {
     GVariant *details;
     char *error, *busy; /* busy: what is going on */
     GCancellable *cancel;
-    gboolean wait_runtime, ask_remove;
+    GTask *probe_task;
+    GCancellable *probe_cancel;
+    gboolean wait_runtime, ask_remove, probing, probe_done, native;
+    goffset size;
 } Page;
 
 static void fill(Page *p);
@@ -102,13 +105,9 @@ static void on_update(GtkButton *button, gpointer data)
 }
 
 /* A program for Andesite's own C library, or for none, needs nothing from elsewhere. */
-static gboolean is_native(const char *file)
+static gboolean native_header(const unsigned char *head, gsize n)
 {
-    char head[4096] = { 0 };
-    g_autoptr(GFile) f = g_file_new_for_path(file);
-    g_autoptr(GFileInputStream) in = g_file_read(f, NULL, NULL);
-    gsize n = 0;
-    if (!in || !g_input_stream_read_all(G_INPUT_STREAM(in), head, sizeof head, &n, NULL, NULL) || n < 64 || memcmp(head, "\177ELF", 4))
+    if (n < 64 || memcmp(head, "\177ELF", 4))
         return FALSE;
     return memcmp(head + 8, "AI", 2) && !memmem(head, n, "/ld-linux", 9);
 }
@@ -116,7 +115,7 @@ static gboolean is_native(const char *file)
 static void on_open(GtkButton *button, gpointer data)
 {
     Page *p = data;
-    if (!p->id && is_native(p->file)) {
+    if (!p->id && p->native) {
         const char *argv[] = { p->file, NULL };
         g_autoptr(GSubprocess) process = NULL;
         if (!g_chmod(p->file, 0755) || g_file_test(p->file, G_FILE_TEST_IS_EXECUTABLE))
@@ -182,7 +181,7 @@ static void fill(Page *p)
     widget_clear(p->box);
     if (!d) {
         GtkWidget *w;
-        if (!foreign_on()) {
+        if (!foreign_on() && !p->probing) {
             w = adw_status_page_new();
             adw_status_page_set_icon_name(ADW_STATUS_PAGE(w), "application-x-executable");
             adw_status_page_set_title(ADW_STATUS_PAGE(w), "This Program Was Not Made for Andesite");
@@ -283,21 +282,110 @@ static void on_inspected(GObject *source, GAsyncResult *result, gpointer data)
     }
 }
 
+typedef struct {
+    char *file;
+    GWeakRef box;
+} Probe;
+
+typedef struct {
+    gboolean native;
+    goffset size;
+} ProbeResult;
+
+static void probe_free(gpointer data)
+{
+    Probe *probe = data;
+    g_weak_ref_clear(&probe->box);
+    g_free(probe->file);
+    g_free(probe);
+}
+
+static void probe_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+    Probe *probe = data;
+    if (g_task_return_error_if_cancelled(task))
+        return;
+    unsigned char head[4096] = { 0 };
+    gsize n = 0;
+    GStatBuf st = { 0 };
+    g_autoptr(GFile) file = g_file_new_for_path(probe->file);
+    g_autoptr(GFileInputStream) in = g_file_read(file, cancellable, NULL);
+    gboolean ok = in && g_input_stream_read_all(G_INPUT_STREAM(in), head, sizeof head, &n, cancellable, NULL);
+    if (g_task_return_error_if_cancelled(task))
+        return;
+    ProbeResult *result = g_new0(ProbeResult, 1);
+    result->native = ok && native_header(head, n);
+    if (result->native && !g_stat(probe->file, &st))
+        result->size = st.st_size;
+    g_task_return_pointer(task, result, g_free);
+}
+
+static void probe_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GTask *task = G_TASK(result);
+    Probe *probe = g_task_get_task_data(task);
+    g_autoptr(GError) error = NULL;
+    g_autofree ProbeResult *found = g_task_propagate_pointer(task, &error);
+    g_autoptr(GtkWidget) box = g_weak_ref_get(&probe->box);
+    if (!box)
+        return;
+    Page *p = g_object_get_data(G_OBJECT(box), "page");
+    if (!p || p->probe_task != task)
+        return;
+    g_clear_object(&p->probe_task);
+    g_clear_object(&p->probe_cancel);
+    if (!found)
+        return;
+    p->probing = FALSE;
+    p->probe_done = TRUE;
+    p->native = found->native;
+    p->size = found->size;
+    if (foreign_on())
+        return;
+    g_clear_pointer(&p->details, g_variant_unref);
+    if (p->native) {
+        g_autofree char *name = g_path_get_basename(p->file), *facts = NULL;
+        facts = g_strdup_printf("kind\tprogram\nsize\t%" G_GOFFSET_FORMAT "\n", p->size);
+        p->details = with_name(facts, name);
+    }
+    fill(p);
+}
+
+static void probe_start(Page *p)
+{
+    Probe *probe = g_new0(Probe, 1);
+    probe->file = g_strdup(p->file);
+    g_weak_ref_init(&probe->box, G_OBJECT(p->box));
+    p->probe_cancel = g_cancellable_new();
+    g_autoptr(GTask) task = g_task_new(NULL, p->probe_cancel, probe_done, NULL);
+    g_task_set_task_data(task, probe, probe_free);
+    p->probe_task = g_object_ref(task);
+    g_task_run_in_thread(task, probe_thread);
+}
+
 static void inspect(Page *p)
 {
-    if (foreign_on())
+    if (p->file && !p->probe_done && !p->probe_task)
+        probe_start(p);
+    if (foreign_on()) {
         run(p, "info", on_inspected);
-    else {
-        g_clear_pointer(&p->details, g_variant_unref);
-        if (p->file && is_native(p->file)) {
-            g_autofree char *name = g_path_get_basename(p->file), *facts = NULL;
-            GStatBuf st = { 0 };
-            g_stat(p->file, &st);
-            facts = g_strdup_printf("kind\tprogram\nsize\t%" G_GOFFSET_FORMAT "\n", (goffset)st.st_size);
-            p->details = with_name(facts, name);
-        }
-        fill(p);
+        return;
     }
+    g_clear_pointer(&p->details, g_variant_unref);
+    if (p->file && !p->probe_done) {
+        if (!p->probing) {
+            p->probing = TRUE;
+            fill(p);
+        }
+        return;
+    }
+    p->probing = FALSE;
+    if (p->file && p->native) {
+        g_autofree char *name = g_path_get_basename(p->file), *facts = NULL;
+        facts = g_strdup_printf("kind\tprogram\nsize\t%" G_GOFFSET_FORMAT "\n", p->size);
+        p->details = with_name(facts, name);
+    }
+    fill(p);
 }
 
 static void on_store(gpointer data)
@@ -317,6 +405,11 @@ static void page_free(gpointer data)
     Page *p = data;
     g_cancellable_cancel(p->cancel);
     g_object_unref(p->cancel);
+    if (p->probe_cancel) {
+        g_cancellable_cancel(p->probe_cancel);
+        g_clear_object(&p->probe_cancel);
+    }
+    g_clear_object(&p->probe_task);
     g_clear_pointer(&p->details, g_variant_unref);
     g_free(p->file);
     g_free(p->id);
