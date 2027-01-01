@@ -230,20 +230,168 @@ void files_properties(GtkWidget *parent, const char *const *paths)
 
 /* --- Open with ----------------------------------------------------------- */
 
-typedef struct { GtkWidget *parent; AdwDialog *dialog; char *path, *type; GtkWidget *remember; } With;
+#define OPEN_WITH_ROW_BATCH_US 8000
 
-static void with_free(gpointer p)
+typedef struct {
+  GAppInfo *app;
+  char *name;
+  GIcon *icon;
+  gboolean suggested;
+} AppEntry;
+
+static void app_entry_free(gpointer p)
+{
+  AppEntry *e = p;
+  g_clear_object(&e->app);
+  g_clear_object(&e->icon);
+  g_free(e->name);
+  g_free(e);
+}
+
+typedef struct { GPtrArray *apps; guint suggested; } OpenApps;
+
+static void open_apps_free(gpointer p)
+{
+  OpenApps *result = p;
+  if (!result)
+    return;
+  g_clear_pointer(&result->apps, g_ptr_array_unref);
+  g_free(result);
+}
+
+typedef struct {
+  GtkWidget *parent;
+  AdwDialog *dialog;
+  char *path, *type;
+  GtkWidget *remember, *good, *other;
+  GCancellable *cancel;
+  GPtrArray *apps;
+  guint next, idle_id;
+  gboolean closed;
+  gint refs;
+} With;
+
+static With *with_ref(With *w)
+{
+  w->refs++;
+  return w;
+}
+
+static void with_stop(With *w)
+{
+  w->closed = TRUE;
+  g_cancellable_cancel(w->cancel);
+  g_clear_handle_id(&w->idle_id, g_source_remove);
+  g_clear_pointer(&w->apps, g_ptr_array_unref);
+  w->dialog = NULL;
+  w->remember = NULL;
+  w->good = NULL;
+  w->other = NULL;
+}
+
+static void with_unref(gpointer p)
 {
   With *w = p;
+  if (--w->refs > 0)
+    return;
+  g_clear_handle_id(&w->idle_id, g_source_remove);
+  g_clear_pointer(&w->apps, g_ptr_array_unref);
+  g_clear_object(&w->cancel);
   g_object_unref(w->parent);
   g_free(w->path);
   g_free(w->type);
   g_free(w);
 }
 
+static AppEntry *app_entry_new(GAppInfo *app, gboolean suggested)
+{
+  AppEntry *e = g_new0(AppEntry, 1);
+  const char *id = g_app_info_get_id(app);
+  const char *name = g_app_info_get_display_name(app);
+  GIcon *icon = g_app_info_get_icon(app);
+  e->app = g_object_ref(app);
+  e->name = g_strdup(name && *name ? name : id ? id : "");
+  e->icon = icon ? g_object_ref(icon) : NULL;
+  e->suggested = suggested;
+  return e;
+}
+
+/* Runs in a worker thread: listing and loading desktop entries can take a
+ * second with a large applications menu, so the dialog is shown first. */
+static void open_with_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+  const char *type = data;
+  if (g_cancellable_is_cancelled(cancel)) {
+    g_task_return_error_if_cancelled(task);
+    return;
+  }
+  GList *typed = g_app_info_get_all_for_type(type);
+  if (g_cancellable_is_cancelled(cancel)) {
+    g_list_free_full(typed, g_object_unref);
+    g_task_return_error_if_cancelled(task);
+    return;
+  }
+  GList *all = g_app_info_get_all();
+  if (g_cancellable_is_cancelled(cancel)) {
+    g_list_free_full(typed, g_object_unref);
+    g_list_free_full(all, g_object_unref);
+    g_task_return_error_if_cancelled(task);
+    return;
+  }
+
+  GPtrArray *apps = g_ptr_array_new_with_free_func(app_entry_free);
+  g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  guint suggested = 0;
+  gboolean cancelled = FALSE;
+  for (GList *l = typed; l; l = l->next) {
+    if (g_cancellable_is_cancelled(cancel)) {
+      cancelled = TRUE;
+      break;
+    }
+    GAppInfo *info = l->data;
+    const char *id = g_app_info_get_id(info);
+    if (!g_app_info_should_show(info))
+      continue;
+    const char *key = id ? id : "";
+    if (g_hash_table_contains(seen, key))
+      continue;
+    g_hash_table_add(seen, g_strdup(key));
+    g_ptr_array_add(apps, app_entry_new(info, TRUE));
+    suggested++;
+  }
+  if (!cancelled) {
+    for (GList *l = all; l; l = l->next) {
+      if (g_cancellable_is_cancelled(cancel)) {
+        cancelled = TRUE;
+        break;
+      }
+      GAppInfo *info = l->data;
+      const char *id = g_app_info_get_id(info);
+      if (!g_app_info_should_show(info) ||
+          !(g_app_info_supports_files(info) || g_app_info_supports_uris(info)) ||
+          g_hash_table_contains(seen, id ? id : ""))
+        continue;
+      g_ptr_array_add(apps, app_entry_new(info, FALSE));
+    }
+  }
+  g_list_free_full(typed, g_object_unref);
+  g_list_free_full(all, g_object_unref);
+  if (cancelled || g_cancellable_is_cancelled(cancel)) {
+    g_ptr_array_unref(apps);
+    g_task_return_error_if_cancelled(task);
+    return;
+  }
+  OpenApps *result = g_new0(OpenApps, 1);
+  result->apps = apps;
+  result->suggested = suggested;
+  g_task_return_pointer(task, result, open_apps_free);
+}
+
 static void on_app(AdwActionRow *row, gpointer data)
 {
   With *w = data;
+  if (!w->dialog || !w->remember)
+    return;
   GAppInfo *app = g_object_get_data(G_OBJECT(row), "app");
   g_autoptr(GError) e = NULL;
   g_autoptr(GFile) f = g_file_new_for_path(w->path);
@@ -253,22 +401,79 @@ static void on_app(AdwActionRow *row, gpointer data)
     g_app_info_set_as_default_for_type(app, w->type, NULL);
   if (!g_app_info_launch(app, &one, G_APP_LAUNCH_CONTEXT(ctx), &e))
     andesite_toast(w->parent, "%s", e->message);
-  adw_dialog_close(w->dialog);
+  AdwDialog *dialog = w->dialog;
+  adw_dialog_close(dialog);
 }
 
-static void add_app(With *w, GtkWidget *group, GAppInfo *app)
+static void add_app(With *w, GtkWidget *group, AppEntry *e)
 {
   GtkWidget *row = adw_action_row_new();
-  GIcon *icon = g_app_info_get_icon(app);
-  GtkWidget *image = icon ? gtk_image_new_from_gicon(icon) : gtk_image_new_from_icon_name("application-x-executable");
+  GtkWidget *image = e->icon ? gtk_image_new_from_gicon(e->icon) : gtk_image_new_from_icon_name("application-x-executable");
   gtk_image_set_pixel_size(GTK_IMAGE(image), 32);
   adw_action_row_add_prefix(ADW_ACTION_ROW(row), image);
   adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
-  adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), g_app_info_get_display_name(app));
+  adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), e->name);
   gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
-  g_object_set_data_full(G_OBJECT(row), "app", g_object_ref(app), g_object_unref);
+  g_object_set_data_full(G_OBJECT(row), "app", g_object_ref(e->app), g_object_unref);
   g_signal_connect(row, "activated", G_CALLBACK(on_app), w);
   adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+}
+
+static gboolean add_app_rows(gpointer data)
+{
+  With *w = data;
+  if (w->closed || !w->good || !w->other || !w->apps) {
+    w->idle_id = 0;
+    return G_SOURCE_REMOVE;
+  }
+  if (w->next >= w->apps->len) {
+    g_clear_pointer(&w->apps, g_ptr_array_unref);
+    w->idle_id = 0;
+    return G_SOURCE_REMOVE;
+  }
+  gint64 until = g_get_monotonic_time() + OPEN_WITH_ROW_BATCH_US;
+  do {
+    AppEntry *e = w->apps->pdata[w->next++];
+    add_app(w, e->suggested ? w->good : w->other, e);
+  } while (w->next < w->apps->len && g_get_monotonic_time() < until);
+  if (w->next >= w->apps->len) {
+    g_clear_pointer(&w->apps, g_ptr_array_unref);
+    w->idle_id = 0;
+    return G_SOURCE_REMOVE;
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+static void on_apps_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+  With *w = data;
+  g_autoptr(GError) error = NULL;
+  OpenApps *apps = g_task_propagate_pointer(G_TASK(result), &error);
+  if (apps && !w->closed && w->good && w->other) {
+    if (apps->suggested) {
+      adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(w->good), NULL);
+    } else {
+      adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(w->good),
+        "No installed program is made for this kind of file. Software may have one.");
+    }
+    w->apps = g_steal_pointer(&apps->apps);
+    w->next = 0;
+    w->idle_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, add_app_rows, with_ref(w), with_unref);
+  } else if (!w->closed && w->good && error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(w->good), "Could not list programs");
+  }
+  open_apps_free(apps);
+  with_unref(w);
+}
+
+static void on_dialog_closed(AdwDialog *dialog, With *w)
+{
+  with_stop(w);
+}
+
+static void on_dialog_destroy(GtkWidget *dialog, With *w)
+{
+  with_stop(w);
 }
 
 void files_open_with(GtkWidget *parent, const char *path)
@@ -280,11 +485,13 @@ void files_open_with(GtkWidget *parent, const char *path)
     return;
   }
   With *w = g_new0(With, 1);
+  w->refs = 1;
   w->parent = g_object_ref(parent);
   w->path = g_strdup(path);
   w->type = g_strdup(g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE));
+  w->cancel = g_cancellable_new();
   w->dialog = adw_dialog_new();
-  g_object_set_data_full(G_OBJECT(w->dialog), "with", w, with_free);
+  g_object_set_data_full(G_OBJECT(w->dialog), "with", w, with_unref);
   g_autofree char *name = g_filename_display_basename(path), *title = g_strdup_printf("Open “%s” With", name);
   adw_dialog_set_title(w->dialog, title);
   adw_dialog_set_content_width(w->dialog, 440);
@@ -295,20 +502,9 @@ void files_open_with(GtkWidget *parent, const char *path)
   g_autofree char *desc = g_content_type_get_description(w->type);
   adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(good), "Suggested");
   adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(other), "Other Programs");
-  g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-  GList *apps = g_app_info_get_all_for_type(w->type);
-  for (GList *l = apps; l; l = l->next)
-    if (g_app_info_should_show(l->data) && g_hash_table_add(seen, g_strdup(g_app_info_get_id(l->data) ? g_app_info_get_id(l->data) : "")))
-      add_app(w, good, l->data);
-  if (!g_hash_table_size(seen))
-    adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(good), "No installed program is made for this kind of file. Software may have one.");
-  g_list_free_full(apps, g_object_unref);
-  apps = g_app_info_get_all();
-  for (GList *l = apps; l; l = l->next)
-    if (g_app_info_should_show(l->data) && (g_app_info_supports_files(l->data) || g_app_info_supports_uris(l->data)) &&
-        !g_hash_table_contains(seen, g_app_info_get_id(l->data) ? g_app_info_get_id(l->data) : ""))
-      add_app(w, other, l->data);
-  g_list_free_full(apps, g_object_unref);
+  adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(good), "Looking for programs…");
+  w->good = good;
+  w->other = other;
   w->remember = adw_switch_row_new();
   adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(w->remember), FALSE);
   adw_preferences_row_set_title(ADW_PREFERENCES_ROW(w->remember), "Always use it for this kind of file");
@@ -322,5 +518,11 @@ void files_open_with(GtkWidget *parent, const char *path)
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), adw_header_bar_new());
   adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), GTK_WIDGET(page));
   adw_dialog_set_child(w->dialog, view);
+  g_signal_connect(w->dialog, "closed", G_CALLBACK(on_dialog_closed), w);
+  g_signal_connect(w->dialog, "destroy", G_CALLBACK(on_dialog_destroy), w);
   adw_dialog_present(w->dialog, parent);
+
+  g_autoptr(GTask) task = g_task_new(NULL, w->cancel, on_apps_ready, with_ref(w));
+  g_task_set_task_data(task, g_strdup(w->type), g_free);
+  g_task_run_in_thread(task, open_with_thread);
 }

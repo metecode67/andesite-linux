@@ -184,11 +184,12 @@ if [ "$MICROCODE" = yes ]; then
 	if ls $fw/intel-ucode/* >/dev/null 2>&1; then cat $fw/intel-ucode/* >"$U/GenuineIntel.bin"; fi
 	if [ -n "$(ls "$U")" ]; then
 		find "$E" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-0}" {} +
-		(cd "$E" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) >"$T/early.cpio" || die "cannot create the microcode archive"
+		# The prefix is already in its final format. Write it straight to
+		# the private output, then release the firmware copies in TMPDIR
+		# before the main archive's compressor needs memory.
+		(cd "$E" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) >"$new" || die "cannot create the microcode archive"
+		rm -f -- "$U/AuthenticAMD.bin" "$U/GenuineIntel.bin"
 	fi
-fi
-if [ -e "$T/early.cpio" ]; then
-	cat "$T/early.cpio" >"$new" || die "cannot write $out"
 fi
 
 # A successful compressor does not imply that find/sort/cpio produced a
