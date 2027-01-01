@@ -40,6 +40,10 @@ if get_option('desktop')
        env: ['GSETTINGS_SCHEMA_DIR=' + meson.current_build_dir() / 'data'])
   test('session-theme automatic startup', session_theme_test, args: ['--auto'],
        env: ['GSETTINGS_SCHEMA_DIR=' + meson.current_build_dir() / 'data'])
+  test('session-theme boundary during refresh', session_theme_test, args: ['--boundary-between'],
+       env: ['GSETTINGS_SCHEMA_DIR=' + meson.current_build_dir() / 'data'])
+  test('session-theme boundary after writing', session_theme_test, args: ['--boundary-after'],
+       env: ['GSETTINGS_SCHEMA_DIR=' + meson.current_build_dir() / 'data'])
   subdir('lib')
   foreach d : get_option('parts')
     if fs.exists(d / 'meson.build')

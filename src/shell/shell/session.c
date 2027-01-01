@@ -30,6 +30,8 @@ static GMainLoop *loop;
 static GSettings *gnome, *gnome_windows, *applications;
 static guint reconfigure_id, scheme_timer_id;
 static int configured_dark = -1;
+/* All of one synchronous config refresh uses the same resolved scheme. */
+static int refreshing_dark = -1;
 
 GSettings *session_settings(void)
 {
@@ -51,6 +53,8 @@ const char *session_dir(void)
 
 gboolean session_is_dark(void)
 {
+    if (refreshing_dark != -1)
+        return refreshing_dark;
     g_autofree char *scheme = g_settings_get_string(session_settings(), "color-scheme");
     if (!g_str_equal(scheme, "auto"))
         return g_str_equal(scheme, "dark");
@@ -279,16 +283,18 @@ static void tell_terminals(void)
 static gboolean reconfigure(gpointer data)
 {
     reconfigure_id = 0;
+    gboolean dark = session_is_dark();
+    refreshing_dark = dark;
     config_write_labwc();
     config_write_foot();
     mirror();
-    gboolean dark = session_is_dark();
     if (configured_dark != -1 && configured_dark != dark)
         tell_terminals();
     if (configured_dark != -1) {
         g_autoptr(GSubprocess) p = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, NULL, "labwc", "--reconfigure", NULL);
     }
     configured_dark = dark;
+    refreshing_dark = -1;
     return G_SOURCE_REMOVE;
 }
 

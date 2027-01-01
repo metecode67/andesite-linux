@@ -22,6 +22,7 @@ static gboolean labwc_dark, foot_dark;
 static GSourceFunc tick;
 static gpointer tick_data;
 static gboolean benchmark, automatic_start;
+static int boundary, cross_on_write;
 
 GDBusConnection *fake_bus(GBusType type, GCancellable *cancellable, GError **error)
 {
@@ -58,8 +59,19 @@ GSubprocess *fake_subprocess(GSubprocessFlags flags, GError **error, const gchar
     return NULL;
 }
 GDateTime *fake_now(void) { return g_date_time_new_local(2027, 1, 1, hour, 0, 0); }
-void config_write_labwc(void) { configs++; labwc_dark = session_is_dark(); }
-void config_write_foot(void) { foot_dark = session_is_dark(); }
+void config_write_labwc(void)
+{
+    configs++;
+    labwc_dark = session_is_dark();
+    if (cross_on_write == 1)
+        hour = 19;
+}
+void config_write_foot(void)
+{
+    foot_dark = session_is_dark();
+    if (cross_on_write == 2)
+        hour = 19;
+}
 void config_apply_displays(void) { }
 void portal_start(GDBusConnection *bus, GSettings *interface) { }
 void portal_write_gtk3(gboolean dark) { }
@@ -111,6 +123,31 @@ static void expect_colours(gboolean dark)
 void fake_run(GMainLoop *unused)
 {
     g_assert_cmpuint(configs, ==, 1);
+    if (boundary) {
+        g_assert_true(timer_active());
+        expect_colours(FALSE);
+        hour = 18;
+        fire(timer_id);
+        g_assert_cmpuint(configs, ==, 1);
+        g_assert_true(g_settings_set_string(session_settings(), "accent", "blue"));
+        g_assert_cmpuint(reconfigure_id, !=, 0);
+        cross_on_write = boundary;
+        fire(reconfigure_id);
+        cross_on_write = 0;
+        g_assert_cmpint(hour, ==, 19);
+        /* All configuration writers must agree even if the hour changes while
+         * a refresh is in progress. The next tick catches the new hour. */
+        g_assert_cmpuint(configs, ==, 2);
+        expect_colours(FALSE);
+        g_assert_cmpuint(terminal_scans, ==, 0);
+        fire(timer_id);
+        g_assert_cmpuint(configs, ==, 3);
+        expect_colours(TRUE);
+        g_assert_cmpuint(terminal_scans, ==, 1);
+        fire(timer_id);
+        g_assert_cmpuint(configs, ==, 3);
+        return;
+    }
     if (automatic_start) {
         g_assert_true(timer_active());
         expect_colours(FALSE);
@@ -224,7 +261,11 @@ int main(int argc, char **argv)
     g_setenv("GSETTINGS_BACKEND", "memory", TRUE);
     benchmark = argc > 1 && g_str_equal(argv[1], "--benchmark");
     automatic_start = argc > 1 && g_str_equal(argv[1], "--auto");
-    if (automatic_start)
+    if (argc > 1 && g_str_equal(argv[1], "--boundary-between"))
+        boundary = 1;
+    if (argc > 1 && g_str_equal(argv[1], "--boundary-after"))
+        boundary = 2;
+    if (automatic_start || boundary)
         g_assert_true(g_settings_set_string(session_settings(), "color-scheme", "auto"));
     char *command[] = { "andesite-session", "inside", NULL };
     int result = supervisor_main(2, command);
