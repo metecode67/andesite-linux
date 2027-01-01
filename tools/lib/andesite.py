@@ -553,6 +553,9 @@ def all_recipes():
 
 # --- sources ------------------------------------------------------------------
 
+ALPINE = "https://distfiles.alpinelinux.org/distfiles/edge/"
+
+
 def candidate_urls(url, filename, *, pinned):
     urls = [url]
     # The checksum decides what is accepted, so the order is free: ftp.gnu.org is often out of reach.
@@ -566,6 +569,10 @@ def candidate_urls(url, filename, *, pinned):
             urls.append(b + url[len(a):])
         elif url.startswith(b):
             urls.append(a + url[len(b):])
+    # Alpine keeps the unchanged upstream archive of nearly every version that it packages. Only a
+    # pin tells that it is the same file.
+    if pinned and url.startswith("https://") and not url.startswith(ALPINE):
+        urls.append(ALPINE + urllib.parse.quote(filename, safe=""))
     mirror = os.environ.get("ANDESITE_SOURCE_MIRROR")
     if mirror:
         base = mirror.rstrip("/") + "/"
@@ -623,38 +630,63 @@ def source_hash(path, content):
         return hashlib.file_digest(archive, "sha256").hexdigest()
 
 
+# Less than 250 kB/s for a quarter of a minute: ask the next server.
+QUICK = ("--connect-timeout", "10", "--speed-limit", "250000", "--speed-time", "15")
+PATIENT = ("--connect-timeout", "30", "--speed-limit", "500", "--speed-time", "60", "--retry", "2")
+
+
 def download(url, dest, want=None):
     part = dest.with_name(f".{dest.name}.{os.getpid()}.part")
     bad = dest.with_name(dest.name + ".mismatch")
     mismatched = False
+
+    def get(u, *options):
+        """(hash of what came, or None; how often this server may be asked in all)"""
+        nonlocal mismatched
+        # Not --fail-with-body: an error page must never become a source.
+        r = subprocess.run(["curl", "-fsSL", "--proto", "=https,http,ftp", *options,
+                            "-w", "%{http_code}", "-o", str(part), "--", u],
+                           capture_output=True, text=True)
+        code = r.stdout.strip()
+        if r.returncode:
+            warn(f"{u}: {r.stderr.strip()}")
+            return None, {"403": 0, "404": 0, "410": 0, "429": 6}.get(code, 3)
+        got = source_hash(part, want.startswith(CONTENT) if want else generated(url))
+        if want is None or got == want:
+            part.replace(dest)
+            return got, 0
+        part.replace(bad)
+        mismatched = True
+        warn(f"{u}: sha256 mismatch (expected {want}, got {got})")
+        return None, 0
+
     try:
         candidates = candidate_urls(url, dest.name, pinned=want is not None)
+        if len(candidates) > 1:
+            # A server that does not answer or only trickles must not hold up the build while
+            # another one has the file. Each gets one quick try first.
+            again = []
+            for u in candidates:
+                say(f"fetching {u}")
+                got, tries = get(u, *QUICK)
+                if got:
+                    return got
+                if tries:
+                    again.append(u)
+            candidates = again
         for u in candidates:
             say(f"fetching {u}")
-            for attempt in range(6):
-                # Not --fail-with-body: an error page must never become a source.
-                r = subprocess.run(["curl", "-fsSL", "--proto", "=https,http,ftp", "--connect-timeout", "30",
-                                    "--speed-limit", "500", "--speed-time", "60", "--retry", "2",
-                                    "-w", "%{http_code}", "-o", str(part), "--", u],
-                                   capture_output=True, text=True)
-                if r.returncode == 0:
-                    got = source_hash(part, want.startswith(CONTENT) if want else generated(url))
-                    if want is not None and got != want:
-                        part.replace(bad)
-                        mismatched = True
-                        warn(f"{u}: sha256 mismatch (expected {want}, got {got})")
-                        break
-                    part.replace(dest)
+            done = 0
+            while True:
+                got, tries = get(u, *PATIENT)  # curl itself tries three times
+                if got:
                     return got
-                if r.stdout.strip() == "429":
+                done += 1
+                if done >= tries:
+                    break
+                if tries > 3:
                     say("rate limited (429), waiting a minute")
                     time.sleep(60)
-                elif r.stdout.strip() in ("403", "404", "410"):
-                    break
-                elif attempt >= 2 or u != candidates[-1]:  # curl has tried three times itself
-                    break
-            if r.returncode:
-                warn(f"{u}: {r.stderr.strip()}")
         if mismatched:
             raise Error(f"cannot download a verified source for {url}: sha256 mismatch; "
                         f"last invalid download kept as {bad.name}")

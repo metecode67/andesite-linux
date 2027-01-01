@@ -6,11 +6,17 @@ import os
 from pathlib import Path
 import subprocess
 import tarfile
+import sys
 import tempfile
 from threading import Thread
+import time
 import unittest
+from unittest import mock
 
 TOP = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(TOP / "tools/lib"))
+import andesite  # noqa: E402
 SOURCE = "archive.tar.gz"
 GOOD = b"expected source archive"
 
@@ -21,7 +27,7 @@ class FetchTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name)
         self.responses = {"/upstream/" + SOURCE: GOOD, "/mirror/" + SOURCE: GOOD}
-        self.requests = []
+        self.requests, self.slow = [], set()
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -34,7 +40,13 @@ class FetchTests(unittest.TestCase):
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
-                self.wfile.write(payload)
+                try:
+                    for i in range(0, len(payload), 1 if self.path in test.slow else 1 << 20):
+                        self.wfile.write(payload[i:i + (1 if self.path in test.slow else 1 << 20)])
+                        self.wfile.flush()
+                        time.sleep(0.2 if self.path in test.slow else 0)
+                except OSError:
+                    pass  # the client gave up
 
             def log_message(self, *args):
                 pass
@@ -140,6 +152,33 @@ sha256=("{sha256(GOOD).hexdigest()}")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.requests, ["/upstream/" + SOURCE + "?download=1", "/mirror/" + SOURCE])
         self.assertEqual(self.dest.read_bytes(), GOOD)
+
+    def download(self):
+        quick = ("--connect-timeout", "10", "--speed-limit", "250000", "--speed-time", "1")
+        url = self.env["ANDESITE_SOURCE_MIRROR"].removesuffix("/mirror") + "/upstream/" + SOURCE
+        self.dest.parent.mkdir(parents=True)
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(andesite, "QUICK", quick):
+            return andesite.download(url, self.dest, sha256(GOOD).hexdigest())
+
+    def test_slow_server_does_not_hold_up_the_build(self):
+        self.slow.add("/upstream/" + SOURCE)
+        self.download()
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE, "/mirror/" + SOURCE])
+        self.assertEqual(self.dest.read_bytes(), GOOD)
+
+    def test_slow_server_is_used_when_no_other_has_the_file(self):
+        self.slow.add("/upstream/" + SOURCE)
+        del self.responses["/mirror/" + SOURCE]
+        self.download()
+        self.assertEqual(self.requests, ["/upstream/" + SOURCE, "/mirror/" + SOURCE, "/upstream/" + SOURCE])
+        self.assertEqual(self.dest.read_bytes(), GOOD)
+
+    def test_fallbacks_need_a_pin_for_servers_of_others(self):
+        gnu = andesite.candidate_urls("https://mirrors.kernel.org/gnu/a/a-1.tar.xz", "a-1.tar.xz", pinned=True)
+        self.assertEqual(gnu[1:], ["https://ftp.gnu.org/gnu/a/a-1.tar.xz", andesite.ALPINE + "a-1.tar.xz"])
+        url = "https://example.org/v1.tar.gz"
+        self.assertEqual(andesite.candidate_urls(url, "b-1.tar.gz", pinned=True), [url, andesite.ALPINE + "b-1.tar.gz"])
+        self.assertEqual(andesite.candidate_urls(url, "b-1.tar.gz", pinned=False), [url])
 
     def test_cache_mismatch_replaced_and_preserved_for_diagnosis(self):
         self.dest.parent.mkdir(parents=True)
