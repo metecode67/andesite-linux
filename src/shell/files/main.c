@@ -14,37 +14,27 @@ static const char manager_xml[] =
 
 typedef struct { char *location, *select; gboolean not_local; } OpenLocation;
 
-static void add_file(GArray *open, GFile *f, gboolean show_item)
+typedef struct _OpenRequest OpenRequest;
+
+typedef struct {
+  OpenRequest *request;
+  GFile *file;
+  char *path, *uri;
+  gboolean show_item, is_dir;
+} OpenItem;
+
+struct _OpenRequest {
+  GtkApplication *app;
+  GPtrArray *items;       /* OpenItem */
+  guint pending;
+};
+
+static void open_item_free(OpenItem *item)
 {
-  g_autofree char *path = g_file_get_path(f), *uri = g_file_get_uri(f);
-  const char *location;
-  g_autofree char *dir = NULL;
-  const char *select = NULL;
-  gboolean not_local = FALSE;
-  if (!path) {
-    gboolean trash = g_str_has_prefix(uri, "trash:");
-    location = trash ? FILES_TRASH : g_get_home_dir();
-    not_local = !trash;
-  } else if (!show_item && g_file_test(path, G_FILE_TEST_IS_DIR)) {
-    location = path;
-  } else {
-    dir = g_path_get_dirname(path);
-    location = dir;
-    select = path;
-  }
-  /* One window per folder: showing several files or repeating a folder must not
-   * build the same view and its monitor once for every URI. */
-  for (guint i = 0; i < open->len; i++) {
-    OpenLocation *o = &g_array_index(open, OpenLocation, i);
-    if (strcmp(o->location, location))
-      continue;
-    if (!o->select && select)
-      o->select = g_strdup(select);
-    o->not_local |= not_local;
-    return;
-  }
-  OpenLocation o = { g_strdup(location), g_strdup(select), not_local };
-  g_array_append_val(open, o);
+  g_clear_object(&item->file);
+  g_free(item->path);
+  g_free(item->uri);
+  g_free(item);
 }
 
 static void show_opens(GtkApplication *app, GArray *open)
@@ -62,12 +52,89 @@ static void show_opens(GtkApplication *app, GArray *open)
   g_array_free(open, TRUE);
 }
 
-static void open_files(GtkApplication *app, GFile **files, int n, gboolean show_item)
+static void finish_open(OpenRequest *r)
 {
   GArray *open = g_array_new(FALSE, FALSE, sizeof(OpenLocation));
-  for (int i = 0; i < n; i++)
-    add_file(open, files[i], show_item);
-  show_opens(app, open);
+  for (guint i = 0; i < r->items->len; i++) {
+    OpenItem *item = r->items->pdata[i];
+    g_autofree char *dir = NULL;
+    const char *location;
+    const char *select = NULL;
+    gboolean not_local = FALSE;
+    if (!item->path) {
+      gboolean trash = g_str_has_prefix(item->uri, "trash:");
+      location = trash ? FILES_TRASH : g_get_home_dir();
+      not_local = !trash;
+    } else if (!item->show_item && item->is_dir) {
+      location = item->path;
+    } else {
+      dir = g_path_get_dirname(item->path);
+      location = dir;
+      select = item->path;
+    }
+    /* One window per folder: showing several files or repeating a folder must not
+     * build the same view and its monitor once for every URI. */
+    gboolean merged = FALSE;
+    for (guint j = 0; j < open->len; j++) {
+      OpenLocation *o = &g_array_index(open, OpenLocation, j);
+      if (strcmp(o->location, location))
+        continue;
+      if (!o->select && select)
+        o->select = g_strdup(select);
+      o->not_local |= not_local;
+      merged = TRUE;
+      break;
+    }
+    if (!merged) {
+      OpenLocation o = { g_strdup(location), g_strdup(select), not_local };
+      g_array_append_val(open, o);
+    }
+  }
+  show_opens(r->app, open);
+  g_application_release(G_APPLICATION(r->app));
+  g_object_unref(r->app);
+  g_ptr_array_unref(r->items);
+  g_free(r);
+}
+
+static void open_item_queried(GObject *source, GAsyncResult *res, gpointer data)
+{
+  OpenItem *item = data;
+  g_autoptr(GFileInfo) info = g_file_query_info_finish(G_FILE(source), res, NULL);
+  if (info)
+    item->is_dir = g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY;
+  OpenRequest *r = item->request;
+  if (--r->pending == 0)
+    finish_open(r);
+}
+
+static void open_files(GtkApplication *app, GFile **files, int n, gboolean show_item)
+{
+  OpenRequest *r = g_new0(OpenRequest, 1);
+  r->app = g_object_ref(app);
+  r->items = g_ptr_array_new_with_free_func((GDestroyNotify)open_item_free);
+  g_application_hold(G_APPLICATION(app));
+  for (int i = 0; i < n; i++) {
+    OpenItem *item = g_new0(OpenItem, 1);
+    item->request = r;
+    item->file = g_object_ref(files[i]);
+    item->path = g_file_get_path(files[i]);
+    item->uri = g_file_get_uri(files[i]);
+    item->show_item = show_item;
+    g_ptr_array_add(r->items, item);
+    if (item->path && !show_item)
+      r->pending++;
+  }
+  if (!r->pending) {
+    finish_open(r);
+    return;
+  }
+  for (guint i = 0; i < r->items->len; i++) {
+    OpenItem *item = r->items->pdata[i];
+    if (item->path && !show_item)
+      g_file_query_info_async(item->file, G_FILE_ATTRIBUTE_STANDARD_TYPE, G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT,
+                              NULL, open_item_queried, item);
+  }
 }
 
 static void on_open(GApplication *app, GFile **files, int n, const char *hint, gpointer data)
@@ -87,12 +154,10 @@ static void on_manager_call(GDBusConnection *c, const char *sender, const char *
 {
   g_autofree const char **uris = NULL;
   g_variant_get(params, "(^a&s&s)", &uris, NULL);
-  GArray *open = g_array_new(FALSE, FALSE, sizeof(OpenLocation));
-  for (int i = 0; uris[i] && i < 10; i++) {
-    g_autoptr(GFile) f = g_file_new_for_uri(uris[i]);
-    add_file(open, f, strcmp(method, "ShowFolders") != 0);
-  }
-  show_opens(app, open);
+  g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_object_unref);
+  for (int i = 0; uris[i] && i < 10; i++)
+    g_ptr_array_add(files, g_file_new_for_uri(uris[i]));
+  open_files(GTK_APPLICATION(app), (GFile **)files->pdata, files->len, strcmp(method, "ShowFolders") != 0);
   g_dbus_method_invocation_return_value(inv, NULL);
 }
 
