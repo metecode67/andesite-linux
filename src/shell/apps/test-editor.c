@@ -60,13 +60,7 @@ static void test_reload(void)
   g_assert_cmpint(g_unlink(path), ==, 0);
   g_autoptr(GtkSourceBuffer) old = g_object_ref(d->buffer);
   on_reload_answer(NULL, "reload", d->root);
-  g_autoptr(GCancellable) modified_read = g_object_ref(d->read_cancel);
-  /* A modified reload keeps its old buffer. Neither close request accepts
-   * losing those edits while the read is in progress. */
-  gtk_window_close(GTK_WINDOW(e->window));
-  adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), d->page);
   g_assert_nonnull(d->page);
-  g_assert_false(g_cancellable_is_cancelled(modified_read));
   check_text(d, "unsaved");
   wait_for_io(d);
   g_assert_null(d->read_cancel);
@@ -930,6 +924,68 @@ static void test_close_loading(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void test_close_during_reload(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorCloseReload", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-close-reload-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "reload.txt", NULL);
+  g_assert_true(g_file_set_contents(path, "on disk\n", -1, NULL));
+  g_autoptr(GFile) file = g_file_new_for_path(path);
+
+  /* Closing a tab while its confirmed reload is still reading cancels it. */
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e), *other = doc_new(e);
+  g_autoptr(GtkWidget) hold = g_object_ref(d->root);
+  gtk_window_present(GTK_WINDOW(e->window));
+  adw_tab_view_set_selected_page(ADW_TAB_VIEW(e->tabs), d->page);
+  load(d, file);
+  wait_for_io(d);
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "unsaved", -1);
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), TRUE);
+  on_reload_answer(NULL, "reload", d->root);
+  g_assert_true(d->loading);
+  g_autoptr(GCancellable) tab_read = g_object_ref(d->read_cancel);
+  adw_tab_view_close_page(ADW_TAB_VIEW(e->tabs), d->page);
+  g_assert_null(d->page);
+  g_assert_true(g_cancellable_is_cancelled(tab_read));
+  wait_for_io(d);
+  g_assert_false(d->loading);
+  g_assert_null(d->incoming);
+  g_assert_null(d->read_cancel);
+  g_assert_null(d->page);
+  check_text(d, "unsaved");
+  g_assert_true(modified(d));
+  g_assert_true(current(e) == other);
+  gtk_window_close(GTK_WINDOW(e->window));
+
+  /* Closing the window does the same for a confirmed modified reload. */
+  Editor *e2 = editor_new(GTK_APPLICATION(app));
+  Doc *w = doc_new(e2);
+  g_autoptr(GtkWidget) hold2 = g_object_ref(w->root);
+  gtk_window_present(GTK_WINDOW(e2->window));
+  load(w, file);
+  wait_for_io(w);
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(w->buffer), "unsaved too", -1);
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(w->buffer), TRUE);
+  on_reload_answer(NULL, "reload", w->root);
+  g_assert_true(w->loading);
+  g_autoptr(GCancellable) window_read = g_object_ref(w->read_cancel);
+  gtk_window_close(GTK_WINDOW(e2->window));
+  g_assert_null(w->page);
+  g_assert_true(g_cancellable_is_cancelled(window_read));
+  wait_for_io(w);
+  g_assert_false(w->loading);
+  g_assert_null(w->incoming);
+  g_assert_null(w->read_cancel);
+  g_assert_null(w->page);
+  check_text(w, "unsaved too");
+
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void test_home_directory(void)
 {
   const char *home = g_get_home_dir();
@@ -954,6 +1010,7 @@ int main(int argc, char **argv)
   gtk_source_init();
   g_test_add_func("/editor/reload", test_reload);
   g_test_add_func("/editor/close-loading", test_close_loading);
+  g_test_add_func("/editor/close-reload", test_close_during_reload);
   g_test_add_func("/editor/home-directory", test_home_directory);
   g_test_add_func("/editor/open-failure", test_open_failure);
   g_test_add_func("/editor/lazy-language-menu", test_lazy_language_menu);
