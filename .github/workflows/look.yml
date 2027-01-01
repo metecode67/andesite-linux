@@ -1,22 +1,16 @@
-# Temporary, on this branch alone: which finished packages can the next test build start from?
-name: Look at the package cache
+# Temporary, on this branch alone: which server of a source archive is slow or out of reach?
+name: Look at the source servers
 on: { push: { branches: [claude/screen-reader-trial] } }
 permissions: { contents: read }
 concurrency: { group: look }
 jobs:
   look:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy: { fail-fast: false, matrix: { from: [ "repo-52935457171-" ] } }
-    name: ${{ matrix.from }}
+    timeout-minutes: 15
     steps:
-      - id: c
-        uses: actions/cache/restore@v6
-        with: { path: build/repo, key: "none-${{ github.run_id }}", restore-keys: "${{ matrix.from }}" }
-      - env: { FROM: "${{ matrix.from }}", KEY: "${{ steps.c.outputs.cache-matched-key }}" }
-        run: |
-          n=$(ls build/repo/*.qpk 2>/dev/null | wc -l); s=$(du -sm build/repo 2>/dev/null | cut -f1)
-          big=$(ls build/repo 2>/dev/null | grep -E '^(llvm|clang|webkitgtk|gcc|linux|mesa|rust|orca|gtk4)[-_0-9]' | tr '\n' ' ')
-          seed=$(grep -c . build/repo/.seed-built 2>/dev/null)
-          left=$(tr "\n" " " < build/repo/.seed-built)
-          echo "::notice title=$FROM::matched ${KEY:-nothing}: $n package files, ${s:-0} MB, seed-built ${seed:-0}: $left"
+      - uses: actions/checkout@v7
+      - run: |
+          xargs -P 6 -I{} curl -sSL -o /dev/null --connect-timeout 20 -m 40 -r 0-3000000 -w '%{http_code} %{speed_download} %{time_total} %{size_download} %{exitcode} {}\n' {} < probe-urls > out 2>/dev/null || true
+          awk '$5 != 0 || $1 !~ /^20/ || $3 > 12' out | sort -k6 | split -l 12 - bad.
+          echo "::notice title=all::$(wc -l < out) asked"
+          for f in bad.*; do [ -e "$f" ] && echo "::notice title=$f::$(sed 's/$/%0A/' "$f" | tr -d '\n')"; done
