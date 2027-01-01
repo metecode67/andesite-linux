@@ -266,6 +266,15 @@ static void add_row(GtkWidget *group, const char *name, const char *summary, gbo
 }
 
 /* One of the two searches has ended; group has n rows. */
+static void search_nothing(GtkWidget *box)
+{
+    GtkWidget *none = adw_status_page_new();
+    adw_status_page_set_icon_name(ADW_STATUS_PAGE(none), "system-search-symbolic");
+    adw_status_page_set_title(ADW_STATUS_PAGE(none), "Nothing Found");
+    adw_status_page_set_description(ADW_STATUS_PAGE(none), "Try another word.");
+    gtk_box_append(GTK_BOX(box), none);
+}
+
 static void search_got(Search *s, GtkWidget *where, GtkWidget *group, guint n)
 {
     if (n)
@@ -276,11 +285,7 @@ static void search_got(Search *s, GtkWidget *where, GtkWidget *group, guint n)
     }
     if (--s->waiting || gtk_widget_get_first_child(s->own) || gtk_widget_get_first_child(s->foreign) || gtk_widget_get_first_child(s->box) != s->own)
         return;
-    GtkWidget *none = adw_status_page_new();
-    adw_status_page_set_icon_name(ADW_STATUS_PAGE(none), "system-search-symbolic");
-    adw_status_page_set_title(ADW_STATUS_PAGE(none), "Nothing Found");
-    adw_status_page_set_description(ADW_STATUS_PAGE(none), "Try another word.");
-    gtk_box_append(GTK_BOX(s->box), none);
+    search_nothing(s->box);
 }
 
 static void on_packages(GObject *source, GAsyncResult *result, gpointer data)
@@ -340,19 +345,32 @@ static void search_fill(gpointer data)
         g_cancellable_cancel(s->cancel);
     g_clear_object(&s->cancel);
     widget_clear(s->box);
-    if (!s->text || !*s->text)
+    s->own = NULL;
+    s->foreign = NULL;
+    if (!s->text)
         return;
     g_autofree char *folded = g_utf8_casefold(s->text, -1);
-    g_auto(GStrv) words = g_strsplit_set(folded, " \t", -1);
-    fill_grids(s->box, "Apps", app_matches, words);
+    g_strstrip(folded);
+    g_auto(GStrv) split = g_strsplit_set(folded, " \t", -1);
+    g_autoptr(GPtrArray) words = g_ptr_array_new();
+    for (char **w = split; w && *w; w++)
+        if (**w)
+            g_ptr_array_add(words, *w);
+    g_ptr_array_add(words, NULL);
+    if (words->len == 1) {
+        search_nothing(s->box);
+        return;
+    }
+    g_autofree char *query = g_strjoinv(" ", (char **)words->pdata);
+    fill_grids(s->box, "Apps", app_matches, words->pdata);
     s->own = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     s->foreign = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_append(GTK_BOX(s->box), s->own);
     gtk_box_append(GTK_BOX(s->box), s->foreign);
     s->cancel = g_cancellable_new();
     s->waiting = 1;
-    andesite_call("Packages", "Search", g_variant_new("(s)", s->text), NULL, s->cancel, on_packages, s);
-    if (foreign_apps() && foreign_run("quarry-debian", "search", (const char *const *)words, s->cancel, on_foreign_packages, s, NULL))
+    andesite_call("Packages", "Search", g_variant_new("(s)", query), NULL, s->cancel, on_packages, s);
+    if (foreign_apps() && foreign_run("quarry-debian", "search", (const char *const *)words->pdata, s->cancel, on_foreign_packages, s, NULL))
         s->waiting++;
 }
 
