@@ -9,6 +9,7 @@ from fixture_diagnostics import creation_diagnostics
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -973,6 +974,27 @@ class PackagesTest(Base):
         self.put("junk", "junk")
         state, text = self.finish(self.anna, self.anna.call("Packages.Install", "as", [str(self.root / "junk")]))
         self.assertEqual(state, "failed")
+
+    def test_from_another_distribution(self):
+        """quarry-debian makes packages when they are asked for, so this is the one kind of unknown name that quarry gets."""
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        self.unlock(self.anna)
+        self.denied("InvalidArgument", self.anna, "Packages.Install", "as", ["debian-paint"])
+        self.pkg("quarry-debian")
+        self.publish()
+        subprocess.run([QUARRY, "--root", self.root, "-q", "sync"], check=True)
+        subprocess.run([QUARRY, "--root", self.root, "-qy", "install", "quarry-debian"], check=True)
+        self.wait(lambda: "quarry-debian" in self.names("Packages.ListInstalled"))
+        self.denied("InvalidArgument", self.anna, "Packages.Install", "as", ["other-paint"])
+        (self.bin / "quarry").unlink()
+        self.fake("quarry")
+        self.assertEqual(self.finish(self.anna, self.anna.call("Packages.Install", "as", ["debian-paint"]))[0], "done")
+        self.assertTrue(any(x.endswith(" install -- debian-paint") for x in self.ran()), self.ran())
+        f = self.t / "mine.deb"
+        f.write_text("x")
+        os.chown(f, ANNA, ANNA)
+        self.finish(self.anna, self.anna.call("Packages.Install", "as", [str(f)]))
+        self.assertTrue(any(re.search(r" install -- /\S*/uploads/\d+\.deb$", x) for x in self.ran()), self.ran())
 
     def test_copying_a_file_keeps_nobody_waiting(self):
         self.unlock(self.anna)

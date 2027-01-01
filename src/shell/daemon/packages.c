@@ -36,7 +36,7 @@ typedef struct {
 	char *path, *kind, *state, *message;
 	char **names;     /* for people */
 	GPtrArray *argv;  /* quarry's arguments */
-	char *upload;     /* a private copy of a .qpk, to be deleted */
+	char *upload;     /* a private copy of a package file, to be deleted */
 	double percent;
 	gboolean cancellable, cancelled, automatic;
 	GSubprocess *proc;
@@ -734,7 +734,7 @@ static void refresh(Call *c)
 	return_job(c, refresh_job());
 }
 
-/* A .qpk belongs to the caller, who could swap it at any time. So take a private copy,
+/* A package file belongs to the caller, who could swap it at any time. So take a private copy,
  * from a descriptor of a file the caller is allowed to read. */
 static char *take_upload(uid_t uid, const char *path, guint number, GError **error)
 {
@@ -750,7 +750,8 @@ static char *take_upload(uid_t uid, const char *path, guint number, GError **err
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The package file is too large");
 	} else {
 		g_mkdir_with_parents(dir, 0700);
-		copy = g_strdup_printf("%s/%u.qpk", dir, number);
+		/* quarry goes by the end of the name */
+		copy = g_strdup_printf("%s/%u.%s", dir, number, g_str_has_suffix(path, ".deb") ? "deb" : "qpk");
 		unlink(copy);
 		out = open(copy, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 		ssize_t n = -1;
@@ -827,6 +828,12 @@ static gboolean names_ok(Call *c, const char *const *names, gboolean may_be_empt
 	return TRUE;
 }
 
+static gboolean is_installed(const char *name)
+{
+	Pkg *p = g_hash_table_lookup(by_name, name);
+	return p && p->installed;
+}
+
 static void install(Call *c)
 {
 	static guint uploads;
@@ -845,7 +852,8 @@ static void install(Call *c)
 	if (!names_ok(c, names, FALSE))
 		return;
 	for (int i = 0; names[i]; i++)
-		if (!g_hash_table_contains(by_name, names[i])) {
+		/* quarry's helper makes packages of another distribution only when they are wanted */
+		if (!g_hash_table_contains(by_name, names[i]) && !(g_str_has_prefix(names[i], "debian-") && is_installed("quarry-debian"))) {
 			call_fail(c, ERR_INVALID, "There is no package %s", names[i]);
 			return;
 		}

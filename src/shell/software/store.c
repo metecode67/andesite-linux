@@ -2,7 +2,7 @@
 
 typedef struct { AndesiteFunc fn; gpointer data, lifetime; } Watch;
 
-static GPtrArray *apps;
+static GPtrArray *apps, *own; /* all that are shown, and those that the system service knows */
 static GList *watches;
 static GHashTable *jobs; /* key -> AndesiteJob */
 static GHashTable *results; /* key -> GINT_TO_POINTER(ok ? 1 : -1) for a finished job */
@@ -28,7 +28,7 @@ gboolean app_in_category(const App *app, const Category *c)
     return FALSE;
 }
 
-static void app_free(gpointer p)
+void app_free(gpointer p)
 {
     App *a = p;
     g_free(a->package);
@@ -67,6 +67,27 @@ static void notify(void)
     g_list_free(copy);
 }
 
+void store_merge(void)
+{
+    GPtrArray *foreign = foreign_apps(), *images = foreign_images();
+    g_autoptr(GHashTable) known = g_hash_table_new(g_str_hash, g_str_equal);
+    g_ptr_array_set_size(apps, 0);
+    for (guint i = 0; i < own->len; i++) {
+        App *a = g_ptr_array_index(own, i);
+        g_ptr_array_add(apps, a);
+        g_hash_table_add(known, a->package);
+    }
+    for (guint i = 0; foreign && i < foreign->len; i++) {
+        App *a = g_ptr_array_index(foreign, i);
+        if (!g_hash_table_contains(known, a->package))
+            g_ptr_array_add(apps, a);
+    }
+    for (guint i = 0; images && i < images->len; i++)
+        g_ptr_array_add(apps, g_ptr_array_index(images, i));
+    g_ptr_array_sort(apps, by_name);
+    notify();
+}
+
 static void on_apps(GObject *source, GAsyncResult *result, gpointer data)
 {
     g_autoptr(GVariant) reply = andesite_call_finish(result, NULL);
@@ -74,7 +95,8 @@ static void on_apps(GObject *source, GAsyncResult *result, gpointer data)
         g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
         GVariantIter iter;
         GVariant *d;
-        g_ptr_array_set_size(apps, 0);
+        g_ptr_array_set_size(apps, 0); /* they point to those that go now */
+        g_ptr_array_set_size(own, 0);
         g_variant_iter_init(&iter, list);
         while ((d = g_variant_iter_next_value(&iter))) {
             App *a = g_new0(App, 1);
@@ -89,13 +111,14 @@ static void on_apps(GObject *source, GAsyncResult *result, gpointer data)
                 a->categories = g_new0(char *, 1);
             a->installed = andesite_dict_bool(d, "installed");
             a->size = andesite_dict_uint(d, "size");
-            g_ptr_array_add(apps, a);
+            a->foreign = foreign_package(a->package);
+            g_ptr_array_add(own, a);
             g_variant_unref(d);
         }
-        g_ptr_array_sort(apps, by_name);
     }
+    foreign_load();
     ready = TRUE;
-    notify();
+    store_merge();
 }
 
 static void load(void)
@@ -126,7 +149,8 @@ static void unwatch(gpointer data, GObject *gone)
 void store_watch(gpointer lifetime, AndesiteFunc fn, gpointer data)
 {
     if (!apps) {
-        apps = g_ptr_array_new_with_free_func(app_free);
+        own = g_ptr_array_new_with_free_func(app_free);
+        apps = g_ptr_array_new();
         jobs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
         results = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
         andesite_on_signal("Packages", "Changed", g_application_get_default(), on_changed, NULL);
@@ -281,6 +305,16 @@ static GtkWidget *card(const App *a)
         gtk_widget_add_css_class(check, "success");
         gtk_widget_set_tooltip_text(check, "Installed");
         gtk_box_append(GTK_BOX(title), check);
+    }
+    gboolean image = g_str_has_prefix(a->package, "appimage-");
+    if (a->foreign || image) {
+        g_autofree char *from = image ? g_strdup("AppImage") : g_strndup(foreign_title(), strcspn(foreign_title(), " "));
+        GtkWidget *origin = gtk_label_new(from);
+        gtk_widget_add_css_class(origin, "dim-label");
+        gtk_widget_add_css_class(origin, "caption");
+        gtk_widget_set_valign(origin, GTK_ALIGN_BASELINE_FILL);
+        gtk_box_append(GTK_BOX(title), origin);
+        andesite_describe(button, from);
     }
     gtk_label_set_xalign(GTK_LABEL(summary), 0);
     gtk_label_set_yalign(GTK_LABEL(summary), 0);
