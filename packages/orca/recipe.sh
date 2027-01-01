@@ -1,11 +1,11 @@
 name=orca
-version=51.0
-release=1
+version=51.2
+release=2
 summary="Screen reader: says and explains what is on the screen"
 url="https://orca.gnome.org/"
 license="LGPL-2.1-or-later"
 sources=("https://download.gnome.org/sources/orca/${version%.*}/orca-$version.tar.xz")
-sha256=("8bc3e44bc5b7b66ec7e0cc5c82695c0075661922745d25724f5fc84a25602108")
+sha256=("5051c84a2892d80ded876404dbb712b7dbf7b9276ee56fedffdf66df40f0e2d2")
 depends=(python python-gobject python-cairo python-dasbus at-spi2-core gtk3 speech-dispatcher procps-ng
 	andesite-fonts adwaita-icon-theme)
 makedepends=(meson gettext desktop-file-utils glib)
