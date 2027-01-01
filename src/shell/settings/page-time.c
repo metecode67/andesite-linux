@@ -33,39 +33,62 @@ static void update_ntp(gpointer row)
     gtk_widget_set_visible(g_object_get_data(row, "manual"), !andesite_get_bool("Time", "Ntp", FALSE));
 }
 
-/* --- Time zone ------------------------------------------------------------ */
-
 static void update_zone(gpointer row)
 {
     g_autofree char *zone = andesite_get_string("Time", "Timezone", "UTC");
     adw_action_row_set_subtitle(row, g_strdelimit(zone, "_", ' '));
 }
 
-static void on_zone_row(GtkListBox *list, GtkListBoxRow *row, gpointer dialog)
+/* --- Time zone ------------------------------------------------------------ */
+
+#define ZONE_TYPE_ITEM (zone_item_get_type())
+G_DECLARE_FINAL_TYPE(ZoneItem, zone_item, ZONE, ITEM, GObject)
+struct _ZoneItem {
+    GObject parent_instance;
+    char *zone;    /* "Europe/Berlin" */
+    char *title;   /* "Berlin" */
+    char *region;  /* "Europe" */
+    char *fold;    /* casefolded shown name, for the search */
+    char *offset;  /* "12:34 (+01:00)" */
+    gboolean selected;
+};
+G_DEFINE_FINAL_TYPE(ZoneItem, zone_item, G_TYPE_OBJECT)
+
+static void zone_item_finalize(GObject *object)
 {
-    GtkWidget *from = g_object_get_data(dialog, "from");
-    andesite_run(from, "Time", "SetTimezone", g_variant_new("(s)", g_object_get_data(G_OBJECT(row), "zone")), "Change the time zone");
-    adw_dialog_close(dialog);
+    ZoneItem *z = ZONE_ITEM(object);
+    g_free(z->zone);
+    g_free(z->title);
+    g_free(z->region);
+    g_free(z->fold);
+    g_free(z->offset);
+    G_OBJECT_CLASS(zone_item_parent_class)->finalize(object);
 }
 
-static gboolean zone_filter(GtkListBoxRow *row, gpointer search)
+static void zone_item_class_init(ZoneItemClass *klass)
 {
-    g_autofree char *want = g_utf8_casefold(gtk_editable_get_text(search), -1);
-    return !*want || strstr(g_object_get_data(G_OBJECT(row), "fold"), want);
+    G_OBJECT_CLASS(klass)->finalize = zone_item_finalize;
 }
 
-static void on_zone(GtkWidget *row, gpointer data)
+static void zone_item_init(ZoneItem *z) {}
+
+/* The zone list is a long system file, so parse it in a thread and give the rows
+ * to a list view that builds only the rows on screen, each working out its time
+ * when it is shown. */
+static void zone_load_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
+    const char *current = data;
     g_autofree char *text = NULL;
     if (!g_file_get_contents("/usr/share/zoneinfo/tzdata.zi", &text, NULL, NULL) &&
         !g_file_get_contents("/usr/share/zoneinfo/zone1970.tab", &text, NULL, NULL)) {
-        andesite_toast(row, "The list of time zones is missing");
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "The list of time zones is missing");
         return;
     }
-    g_autofree char *now = andesite_get_string("Time", "Timezone", "UTC");
     g_autoptr(GPtrArray) zones = g_ptr_array_new_with_free_func(g_free);
     g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
     for (int i = 0; lines[i]; i++) {
+        if ((i & 63) == 0 && g_task_return_error_if_cancelled(task))
+            return;
         /* tzdata.zi: "Z Europe/Berlin ..." or "L TARGET LINK"; the .tab: "DE,DK\t+5230+01322\tEurope/Berlin" */
         g_auto(GStrv) f = g_strsplit(lines[i], strchr(lines[i], '\t') ? "\t" : " ", 4);
         const char *zone = g_strv_length(f) < 3 || *lines[i] == '#' ? NULL : f[0][0] == 'Z' && !f[0][1] ? f[1] : f[0][0] == 'L' && !f[0][1] ? f[2] : strchr(lines[i], '\t') ? f[2] : NULL;
@@ -73,47 +96,205 @@ static void on_zone(GtkWidget *row, gpointer data)
             g_ptr_array_add(zones, g_strdup(zone));
     }
     g_ptr_array_sort_values(zones, (GCompareFunc)strcmp);
-
-    AdwDialog *dialog = adw_dialog_new();
-    GtkWidget *view = adw_toolbar_view_new(), *header = adw_header_bar_new(), *search = gtk_search_entry_new();
-    GtkWidget *scroll = gtk_scrolled_window_new(), *list = gtk_list_box_new(), *clamp = adw_clamp_new();
+    GPtrArray *items = g_ptr_array_new_with_free_func(g_object_unref);
     for (guint i = 0; i < zones->len; i++) {
+        if ((i & 15) == 0 && g_task_return_error_if_cancelled(task)) {
+            g_ptr_array_unref(items);
+            return;
+        }
         const char *zone = zones->pdata[i];
         if (i && g_str_equal(zone, zones->pdata[i - 1]))
             continue;
-        GtkWidget *r = adw_action_row_new();
+        ZoneItem *item = g_object_new(ZONE_TYPE_ITEM, NULL);
+        item->zone = g_strdup(zone);
         g_autofree char *shown = g_strdelimit(g_strdup(zone), "_", ' ');
         const char *slash = strrchr(shown, '/');
-        g_autofree char *region = slash ? g_strndup(shown, slash - shown) : NULL;
-        g_autoptr(GTimeZone) tz = g_time_zone_new_identifier(zone);
-        g_autoptr(GDateTime) time = tz ? g_date_time_new_now(tz) : NULL;
-        g_autofree char *offset = time ? g_date_time_format(time, "%H:%M (%:z)") : g_strdup("");
-        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), slash ? slash + 1 : shown);
-        adw_action_row_set_subtitle(ADW_ACTION_ROW(r), region ? region : "");
-        GtkWidget *label = gtk_label_new(offset);
-        gtk_widget_add_css_class(label, "dim-label");
-        gtk_widget_add_css_class(label, "numeric");
-        adw_action_row_add_suffix(ADW_ACTION_ROW(r), label);
-        if (g_str_equal(zone, now))
-            adw_action_row_add_suffix(ADW_ACTION_ROW(r), gtk_image_new_from_icon_name("object-select-symbolic"));
-        gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(r), TRUE);
-        g_object_set_data_full(G_OBJECT(r), "zone", g_strdup(zone), g_free);
-        g_object_set_data_full(G_OBJECT(r), "fold", g_utf8_casefold(shown, -1), g_free);
-        gtk_list_box_append(GTK_LIST_BOX(list), r);
+        item->title = g_strdup(slash ? slash + 1 : shown);
+        item->region = slash ? g_strndup(shown, slash - shown) : g_strdup("");
+        item->fold = g_utf8_casefold(shown, -1);
+        item->selected = g_str_equal(zone, current);
+        g_ptr_array_add(items, item);
     }
-    gtk_list_box_set_filter_func(GTK_LIST_BOX(list), zone_filter, search, NULL);
-    gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
-    g_signal_connect_swapped(search, "search-changed", G_CALLBACK(gtk_list_box_invalidate_filter), list);
-    gtk_widget_add_css_class(list, "boxed-list");
+    g_task_return_pointer(task, items, (GDestroyNotify)g_ptr_array_unref);
+}
+
+typedef struct {
+    GListStore *store;
+    GtkFilter *filter;
+    GtkSingleSelection *selection;
+    char *needle;
+} ZoneDialog;
+
+static void zone_dialog_free(gpointer data)
+{
+    ZoneDialog *z = data;
+    g_clear_object(&z->selection);
+    g_clear_object(&z->filter);
+    g_clear_object(&z->store);
+    g_free(z->needle);
+    g_free(z);
+}
+
+static gboolean zone_match(gpointer item, gpointer data)
+{
+    ZoneDialog *z = data;
+    return !z->needle || !*z->needle || strstr(ZONE_ITEM(item)->fold, z->needle);
+}
+
+static void zone_search_changed(GtkSearchEntry *search, gpointer data)
+{
+    ZoneDialog *z = data;
+    g_free(z->needle);
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(search));
+    z->needle = *text ? g_utf8_casefold(text, -1) : NULL;
+    gtk_filter_changed(z->filter, GTK_FILTER_CHANGE_DIFFERENT);
+}
+
+static void on_zone_row(GtkListView *view, guint position, gpointer dialog)
+{
+    ZoneDialog *z = g_object_get_data(G_OBJECT(dialog), "zone-dialog");
+    g_autoptr(GObject) item = g_list_model_get_item(G_LIST_MODEL(z->selection), position);
+    if (!item || !ZONE_IS_ITEM(item))
+        return;
+    GtkWidget *from = g_object_get_data(G_OBJECT(dialog), "from");
+    andesite_run(from, "Time", "SetTimezone", g_variant_new("(s)", ZONE_ITEM(item)->zone), "Change the time zone");
+    adw_dialog_close(dialog);
+}
+
+static void zone_row_update(GtkWidget *label, GtkListItem *item, ZoneItem *z, gboolean shown)
+{
+    if (shown && !z->offset) { /* only rows actually on screen need their time worked out */
+        g_autoptr(GTimeZone) tz = g_time_zone_new_identifier(z->zone);
+        g_autoptr(GDateTime) time = tz ? g_date_time_new_now(tz) : NULL;
+        z->offset = time ? g_date_time_format(time, "%H:%M (%:z)") : g_strdup("");
+    }
+    g_autofree char *title = g_markup_escape_text(z->title, -1);
+    g_autoptr(GString) detail = g_string_new(z->region);
+    if (z->offset && *z->offset) {
+        if (detail->len)
+            g_string_append(detail, " · ");
+        g_string_append(detail, z->offset);
+    }
+    if (z->selected)
+        g_string_append(detail, " ✓");
+    g_autofree char *escaped = g_markup_escape_text(detail->str, -1);
+    g_autofree char *markup = g_strdup_printf("%s\n<span size=\"smaller\" alpha=\"70%%\">%s</span>", title, escaped);
+    gtk_label_set_markup(GTK_LABEL(label), markup);
+    g_autoptr(GString) spoken = g_string_new(z->title);
+    if (*z->region)
+        g_string_append_printf(spoken, ", %s", z->region);
+    if (z->offset && *z->offset)
+        g_string_append_printf(spoken, ", %s", z->offset);
+    if (z->selected)
+        g_string_append(spoken, ", selected");
+    gtk_list_item_set_accessible_label(item, spoken->str);
+}
+
+static void zone_row_map(GtkWidget *label, gpointer data)
+{
+    ZoneItem *z = g_object_get_data(G_OBJECT(label), "zone");
+    GtkListItem *item = g_object_get_data(G_OBJECT(label), "list-item");
+    if (z && item)
+        zone_row_update(label, item, z, TRUE);
+}
+
+static void zone_row_setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    GtkWidget *label = gtk_label_new(NULL);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_margin_top(label, 8);
+    gtk_widget_set_margin_bottom(label, 8);
+    gtk_widget_set_margin_start(label, 12);
+    gtk_widget_set_margin_end(label, 12);
+    g_signal_connect(label, "map", G_CALLBACK(zone_row_map), NULL);
+    gtk_list_item_set_child(item, label);
+}
+
+static void zone_row_bind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    ZoneItem *z = gtk_list_item_get_item(item);
+    GtkWidget *label = gtk_list_item_get_child(item);
+    g_object_set_data(G_OBJECT(label), "zone", z);
+    g_object_set_data(G_OBJECT(label), "list-item", item);
+    zone_row_update(label, item, z, gtk_widget_get_mapped(label));
+}
+
+static void zone_row_unbind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    GtkWidget *label = gtk_list_item_get_child(item);
+    g_object_set_data(G_OBJECT(label), "zone", NULL);
+    g_object_set_data(G_OBJECT(label), "list-item", NULL);
+}
+
+static void on_zones_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(AdwDialog) dialog = data;
+    ZoneDialog *z = g_object_get_data(G_OBJECT(dialog), "zone-dialog");
+    g_autoptr(GError) error = NULL;
+    GPtrArray *items = g_task_propagate_pointer(G_TASK(result), &error);
+    if (!items) {
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && z) {
+            GtkWidget *from = g_object_get_data(G_OBJECT(dialog), "from");
+            if (from)
+                andesite_toast(from, "%s", error->message);
+            adw_dialog_close(dialog);
+        }
+        return;
+    }
+    GCancellable *cancel = g_task_get_cancellable(G_TASK(result));
+    if (!z || (cancel && g_cancellable_is_cancelled(cancel))) {
+        g_ptr_array_unref(items);
+        return;
+    }
+    g_list_store_splice(z->store, 0, g_list_model_get_n_items(G_LIST_MODEL(z->store)), (gpointer *)items->pdata, items->len);
+    g_ptr_array_unref(items);
+}
+
+static void on_zone_closed(AdwDialog *dialog, gpointer data)
+{
+    GCancellable *cancel = g_object_get_data(G_OBJECT(dialog), "cancel");
+    if (cancel)
+        g_cancellable_cancel(cancel);
+}
+
+static void on_zone(GtkWidget *row, gpointer data)
+{
+    if (!g_file_test("/usr/share/zoneinfo/tzdata.zi", G_FILE_TEST_EXISTS) &&
+        !g_file_test("/usr/share/zoneinfo/zone1970.tab", G_FILE_TEST_EXISTS)) {
+        andesite_toast(row, "The list of time zones is missing");
+        return;
+    }
+    g_autofree char *now = andesite_get_string("Time", "Timezone", "UTC");
+    ZoneDialog *z = g_new0(ZoneDialog, 1);
+    z->store = g_list_store_new(ZONE_TYPE_ITEM);
+    z->filter = GTK_FILTER(g_object_ref_sink(gtk_custom_filter_new(zone_match, z, NULL)));
+    GtkFilterListModel *filtered = gtk_filter_list_model_new(G_LIST_MODEL(g_object_ref(z->store)), g_object_ref(z->filter));
+    z->selection = gtk_single_selection_new(G_LIST_MODEL(filtered));
+    gtk_single_selection_set_autoselect(z->selection, FALSE);
+    gtk_single_selection_set_can_unselect(z->selection, TRUE);
+    GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(factory, "setup", G_CALLBACK(zone_row_setup), NULL);
+    g_signal_connect(factory, "bind", G_CALLBACK(zone_row_bind), NULL);
+    g_signal_connect(factory, "unbind", G_CALLBACK(zone_row_unbind), NULL);
+    GtkWidget *list = gtk_list_view_new(GTK_SELECTION_MODEL(g_object_ref(z->selection)), factory);
+    gtk_list_view_set_single_click_activate(GTK_LIST_VIEW(list), TRUE);
+    gtk_list_view_set_show_separators(GTK_LIST_VIEW(list), TRUE);
+    gtk_widget_add_css_class(list, "card");
     gtk_widget_set_margin_start(list, 12);
     gtk_widget_set_margin_end(list, 12);
     gtk_widget_set_margin_bottom(list, 12);
-    gtk_widget_set_valign(list, GTK_ALIGN_START);
+
+    AdwDialog *dialog = adw_dialog_new();
+    GtkWidget *view = adw_toolbar_view_new(), *header = adw_header_bar_new(), *search = gtk_search_entry_new();
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    g_object_set_data_full(G_OBJECT(dialog), "zone-dialog", z, zone_dialog_free);
     gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), "City or region");
+    andesite_label(search, "Search city or region");
+    g_signal_connect(search, "search-changed", G_CALLBACK(zone_search_changed), z);
     gtk_widget_set_hexpand(search, TRUE);
     adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), search);
-    adw_clamp_set_child(ADW_CLAMP(clamp), list);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), clamp);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), scroll);
     adw_dialog_set_child(dialog, view);
@@ -121,9 +302,17 @@ static void on_zone(GtkWidget *row, gpointer data)
     adw_dialog_set_content_width(dialog, 460);
     adw_dialog_set_content_height(dialog, 560);
     g_object_set_data(G_OBJECT(dialog), "from", row);
-    g_signal_connect(list, "row-activated", G_CALLBACK(on_zone_row), dialog);
+    g_signal_connect(list, "activate", G_CALLBACK(on_zone_row), dialog);
+    g_signal_connect(dialog, "closed", G_CALLBACK(on_zone_closed), NULL);
+    GCancellable *cancel = g_cancellable_new();
+    g_object_set_data_full(G_OBJECT(dialog), "cancel", cancel, g_object_unref);
     adw_dialog_present(dialog, row);
     gtk_widget_grab_focus(search);
+
+    GTask *task = g_task_new(NULL, cancel, on_zones_loaded, g_object_ref(dialog));
+    g_task_set_task_data(task, g_strdup(now), g_free);
+    g_task_run_in_thread(task, zone_load_thread);
+    g_object_unref(task);
 }
 
 /* --- By hand -------------------------------------------------------------- */

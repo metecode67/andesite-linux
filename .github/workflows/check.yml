@@ -143,7 +143,7 @@ jobs:
             libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.5-dev \
             libgtk4-layer-shell-dev libgtk4-session-lock-dev libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev \
             libegl-dev libgles-dev libgbm-dev libwayland-dev wayland-protocols xvfb xauth dbus-daemon \
-            at-spi2-core labwc wtype pipewire-bin python3-gi python3-dbus tzdata adwaita-icon-theme
+            at-spi2-core labwc wlr-randr wtype pipewire-bin python3-gi python3-dbus tzdata adwaita-icon-theme
       - name: Desktop programs
         run: |
           meson setup /tmp/shell src/shell --werror
@@ -158,6 +158,8 @@ jobs:
         run: python3 -B tests/shell/test_quick_wifi.py /tmp/shell
       - name: Test the shell's clocks, notifications and panels
         run: python3 -B tests/shell/test_shell.py /tmp/shell
+      - name: Test Settings account pictures
+        run: python3 -B tests/shell/test_settings.py /tmp/shell
       - name: Test graphical installer recovery
         run: xvfb-run -a dbus-run-session -- python3 -B tests/installer/check-frontend.py /tmp/shell
       - name: Desktop for screen readers

@@ -17,3 +17,6 @@ if desktop_tests
   jobs_test = executable('test-jobs', 'test-jobs.c', 'jobs.c', 'ops.c', dependencies: [andesite_dep])
   test('empty trash', test_session, args: [jobs_test], env: ['G_DEBUG=fatal-criticals'], timeout: 45)
 endif
+
+test('archive operations', executable('test-archive', 'test-archive.c', 'archive.c', 'ops.c', dependencies: gio),
+  protocol: 'tap')

@@ -10,6 +10,7 @@ struct _ShellWindow {
     char *title, *app_id;
     gboolean active, minimized, maximized, fullscreen, listed;
     gboolean hidden_by_show_desktop;
+    gboolean changed;          /* an event changed a property since the last done */
 };
 G_DEFINE_FINAL_TYPE(ShellWindow, shell_window, G_TYPE_OBJECT)
 
@@ -90,12 +91,20 @@ void shell_window_close(ShellWindow *self)
 
 static void top_title(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, const char *title)
 {
-    g_set_str(&SHELL_WINDOW(data)->title, title);
+    ShellWindow *self = data;
+    if (g_strcmp0(self->title, title) == 0)
+        return;
+    g_set_str(&self->title, title);
+    self->changed = TRUE;
 }
 
 static void top_app_id(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, const char *app_id)
 {
-    g_set_str(&SHELL_WINDOW(data)->app_id, app_id);
+    ShellWindow *self = data;
+    if (g_strcmp0(self->app_id, app_id) == 0)
+        return;
+    g_set_str(&self->app_id, app_id);
+    self->changed = TRUE;
 }
 
 static void top_output(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *output) {}
@@ -103,14 +112,21 @@ static void top_output(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, st
 static void top_state(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_array *state)
 {
     ShellWindow *self = data;
-    self->active = self->minimized = self->maximized = self->fullscreen = FALSE;
+    gboolean active = FALSE, minimized = FALSE, maximized = FALSE, fullscreen = FALSE;
     uint32_t *s;
     wl_array_for_each(s, state) {
-        if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED) self->active = TRUE;
-        else if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED) self->minimized = TRUE;
-        else if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED) self->maximized = TRUE;
-        else if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN) self->fullscreen = TRUE;
+        if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED) active = TRUE;
+        else if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED) minimized = TRUE;
+        else if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED) maximized = TRUE;
+        else if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN) fullscreen = TRUE;
     }
+    if (self->active == active && self->minimized == minimized && self->maximized == maximized && self->fullscreen == fullscreen)
+        return;
+    self->active = active;
+    self->minimized = minimized;
+    self->maximized = maximized;
+    self->fullscreen = fullscreen;
+    self->changed = TRUE;
 }
 
 static void top_done(void *data, struct zwlr_foreign_toplevel_handle_v1 *h)
@@ -118,10 +134,14 @@ static void top_done(void *data, struct zwlr_foreign_toplevel_handle_v1 *h)
     ShellWindow *self = data;
     if (!self->listed) {
         self->listed = TRUE;
+        self->changed = FALSE;
         g_list_store_append(store, self);
         g_object_unref(self); /* the store keeps it */
+        watchers_notify(&watchers);
+    } else if (self->changed) {
+        self->changed = FALSE;
+        watchers_notify(&watchers);
     }
-    watchers_notify(&watchers);
 }
 
 static void top_closed(void *data, struct zwlr_foreign_toplevel_handle_v1 *h)
@@ -129,11 +149,15 @@ static void top_closed(void *data, struct zwlr_foreign_toplevel_handle_v1 *h)
     ShellWindow *self = data;
     guint at;
     g_clear_pointer(&self->handle, zwlr_foreign_toplevel_handle_v1_destroy);
-    if (!self->listed)
+    if (!self->listed) {
         g_object_unref(self);
-    else if (g_list_store_find(store, self, &at))
+        return;
+    }
+    gboolean removed = g_list_store_find(store, self, &at);
+    if (removed)
         g_list_store_remove(store, at);
-    watchers_notify(&watchers);
+    if (removed)
+        watchers_notify(&watchers);
 }
 
 static void top_parent(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, struct zwlr_foreign_toplevel_handle_v1 *parent) {}
