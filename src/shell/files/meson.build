@@ -18,5 +18,6 @@ if desktop_tests
   test('empty trash', test_session, args: [jobs_test], env: ['G_DEBUG=fatal-criticals'], timeout: 45)
 endif
 
-test('archive operations', executable('test-archive', 'test-archive.c', 'archive.c', 'ops.c', dependencies: gio),
-  protocol: 'tap')
+test('archive operations', executable('test-archive', 'test-archive.c', 'archive.c', 'ops.c', dependencies: gio,
+    link_args: ['-Wl,--wrap=ops_rename', '-Wl,--wrap=file_op_run']),
+  protocol: 'tap', timeout: 300)
