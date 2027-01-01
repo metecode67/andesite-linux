@@ -1,6 +1,23 @@
 #include "software.h"
 
-typedef struct { GtkWidget *box, *sort, *holder; GVariant *packages; } Installed;
+typedef struct { char *package, *title, *subtitle, *icon, *id; guint64 size; } Row;
+
+typedef struct {
+    GtkWidget *parent;
+    GArray *rows;
+    guint next, idle;
+    gboolean expander;
+} Chunk;
+
+typedef struct {
+    GtkWidget *box, *sort, *holder;
+    GVariant *packages;
+    GList *calls; /* outstanding ListInstalled calls */
+    guint generation;
+    Chunk apps, system, foreign;
+} Installed;
+
+typedef struct { GWeakRef page; GCancellable *cancel; guint generation; } Load;
 
 static void on_row(GtkWidget *row, gpointer data) { show_details(g_object_get_data(G_OBJECT(row), "package")); }
 
@@ -11,7 +28,23 @@ static void on_open(GtkButton *button, gpointer data)
         andesite_toast(GTK_WIDGET(button), "The app could not be started");
 }
 
-typedef struct { const char *package, *title, *subtitle, *icon, *id; guint64 size; } Row;
+static void row_free(Row *r)
+{
+    g_free(r->package);
+    g_free(r->title);
+    g_free(r->subtitle);
+    g_free(r->icon);
+    g_free(r->id);
+}
+
+static void rows_free(GArray *rows)
+{
+    if (!rows)
+        return;
+    for (guint i = 0; i < rows->len; i++)
+        row_free(&g_array_index(rows, Row, i));
+    g_array_unref(rows);
+}
 
 static int by_title(gconstpointer a, gconstpointer b) { return g_utf8_collate(((const Row *)a)->title, ((const Row *)b)->title); }
 static int by_size(gconstpointer a, gconstpointer b)
@@ -47,49 +80,130 @@ static GtkWidget *row_new(const Row *r)
     return row;
 }
 
-/* Everything that is not an app, in one row that opens. */
-static void add_rest(Installed *w, const char *title, GArray *rows)
+/* Long lists are added a few rows at a time; collapsed groups are built only when opened. */
+enum { ROW_CHUNK = 12, ROW_PAUSE_MS = 2 };
+
+static void chunk_reset(Chunk *c)
 {
+    g_clear_handle_id(&c->idle, g_source_remove);
+    c->parent = NULL;
+    c->next = 0;
+    if (c->rows) {
+        rows_free(c->rows);
+        c->rows = NULL;
+    }
+}
+
+static void chunk_add(Chunk *c)
+{
+    if (!c->parent || !c->rows)
+        return;
+    guint end = MIN(c->next + ROW_CHUNK, c->rows->len);
+    for (; c->next < end; c->next++) {
+        GtkWidget *row = row_new(&g_array_index(c->rows, Row, c->next));
+        if (c->expander)
+            adw_expander_row_add_row(ADW_EXPANDER_ROW(c->parent), row);
+        else
+            adw_preferences_group_add(ADW_PREFERENCES_GROUP(c->parent), row);
+    }
+}
+
+static gboolean chunk_more(gpointer data)
+{
+    Chunk *c = data;
+    if (c->expander && !adw_expander_row_get_expanded(ADW_EXPANDER_ROW(c->parent))) {
+        c->idle = 0;
+        return G_SOURCE_REMOVE;
+    }
+    chunk_add(c);
+    if (c->next < c->rows->len)
+        return G_SOURCE_CONTINUE;
+    c->idle = 0;
+    return G_SOURCE_REMOVE;
+}
+
+static void chunk_start(Chunk *c, gboolean first_now)
+{
+    if (!c->parent || !c->rows || c->next >= c->rows->len)
+        return;
+    if (first_now)
+        chunk_add(c);
+    if (c->next < c->rows->len && !c->idle)
+        c->idle = g_timeout_add(ROW_PAUSE_MS, chunk_more, c);
+}
+
+static void on_expanded(GObject *object, GParamSpec *spec, gpointer data)
+{
+    Chunk *c = data;
+    if (!adw_expander_row_get_expanded(ADW_EXPANDER_ROW(object))) {
+        g_clear_handle_id(&c->idle, g_source_remove);
+        return;
+    }
+    if (!c->idle && c->next < c->rows->len)
+        chunk_add(c);
+    if (c->next < c->rows->len && !c->idle)
+        c->idle = g_timeout_add(ROW_PAUSE_MS, chunk_more, c);
+}
+
+/* Everything that is not an app, in one row that opens. */
+static void add_rest(Installed *w, Chunk *chunk, const char *title, GArray *rows)
+{
+    if (!rows->len) {
+        rows_free(rows);
+        return;
+    }
     guint64 total = 0;
     for (guint i = 0; i < rows->len; i++)
         total += g_array_index(rows, Row, i).size;
-    if (!rows->len)
-        return;
     g_autofree char *size = g_format_size(total), *text = g_strdup_printf("%u package%s, %s", rows->len, rows->len == 1 ? "" : "s", size);
     GtkWidget *more = adw_preferences_group_new(), *exp = adw_expander_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(exp), title);
     adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(exp), text);
     andesite_label(exp, title);
     andesite_describe(exp, text);
-    for (guint i = 0; i < rows->len; i++)
-        adw_expander_row_add_row(ADW_EXPANDER_ROW(exp), row_new(&g_array_index(rows, Row, i)));
+    chunk->parent = exp;
+    chunk->rows = rows;
+    chunk->next = 0;
+    chunk->expander = TRUE;
+    g_signal_connect(exp, "notify::expanded", G_CALLBACK(on_expanded), chunk);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(more), exp);
     gtk_box_append(GTK_BOX(w->holder), more);
 }
 
 static void fill(Installed *w)
 {
-    g_autoptr(GArray) mine = g_array_new(FALSE, FALSE, sizeof(Row)), other = g_array_new(FALSE, FALSE, sizeof(Row));
-    g_autoptr(GArray) parts = g_array_new(FALSE, FALSE, sizeof(Row)); /* of programs from elsewhere */
+    chunk_reset(&w->apps);
+    chunk_reset(&w->system);
+    chunk_reset(&w->foreign);
+    GArray *mine = g_array_new(FALSE, FALSE, sizeof(Row)), *other = g_array_new(FALSE, FALSE, sizeof(Row));
+    GArray *parts = g_array_new(FALSE, FALSE, sizeof(Row)); /* of programs from elsewhere */
     GPtrArray *apps = store_apps();
     widget_clear(w->holder);
     for (guint i = 0; i < apps->len; i++) {
         App *a = g_ptr_array_index(apps, i);
-        Row r = { a->package, a->name, a->summary, a->icon, a->id, a->size };
-        if (a->installed)
-            g_array_append_val(mine, r);
+        if (!a->installed)
+            continue;
+        Row r = { g_strdup(a->package), g_strdup(a->name), g_strdup(a->summary), g_strdup(a->icon), g_strdup(a->id), a->size };
+        g_array_append_val(mine, r);
     }
-    g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func((GDestroyNotify)g_variant_unref);
+    g_autoptr(GHashTable) known = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = 0; i < apps->len; i++) {
+        App *a = g_ptr_array_index(apps, i);
+        if (!g_hash_table_contains(known, a->package))
+            g_hash_table_insert(known, a->package, a);
+    }
     if (w->packages) {
         GVariantIter iter;
         GVariant *d;
         g_variant_iter_init(&iter, w->packages);
         while ((d = g_variant_iter_next_value(&iter))) {
             const char *name = andesite_dict_string(d, "name");
-            Row r = { name, name, andesite_dict_string(d, "summary"), NULL, NULL, andesite_dict_uint(d, "size") };
-            g_ptr_array_add(keep, d);
-            if (!store_app_of(name))
-                g_array_append_vals(foreign_package(name) ? parts : other, &r, 1);
+            if (!g_hash_table_contains(known, name)) {
+                Row r = { g_strdup(name), g_strdup(name), g_strdup(andesite_dict_string(d, "summary")), NULL, NULL,
+                          andesite_dict_uint(d, "size") };
+                g_array_append_val(foreign_package(name) ? parts : other, r);
+            }
+            g_variant_unref(d);
         }
     }
     GCompareFunc order = gtk_drop_down_get_selected(GTK_DROP_DOWN(w->sort)) == 1 ? by_size : by_title;
@@ -99,22 +213,40 @@ static void fill(Installed *w)
 
     GtkWidget *group = adw_preferences_group_new();
     adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Apps");
-    for (guint i = 0; i < mine->len; i++)
-        adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row_new(&g_array_index(mine, Row, i)));
     if (!mine->len)
         adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(group), "No apps are installed.");
+    w->apps.parent = group;
+    w->apps.rows = mine;
+    w->apps.next = 0;
+    w->apps.expander = FALSE;
     gtk_box_append(GTK_BOX(w->holder), group);
+    chunk_start(&w->apps, TRUE);
 
     g_autofree char *title = g_strdup_printf("Command Line and Libraries from %s", foreign_title());
-    add_rest(w, "System and Command Line", other);
-    add_rest(w, title, parts);
+    add_rest(w, &w->system, "System and Command Line", other);
+    add_rest(w, &w->foreign, title, parts);
 }
 
 static void on_packages(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GtkWidget) box = data;
-    Installed *w = g_object_get_data(G_OBJECT(box), "installed");
-    g_autoptr(GVariant) reply = andesite_call_finish(result, NULL);
+    Load *load = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    g_autoptr(GObject) page = g_weak_ref_get(&load->page);
+    if (page) {
+        Installed *live = g_object_get_data(page, "installed");
+        if (live)
+            live->calls = g_list_remove(live->calls, load);
+    }
+    g_weak_ref_clear(&load->page);
+    g_clear_object(&load->cancel);
+    guint generation = load->generation;
+    g_free(load);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || !page)
+        return;
+    Installed *w = g_object_get_data(page, "installed");
+    if (!w || generation != w->generation)
+        return;
     g_clear_pointer(&w->packages, g_variant_unref);
     if (reply)
         w->packages = g_variant_get_child_value(reply, 0);
@@ -124,7 +256,21 @@ static void on_packages(GObject *source, GAsyncResult *result, gpointer data)
 static void load(gpointer data)
 {
     Installed *w = data;
-    andesite_call("Packages", "ListInstalled", NULL, NULL, NULL, on_packages, g_object_ref(w->box));
+    if (!store_ready())
+        return;
+    /* Cancel every earlier load before starting the next; its callback may still run. */
+    GList *old = w->calls;
+    w->calls = NULL;
+    for (GList *l = old; l; l = l->next)
+        g_cancellable_cancel(((Load *)l->data)->cancel);
+    g_list_free(old);
+    w->generation++;
+    Load *load = g_new0(Load, 1);
+    g_weak_ref_init(&load->page, w->box);
+    load->cancel = g_cancellable_new();
+    load->generation = w->generation;
+    w->calls = g_list_append(w->calls, load);
+    andesite_call("Packages", "ListInstalled", NULL, NULL, load->cancel, on_packages, load);
 }
 
 static void on_sort(GtkDropDown *d, GParamSpec *pspec, gpointer data) { fill(data); }
@@ -132,6 +278,14 @@ static void on_sort(GtkDropDown *d, GParamSpec *pspec, gpointer data) { fill(dat
 static void installed_free(gpointer data)
 {
     Installed *w = data;
+    chunk_reset(&w->apps);
+    chunk_reset(&w->system);
+    chunk_reset(&w->foreign);
+    GList *old = w->calls;
+    w->calls = NULL;
+    for (GList *l = old; l; l = l->next)
+        g_cancellable_cancel(((Load *)l->data)->cancel);
+    g_list_free(old);
     g_clear_pointer(&w->packages, g_variant_unref);
     g_free(w);
 }
