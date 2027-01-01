@@ -877,26 +877,208 @@ install_boot
         self.assertNotIn("in_target", r.stdout)
 
 
-class InterruptedInstall(unittest.TestCase):
-    def test_interrupt_stops_package_job_and_its_child_before_unmounting(self):
+class PackageProgress(unittest.TestCase):
+    def install(self, records, *, exit_code=0, mode="progress", split=False, inherited=False, repo="/fixture/repo"):
+        # Run only the package phase of the actual backend. All storage,
+        # mounting and later installation actions are intercepted.
         with tempfile.TemporaryDirectory() as tmp:
             m = Path(tmp)
-            bin_dir = m / "bin"
-            bin_dir.mkdir()
-            quarry = bin_dir / "quarry"
+            (m / "target/usr").mkdir(parents=True)
+            quarry = m / "quarry"
             quarry.write_text(r'''#!/bin/bash
+printf '%s\n' "$@" > "$MARK/args"
+if [[ $TEST_SPLIT == yes ]]; then
+    printf 'progress\t50'
+    command sleep 1.1
+    printf '.0\t0\tSplit line\n'
+fi
+cat "$MARK/records"
+if [[ $TEST_INHERITED == yes ]]; then
+    (
+        for i in {1..100}; do
+            if [[ -e "$MARK/advanced" ]]; then
+                printf 'installer advanced\n' > "$MARK/events"
+                exit 0
+            fi
+            command sleep 0.05
+        done
+        printf 'timeout\n' > "$MARK/events"
+    ) &
+fi
+printf 'simulated hook diagnostic\n' >&2
+printf 'progress\t99.0\t0\tNot a Quarry event\n' >&2
+printf ':: (1/2) installing Not a Quarry count\n:: (2/2) installing Not a Quarry count\n' >&2
+command sleep 0.05
+exit "$TEST_STATUS"
+''')
+            quarry.chmod(0o755)
+            (m / "records").write_text(records)
+            harness = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LOG=$MARK/install.log
+T=$MARK/target
+MODE=manual PROFILE=standard BOOT_DISK=none REPO=$TEST_REPO
+prepare_packages() { :; }
+validate_layout() { :; }
+mountpoint() { return 1; }
+mount_manual() { :; }
+make_swap() { :; }
+mount_kernel() { :; }
+ui_progress_start() { :; }
+ui_progress() { printf 'PROGRESS %s %s\n' "$2" "${STEPS[$1]:-Done}"; }
+du() { printf 'unexpected filesystem scan\n' >> "$MARK/scans"; echo 2000; }
+configure_system() { : > "$MARK/advanced"; echo configured; exit 0; }
+cleanup() { stop_packages; }
+case $TEST_MODE in
+progress) PROGRESS=1 ;;
+ui) UI_ON=1 ;;
+esac
+do_install
+'''
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
+                       PATH=str(m) + os.pathsep + os.environ["PATH"],
+                       TEST_STATUS=str(exit_code), TEST_MODE=mode, TEST_REPO=repo,
+                       TEST_SPLIT="yes" if split else "no",
+                       TEST_INHERITED="yes" if inherited else "no")
+            r = subprocess.run(["bash", "-c", harness], env=env, text=True,
+                               capture_output=True, timeout=5)
+            self.assertEqual(r.returncode, 0 if exit_code == 0 else 1, (r.stdout, r.stderr))
+            log = (m / "install.log").read_text()
+            args = (m / "args").read_text().splitlines()
+            scans = (m / "scans").exists()
+            if inherited:
+                # The child still has the output pipe open; the installer
+                # must advance when its actual worker exits.
+                # The harmless child only closes its pipe after observing
+                # the next installation step, or timing out independently.
+                deadline = time.monotonic() + 6
+                while not (m / "events").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertEqual((m / "events").read_text(), "installer advanced\n")
+            return r.stdout, log, args, scans
+
+    def test_events_are_monotonic_and_bounded(self):
+        records = (
+            "not a progress line\n"
+            "progress\t0.0\t1\tDownloading\n"
+            "progress\t50.0\t0\tInstalling\n"
+            "progress\t10.0\t0\tOut of order\n"
+            "progress\t100.1\t0\tImpossible percent\n"
+            ":: (1/2) installing Untrusted human line\n"
+            ":: (2/2) installing Untrusted human line\n"
+            "progress\t50.1\t0\tDuplicate displayed percentage\n"
+            "progress\t999999999999999999999999\t0\tBad number\n"
+            "progress\t68;touch broken\t0\tBad number\n"
+            "progress\t80\t0\tInteger used by older output\n"
+            "progress\t100.0\t0\tFinishing"
+        )
+        for mode in ("progress", "ui"):
+            with self.subTest(mode=mode):
+                out, log, args, scanned = self.install(records, mode=mode)
+                self.assertIn("--porcelain", args)
+                self.assertFalse(scanned)
+                self.assertEqual([int(line.split()[1]) for line in out.splitlines()
+                                  if line.startswith("PROGRESS ")], [0, 4, 8, 41, 61, 74, 75])
+                self.assertIn("configured", out)
+                for line in records.splitlines():
+                    self.assertIn(line, log)
+                self.assertIn("simulated hook diagnostic", log)
+
+    def test_unknown_output_and_worker_status(self):
+        for exit_code in (0, 7):
+            with self.subTest(exit_code=exit_code):
+                records = "unrecognized output\n"
+                if exit_code:
+                    records += "progress\t100.0\t0\tFinishing\n"
+                out, log, args, scanned = self.install(records, exit_code=exit_code)
+                self.assertIn("--porcelain", args)
+                self.assertFalse(scanned)
+                self.assertIn("unrecognized output", log)
+                if exit_code:
+                    self.assertIn("ERROR The packages could not be installed", out)
+                    self.assertNotIn("configured", out)
+                    self.assertNotIn("PROGRESS 75", out)
+                else:
+                    self.assertIn("PROGRESS 75", out)
+                    self.assertIn("configured", out)
+
+    def test_split_line_and_inherited_output_do_not_stall(self):
+        out, log, _, scanned = self.install("progress\t99.0\t0\tFinishing\n", split=True, inherited=True)
+        self.assertFalse(scanned)
+        self.assertIn("PROGRESS 41 Install the packages", out)
+        self.assertIn("PROGRESS 74 Install the packages", out)
+        self.assertIn("progress\t50.0\t0\tSplit line", log)
+        self.assertIn("configured", out)
+
+    def test_oversized_diagnostic_is_logged_but_not_parsed(self):
+        long_line = "x" * 4096 + "progress\t99.0\t0\tNot a record" + "y" * 5000
+        out, log, _, scanned = self.install(long_line + "\nprogress\t50.0\t0\tActual\n")
+        self.assertFalse(scanned)
+        self.assertNotIn("PROGRESS 74", out)
+        self.assertIn("PROGRESS 41", out)
+        self.assertEqual(log.count("x" * 4096), 1)
+        # Independent stderr writes may interleave with the streamed line.
+        for diagnostic in ("simulated hook diagnostic\n",
+                           "progress\t99.0\t0\tNot a Quarry event\n",
+                           ":: (1/2) installing Not a Quarry count\n",
+                           ":: (2/2) installing Not a Quarry count\n"):
+            log = log.replace(diagnostic, "")
+        self.assertIn(long_line, log)
+
+    def test_network_repos_keep_the_existing_human_progress(self):
+        records = (":: (1/4) installing a 1.0\n"
+                   "progress\t99.0\t0\tUnexpected machine record\n"
+                   ":: (4/4) installing skipped count\n"
+                   ":: (2/2) installing different transaction\n"
+                   ":: (2/4) installing b 1.0\n"
+                   ":: (9999999999/4) installing malformed\n"
+                   ":: (1/0) installing invalid\n"
+                   ":: (3/4) upgrading c 1.0\n"
+                   ":: (1/4) installing out of order\n"
+                   ":: (4/4) removing d 1.0\n")
+        for repo in ("https://example.invalid/repo", ""):
+            with self.subTest(repo=repo):
+                out, log, args, scanned = self.install(records, repo=repo)
+                self.assertNotIn("--porcelain", args)
+                self.assertFalse(scanned)
+                self.assertEqual([int(line.split()[1]) for line in out.splitlines()
+                                  if line.startswith("PROGRESS ")], [0, 4, 8, 24, 41, 58, 75])
+                self.assertIn("configured", out)
+                for line in records.splitlines():
+                    self.assertIn(line, log)
+                self.assertIn("Not a Quarry event", log)
+
+    def test_plain_install_retains_normal_package_log(self):
+        out, log, args, scanned = self.install("human package log\n", mode="plain")
+        self.assertNotIn("--porcelain", args)
+        self.assertFalse(scanned)
+        self.assertIn("human package log", log)
+        self.assertIn("configured", out)
+
+
+class InterruptedInstall(unittest.TestCase):
+    def test_interrupt_stops_package_job_and_its_child_before_unmounting(self):
+        for monitored in (False, True):
+            with self.subTest(monitored=monitored), tempfile.TemporaryDirectory() as tmp:
+                m = Path(tmp)
+                bin_dir = m / "bin"
+                bin_dir.mkdir()
+                quarry = bin_dir / "quarry"
+                quarry.write_text(r'''#!/bin/bash
 printf 'started\n' >> "$MARK/events"
 trap 'printf "term\n" >> "$MARK/events"; exit 0' TERM
 ( trap '' TERM; command sleep 0.5; printf 'late\n' >> "$MARK/events" ) &
 wait
 ''')
-            quarry.chmod(0o755)
-            harness = r'''
+                quarry.chmod(0o755)
+                harness = r'''
 . "$ANDESITE_INSTALL_LIB/andesite-install"
 LOG=$MARK/install.log
 T=$MARK/target
 mkdir -p "$T"
 MODE=manual PROFILE=standard BOOT_DISK=none
+PROGRESS=$TEST_PROGRESS
+REPO=/fixture/repo
 prepare_packages() { :; }
 validate_layout() { :; }
 mountpoint() { return 1; }
@@ -907,25 +1089,26 @@ progress() { :; }
 sleep() { command sleep 0.05; }
 do_install
 '''
-            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
-                       PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
-            p = subprocess.Popen(["bash", "-c", harness], env=env, text=True,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            events = m / "events"
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and p.poll() is None:
-                if events.exists() and "started" in events.read_text():
-                    break
-                time.sleep(0.02)
-            if not (events.exists() and "started" in events.read_text()):
+                env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
+                           PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+                           TEST_PROGRESS="1" if monitored else "")
+                p = subprocess.Popen(["bash", "-c", harness], env=env, text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                events = m / "events"
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and p.poll() is None:
+                    if events.exists() and "started" in events.read_text():
+                        break
+                    time.sleep(0.02)
+                if not (events.exists() and "started" in events.read_text()):
+                    out, err = p.communicate(timeout=5)
+                    self.fail(f"package job did not start: {out} {err}")
+                p.send_signal(signal.SIGTERM)
                 out, err = p.communicate(timeout=5)
-                self.fail(f"package job did not start: {out} {err}")
-            p.send_signal(signal.SIGTERM)
-            out, err = p.communicate(timeout=5)
-            self.assertEqual(p.returncode, 1, (out, err))
-            self.assertIn("Interrupted.", err)
-            time.sleep(0.8)
-            self.assertNotIn("late", events.read_text())
+                self.assertEqual(p.returncode, 1, (out, err))
+                self.assertIn("Interrupted.", out + err)
+                time.sleep(0.8)
+                self.assertNotIn("late", events.read_text())
 
 
     def test_second_interrupt_cannot_skip_package_cleanup(self):
@@ -991,8 +1174,8 @@ do_install
     def test_interrupt_during_package_pid_capture_stops_worker(self):
         # Interrupt before the PID assignment, both before setsid and after
         # the actual package command has entered its new process group.
-        for before_setsid in (False, True):
-            with self.subTest(before_setsid=before_setsid), tempfile.TemporaryDirectory() as tmp:
+        for before_setsid, monitored in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(before_setsid=before_setsid, monitored=monitored), tempfile.TemporaryDirectory() as tmp:
                 m = Path(tmp)
                 worker = m / ("setsid" if before_setsid else "quarry")
                 worker.write_text(r'''#!/bin/bash
@@ -1013,6 +1196,8 @@ LOG=$MARK/install.log
 T=$MARK/target
 mkdir -p "$T"
 MODE=manual PROFILE=standard BOOT_DISK=none
+PROGRESS=$TEST_PROGRESS
+REPO=/fixture/repo
 prepare_packages() { :; }
 validate_layout() { :; }
 mountpoint() { return 1; }
@@ -1036,11 +1221,12 @@ trap '
 do_install
 '''
                 env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
-                           PATH=str(m) + os.pathsep + os.environ["PATH"])
+                           PATH=str(m) + os.pathsep + os.environ["PATH"],
+                           TEST_PROGRESS="1" if monitored else "")
                 r = subprocess.run(["bash", "-c", harness], env=env, text=True,
                                    capture_output=True, timeout=8)
                 self.assertEqual(r.returncode, 1, (r.stdout, r.stderr))
-                self.assertIn("Interrupted.", r.stderr)
+                self.assertIn("Interrupted.", r.stdout + r.stderr)
                 self.assertTrue((m / "unmounted").exists())
                 time.sleep(0.2)
                 self.assertEqual((m / "events").read_text().splitlines(), ["ready", "term"])
