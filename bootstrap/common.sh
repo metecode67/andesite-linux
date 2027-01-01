@@ -87,12 +87,28 @@ unpack_musl() {
 	done
 }
 
-# wait_group_gone <pgid>: wait until the group and its downloads have exited.
-wait_group_gone() {
-	local i=0
-	while kill -0 -- "-$1" 2>/dev/null; do
-		if [ "$i" -ge 100 ]; then
-			kill -KILL -- "-$1" 2>/dev/null || true
+# stop_groups <pgid>...: stop process groups within a bounded time. A child
+# that ignores TERM is killed after a short grace period, and no unbounded
+# wait runs before the escalation can happen.
+stop_groups() {
+	[ "$#" -gt 0 ] || return 0
+	local -a pids=("$@")
+	local i=0 any p
+	for p in "${pids[@]}"; do
+		kill -TERM -- "-$p" 2>/dev/null || true
+	done
+	while :; do
+		any=0
+		for p in "${pids[@]}"; do
+			if kill -0 -- "-$p" 2>/dev/null; then
+				any=1
+			fi
+		done
+		[ "$any" -eq 0 ] && return 0
+		if [ "$i" -ge 40 ]; then
+			for p in "${pids[@]}"; do
+				kill -KILL -- "-$p" 2>/dev/null || true
+			done
 			return 0
 		fi
 		sleep 0.05
@@ -101,14 +117,28 @@ wait_group_gone() {
 }
 
 # stop_step: interrupt the active step's whole process group, including curl
-# and compiler children, so a stopped bootstrap leaves no work behind.
+# and compiler children, so a stopped bootstrap leaves no work behind. Inside
+# a stage1 parallel group the whole group is stopped by stop_stage1 instead.
 stop_step() {
 	trap - INT TERM HUP
-	if [ -n "${step_child:-}" ]; then
-		kill -TERM -- "-$step_child" 2>/dev/null || true
-		wait "$step_child" 2>/dev/null || true
-		wait_group_gone "$step_child"
+	if [ -n "${STAGE_GROUP:-}" ]; then
+		exit 130
 	fi
+	local -a pids=()
+	local p
+	if [ -n "${step_child:-}" ]; then
+		pids+=("$step_child")
+	else
+		while IFS= read -r p; do
+			if [ -n "$p" ]; then
+				pids+=("$p")
+			fi
+		done < <(jobs -p 2>/dev/null || true)
+	fi
+	stop_groups "${pids[@]}"
+	for p in "${pids[@]}"; do
+		wait "$p" 2>/dev/null || true
+	done
 	exit 130
 }
 
@@ -121,13 +151,19 @@ step() {
 	log=$LOGS/$STAGE-$name.log
 	say "$STAGE: $name"
 	local start=$SECONDS rc=0
-	# Each step gets its own process group; no background work survives an
-	# interrupt, and a rerun cannot race with the previous step.
-	set -m
+	step_child=''
+	# Install the trap before starting the child so a signal during group
+	# setup still stops the job; the fallback to jobs -p in stop_step covers
+	# the gap before step_child is assigned.
+	trap stop_step INT TERM HUP
+	if [ -z "${STAGE_GROUP:-}" ]; then
+		set -m
+	fi
 	(set -e; cd "$WORK"; "$@") >"$log" 2>&1 </dev/null &
 	step_child=$!
-	set +m
-	trap stop_step INT TERM HUP
+	if [ -z "${STAGE_GROUP:-}" ]; then
+		set +m
+	fi
 	wait "$step_child" || rc=$?
 	trap - INT TERM HUP
 	step_child=
