@@ -138,8 +138,16 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install tools
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends meson ninja-build pkg-config \
+          # Use the runner's signed Ubuntu archive/mirrors, not unrelated
+          # preinstalled third-party package feeds.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          if [[ ! -f "$ubuntu_sources" || ! -s "$ubuntu_sources" || -L "$ubuntu_sources" ]]; then
+            echo "Expected the runner's Ubuntu source file: $ubuntu_sources" >&2
+            exit 1
+          fi
+          apt_sources=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=/dev/null)
+          sudo apt-get "${apt_sources[@]}" update -q
+          sudo apt-get "${apt_sources[@]}" install -qy --no-install-recommends meson ninja-build pkg-config \
             libudev-dev libcrypt-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev libwireplumber-0.5-dev \
             libgtk4-layer-shell-dev libgtk4-session-lock-dev libgtksourceview-5-dev libwebkitgtk-6.0-dev libsqlite3-dev \
             libegl-dev libgles-dev libgbm-dev libwayland-dev wayland-protocols xvfb xauth dbus-daemon \

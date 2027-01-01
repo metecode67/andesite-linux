@@ -39,6 +39,22 @@ quarry-debian info ./downloaded.deb
 doas quarry install ./downloaded.deb
 ```
 
+If a trusted publisher supplies an application and a separate companion `.deb`
+that it needs, give both files to Quarry in the same install transaction:
+
+```sh
+doas quarry install ./application.deb ./companion.deb
+```
+
+The importer can match a dependency to a supplied file's simple `Provides`
+declaration. An unversioned alias does not satisfy a versioned dependency;
+a declared provided version must meet the requirement. Quarry records
+the concrete package dependency, not an alias for future transactions.
+`quarry-debian info` examines one file at a time and may report a missing
+companion that was not supplied to that query. There is no `quarry --dry-run` preview of these helper
+packages. Check every file's source; neither multi-file import nor dependency
+resolution authenticates a local file or guarantees that the program runs.
+
 To add a trusted AppImage from the command line, install its common runtime first.
 Unlike Software's guided installation, `andesite-appimage add` does not install that
 runtime for you. Run the add command as your normal user, not with `doas`:
@@ -210,8 +226,22 @@ programs, as everywhere, but not those of Wayland programs.
 make test-debian                          # conversion, signatures, choice, AppImages; no network, no root
 tests/quarry/test_quarry.py Foreign       # what quarry refuses
 tests/software/test_foreign.py BUILD      # the pages in Software
-sudo tests/debian/trial.sh ROOT           # real programs from Debian on an unpacked Andesite
 ```
 
-`trial.sh` needs the network and a few minutes. Run it when `resolve.py`, `convert.py` or
-`foreign.c` changes, and before moving to another release of Debian.
+The following developer trial requires root and the network. It changes the
+supplied root and installs and starts real foreign programs without booting
+that system. Use **only a disposable test VM** with an expendable, separately
+unpacked Andesite root and its matching package repository at `ROOT/srv/repo`.
+Never use `/`, a live or personal installation, or a root containing personal
+files or shared/mounted host disks. Substitute that expendable directory for
+`ROOT`:
+
+```sh
+sudo bash tests/debian/trial.sh ROOT
+```
+
+`trial.sh` uses test-specific configuration. Its results are useful smoke-test
+evidence for changes to `resolve.py`, `convert.py` or `foreign.c`, and before
+moving to another release of Debian. They do not verify normal boot, signed
+updates, the application's full functionality, sandbox behavior or physical
+hardware. Do not alter normal system trust or sandbox settings for this test.

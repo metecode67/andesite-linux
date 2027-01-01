@@ -36,12 +36,70 @@ def mock_key(key):
     subprocess.run(["wtype", "-k", key], check=True, timeout=8)
 
 
-def selected_installed_row(nodes):
-    matches = [n for n in nodes if n.role in ("list item", "row")
-               and (ZETA in n.name or any(c.name == ZETA for c in n.walk()))
-               and any(c.name == "Open" and c.role == "button" for c in n.walk())]
-    assert len(matches) <= 1, ("ambiguous installed row", [str(n) for n in matches])
-    return matches[0] if matches else None
+def nodes_by_ref(nodes):
+    # AT-SPI can expose a widget through more than one traversal path. The
+    # bus name and object path identify one object, not its displayed name.
+    unique = {}
+    for node in nodes:
+        previous = unique.get(node.ref)
+        if previous is not None:
+            assert ((node.role, node.name, node.state, [c.ref for c in node.children])
+                    == (previous.role, previous.name, previous.state, [c.ref for c in previous.children])), \
+                ("inconsistent repeated accessible object", node.ref, node.role, node.name)
+        else:
+            unique[node.ref] = node
+    return list(unique.values())
+
+
+def one_node(nodes, description):
+    unique = nodes_by_ref(nodes)
+    assert len(unique) <= 1, ("ambiguous " + description, [(n.ref, n.role, n.name) for n in unique])
+    return unique[0] if unique else None
+
+
+def selected_installed_row(tree, atspi, parent_of):
+    # The desktop's AdwViewStack exposes named panel objects even for other
+    # tabs. GtkAT-SPI SHOWING alone does not identify the Installed tab.
+    panel = one_node((n for n in tree.walk() if n.role == "panel" and n.name == "Installed"
+                      and n.has(atspi.SHOWING)), "Installed panel")
+    if panel is None:
+        return None
+    group = one_node((n for n in panel.walk() if n.role == "grouping" and n.name == "Apps"
+                      and n.has(atspi.SHOWING)), "Installed Apps group")
+    if group is None:
+        return None
+    apps = one_node((n for n in group.walk() if n.role in ("list", "list box")
+                     and n.has(atspi.SHOWING)), "Installed Apps list")
+    if apps is None:
+        return None
+
+    def row_for(name):
+        matches = [n for n in apps.children if n.role in ("list item", "row") and n.has(atspi.SHOWING)
+                   and (n.name == name or any(c.name == name for c in n.walk()))
+                   and any(c.name == "Open" and c.role == "button" for c in n.walk())]
+        row = one_node(matches, name + " row under Installed Apps")
+        if row is not None:
+            assert tuple(parent_of(row.ref)) == apps.ref, ("row is not a child of Installed Apps", row.ref, apps.ref)
+        return row
+
+    # Both generated fixture entries must be siblings of the canonical list.
+    alpha, zeta = row_for(ALPHA), row_for(ZETA)
+    return zeta if alpha is not None else None
+
+
+def row_paths(tree):
+    # Only the generated row and ancestor metadata are useful in a failed
+    # fixture. Include object refs, so repeated objects and distinct rows
+    # cannot be mistaken for one another in the hosted log.
+    paths = []
+    def visit(node, path):
+        chain = path + [(node.ref, node.role, node.name)]
+        if node.role in ("list item", "row") and (node.name == ZETA or any(c.name == ZETA for c in node.walk())):
+            paths.append(chain)
+        for child in node.children:
+            visit(child, chain)
+    visit(tree, [])
+    return paths
 
 
 def activate_installed_row(bus, pid, atspi, row, launches, expected):
@@ -58,13 +116,16 @@ def activate_installed_row(bus, pid, atspi, row, launches, expected):
     while True:
         nodes = [n for n in tree.walk() if n.has(atspi.SHOWING)]
         assert any(n.ref == target for n in nodes), "selected installed row disappeared"
-        focused = [n for n in nodes if n.has(atspi.FOCUSED)]
+        focused = nodes_by_ref(n for n in nodes if n.has(atspi.FOCUSED))
         state = tuple(n.ref for n in focused)
         trail.append([(n.role, n.name) for n in focused])
         assert launches() == expected, "focus traversal must not launch an app"
         assert len(focused) <= 1, ("ambiguous focused object", trail)
         if state == (target,):
-            assert focused[0].role in ("list item", "row"), ("wrong focused widget", trail)
+            # Every presentation of this same object must agree it is focused.
+            selected = one_node((n for n in nodes if n.ref == target), "focused Installed row")
+            assert selected is not None and selected.has(atspi.FOCUSED) and selected.role in ("list item", "row"), \
+                ("wrong focused widget", trail)
             mock_key("Return")
             return
         assert state not in visited and len(visited) <= len(focusable), \
@@ -147,16 +208,18 @@ def driver(result):
         software("andesite-software:installed")
         # The list row itself opens its details, unlike its Open suffix.
         end = time.monotonic() + 15
-        row, nodes = None, []
+        row, tree = None, None
         while time.monotonic() < end and row is None:
             try:
-                nodes = [n for n in bus.tree(pid, seconds=3).walk() if n.has(atspi.SHOWING)]
-                row = selected_installed_row(nodes)
+                tree = bus.tree(pid, seconds=3)
+                row = selected_installed_row(tree, atspi, lambda ref: bus.get(ref, "Parent"))
+            except AssertionError as error:
+                raise AssertionError(str(error), row_paths(tree)) from error
             except (TimeoutError, GLib.Error):
                 pass
             if row is None:
                 time.sleep(0.1)
-        assert row is not None, (phase, [str(n) for n in nodes])
+        assert row is not None, (phase, row_paths(tree) if tree else [])
         activate_installed_row(bus, pid, atspi, row, launches, expected)
         activate(ZETA, "zeta")
         Path(result).write_text(json.dumps({"ok": True, "launches": expected}))
