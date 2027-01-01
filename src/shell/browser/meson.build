@@ -9,7 +9,7 @@ if sqlite.found()
 endif
 if webkit.found() and sqlite.found()
   browser_res = gnome.compile_resources('browser-resources', 'browser.gresource.xml', c_name: 'browser')
-  executable('andesite-browser',
+  browser_exe = executable('andesite-browser',
     'address.c', 'downloads.c', 'library.c', 'main.c', 'prefs.c', 'store.c', 'tab.c', 'window.c', browser_res,
     dependencies: [andesite_dep, webkit, sqlite], install: true)
   install_data('org.andesite.Browser.desktop', install_dir: get_option('datadir') / 'applications')
@@ -22,5 +22,9 @@ if webkit.found() and sqlite.found()
     test('browser prefs multiple windows', test_session, args: [prefs_ui_test, 'multi'])
     test('browser prefs closing initiating window', test_session, args: [prefs_ui_test, 'close-origin'])
     test('browser prefs closing last window', test_session, args: [prefs_ui_test, 'quit'])
+    test('open file', test_session,
+         args: ['python3', meson.current_source_dir() / 'test-open-file.py', browser_exe],
+         env: ['GSETTINGS_SCHEMA_DIR=' + (meson.project_build_root() / 'data')],
+         timeout: 60)
   endif
 endif

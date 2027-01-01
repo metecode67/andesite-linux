@@ -1,4 +1,5 @@
 #include "settings.h"
+#include <string.h>
 
 /* --- Taskbar, or menu bar and dock ----------------------------------------- */
 
@@ -221,24 +222,109 @@ static void mark_wallpaper(GtkWidget *flow)
     }
 }
 
+typedef struct { int width, height, stride; GdkMemoryFormat format; GBytes *bytes; } Thumb;
+typedef struct { GWeakRef button; char *path; } ThumbJob;
+
+static void thumb_free(gpointer data)
+{
+    Thumb *t = data;
+    g_bytes_unref(t->bytes);
+    g_free(t);
+}
+
+static void thumb_job_free(gpointer data)
+{
+    ThumbJob *job = data;
+    g_weak_ref_clear(&job->button);
+    g_free(job->path);
+    g_free(job);
+}
+
+/* Decoding and scaling a large picture is slow; do it away from the main loop. */
+static void thumb_thread(GTask *task, gpointer source, gpointer unused, GCancellable *cancellable)
+{
+    ThumbJob *job = g_task_get_task_data(task);
+    GError *error = NULL;
+    if (g_task_return_error_if_cancelled(task))
+        return;
+    GdkPixbuf *pixbuf = gdk_pixbuf_new_from_file_at_scale(job->path, 340, 220, TRUE, &error);
+    if (!pixbuf) {
+        g_task_return_error(task, error);
+        return;
+    }
+    int w = gdk_pixbuf_get_width(pixbuf), h = gdk_pixbuf_get_height(pixbuf);
+    int channels = gdk_pixbuf_get_n_channels(pixbuf), rowstride = gdk_pixbuf_get_rowstride(pixbuf), stride = w * channels;
+    const guchar *pixels = gdk_pixbuf_get_pixels(pixbuf);
+    guchar *copy = g_malloc((gsize)stride * h);
+    for (int y = 0; y < h; y++)
+        memcpy(copy + (gsize)y * stride, pixels + (gsize)y * rowstride, stride);
+    Thumb *thumb = g_new0(Thumb, 1);
+    thumb->width = w;
+    thumb->height = h;
+    thumb->stride = stride;
+    thumb->format = channels == 4 ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8;
+    thumb->bytes = g_bytes_new_take(copy, (gsize)stride * h);
+    g_object_unref(pixbuf);
+    g_task_return_pointer(task, thumb, thumb_free);
+}
+
+static void thumb_loaded(GObject *source, GAsyncResult *result, gpointer unused)
+{
+    GTask *task = G_TASK(result);
+    ThumbJob *job = g_task_get_task_data(task);
+    GObject *held = g_weak_ref_get(&job->button);
+    GtkWidget *button = held ? GTK_WIDGET(held) : NULL;
+    GError *error = NULL;
+    Thumb *thumb = g_task_propagate_pointer(task, &error);
+    if (!button) {
+        if (thumb)
+            thumb_free(thumb);
+        g_clear_error(&error);
+        return;
+    }
+    if (!thumb) {
+        g_message("%s: %s", job->path, error ? error->message : "cannot read the picture");
+        GtkWidget *child = gtk_widget_get_parent(button);
+        GtkWidget *flow = child ? gtk_widget_get_parent(child) : NULL;
+        if (flow && GTK_IS_FLOW_BOX(flow))
+            gtk_flow_box_remove(GTK_FLOW_BOX(flow), child);
+        g_clear_error(&error);
+        g_object_unref(button);
+        return;
+    }
+    g_autoptr(GdkTexture) texture = gdk_memory_texture_new(thumb->width, thumb->height, thumb->format, thumb->bytes, thumb->stride);
+    GtkWidget *picture = gtk_button_get_child(GTK_BUTTON(button));
+    if (GTK_IS_PICTURE(picture))
+        gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(texture));
+    thumb_free(thumb);
+    g_object_unref(button);
+}
+
+static void cancel_thumb(gpointer data)
+{
+    g_cancellable_cancel(data);
+    g_object_unref(data);
+}
+
+static void load_thumb(GtkWidget *button, const char *path)
+{
+    ThumbJob *job = g_new0(ThumbJob, 1);
+    g_weak_ref_init(&job->button, G_OBJECT(button));
+    job->path = g_strdup(path);
+    GCancellable *cancel = g_cancellable_new();
+    g_object_set_data_full(G_OBJECT(button), "thumb-cancel", cancel, cancel_thumb);
+    GTask *task = g_task_new(NULL, cancel, thumb_loaded, NULL);
+    g_task_set_task_data(task, job, thumb_job_free);
+    g_task_run_in_thread(task, thumb_thread);
+    g_object_unref(task);
+}
+
 static void add_wallpaper(GtkWidget *flow, const char *path, const char *shown)
 {
     g_autofree char *base = g_path_get_basename(shown);
     const char *title = *path ? base : "Changes with dark and light";
-    GtkWidget *button = andesite_option_new(title), *picture;
+    GtkWidget *button = andesite_option_new(title), *picture = gtk_picture_new();
     char *copy = g_strdup(path);
-    g_autoptr(GError) error = NULL;
-    /* Decode small: wallpapers are large */
-    g_autoptr(GdkPixbuf) pixbuf = gdk_pixbuf_new_from_file_at_scale(shown, 340, 220, TRUE, &error);
-    if (!pixbuf) {
-        g_message("%s: %s", shown, error->message);
-        g_free(copy);
-        return;
-    }
-    g_autoptr(GBytes) bytes = gdk_pixbuf_read_pixel_bytes(pixbuf);
-    g_autoptr(GdkTexture) texture = gdk_memory_texture_new(gdk_pixbuf_get_width(pixbuf), gdk_pixbuf_get_height(pixbuf),
-        gdk_pixbuf_get_has_alpha(pixbuf) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8, bytes, gdk_pixbuf_get_rowstride(pixbuf));
-    picture = gtk_picture_new_for_paintable(GDK_PAINTABLE(texture));
     gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
     gtk_widget_set_size_request(picture, 160, 100);
     gtk_button_set_child(GTK_BUTTON(button), picture);
@@ -249,10 +335,12 @@ static void add_wallpaper(GtkWidget *flow, const char *path, const char *shown)
     g_object_set_data_full(G_OBJECT(button), "path", copy, g_free);
     g_signal_connect(button, "clicked", G_CALLBACK(on_wallpaper), copy);
     gtk_flow_box_append(GTK_FLOW_BOX(flow), button);
+    load_thumb(button, shown);
 }
 
-static void on_file(GObject *source, GAsyncResult *result, gpointer flow)
+static void on_file(GObject *source, GAsyncResult *result, gpointer data)
 {
+    g_autoptr(GtkWidget) flow = data;
     g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
     if (!file)
         return;
@@ -260,6 +348,7 @@ static void on_file(GObject *source, GAsyncResult *result, gpointer flow)
     if (path) {
         add_wallpaper(flow, path, path);
         g_settings_set_string(andesite_settings(), "wallpaper", path);
+        mark_wallpaper(flow);
     }
 }
 
@@ -271,11 +360,13 @@ static void on_choose(GtkButton *button, gpointer flow)
     gtk_file_filter_add_mime_type(filter, "image/*");
     gtk_file_dialog_set_title(dialog, "Choose a wallpaper");
     gtk_file_dialog_set_default_filter(dialog, filter);
-    gtk_file_dialog_open(dialog, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button))), NULL, on_file, flow);
+    gtk_file_dialog_open(dialog, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button))), NULL, on_file, g_object_ref(flow));
 }
 
 static gboolean fill_wallpapers(gpointer flow)
 {
+    if (!gtk_widget_get_root(GTK_WIDGET(flow)))
+        return G_SOURCE_REMOVE;
     gtk_flow_box_remove_all(GTK_FLOW_BOX(flow));
     const char *dir = ANDESITE_DATADIR "/backgrounds/andesite";
     g_autoptr(GDir) d = g_dir_open(dir, 0, NULL);
