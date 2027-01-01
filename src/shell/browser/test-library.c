@@ -169,7 +169,64 @@ static void test_library_batches_long_history(void)
         ;
 }
 
-static void test_close_while_rows_pending(void)
+typedef struct { GtkWidget *list; guint count; gboolean ran; } RedrawProbe;
+
+static gboolean at_redraw_priority(gpointer data)
+{
+    RedrawProbe *probe = data;
+    probe->count = count_rows(probe->list);
+    probe->ran = TRUE;
+    return G_SOURCE_REMOVE;
+}
+
+static void test_batches_yield_to_redraw(void)
+{
+    GtkWidget *window;
+    g_assert_true(test_app_window(&window));
+    library_show((BrowserWindow *)window, "history");
+    AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
+    g_assert_nonnull(dialog);
+    RedrawProbe probe = { .list = find_history_list(GTK_WIDGET(dialog)) };
+    g_assert_nonnull(probe.list);
+
+    gint64 end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (count_rows(probe.list) == 0 && g_get_monotonic_time() < end)
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(1000);
+    g_assert_cmpuint(count_rows(probe.list), >, 0);
+    g_assert_cmpuint(count_rows(probe.list), <, ENTRY_COUNT);
+
+    /* A ready redraw must get a turn while there are still rows to build.
+     * Use its priority rather than depending on a particular screen refresh
+     * rate or a fixture being slow enough for a physical frame to be due. */
+    g_idle_add_full(GDK_PRIORITY_REDRAW, at_redraw_priority, &probe, NULL);
+    while (!probe.ran && g_get_monotonic_time() < end)
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(1000);
+    g_assert_true(probe.ran);
+    g_assert_cmpuint(probe.count, >, 0);
+    g_assert_cmpuint(probe.count, <, ENTRY_COUNT);
+    gtk_window_destroy(GTK_WINDOW(window));
+    while (g_main_context_iteration(NULL, FALSE))
+        ;
+}
+
+static void count_added_rows(GListModel *children, guint pos, guint removed, guint added, guint *total)
+{
+    for (guint i = 0; i < added; i++) {
+        g_autoptr(GObject) child = g_list_model_get_item(children, pos + i);
+        if (ADW_IS_ACTION_ROW(child))
+            (*total)++;
+    }
+}
+
+static gboolean drained(gpointer data)
+{
+    *(gboolean *)data = TRUE;
+    return G_SOURCE_REMOVE;
+}
+
+static void test_close_while_rows_pending(gconstpointer retain)
 {
     GtkWidget *window;
     g_assert_true(test_app_window(&window));
@@ -187,11 +244,24 @@ static void test_close_while_rows_pending(void)
     g_assert_cmpuint(count_rows(list), >, 0);
     g_assert_cmpuint(count_rows(list), <, ENTRY_COUNT);
 
-    /* Destroy the dialog and window while more row batches are queued. */
+    /* A pending file open can hold the destroyed owner. Even then no more
+     * rows should be built for its closed Library. */
+    g_autoptr(GListModel) children = gtk_widget_observe_children(list);
+    guint added_after_close = 0;
+    g_signal_connect(children, "items-changed", G_CALLBACK(count_added_rows), &added_after_close);
+    if (retain)
+        g_object_ref(window);
     gtk_window_destroy(GTK_WINDOW(window));
-    gint64 end = g_get_monotonic_time() + 300 * G_TIME_SPAN_MILLISECOND;
-    while (g_get_monotonic_time() < end)
-        g_main_context_iteration(NULL, FALSE);
+
+    gboolean idle = FALSE;
+    g_idle_add_full(G_PRIORITY_LOW, drained, &idle, NULL);
+    while (!idle && g_get_monotonic_time() < deadline)
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(1000);
+    g_assert_true(idle);
+    g_assert_cmpuint(added_after_close, ==, 0);
+    if (retain)
+        g_object_unref(window);
 }
 
 int main(int argc, char **argv)
@@ -201,7 +271,9 @@ int main(int argc, char **argv)
     app = GTK_APPLICATION(adw_application_new(NULL, G_APPLICATION_NON_UNIQUE));
     g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
     g_test_add_func("/library/long-history-batches", test_library_batches_long_history);
-    g_test_add_func("/library/close-while-pending", test_close_while_rows_pending);
+    g_test_add_func("/library/batches-yield-to-redraw", test_batches_yield_to_redraw);
+    g_test_add_data_func("/library/close-while-pending", NULL, test_close_while_rows_pending);
+    g_test_add_data_func("/library/retained-owner-closed", GINT_TO_POINTER(TRUE), test_close_while_rows_pending);
     int result = g_test_run();
     g_object_unref(app);
     return result;

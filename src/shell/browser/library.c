@@ -174,9 +174,10 @@ static void show_items(Library *l, int which, GPtrArray *items)
         return;
     l->pending_rows[which] = g_ptr_array_ref(items);
     l->next_row[which] = 0;
+    /* A normal-priority, continuously ready source starves GTK layout and
+     * redraw: the first batch exists but cannot be painted until the last. */
     if (add_rows(l, which))
-        l->row_idle[which] = g_idle_add_full(G_PRIORITY_DEFAULT,
-            which ? add_bookmarks_rows : add_history_rows, l, NULL);
+        l->row_idle[which] = g_idle_add(which ? add_bookmarks_rows : add_history_rows, l);
 }
 
 static void on_library_search(GObject *source, GAsyncResult *result, gpointer data)
@@ -249,19 +250,7 @@ static void on_page_changed(AdwViewStack *stack, GParamSpec *spec, GtkWidget *cl
     gtk_widget_set_visible(clear, g_str_equal(adw_view_stack_get_visible_child_name(stack), "history"));
 }
 
-static void library_free(gpointer data)
-{
-    Library *l = data;
-    for (int i = 0; i < 2; i++) {
-        if (l->search_cancel[i])
-            g_cancellable_cancel(l->search_cancel[i]);
-        g_clear_object(&l->search_cancel[i]);
-        stop_rows(l, i);
-    }
-    g_free(l);
-}
-
-static void on_closed(AdwDialog *d, Library *l)
+static void stop_library(Library *l)
 {
     l->closed = TRUE;
     for (int i = 0; i < 2; i++) {
@@ -270,6 +259,21 @@ static void on_closed(AdwDialog *d, Library *l)
         g_clear_object(&l->search_cancel[i]);
         stop_rows(l, i);
     }
+}
+
+static void library_free(gpointer data)
+{
+    stop_library(data);
+    g_free(data);
+}
+
+static void on_closed(AdwDialog *d, Library *l) { stop_library(l); }
+
+static void on_window_removed(GtkApplication *app, GtkWindow *window, AdwDialog *dialog)
+{
+    Library *l = g_object_get_data(G_OBJECT(dialog), "library");
+    if (l && !l->closed && (GtkWindow *)l->window == window)
+        stop_library(l);
 }
 
 void library_show(BrowserWindow *window, const char *page)
@@ -328,6 +332,11 @@ void library_show(BrowserWindow *window, const char *page)
     g_signal_connect(l->entry, "search-changed", G_CALLBACK(on_search), l);
     g_object_set_data_full(G_OBJECT(l->dialog), "library", l, library_free);
     g_signal_connect(l->dialog, "closed", G_CALLBACK(on_closed), l);
+    /* Destroying a window need not finalize its dialog immediately: for
+     * example, an asynchronous file open can retain the window. */
+    GtkApplication *app = gtk_window_get_application(GTK_WINDOW(window));
+    if (app)
+        g_signal_connect_object(app, "window-removed", G_CALLBACK(on_window_removed), l->dialog, 0);
     adw_dialog_present(l->dialog, GTK_WIDGET(window));
     gtk_widget_grab_focus(l->entry);
     start_search(l, 0);
