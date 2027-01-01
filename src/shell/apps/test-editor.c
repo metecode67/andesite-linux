@@ -431,6 +431,34 @@ static void nonempty_query_edit(Editor *e, const char *text)
   g_assert_cmpstr(gtk_editable_get_text(entry), ==, text);
 }
 
+static void count_search_notification(GtkSearchEntry *entry, gpointer data)
+{
+  (void)entry;
+  (*(guint *)data)++;
+}
+
+static void observe_debounce_notification(Editor *e, guint *notifications)
+{
+  if (*notifications) {
+    /* A slow scan may have dispatched GTK's delayed notification before the
+     * cursor moved. Exercise the duplicate notification after the move too. */
+    g_assert_cmpuint(*notifications, ==, 1);
+    g_test_message("debounce: delayed notification arrived during scan; replay after cursor move");
+    g_signal_emit_by_name(e->search, "search-changed");
+    g_assert_cmpuint(*notifications, ==, 2);
+    return;
+  }
+  /* Wait for the real GtkSearchEntry signal, not an assumed elapsed time. */
+  g_test_message("debounce: waiting for delayed search-changed after cursor move");
+  gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+  while (!*notifications) {
+    g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+    if (!g_main_context_iteration(NULL, FALSE))
+      g_usleep(1000);
+  }
+  g_assert_cmpuint(*notifications, ==, 1);
+}
+
 static void test_search_debounce(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorDebounce", G_APPLICATION_NON_UNIQUE);
@@ -482,26 +510,33 @@ static void test_search_debounce(void)
   wait_matches(d, 2);
   gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &it);
   gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
+  guint notifications = 0;
+  gulong notification = g_signal_connect_after(e->search, "search-changed",
+                                                G_CALLBACK(count_search_notification), &notifications);
   nonempty_query_edit(e, "one");
   g_assert_true(e->query_pending);
   g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "two");
+  g_assert_cmpuint(notifications, ==, 0);
   g_signal_emit_by_name(e->search, "activate"); /* Enter before debounce */
+  g_assert_false(e->query_pending);
+  g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "one");
   wait_matches(d, 2);
+  g_test_message("debounce: Enter before the delay selects second match");
   assert_match(d, 8, "one"); /* automatic first result, then explicit Next */
   gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &it);
   gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
   /* The delayed search-changed must not reselect a match after the user
    * moved the cursor. Its already committed query is not a new search. */
-  gint64 deadline = g_get_monotonic_time() + 500 * 1000;
-  do {
-    while (g_main_context_iteration(NULL, FALSE))
-      ;
-    g_usleep(1000);
-  } while (g_get_monotonic_time() < deadline);
+  observe_debounce_notification(e, &notifications);
+  g_signal_handler_disconnect(e->search, notification);
+  g_test_message("debounce: repeated notification preserves cursor and empty queue");
   g_assert_false(gtk_text_buffer_get_has_selection(GTK_TEXT_BUFFER(d->buffer)));
   g_assert_true(g_queue_is_empty(&d->search_actions));
+  g_assert_cmpuint(d->search_steps, ==, 0);
+  g_assert_cmpuint(d->search_idle, ==, 0);
   g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "one");
   act_find_next(NULL, NULL, e);
+  g_test_message("debounce: later warm F3 selects first match immediately");
   assert_match(d, 0, "one"); /* later warm F3 still works */
   gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
   gtk_window_close(GTK_WINDOW(e->window));

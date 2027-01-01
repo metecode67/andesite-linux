@@ -293,7 +293,7 @@ static void test_scale_for_display(void)
 {
   GdkPixbuf *src = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 4, 4);
   gdk_pixbuf_fill(src, 0x0a141eff); /* premultiplied doesn't matter: R=10 G=20 B=30 A=255 */
-  g_autoptr(GdkPixbuf) scaled = scale_for_display(src, 2, 2);
+  g_autoptr(GdkPixbuf) scaled = scale_for_display(src, 2, 2, NULL);
   g_assert_nonnull(scaled);
   g_assert_cmpint(gdk_pixbuf_get_width(scaled), ==, 2);
   g_assert_cmpint(gdk_pixbuf_get_height(scaled), ==, 2);
@@ -311,7 +311,7 @@ static void test_scale_for_display(void)
   g_assert_nonnull(wide);
   gdk_pixbuf_fill(wide, 0);
   memset(gdk_pixbuf_get_pixels(wide) + 3 * 65536, 255, 3 * (100000 - 65536));
-  g_autoptr(GdkPixbuf) pair = scale_for_display(wide, 2, 1);
+  g_autoptr(GdkPixbuf) pair = scale_for_display(wide, 2, 1, NULL);
   g_assert_nonnull(pair);
   g_assert_cmpint(gdk_pixbuf_read_pixels(pair)[0], ==, 0);
   g_assert_cmpint(gdk_pixbuf_read_pixels(pair)[3], ==, 255);

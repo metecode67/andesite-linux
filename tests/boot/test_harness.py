@@ -13,7 +13,7 @@ import unittest
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import vm as vm_module
 from vm import Failure, VM
@@ -204,14 +204,121 @@ class Harness(unittest.TestCase):
                 vm.is_splash()
             self.assertEqual(list(vm.dir.iterdir()), [])
 
-    def test_console_wait_times_out_on_a_stuck_splash(self):
+    @staticmethod
+    def picture_fixture(w, h, count, logo=None):
+        pixels = bytearray(w * h * 3)
+        # Exactly count colours including black at the sampled 97-pixel
+        # stride. Logo samples may be deliberately outside that stride.
+        for i in range(1, count):
+            offset = i * 97 * 3
+            pixels[offset:offset + 3] = i.to_bytes(3, "big")
+        if logo is not None:
+            offset = (h * logo // 800 * w + w // 2) * 3
+            pixels[offset:offset + 3] = bytes((244, 128, 45))
+        return f"P6\n{w} {h}\n255\n".encode() + pixels
+
+    def test_picture_probe_matches_existing_predicates_on_one_capture(self):
+        for w, h in ((640, 480), (1280, 800)):
+            for count, logo in ((1, None), (3, None), (199, None),
+                                (200, None), (250, None), (250, 105), (250, 268)):
+                data = self.picture_fixture(w, h, count, logo)
+                vm = self.probe(data)
+                colors, splash = vm.colors("probe"), vm.is_splash()
+                self.assertEqual(colors, count)
+                self.assertEqual(splash, logo is not None)
+                vm.command = Mock(wraps=vm.command)
+                for minimum, skip in ((3, False), (3, True), (200, False), (200, True)):
+                    with self.subTest(w=w, h=h, count=count, logo=logo, minimum=minimum, skip=skip):
+                        vm.command.reset_mock()
+                        expected = colors >= minimum and not (skip and splash)
+                        self.assertEqual(vm.picture_ready(minimum, skip), expected)
+                        vm.command.assert_called_once()
+                        self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_picture_wait_rejects_changing_splash_then_blank(self):
+        frames = iter(self.picture_fixture(640, 480, n, logo)
+                      for n, logo in ((250, 105), (1, None), (250, None)))
         vm = self.probe(b"")
         vm.proc = SimpleNamespace(poll=lambda: None)
-        vm.colors, vm.is_splash, vm.screenshot = Mock(return_value=250), Mock(return_value=True), Mock()
-        with patch("vm.time.monotonic", side_effect=[0, 1, 1000]), patch("vm.time.sleep"):
-            with self.assertRaisesRegex(Failure, "console"):
-                vm.wait_picture("console", 90, at_least=3, skip_splash=True)
-        vm.screenshot.assert_called_once_with("console-timeout")
+        vm.command = Mock(side_effect=lambda cmd, filename: Path(filename).write_bytes(next(frames)))
+        evidence = vm.dir / "console.png"
+        vm.screenshot = Mock(return_value=evidence)
+        with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 1, 2, 3]), \
+             patch("vm.time.sleep") as sleep:
+            self.assertEqual(vm.wait_picture("console", 90, at_least=3, skip_splash=True), evidence)
+        # The old two-capture check could combine the first frame's richness
+        # with the second frame's lack of logo and accept a blank screen.
+        self.assertEqual(vm.command.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(1)] * 2)
+        vm.screenshot.assert_called_once_with("console")
+
+    def test_picture_wait_allows_splash_when_requested(self):
+        vm = self.probe(self.picture_fixture(640, 480, 250, 268))
+        vm.proc = SimpleNamespace(poll=lambda: None)
+        vm.command = Mock(wraps=vm.command)
+        evidence = vm.dir / "grub.png"
+        vm.screenshot = Mock(return_value=evidence)
+        with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 1]), \
+             patch("vm.time.sleep") as sleep:
+            self.assertEqual(vm.wait_picture("grub", 90), evidence)
+        vm.command.assert_called_once()
+        sleep.assert_not_called()
+        vm.screenshot.assert_called_once_with("grub")
+
+    def test_console_wait_times_out_on_a_stuck_splash(self):
+        for data in (self.picture_fixture(640, 480, 250, 105),
+                     self.picture_fixture(640, 480, 1)):
+            with self.subTest(data=data[:24]):
+                vm = self.probe(data)
+                vm.proc = SimpleNamespace(poll=lambda: None)
+                vm.command = Mock(wraps=vm.command)
+                vm.screenshot = Mock()
+                with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 1, 90]), \
+                     patch("vm.time.sleep") as sleep:
+                    with self.assertRaisesRegex(Failure, "console"):
+                        vm.wait_picture("console", 90, at_least=3, skip_splash=True)
+                vm.command.assert_called_once()
+                sleep.assert_called_once_with(1)
+                vm.screenshot.assert_called_once_with("console-timeout")
+                self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_picture_wait_ended_machine_has_no_probe_or_evidence(self):
+        vm = self.probe(b"")
+        vm.proc = SimpleNamespace(poll=lambda: 1)
+        vm.command, vm.screenshot = Mock(), Mock()
+        with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 1]), \
+             patch("vm.time.sleep") as sleep:
+            with self.assertRaisesRegex(Failure, "machine ended"):
+                vm.wait_picture("console", 90, skip_splash=True)
+        vm.command.assert_not_called()
+        vm.screenshot.assert_not_called()
+        sleep.assert_not_called()
+
+    def test_wait_desktop_keeps_settle_and_timeout_evidence(self):
+        for ready in (True, False):
+            with self.subTest(ready=ready):
+                # A changing splash and blank must not satisfy the desktop
+                # check. A rich non-splash frame can succeed after settling.
+                frames = iter(self.picture_fixture(640, 480, n, logo)
+                              for n, logo in ((250, 268), (1, None), (250, None) if ready else (1, None)))
+                vm = self.probe(b"")
+                vm.command = Mock(side_effect=lambda cmd, filename: Path(filename).write_bytes(next(frames)))
+                vm._read = Mock()
+                evidence = vm.dir / "welcome.png"
+                vm.screenshot = Mock(return_value=evidence)
+                clock = Mock()
+                clock.time.side_effect = [0, 1, 3, 5, 90]
+                with patch.dict(boot["wait_desktop"].__globals__, {"SLOW": 1, "time": clock}):
+                    if ready:
+                        self.assertEqual(boot["wait_desktop"](vm, "welcome", 90), evidence)
+                    else:
+                        with self.assertRaisesRegex(Failure, "no graphical session"):
+                            boot["wait_desktop"](vm, "welcome", 90)
+                self.assertEqual(vm.command.call_count, 3)
+                self.assertEqual(vm._read.call_args_list, [call(0.1)] * 3)
+                self.assertEqual(clock.sleep.call_args_list,
+                                 [call(2)] * 3 + ([call(4)] if ready else []))
+                vm.screenshot.assert_called_once_with("welcome" if ready else "welcome-timeout")
 
     def test_selection(self):
         def run(*args):

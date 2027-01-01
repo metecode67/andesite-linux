@@ -10,6 +10,12 @@ runs:
     - if: inputs.mode != 'tools'
       shell: bash
       run: |
+        # Measure both filesystems before freeing space; a failed observation
+        # must not prevent cleanup or change the readiness check.
+        echo 'Free bytes before SDK cleanup (workspace):'
+        df -B1 --output=source,avail -- "$GITHUB_WORKSPACE" || echo '::warning::Could not measure workspace free space'
+        echo 'Free bytes before SDK cleanup (runner temp):'
+        df -B1 --output=source,avail -- "$RUNNER_TEMP" || echo '::warning::Could not measure runner temp free space'
         # The preinstalled SDKs take about 25 GB that the build needs.
         sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
     - if: inputs.mode != 'space'

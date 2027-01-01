@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Take two CPU and PSS readings of one Linux process without polling."""
+"""Take two CPU and proportional memory readings of one Linux process without polling."""
 import argparse
 import json
 import os
@@ -20,29 +20,41 @@ def sample(procdir, seconds):
             tail = f.read().rsplit(b") ", 1)[1].split()
         return time.monotonic_ns(), int(tail[11]), int(tail[12])  # fields 14, 15
 
-    def pss():
+    def memory():
+        pss = swap_pss = None
         with open("smaps_rollup", "rb", opener=openat) as f:
             for line in f:
-                if line.startswith(b"Pss:"):
-                    _, count, unit = line.split()
-                    if unit == b"kB":
-                        return int(count)
+                field, _, rest = line.partition(b":")
+                if field not in (b"Pss", b"SwapPss"):
+                    continue
+                count, unit = rest.split()
+                value = int(count)
+                if unit != b"kB" or value < 0:
+                    raise ValueError(f"smaps_rollup has invalid {field.decode()} value in kB")
+                if field == b"Pss":
+                    pss = value
+                else:
+                    swap_pss = value
+                if pss is not None and swap_pss is not None:
                     break
-        raise ValueError("smaps_rollup has no Pss value in kB")
+        if pss is None:
+            raise ValueError("smaps_rollup has no Pss value in kB")
+        return pss, swap_pss
 
     try:
         # Walk page tables only at the endpoints, outside the CPU interval.
-        p0 = pss()
+        p0, swap0 = memory()
         t0, u0, s0 = cpu()
         time.sleep(seconds)
         t1, u1, s1 = cpu()
-        p1 = pss()
+        p1, swap1 = memory()
     finally:
         os.close(directory)
     hz = os.sysconf("SC_CLK_TCK")
     return {"elapsed_ns": t1 - t0, "ticks_per_second": hz,
             "user_ticks": [u0, u1], "system_ticks": [s0, s1],
-            "cpu_seconds": ((u1 - u0) + (s1 - s0)) / hz, "pss_kib": [p0, p1]}
+            "cpu_seconds": ((u1 - u0) + (s1 - s0)) / hz, "pss_kib": [p0, p1],
+            "swap_pss_kib": [swap0, swap1]}
 
 
 def main():

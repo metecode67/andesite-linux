@@ -15,6 +15,8 @@ typedef struct {
 	GPtrArray *sessions; /* id, title, id, title... */
 	char *session;
 	char *last_user;
+	guint focus_idle, clock_timer;
+	GdkDevice *keyboard;
 	gboolean busy, caps, retry, selected;
 } Greeter;
 
@@ -373,6 +375,7 @@ static GtkWidget *label(const char *css, GtkWidget *box)
 static gboolean focus_first(gpointer data)
 {
 	Greeter *g = data;
+	g->focus_idle = 0;
 	if (g->current)
 		focus_widget(g, g->current->password ? g->password : g->go);
 	else if (gtk_widget_get_visible(g->login))
@@ -385,7 +388,27 @@ static gboolean focus_first(gpointer data)
 static void mapped(GtkWidget *w, Greeter *g)
 {
 	/* The field takes keys from the first frame, before the login service answers. */
-	g_idle_add(focus_first, g);
+	g->focus_idle = g_idle_add(focus_first, g);
+	tick(g);
+	g->clock_timer = g_timeout_add_seconds(5, tick, g);
+	GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(w));
+	GdkDevice *kbd = seat ? gdk_seat_get_keyboard(seat) : NULL;
+	if (kbd) {
+		g->keyboard = g_object_ref(kbd);
+		g_signal_connect(kbd, "notify::caps-lock-state", G_CALLBACK(caps_changed), g);
+		caps_changed(kbd, NULL, g);
+	}
+}
+
+static void unmapped(GtkWidget *w, Greeter *g)
+{
+	/* The window can close before the first idle or between clock ticks. */
+	g_clear_handle_id(&g->focus_idle, g_source_remove);
+	g_clear_handle_id(&g->clock_timer, g_source_remove);
+	if (g->keyboard) {
+		g_signal_handlers_disconnect_by_func(g->keyboard, caps_changed, g);
+		g_clear_object(&g->keyboard);
+	}
 }
 
 static void activate(GApplication *app, gpointer data)
@@ -463,16 +486,9 @@ static void activate(GApplication *app, gpointer data)
 	GtkEventController *keys = gtk_event_controller_key_new();
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(key_pressed), g);
 	gtk_widget_add_controller(w, keys);
-	GdkSeat *seat = gdk_display_get_default_seat(gdk_display_get_default());
-	GdkDevice *kbd = seat ? gdk_seat_get_keyboard(seat) : NULL;
-	if (kbd) {
-		g_signal_connect(kbd, "notify::caps-lock-state", G_CALLBACK(caps_changed), g);
-		g->caps = gdk_device_get_caps_lock_state(kbd);
-	}
 	g_signal_connect(w, "map", G_CALLBACK(mapped), g);
+	g_signal_connect(w, "unmap", G_CALLBACK(unmapped), g);
 	adw_application_window_set_content(ADW_APPLICATION_WINDOW(w), over);
-	tick(g);
-	g_timeout_add_seconds(5, tick, g);
 	gtk_window_fullscreen(g->window);
 	gtk_window_present(g->window);
 	sessiond_call(NULL, status_done, g, "status", NULL);
