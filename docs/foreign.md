@@ -141,6 +141,28 @@ Cura opened (it needs OpenGL through X11, which the test does not have). Those m
 through Xwayland when there is no 3D, as in most virtual machines, because many of them show no
 window on Wayland then (`andesite-electron`).
 
+To repeat the seven uncertain cases on a normally started Desktop, take the ISO and signed package
+repository from the **same** test build of this branch (including `quarry-debian`). Record that
+build's source commit and the SHA-256 of its ISO and repository index:
+
+```sh
+tests/debian/boot.py "$ISO" "$REPO" f4-evidence --f4 --trial-pin "$PIN" \
+    --iso-sha256 "$ISO_SHA256" --repo-index-sha256 "$INDEX_SHA256"
+```
+
+Use `--f4-plan` in place of `--f4` to check the supplied inputs without starting a guest.
+Repeat `--f4-app NAME` to select cases (see `--help`); for Cura, supply a known free AppImage as
+`--cura-appimage FILE --cura-sha256 DIGEST`. The test will not choose or download an AppImage
+from elsewhere. The guest requires the repository's signature; do not combine artifacts from
+different test builds or use an unsigned repository.
+
+This is evidence collection, not an automatic compatibility verdict. It records the host and
+virtual hardware, guest services and audio graph, the launcher's state and last words, and two
+pictures after each launch, in a new output directory. The HDA sound device and PipeWire can be
+examined, but this QEMU configuration does not prove audible sound, gameplay, hardware-accelerated
+OpenGL, or functionality of a window's controls. A missing prerequisite is recorded as blocked,
+not as a working program. Review the pictures and log before changing the survey claims above.
+
 ## What it costs
 
 Measured on GitHub's machines with Debian 13 (1 January 2027):
