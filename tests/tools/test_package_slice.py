@@ -1,5 +1,6 @@
 """Only a verified, seed-free cache can skip a package slice or proceed to images."""
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -30,12 +31,12 @@ class PackageSlice(unittest.TestCase):
                         f"from tools.lib import andesite as a; a.Builder(a.Recipe({name!r})).build()"],
                        cwd=TOP, env=self.env, capture_output=True, check=True, timeout=15)
 
-    def ready(self, expected, cwd=TOP):
+    def ready(self, expected, cwd=TOP, env=None):
         output = "ready=" + ("true" if expected else "false") + "\n"
         for required in (False, True):
             with self.subTest(required=required):
                 args = ["bash", str(PROBE)] + (["--require-ready"] if required else [])
-                p = subprocess.run(args, cwd=cwd, env=self.env, text=True,
+                p = subprocess.run(args, cwd=cwd, env=self.env if env is None else env, text=True,
                                    capture_output=True, timeout=15)
                 self.assertEqual(p.returncode, int(required and not expected), p.stderr)
                 if required:
@@ -88,6 +89,46 @@ class PackageSlice(unittest.TestCase):
         db.rename(moved)
         db.symlink_to(moved)
         self.ready(False)
+
+    def test_probe_before_installing_host_tools(self):
+        # Exercise the Bash recipe fallback as well as Python's archive digest
+        # and recipe hash checks, without apt, make, zstd or a host quarry.
+        with self.recipe.open("a") as f:
+            f.write("if [[ $release == 1 ]]; then release=1; fi\n")
+        self.build_cache()
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        for tool in ("bash", "awk"):
+            (bin_dir / tool).symlink_to(shutil.which(tool))
+        (bin_dir / "python3").symlink_to(sys.executable)
+        env = dict(self.env, PATH=str(bin_dir))
+        self.ready(True, env=env)
+        sub, = (self.build / "repo").glob("app-data-*.qpk")
+        sub.unlink()
+        self.ready(False, env=env)
+
+    def test_workflow_preserves_disk_preparation_but_defers_tools(self):
+        workflow = (TOP / ".github/workflows/build.yml").read_text()
+        packages = workflow.split("\n  packages:\n", 1)[1].split("\n  image:\n", 1)[0]
+        self.assertIn("with: { mode: space }", packages)
+        self.assertIn("with: { mode: tools }", packages)
+        space = packages.index("with: { mode: space }")
+        restore = packages.index("path: build/repo")
+        probe = packages.index("run: bash .github/scripts/package-slice-ready.sh")
+        tools = packages.index("with: { mode: tools }")
+        seed = packages.index("path: stage1.tar.zst")
+        self.assertLess(space, restore)
+        self.assertLess(restore, probe)
+        self.assertLess(probe, tools)
+        self.assertLess(tools, seed)
+        self.assertIn("if: steps.plan.outputs.ready != 'true'\n"
+                      "        uses: ./.github/actions/prepare\n"
+                      "        with: { mode: tools }", packages)
+        self.assertEqual(packages.count("uses: ./.github/actions/prepare"), 2)
+        action = (TOP / ".github/actions/prepare/action.yml").read_text()
+        self.assertIn("default: all", action)
+        self.assertIn("if: inputs.mode != 'tools'", action)
+        self.assertIn("if: inputs.mode != 'space'", action)
 
     def test_unrecognised_mode_fails_closed(self):
         p = subprocess.run(["bash", str(PROBE), "--require"], cwd=TOP, env=self.env,
