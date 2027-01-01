@@ -72,6 +72,10 @@ static void set_repo(void *arg, const char *k, char *v, const char *where)
 		c->enabled = yes(v, where);
 	else if (!strcmp(k, "signature"))
 		c->r.signature_required = yes(v, where);
+	else if (!strcmp(k, "foreign"))
+		c->r.foreign = v;
+	else if (!strcmp(k, "helper"))
+		c->r.helper = v;
 	else
 		die("%s: unknown setting '%s'", where, k);
 }
@@ -131,6 +135,10 @@ void repos_configure(void)
 			die("%s: no url", where);
 		if (opt.allow_unsigned)
 			c.r.signature_required = false;
+		if (!c.r.foreign != !c.r.helper)
+			die("%s: foreign and helper belong together", where);
+		if (c.r.foreign && (!name_ok(c.r.foreign) || *c.r.helper != '/' || (*c.r.url != '/' && !starts(c.r.url, "file:///"))))
+			die("%s: a foreign repository needs a name, a helper with its full path, and a directory", where);
 		add_repo(c.r);
 	}
 	if (d)
@@ -215,6 +223,13 @@ static char *fetch_text(const repo *r, const char *file, size_t *len)
 	return read_fd(fd, file, len);
 }
 
+/* "debian-gimp" is a package of the repository with foreign = debian. */
+static bool is_foreign(const repo *r, const char *name)
+{
+	size_t n = r->foreign ? strlen(r->foreign) : 0;
+	return n && !strncmp(name, r->foreign, n) && name[n] == '-' && name[n + 1];
+}
+
 static void repo_parse(repo *r, char *data, size_t len)
 {
 	char *end = data + len, *s = data;
@@ -232,6 +247,8 @@ static void repo_parse(repo *r, char *data, size_t len)
 			if (!p->file || strchr(p->file, '/') || *p->file == '.' || !ends(p->file, ".qpk") ||
 			    !p->sha256 || strlen(p->sha256) != 64)
 				die("%s: bad entry for %s", what, p->name);
+			if (r->foreign && !is_foreign(r, p->name))
+				die("%s: %s is not named %s-...", what, p->name, r->foreign);
 			p->repo = r;
 			r->pkgs = xrealloc(r->pkgs, r->npkgs + 1, sizeof *r->pkgs);
 			r->pkgs[r->npkgs++] = p;
@@ -239,6 +256,97 @@ static void repo_parse(repo *r, char *data, size_t len)
 		}
 		s += n + 1;
 	}
+}
+
+/* Helpers work on the running system only. */
+static bool can_help(void)
+{
+#ifdef QUARRY_TEST
+	return true;
+#else
+	return !strcmp(root_path, "/");
+#endif
+}
+
+static bool is_deb(const char *name)
+{
+	return ends(name, ".deb");
+}
+
+/* Runs a repository's helper: HELPER sync, HELPER clean, or HELPER prepare with names
+ * without the prefix and full paths of .deb files. */
+static bool run_helper(const repo *r, const char *what, const list *names)
+{
+	list argv = { 0 };
+	list_add(&argv, r->helper);
+	list_add(&argv, what);
+	for (size_t i = 0; names && i < names->n; i++)
+		if (is_deb(names->v[i])) {
+			char *path = realpath(names->v[i], NULL);
+			if (!path)
+				die("%s: %s", names->v[i], strerror(errno));
+			list_add(&argv, path);
+		} else if (is_foreign(r, names->v[i]))
+			list_add(&argv, names->v[i] + strlen(r->foreign) + 1);
+	argv.v = xrealloc(argv.v, argv.n + 1, sizeof *argv.v);
+	argv.v[argv.n] = NULL;
+	fflush(NULL);
+	pid_t pid = fork();
+	if (pid < 0)
+		die("fork: %s", strerror(errno));
+	if (!pid) {
+		prctl(PR_SET_PDEATHSIG, SIGTERM);
+		if (opt.porcelain)
+			setenv("QUARRY_PORCELAIN", "1", 1);
+		execv(r->helper, argv.v);
+		fprintf(stderr, "cannot run %s: %s\n", r->helper, strerror(errno));
+		_exit(127);
+	}
+	int st;
+	while (waitpid(pid, &st, 0) < 0)
+		if (errno != EINTR)
+			die("waitpid: %s", strerror(errno));
+	return WIFEXITED(st) && !WEXITSTATUS(st);
+}
+
+/* Fetches one index and keeps it in `dir`, if that is not -1. */
+static bool repo_sync(repo *r, int dir)
+{
+	size_t len = 0, oldlen;
+	char *name = xasprintf("%s.db", r->name), *old = dir < 0 ? NULL : read_at(dir, name, &oldlen);
+	char *db = fetch_text(r, INDEX, &len);
+	if (!db) {
+		if (r->foreign && !old)
+			return true; /* nothing was asked for yet */
+		warn("cannot fetch the index of %s from %s", r->name, r->url);
+		if (old && !opt.repo_url)
+			repo_parse(r, old, oldlen);
+		return false;
+	}
+	char *sig = r->signature_required || starts(r->url, "file://") ? fetch_text(r, INDEX ".sig", NULL) : NULL;
+	const char *key;
+	if (r->signature_required) {
+		if (!keys_count())
+			die("no trusted keys in /" KEY_DIR " (use --key FILE)");
+		if (!sig)
+			die("repository %s has no signature", r->name);
+		if (!sig_verify(db, len, sig, &key))
+			die("the index of %s has a BAD SIGNATURE; not using it", r->name);
+	}
+	bool same = old && oldlen == len && !memcmp(old, db, len);
+	repo prev = { .name = r->name };
+	if (old && !opt.repo_url)
+		repo_parse(&prev, old, oldlen);
+	repo_parse(r, db, len);
+	if (prev.serial > r->serial) {
+		repo_parse(r, old, oldlen);
+		warn("%s offers an older index than the one already here (a stale mirror?); keeping the newer one", r->name);
+		return false;
+	}
+	if (!same && !opt.dry_run && dir >= 0)
+		write_at(dir, name, db, len, true);
+	note("%s: %zu packages%s", r->name, r->npkgs, same ? ", unchanged" : "");
+	return true;
 }
 
 int repos_sync(void)
@@ -252,45 +360,61 @@ int repos_sync(void)
 	if (!opt.repo_dir && !opt.repo_url && dir < 0 && (!opt.dry_run || errno != ENOENT))
 		die("/" STATE_DIR "/repos: %s", strerror(errno));
 	for (size_t i = 0; i < nrepos; i++) {
-		repo *r = &repos[i];
-		size_t len = 0, oldlen;
-		char *name = xasprintf("%s.db", r->name), *old = dir < 0 ? NULL : read_at(dir, name, &oldlen);
-		char *db = fetch_text(r, INDEX, &len);
-		if (!db) {
-			warn("cannot fetch the index of %s from %s", r->name, r->url);
-			if (old && !opt.repo_url)
-				repo_parse(r, old, oldlen);
-			failed++;
-			continue;
-		}
-		char *sig = r->signature_required || starts(r->url, "file://") ? fetch_text(r, INDEX ".sig", NULL) : NULL;
-		const char *key;
-		if (r->signature_required) {
-			if (!keys_count())
-				die("no trusted keys in /" KEY_DIR " (use --key FILE)");
-			if (!sig)
-				die("repository %s has no signature", r->name);
-			if (!sig_verify(db, len, sig, &key))
-				die("the index of %s has a BAD SIGNATURE; not using it", r->name);
-		}
-		bool same = old && oldlen == len && !memcmp(old, db, len);
-		repo prev = { .name = r->name };
-		if (old && !opt.repo_url)
-			repo_parse(&prev, old, oldlen);
-		repo_parse(r, db, len);
-		if (prev.serial > r->serial) {
-			repo_parse(r, old, oldlen);
-			warn("%s offers an older index than the one already here (a stale mirror?); keeping the newer one", r->name);
-			failed++;
-			continue;
-		}
-		if (!same && !opt.dry_run && dir >= 0)
-			write_at(dir, name, db, len, true);
-		note("%s: %zu packages%s", r->name, r->npkgs, same ? ", unchanged" : "");
+		bool ok = !repos[i].helper || dir < 0 || opt.dry_run || !can_help() || run_helper(&repos[i], "sync", NULL);
+		if (!ok)
+			warn("the updates of %s could not be looked up", repos[i].name);
+		failed += !repo_sync(&repos[i], dir) || !ok;
 	}
 	if (dir >= 0)
 		close(dir);
 	return failed;
+}
+
+bool repos_prepare(list *names)
+{
+	if (opt.repo_dir || opt.repo_url || !can_help())
+		return true;
+	bool files = false;
+	for (size_t i = 0; i < names->n; i++)
+		files |= is_deb(names->v[i]);
+	for (size_t i = 0; i < nrepos; i++) {
+		repo *r = &repos[i];
+		bool wanted = files && r->helper;
+		for (size_t j = 0; j < names->n; j++)
+			wanted |= is_foreign(r, names->v[j]);
+		if (!wanted)
+			continue;
+		if (opt.dry_run)
+			die("packages of %s are made when they are installed; there is no preview", r->foreign);
+		int dir = fs_dir(STATE_DIR "/repos", true);
+		bool ok = run_helper(r, "prepare", names) && repo_sync(r, dir);
+		if (dir >= 0)
+			close(dir);
+		if (!ok)
+			return false;
+		/* Only the helper knows which packages came out of the files. */
+		char *made = files ? read_at(AT_FDCWD, xasprintf("%s/requested", r->url + 7), NULL) : NULL;
+		list rest = { 0 };
+		for (size_t j = 0; j < names->n; j++)
+			if (!files || !is_deb(names->v[j]))
+				list_add(&rest, names->v[j]);
+		for (char *line = made ? strtok(made, "\n") : NULL; line; line = strtok(NULL, "\n"))
+			if (is_foreign(r, line))
+				list_add(&rest, line);
+		*names = rest;
+		files = false;
+	}
+	if (files)
+		die("to install .deb files, install the package quarry-debian first");
+	return true;
+}
+
+/* What the helpers made has been installed: they need not keep it. */
+void repos_clean(void)
+{
+	for (size_t i = 0; i < nrepos; i++)
+		if (repos[i].helper && can_help() && !opt.dry_run && !opt.download_only)
+			run_helper(&repos[i], "clean", NULL);
 }
 
 bool repos_load(void)
