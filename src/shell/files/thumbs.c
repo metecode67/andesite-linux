@@ -96,33 +96,44 @@ static void remember(const char *path, gint64 mtime, GdkTexture *texture)
   }
 }
 
-static GdkPixbuf *load_cached(const char *cached, const char *uri, gint64 mtime)
+/* Check between blocking stages, not inside a decoder. A destroyed widget
+ * abandons its request even when the caller's cancellable is shared. */
+static gboolean abandoned(Request *r)
+{
+  g_mutex_lock(&queue_lock);
+  gboolean stopped = r->state == REQ_CANCELLED;
+  g_mutex_unlock(&queue_lock);
+  return stopped || g_cancellable_is_cancelled(r->cancellable);
+}
+
+static GdkPixbuf *load_cached(Request *r, const char *cached, const char *uri)
 {
   GStatBuf st;
   if (g_stat(cached, &st) || st.st_size <= 0 || st.st_size > MAX_CACHE_BYTES)
     return NULL;
   int w = 0, h = 0;
   if (!gdk_pixbuf_get_file_info(cached, &w, &h) || w <= 0 || h <= 0 ||
-      w > THUMB_SIZE || h > THUMB_SIZE)
+      w > THUMB_SIZE || h > THUMB_SIZE || abandoned(r))
     return NULL;
   g_autoptr(GdkPixbuf) p = gdk_pixbuf_new_from_file(cached, NULL);
   if (!p)
     return NULL;
   const char *u = gdk_pixbuf_get_option(p, "tEXt::Thumb::URI"), *m = gdk_pixbuf_get_option(p, "tEXt::Thumb::MTime");
-  if (g_strcmp0(u, uri) || !m || g_ascii_strtoll(m, NULL, 10) != mtime)
+  if (g_strcmp0(u, uri) || !m || g_ascii_strtoll(m, NULL, 10) != r->mtime)
     return NULL;
   return g_steal_pointer(&p);
 }
 
-static GdkPixbuf *make(const char *path, const char *cached, const char *uri, gint64 mtime)
+static GdkPixbuf *make(Request *r, const char *cached, const char *uri)
 {
+  const char *path = r->path;
   int w = 0, h = 0;
-  if (!gdk_pixbuf_get_file_info(path, &w, &h) || (gint64)w * h > MAX_PIXELS)
+  if (!gdk_pixbuf_get_file_info(path, &w, &h) || (gint64)w * h > MAX_PIXELS || abandoned(r))
     return NULL;
   g_autoptr(GdkPixbuf) raw = w > THUMB_SIZE || h > THUMB_SIZE || !w || !h
     ? gdk_pixbuf_new_from_file_at_scale(path, THUMB_SIZE, THUMB_SIZE, TRUE, NULL)
     : gdk_pixbuf_new_from_file(path, NULL);
-  if (!raw)
+  if (!raw || abandoned(r))
     return NULL;
   g_autoptr(GdkPixbuf) p = gdk_pixbuf_apply_embedded_orientation(raw);
   g_autofree char *dir = g_path_get_dirname(cached);
@@ -130,7 +141,7 @@ static GdkPixbuf *make(const char *path, const char *cached, const char *uri, gi
   /* thumbnails of thumbnails would fill the cache with itself */
   if (!g_str_has_prefix(path, cache) && !g_mkdir_with_parents(dir, 0700)) {
     g_autofree char *temp = g_strdup_printf("%s.%08x", cached, g_random_int());
-    g_autofree char *m = g_strdup_printf("%" G_GINT64_FORMAT, mtime);
+    g_autofree char *m = g_strdup_printf("%" G_GINT64_FORMAT, r->mtime);
     if (gdk_pixbuf_save(p, temp, "png", NULL, "tEXt::Thumb::URI", uri, "tEXt::Thumb::MTime", m,
                         "tEXt::Software", "Andesite Files", NULL)) {
       g_chmod(temp, 0600);
@@ -144,7 +155,7 @@ static GdkPixbuf *make(const char *path, const char *cached, const char *uri, gi
 
 static void do_work(Request *r)
 {
-  if (g_cancellable_is_cancelled(r->cancellable))
+  if (abandoned(r))
     return;
   g_autofree char *uri = g_filename_to_uri(r->path, NULL, NULL);
   if (!uri)
@@ -152,10 +163,10 @@ static void do_work(Request *r)
   g_autofree char *sum = g_compute_checksum_for_string(G_CHECKSUM_MD5, uri, -1);
   g_autofree char *name = g_strconcat(sum, ".png", NULL);
   g_autofree char *cached = g_build_filename(g_get_user_cache_dir(), "thumbnails", "large", name, NULL);
-  g_autoptr(GdkPixbuf) p = load_cached(cached, uri, r->mtime);
-  if (!p)
-    p = make(r->path, cached, uri, r->mtime);
-  if (p) {
+  g_autoptr(GdkPixbuf) p = load_cached(r, cached, uri);
+  if (!p && !abandoned(r))
+    p = make(r, cached, uri);
+  if (p && !abandoned(r)) {
     g_autoptr(GBytes) bytes = gdk_pixbuf_read_pixel_bytes(p);
     r->texture = gdk_memory_texture_new(gdk_pixbuf_get_width(p), gdk_pixbuf_get_height(p),
       gdk_pixbuf_get_has_alpha(p) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8, bytes, gdk_pixbuf_get_rowstride(p));
