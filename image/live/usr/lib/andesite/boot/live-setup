@@ -1,15 +1,19 @@
 #!/bin/sh
 # Prepare the live session from the kernel command line:
-#   desktop         start the desktop after the automatic login
 #   nologin         ask for a login instead (user live, no password)
 #   sshd=PASSWORD   set the live user's password and start the SSH server
 . /usr/lib/andesite/boot/lib
 mkdir -p /run/andesite
 cmdline_has nologin || echo live >/run/andesite/autologin
-if cmdline_has desktop && [ -x /usr/bin/start-desktop ]; then : >/etc/andesite/desktop-autostart; fi
 pw=$(cmdline_get sshd)
 if [ -n "$pw" ]; then
-	echo "live:$pw" | chpasswd -c SHA512
-	dinitctl start --no-wait sshd
+	if ! printf 'live:%s\n' "$pw" | chpasswd -c SHA512; then
+		echo "live-setup: could not set the live user's password" >&2
+		exit 1
+	fi
+	if ! dinitctl start --no-wait sshd; then
+		echo "live-setup: could not start sshd" >&2
+		exit 1
+	fi
 fi
 exit 0
