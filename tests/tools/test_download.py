@@ -222,5 +222,130 @@ sha256=("{sha256(GOOD).hexdigest()}")
         self.assertEqual(self.requests, ["/upstream/" + SOURCE])
 
 
+class PipewireFallbackTests(unittest.TestCase):
+    """Use the real fetch entry point but stand in for curl, with no network."""
+    primary = ("https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/"
+               "1.6.12/pipewire-1.6.12.tar.gz")
+    official = "https://github.com/PipeWire/pipewire/archive/refs/tags/1.6.12.tar.gz"
+    configured = "https://mirror.invalid/pipewire-1.6.12.tar.gz"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+        self.requests = self.path / "requests"
+        self.primary_file = self.path / "primary"
+        self.official_file = self.path / "official"
+        self.configured_file = self.path / "configured"
+        self.good = self.archive("pipewire-1.6.12", b"pinned data")
+        self.repacked = self.archive("pipewire-tag", b"pinned data")
+        self.wrong = self.archive("pipewire-tag", b"other data")
+        self.primary_file.write_bytes(self.good)
+        self.official_file.write_bytes(self.repacked)
+        pin = sha256(repr([("f", "file", sha256(b"pinned data").hexdigest())]).encode()).hexdigest()
+        self.recipe = self.path / "packages/pipewire/recipe.sh"
+        self.recipe.parent.mkdir(parents=True)
+        self.recipe.write_text(f'name=pipewire\nversion=1.6.12\nrelease=2\n'
+                               f'sources=("{self.primary}")\nsha256=("content:{pin}")\n')
+        fake = self.path / "bin/curl"
+        fake.parent.mkdir()
+        fake.write_text(f"""#!/usr/bin/env python3
+import pathlib, sys
+root = pathlib.Path({str(self.path)!r})
+url = sys.argv[-1]
+with (root / "requests").open("a") as log:
+    print(url, file=log)
+names = {{{self.primary!r}: "primary", {self.official!r}: "official", {self.configured!r}: "configured"}}
+source = root / names.get(url, "missing")
+if not source.is_file():
+    print("404", end="")
+    sys.exit(22)
+pathlib.Path(sys.argv[sys.argv.index("-o") + 1]).write_bytes(source.read_bytes())
+print("200", end="")
+""")
+        fake.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{fake.parent}:{os.environ['PATH']}",
+                        ANDESITE_BUILD=str(self.path / "build"),
+                        ANDESITE_PACKAGES=str(self.recipe.parent.parent))
+        self.env.pop("ANDESITE_SOURCE_MIRROR", None)
+        self.dest = self.path / "build/sources/pipewire-1.6.12.tar.gz"
+        self.mismatch = self.dest.with_name(self.dest.name + ".mismatch")
+
+    @staticmethod
+    def archive(top, data):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+            member = tarfile.TarInfo(f"{top}/file")
+            member.size, member.mode = len(data), 0o644
+            tar.addfile(member, io.BytesIO(data))
+        return out.getvalue()
+
+    def fetch(self, *args):
+        return subprocess.run([TOP / "tools/fetch", *args, "pipewire"], env=self.env,
+                              capture_output=True, text=True, timeout=10)
+
+    def assert_requests(self, *urls):
+        self.assertEqual(self.requests.read_text().splitlines(), list(urls))
+        self.assertFalse(list(self.dest.parent.glob("*.part")))
+
+    def test_primary_success_and_cached_fetch_leave_mirror_unused(self):
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.dest.read_bytes(), self.good)
+        self.assertEqual(self.fetch().returncode, 0)
+        self.assert_requests(self.primary)
+
+    def test_official_mirror_recovers_unreadable_primary(self):
+        invalid = b"not an archive"
+        self.primary_file.write_bytes(invalid)
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.dest.read_bytes(), self.repacked)
+        self.assertEqual(self.mismatch.read_bytes(), invalid)
+        self.assert_requests(self.primary, self.official)
+
+    def test_official_mirror_recovers_http_failure(self):
+        self.primary_file.unlink()
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.dest.read_bytes(), self.repacked)
+        self.assertFalse(self.mismatch.exists())
+        self.assert_requests(self.primary, self.official)
+
+    def test_invalid_official_mirror_is_never_cached(self):
+        self.primary_file.write_bytes(b"not an archive")
+        self.official_file.write_bytes(self.wrong)
+        result = self.fetch()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("sha256 mismatch", result.stderr)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.mismatch.read_bytes(), self.wrong)
+        self.assert_requests(self.primary, self.official)
+
+    def test_configured_mirror_retains_precedence(self):
+        self.primary_file.unlink()
+        self.configured_file.write_bytes(self.good)
+        self.env["ANDESITE_SOURCE_MIRROR"] = "https://mirror.invalid"
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.dest.read_bytes(), self.good)
+        self.assert_requests(self.primary, self.configured)
+
+    def test_hash_mode_never_uses_unverified_official_fallback(self):
+        self.primary_file.unlink()
+        result = self.fetch("--hash")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.dest.exists())
+        self.assert_requests(self.primary)
+
+    def test_nonmatching_archive_path_does_not_use_official_fallback(self):
+        other = self.primary.replace("/archive/1.6.12/", "/archive/1.6.11/")
+        self.recipe.write_text(self.recipe.read_text().replace(self.primary, other))
+        result = self.fetch()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.dest.exists())
+        self.assert_requests(other)
+
+
 if __name__ == "__main__":
     unittest.main()

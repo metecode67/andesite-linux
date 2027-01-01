@@ -54,7 +54,12 @@ test: test-image test-tools test-sysuser test-service test-splash
 
 .PHONY: test-tools
 test-tools:
-	for t in tests/tools/test_*.py; do python3 -B $$t || exit 1; done
+	@shopt -s nullglob; tests=(tests/tools/test_*.py); \
+	  (($${#tests[@]})) || { echo 'test-tools: no test modules found' >&2; exit 1; }; \
+	  for t in "$${tests[@]}"; do \
+	    printf '==> test-tools: %s\n' "$$t"; \
+	    python3 -B "$$t" || exit 1; \
+	  done
 
 .PHONY: test-sysuser
 test-sysuser:
