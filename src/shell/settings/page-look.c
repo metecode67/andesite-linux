@@ -281,15 +281,8 @@ static void load_thumb(GtkWidget *button, const char *path)
     wallpaper_preview_async(path, cancel, thumb_loaded, job);
 }
 
-static void add_wallpaper(GtkWidget *flow, const char *path, const char *shown)
+static void append_wallpaper(GtkWidget *flow, const char *path, const char *shown)
 {
-    for (GtkWidget *c = gtk_widget_get_first_child(flow); c; c = gtk_widget_get_next_sibling(c)) {
-        if (!GTK_IS_FLOW_BOX_CHILD(c))
-            continue;
-        GtkWidget *existing = gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(c));
-        if (existing && g_strcmp0(g_object_get_data(G_OBJECT(existing), "path"), path) == 0)
-            return;
-    }
     g_autofree char *base = g_path_get_basename(shown);
     const char *title = *path ? base : "Changes with dark and light";
     GtkWidget *button = andesite_option_new(title), *picture = gtk_picture_new();
@@ -317,6 +310,18 @@ static void add_wallpaper(GtkWidget *flow, const char *path, const char *shown)
     load_thumb(button, shown);
 }
 
+static void add_wallpaper(GtkWidget *flow, const char *path, const char *shown)
+{
+    for (GtkWidget *c = gtk_widget_get_first_child(flow); c; c = gtk_widget_get_next_sibling(c)) {
+        if (!GTK_IS_FLOW_BOX_CHILD(c))
+            continue;
+        GtkWidget *existing = gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(c));
+        if (existing && g_strcmp0(g_object_get_data(G_OBJECT(existing), "path"), path) == 0)
+            return;
+    }
+    append_wallpaper(flow, path, shown);
+}
+
 static void on_file(GObject *source, GAsyncResult *result, gpointer data)
 {
     g_autoptr(GtkWidget) flow = data;
@@ -342,12 +347,9 @@ static void on_choose(GtkButton *button, gpointer flow)
     gtk_file_dialog_open(dialog, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button))), NULL, on_file, g_object_ref(flow));
 }
 
-static gboolean fill_wallpapers(gpointer flow)
+static void fill_wallpaper_dir(GtkWidget *flow, const char *dir)
 {
-    if (!gtk_widget_get_root(GTK_WIDGET(flow)))
-        return G_SOURCE_REMOVE;
     gtk_flow_box_remove_all(GTK_FLOW_BOX(flow));
-    const char *dir = ANDESITE_DATADIR "/backgrounds/andesite";
     g_autoptr(GDir) d = g_dir_open(dir, 0, NULL);
     g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
     const char *name;
@@ -360,13 +362,25 @@ static gboolean fill_wallpapers(gpointer flow)
         /* "Changes with dark and light" is of two pictures in each desktop style; the other two can be chosen too. */
         gboolean dark = g_str_has_suffix(names->pdata[i], "-dark.png"), pair = dark || g_str_has_suffix(names->pdata[i], "-light.png");
         gboolean standard = pair && g_str_has_prefix(names->pdata[i], andesite_is_dock_style() ? "dock-" : "default-");
-        if (!standard || dark)
-            add_wallpaper(flow, standard ? "" : path, path);
+        /* Directory entries are already unique. Only the automatic tile
+         * can have more than one filename for its empty setting value. */
+        if (!standard)
+            append_wallpaper(flow, path, path);
+        else if (dark)
+            add_wallpaper(flow, "", path);
     }
     g_autofree char *now = g_settings_get_string(andesite_settings(), "wallpaper");
-    if (*now && !g_str_has_prefix(now, dir))
+    /* The current file need not be a listed tile, even inside this
+     * directory: the automatic tile has an empty setting, not a path. */
+    if (*now)
         add_wallpaper(flow, now, now);
     mark_wallpaper(flow);
+}
+
+static gboolean fill_wallpapers(gpointer flow)
+{
+    if (gtk_widget_get_root(GTK_WIDGET(flow)))
+        fill_wallpaper_dir(GTK_WIDGET(flow), ANDESITE_DATADIR "/backgrounds/andesite");
     return G_SOURCE_REMOVE;
 }
 

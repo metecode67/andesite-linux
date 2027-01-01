@@ -4,6 +4,45 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+/* A chooser may select a fixed copy of the automatic style's background, or
+ * a path sharing the catalog's prefix without being one of its entries. */
+static void check_reopened_selection(GtkWidget *flow, const char *dir, GdkPixbuf *pixbuf)
+{
+    g_autofree char *catalog = g_build_filename(dir, "andesite", NULL);
+    g_autofree char *neighbor = g_build_filename(dir, "andesite-extra", NULL);
+    g_autofree char *automatic = g_build_filename(catalog, "default-dark.png", NULL);
+    g_autofree char *listed = g_build_filename(catalog, "dock-light.png", NULL);
+    g_autofree char *custom = g_build_filename(neighbor, "picture.png", NULL);
+    g_assert_cmpint(g_mkdir(catalog, 0700), ==, 0);
+    g_assert_cmpint(g_mkdir(neighbor, 0700), ==, 0);
+    const char *images[] = { automatic, listed, custom };
+    for (gsize i = 0; i < G_N_ELEMENTS(images); i++)
+        g_assert_true(gdk_pixbuf_save(pixbuf, images[i], "png", NULL, NULL));
+    const struct { const char *path; guint tiles; } cases[] = {
+        { "", 2 }, { listed, 2 }, { automatic, 3 }, { custom, 3 },
+    };
+    g_settings_set_string(andesite_settings(), "desktop-style", "taskbar");
+    for (gsize i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_settings_set_string(andesite_settings(), "wallpaper", cases[i].path);
+        fill_wallpaper_dir(flow, catalog);
+        guint count = 0, selected = 0;
+        for (GtkWidget *c = gtk_widget_get_first_child(flow); c; c = gtk_widget_get_next_sibling(c)) {
+            GtkWidget *button = gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(c));
+            if (gtk_widget_has_css_class(button, "selected")) {
+                g_assert_cmpstr(g_object_get_data(G_OBJECT(button), "path"), ==, cases[i].path);
+                selected++;
+            }
+            count++;
+        }
+        g_assert_cmpuint(selected, ==, 1);
+        g_assert_cmpuint(count, ==, cases[i].tiles);
+    }
+    for (gsize i = 0; i < G_N_ELEMENTS(images); i++)
+        g_assert_cmpint(g_unlink(images[i]), ==, 0);
+    g_assert_cmpint(g_rmdir(neighbor), ==, 0);
+    g_assert_cmpint(g_rmdir(catalog), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_setenv("GSETTINGS_BACKEND", "memory", TRUE);
@@ -52,6 +91,7 @@ int main(int argc, char **argv)
     g_signal_emit_by_name(big, "clicked");
     g_autofree char *chosen = g_settings_get_string(andesite_settings(), "wallpaper");
     g_assert_cmpstr(chosen, ==, large);
+    check_reopened_selection(flow, dir, pixbuf);
     gtk_window_destroy(GTK_WINDOW(window));
     g_assert_cmpint(g_unlink(small), ==, 0);
     g_assert_cmpint(g_unlink(large), ==, 0);
