@@ -124,7 +124,11 @@ GRUB is installed for both BIOS and UEFI, so the disk starts in either kind of
 computer. Unless a manual layout provides a swap partition or you set `SWAP=0`,
 swap is a file, `/swapfile`. With the default `SWAP=auto` it is sized from RAM
 and free space, at most 4 GiB; a number sets its size in MiB if there is room.
-With encryption it is encrypted too.
+With encryption it is encrypted too. On a kept root file system the installer
+will not overwrite an existing `/swapfile`. Move it first, or set `SWAP=0` and
+configure swap yourself. On Btrfs an active swap file prevents snapshots of its
+containing subvolume. Use a swap partition if you snapshot `/` or if the file
+cannot be allocated on one device with the `single` data profile.
 
 ### Your own partitions
 
