@@ -46,7 +46,13 @@ void flow_go(Flow *f, guint page)
 		p->enter(f);
 	/* The focus stays on the button, so nothing else tells that the page has changed. */
 	g_autofree char *spoken = g_strjoin(". ", _(p->title), p->lead ? _(p->lead) : NULL, NULL);
-	andesite_say(f->window, spoken);
+	if (gtk_widget_get_mapped(GTK_WIDGET(f->window))) {
+		g_object_set_data(G_OBJECT(f->window), "flow-say", NULL);
+		andesite_say(f->window, spoken);
+	} else {
+		/* The first page is built before the window is shown; say it once mapped. */
+		g_object_set_data_full(G_OBJECT(f->window), "flow-say", g_steal_pointer(&spoken), g_free);
+	}
 }
 
 void flow_next(Flow *f)
@@ -71,6 +77,13 @@ gboolean flow_close_request(GtkWindow *w, Flow *f)
 
 static void destroyed(GtkWidget *w, Flow *f) { g_cancellable_cancel(f->cancel); }
 
+static void announced(GtkWidget *window, gpointer data)
+{
+	g_autofree char *text = g_object_steal_data(G_OBJECT(window), "flow-say");
+	if (text)
+		andesite_say(window, text);
+}
+
 Flow *flow_new(GtkApplication *app, const FlowPage *pages, guint n, gboolean assistant)
 {
 	Flow *f = g_new0(Flow, 1);
@@ -83,6 +96,7 @@ Flow *flow_new(GtkApplication *app, const FlowPage *pages, guint n, gboolean ass
 	gtk_window_set_default_size(f->window, 880, 680);
 	g_signal_connect(f->window, "close-request", G_CALLBACK(flow_close_request), f);
 	g_signal_connect(f->window, "destroy", G_CALLBACK(destroyed), f);
+	g_signal_connect(f->window, "map", G_CALLBACK(announced), NULL);
 
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	f->head = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
