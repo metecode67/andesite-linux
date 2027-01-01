@@ -45,7 +45,9 @@ static guint select_later(GtkWidget *box, guint index)
 	return last_source;
 }
 
-static void chosen(Flow *flow, guint index) { chosen_count++; }
+static guint chosen_count, chosen_index;
+
+static void chosen(Flow *flow, guint index) { chosen_count++; chosen_index = index; }
 
 static GtkWidget *find_widget(GtkWidget *widget, GType type)
 {
@@ -136,6 +138,59 @@ static void iterate(void)
 	g_usleep(1000);
 }
 
+static void test_activate_and_hidden_select(void)
+{
+	const char *titles[] = { "Berlin", "New York", "Tokyo", NULL };
+	const char *details[] = { "Germany", "United States", "Japan", NULL };
+	Flow flow = {0};
+	g_autoptr(GtkWidget) box = g_object_ref_sink(choice_list(&flow, titles, details, chosen));
+	GtkWidget *entry = find_widget(box, GTK_TYPE_SEARCH_ENTRY);
+	GtkWidget *view = find_widget(box, GTK_TYPE_LIST_VIEW);
+	g_assert_nonnull(entry);
+	g_assert_nonnull(view);
+	GtkSingleSelection *sel = GTK_SINGLE_SELECTION(gtk_list_view_get_model(GTK_LIST_VIEW(view)));
+	GListModel *model = G_LIST_MODEL(sel);
+
+	/* Enter chooses the first visible row; Tokyo is the only match for "t". */
+	gtk_editable_set_text(GTK_EDITABLE(entry), "t");
+	g_signal_emit_by_name(entry, "search-changed");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 1);
+	g_assert_cmpuint(gtk_single_selection_get_selected(sel), ==, GTK_INVALID_LIST_POSITION);
+	chosen_count = chosen_index = 0;
+	g_signal_emit_by_name(entry, "activate");
+	g_assert_cmpuint(chosen_count, ==, 1);
+	g_assert_cmpuint(chosen_index, ==, 2);
+	g_assert_cmpuint(gtk_single_selection_get_selected(sel), ==, 0);
+
+	/* A programmatic selection hidden by a stale search clears the filter. */
+	gtk_editable_set_text(GTK_EDITABLE(entry), "Berlin");
+	g_signal_emit_by_name(entry, "search-changed");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 1);
+	chosen_count = 0;
+	guint scheduled_before = scheduled;
+	choice_list_select(box, 1);
+	g_assert_cmpuint(scheduled, ==, scheduled_before + 1);
+	g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(entry)), ==, "");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 3);
+	g_assert_cmpuint(gtk_single_selection_get_selected(sel), ==, 1);
+	GObject *item = gtk_single_selection_get_selected_item(sel);
+	g_assert_nonnull(item);
+	g_assert_cmpuint(GPOINTER_TO_UINT(g_object_get_data(item, "index")), ==, 1);
+	g_assert_cmpuint(chosen_count, ==, 0);
+	for (int i = 0; i < 200; i++)
+		iterate();
+	g_assert_cmpuint(gtk_single_selection_get_selected(sel), ==, 1);
+	g_assert_cmpuint(chosen_count, ==, 0);
+
+	/* Enter with no visible rows does nothing. */
+	gtk_editable_set_text(GTK_EDITABLE(entry), "zzzz");
+	g_signal_emit_by_name(entry, "search-changed");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 0);
+	chosen_count = 0;
+	g_signal_emit_by_name(entry, "activate");
+	g_assert_cmpuint(chosen_count, ==, 0);
+}
+
 int main(void)
 {
 	adw_init();
@@ -199,6 +254,8 @@ int main(void)
 	g_object_unref(box);
 	gtk_window_destroy(GTK_WINDOW(window));
 	g_assert_cmpuint(chosen_count, ==, 0);
+
+	test_activate_and_hidden_select();
 
 	g_print("ok\n");
 	return 0;
