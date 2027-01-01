@@ -240,6 +240,16 @@ GPU a program will choose on a computer with more than one. A QEMU boot using
 virtual graphics or the safe, non-accelerated menu entry checks the fallback,
 not physical GPU performance.
 
+If the optional `vulkan-tools` package is already installed, run
+`timeout 15s vulkaninfo --summary` as your normal user in the active desktop
+session. Note each device's `deviceName`, `deviceType`, `apiVersion` and driver
+name/version where reported, not the device or driver UUIDs. A
+`PHYSICAL_DEVICE_TYPE_CPU` device, such as Mesa's lavapipe, uses the processor.
+An enumerated hardware device does not establish which GPU an application uses
+or whether it can present frames. A failed or timed-out Vulkan query does not
+rule out working OpenGL acceleration. For performance, record the application's
+own selected device and frame times; do not force a device just for the report.
+
 If the optional `vainfo` package is already installed, run
 `timeout 15s vainfo --display wayland` as your normal user in the active
 desktop session. It reports the initialized VA-API driver's version and
