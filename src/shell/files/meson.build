@@ -1,5 +1,5 @@
-files_exe = executable('andesite-files',
-  'main.c', 'window.c', 'view.c', 'jobs.c', 'ops.c', 'archive.c', 'thumbs.c', 'properties.c', 'prefs.c', 'name-sort.c',
+files_common = files('window.c', 'view.c', 'jobs.c', 'ops.c', 'archive.c', 'thumbs.c', 'properties.c', 'prefs.c', 'name-sort.c')
+files_exe = executable('andesite-files', 'main.c', files_common,
   dependencies: [andesite_dep], install: true)
 
 install_data('org.andesite.Files.desktop', install_dir: get_option('datadir') / 'applications')
@@ -12,6 +12,10 @@ test('file operations', executable('test-ops', 'test-ops.c', 'ops.c', dependenci
   protocol: 'tap', timeout: 300)
 test('name sorting', executable('test-name-sort', 'test-name-sort.c', 'name-sort.c', dependencies: gio), protocol: 'tap')
 if desktop_tests
+  batch_test = executable('test-open-batch', 'test-open-batch.c',
+    objects: files_exe.extract_objects(files_common), dependencies: [andesite_dep])
+  test('Files window opening batches', test_session, args: [batch_test], env: [
+    'GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data', 'G_DEBUG=fatal-criticals'], timeout: 45)
   properties_test = executable('test-properties', 'test-properties.c', 'properties.c', dependencies: [andesite_dep])
   test('properties counting', test_session, args: [properties_test], env: ['G_DEBUG=fatal-criticals'], timeout: 45)
   jobs_test = executable('test-jobs', 'test-jobs.c', 'jobs.c', 'ops.c', dependencies: [andesite_dep])

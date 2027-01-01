@@ -16,6 +16,8 @@ typedef struct { char *location, *select; gboolean not_local; } OpenLocation;
 
 typedef struct _OpenRequest OpenRequest;
 
+static const char pending_windows[] = "files-windows-to-open";
+
 typedef struct {
   OpenRequest *request;
   GFile *file;
@@ -27,6 +29,8 @@ struct _OpenRequest {
   GtkApplication *app;
   GPtrArray *items;       /* OpenItem */
   guint pending;
+  GArray *locations;
+  guint next_window;
 };
 
 static void open_item_free(OpenItem *item)
@@ -37,19 +41,36 @@ static void open_item_free(OpenItem *item)
   g_free(item);
 }
 
-static void show_opens(GtkApplication *app, GArray *open)
+static void open_request_free(OpenRequest *r)
 {
-  for (guint i = 0; i < open->len; i++) {
-    OpenLocation *o = &g_array_index(open, OpenLocation, i);
-    FilesWindow *w = files_window_new(app);
-    files_window_open(w, o->location, o->select);
-    if (o->not_local)
-      andesite_toast(GTK_WIDGET(w), "Files can only show folders of this computer");
-    gtk_window_present(GTK_WINDOW(w));
-    g_free(o->location);
-    g_free(o->select);
-  }
-  g_array_free(open, TRUE);
+  g_array_unref(r->locations);
+  g_application_release(G_APPLICATION(r->app));
+  g_object_unref(r->app);
+  g_free(r);
+}
+
+/* Present one window, then let input, drawing and other open requests run.
+ * Share one idle across requests: concurrent ShowItems calls must not make
+ * one window each in the same main-context dispatch. */
+static gboolean present_next(gpointer data)
+{
+  GtkApplication *app = data;
+  GQueue *queue = g_object_get_data(G_OBJECT(app), pending_windows);
+  OpenRequest *r = g_queue_peek_head(queue);
+  OpenLocation *o = &g_array_index(r->locations, OpenLocation, r->next_window++);
+  FilesWindow *w = files_window_new(app);
+  files_window_open(w, o->location, o->select);
+  if (o->not_local)
+    andesite_toast(GTK_WIDGET(w), "Files can only show folders of this computer");
+  gtk_window_present(GTK_WINDOW(w));
+  g_free(o->location);
+  g_free(o->select);
+  if (r->next_window == r->locations->len)
+    open_request_free(g_queue_pop_head(queue));
+  if (!g_queue_is_empty(queue))
+    return G_SOURCE_CONTINUE;
+  g_object_set_data(G_OBJECT(app), pending_windows, NULL);
+  return G_SOURCE_REMOVE;
 }
 
 static void finish_open(OpenRequest *r)
@@ -90,11 +111,21 @@ static void finish_open(OpenRequest *r)
       g_array_append_val(open, o);
     }
   }
-  show_opens(r->app, open);
-  g_application_release(G_APPLICATION(r->app));
-  g_object_unref(r->app);
-  g_ptr_array_unref(r->items);
-  g_free(r);
+  g_clear_pointer(&r->items, g_ptr_array_unref);
+  r->locations = open;
+  if (!open->len) {
+    open_request_free(r);
+    return;
+  }
+  GQueue *queue = g_object_get_data(G_OBJECT(r->app), pending_windows);
+  if (!queue) {
+    queue = g_queue_new();
+    g_object_set_data_full(G_OBJECT(r->app), pending_windows, queue, (GDestroyNotify)g_queue_free);
+    /* Input must run first; sharing GTK's redraw priority lets both pending
+     * frames and explicit window requests run before background idle work. */
+    g_idle_add_full(GDK_PRIORITY_REDRAW, present_next, g_object_ref(r->app), g_object_unref);
+  }
+  g_queue_push_tail(queue, r);
 }
 
 static void open_item_queried(GObject *source, GAsyncResult *res, gpointer data)
