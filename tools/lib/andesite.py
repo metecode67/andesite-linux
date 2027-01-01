@@ -577,6 +577,13 @@ def candidate_urls(url, filename, *, pinned):
         upstream_name = os.path.basename(urllib.parse.urlsplit(url).path)
         if upstream_name and upstream_name != cache_name and (pinned or upstream_name == filename):
             urls.append(base + upstream_name)
+    # PipeWire publishes a mirror on GitHub. The archive may be repacked, so
+    # retain the original filename and pin, and try it only for verified fetches
+    # of the matching stable tag. Keep an explicitly configured mirror first.
+    tag = re.fullmatch(r"https://gitlab[.]freedesktop[.]org/pipewire/pipewire/-/archive/"
+                       r"([0-9]+[.][0-9]+[.][0-9]+)/pipewire-\1[.]tar[.]gz", url)
+    if pinned and tag:
+        urls.append(f"https://github.com/PipeWire/pipewire/archive/refs/tags/{tag[1]}.tar.gz")
     return urls
 
 

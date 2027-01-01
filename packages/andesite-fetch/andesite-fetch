@@ -93,10 +93,20 @@ done </proc/meminfo
 gib $((total - avail)); used=$gibbed
 gib "$total"; totalg=$gibbed
 add Memory "$used of $totalg"
-if command -v df >/dev/null && { read -r _; read -r _ size used _; } < <(df -kP / 2>/dev/null) && [[ $size =~ ^[0-9]+$ ]]; then
-	gib "$used"; used=$gibbed
-	gib "$size"; sizeg=$gibbed
-	add "Disk /" "$used of $sizeg"
+if command -v df >/dev/null &&
+	{ read -r _; read -r -a fields; } < <(LC_ALL=C df -kP / 2>/dev/null) &&
+	wait "$!"; then
+	# The filesystem name can contain spaces. The last five fields on the
+	# POSIX data row are size, used, available, capacity and mount point (/).
+	count=${#fields[@]}
+	if ((count >= 6)) && [[ ${fields[count-1]} == / ]]; then
+		size=${fields[count-5]} used=${fields[count-4]}
+		if [[ $size =~ ^[0-9]+$ && $used =~ ^[0-9]+$ ]]; then
+			gib "$((10#$used))"; used=$gibbed
+			gib "$((10#$size))"; sizeg=$gibbed
+			add "Disk /" "$used of $sizeg"
+		fi
+	fi
 fi
 
 if [[ -n $reset ]]; then
