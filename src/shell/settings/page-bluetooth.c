@@ -12,7 +12,7 @@ typedef struct {
     GDBusProxy *adapter;
     GDBusNodeInfo *agent_info;
     guint agent_id, idle, scan_retry;
-    gboolean updating;
+    gboolean updating, view_dirty;
     /* Discovery state: scan_session stays true from StartDiscovery until our
      * client stops (or Start fails), including while either call is pending.
      * scan_generation invalidates replies that belong to an old adapter/owner. */
@@ -487,31 +487,41 @@ static gboolean do_refresh(gpointer data)
 {
     Bt *bt = data;
     bt->idle = 0;
-    group_clear(bt->paired);
-    group_clear(bt->found);
     GList *objects = bt->manager ? g_dbus_object_manager_get_objects(bt->manager) : NULL;
-    GDBusProxy *adapter = NULL;
+    g_autoptr(GDBusProxy) adapter = NULL;
     for (GList *l = objects; l; l = l->next) {
         g_autoptr(GDBusInterface) iface = g_dbus_object_get_interface(l->data, BLUEZ ".Adapter1");
-        if (iface && !adapter)
+        if (!iface)
+            continue;
+        /* Keep the current adapter while it exists; enumeration order is
+         * not stable. A removed/re-added adapter at the same path has a
+         * different proxy and no longer owns the prior discovery session. */
+        if (G_DBUS_PROXY(iface) == bt->adapter) {
+            g_set_object(&adapter, bt->adapter);
+            break;
+        }
+        if (!adapter)
             adapter = G_DBUS_PROXY(g_steal_pointer(&iface));
     }
-    gboolean same_adapter = adapter && bt->adapter &&
-        g_str_equal(g_dbus_proxy_get_object_path(adapter), g_dbus_proxy_get_object_path(bt->adapter));
-    if (same_adapter) {
-        if (adapter != bt->adapter) {
-            g_clear_object(&bt->adapter);
-            bt->adapter = adapter;
-        } else {
-            g_clear_object(&adapter);
-        }
-    } else {
-        if (bt->adapter || adapter)
-            scan_reset(bt);
-        g_clear_object(&bt->adapter);
-        bt->adapter = adapter;
+    if (adapter != bt->adapter) {
+        scan_reset(bt);
+        g_set_object(&bt->adapter, adapter);
     }
     gboolean on = prop_bool(bt->adapter, "Powered");
+    if (!on)
+        scan(bt, FALSE);
+    gboolean mapped = gtk_widget_get_mapped(bt->page);
+    if (!mapped) {
+        /* Reconcile discovery ownership above even while hidden. Rebuild
+         * rows only when they can be shown. */
+        bt->view_dirty = TRUE;
+        g_list_free_full(objects, g_object_unref);
+        return G_SOURCE_REMOVE;
+    }
+
+    bt->view_dirty = FALSE;
+    group_clear(bt->paired);
+    group_clear(bt->found);
     for (GList *l = objects; on && l; l = l->next) {
         g_autoptr(GDBusInterface) device = g_dbus_object_get_interface(l->data, BLUEZ ".Device1");
         g_autoptr(GDBusInterface) battery = g_dbus_object_get_interface(l->data, BLUEZ ".Battery1");
@@ -528,9 +538,7 @@ static gboolean do_refresh(gpointer data)
     gtk_widget_set_visible(GTK_WIDGET(bt->none), bt->adapter == NULL);
     gtk_widget_set_visible(GTK_WIDGET(bt->paired), paired && paired->len);
     gtk_widget_set_visible(GTK_WIDGET(bt->found), on);
-    if (!on)
-        scan(bt, FALSE);
-    else if (gtk_widget_get_mapped(bt->page))
+    if (on)
         scan(bt, TRUE);
     return G_SOURCE_REMOVE;
 }
@@ -582,7 +590,17 @@ static void on_manager(GObject *source, GAsyncResult *result, gpointer data)
     refresh(bt);
 }
 
-static void on_map(GtkWidget *page, Bt *bt) { scan(bt, TRUE); }
+static void on_map(GtkWidget *page, Bt *bt)
+{
+    if (bt->view_dirty || bt->idle || !bt->adapter) {
+        bt->scan_want = TRUE;
+        if (bt->scan_retry && bt->scan_retry_stop)
+            cancel_scan_retry(bt);
+        refresh(bt);
+    } else {
+        scan(bt, TRUE);
+    }
+}
 static void on_unmap(GtkWidget *page, Bt *bt) { scan(bt, FALSE); }
 
 static void bt_free(gpointer p)

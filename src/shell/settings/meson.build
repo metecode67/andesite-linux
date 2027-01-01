@@ -53,3 +53,10 @@ if desktop_tests
   test('settings slider keyfile', test_session, args: [slider_ui_test], timeout: 45,
        env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'])
 endif
+
+if desktop_tests
+  bluetooth_refresh_test = executable('test-bluetooth-refresh', 'test-bluetooth-refresh.c', 'rows.c',
+    dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
+  test('settings bluetooth refresh', test_session, args: [bluetooth_refresh_test],
+    env: ['G_DEBUG=fatal-criticals'], timeout: 30)
+endif
