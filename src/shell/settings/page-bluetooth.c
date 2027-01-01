@@ -11,8 +11,14 @@ typedef struct {
     GDBusObjectManager *manager;
     GDBusProxy *adapter;
     GDBusNodeInfo *agent_info;
-    guint agent_id, idle;
-    gboolean updating, scanning;
+    guint agent_id, idle, scan_retry;
+    gboolean updating;
+    /* Discovery state: scan_session stays true from StartDiscovery until our
+     * client stops (or Start fails), including while either call is pending.
+     * scan_generation invalidates replies that belong to an old adapter/owner. */
+    gboolean scan_want, scan_session, scan_starting, scan_stopping;
+    gboolean scan_retry_stop;
+    guint scan_failures, scan_generation;
 } Bt;
 
 static const char agent_xml[] =
@@ -264,26 +270,246 @@ static void add_device(Bt *bt, GDBusProxy *device, GDBusProxy *battery)
     group_track(paired ? bt->paired : bt->found, row);
 }
 
+typedef struct { GtkWidget *page; GDBusProxy *adapter; guint generation; gboolean on; } ScanCall;
+
+static void cancel_scan_retry(Bt *bt)
+{
+    g_clear_handle_id(&bt->scan_retry, g_source_remove);
+    bt->scan_retry_stop = FALSE;
+}
+
+static gboolean scan_wanted(Bt *bt)
+{
+    return bt->scan_want && bt->adapter && gtk_widget_get_mapped(bt->page) && prop_bool(bt->adapter, "Powered");
+}
+
+static void scan_reset(Bt *bt)
+{
+    cancel_scan_retry(bt);
+    bt->scan_generation++;
+    bt->scan_want = FALSE;
+    bt->scan_session = FALSE;
+    bt->scan_starting = FALSE;
+    bt->scan_stopping = FALSE;
+    bt->scan_failures = 0;
+}
+
+static void scan_invalidate(Bt *bt)
+{
+    gboolean pending = bt->scan_session || bt->scan_starting || bt->scan_stopping || bt->scan_retry;
+    cancel_scan_retry(bt);
+    bt->scan_session = FALSE;
+    bt->scan_starting = FALSE;
+    bt->scan_stopping = FALSE;
+    bt->scan_failures = 0;
+    if (pending)
+        bt->scan_generation++;
+}
+
+static void on_scan(GObject *source, GAsyncResult *result, gpointer data);
+
+static void scan_call(Bt *bt, gboolean on)
+{
+    ScanCall *call = g_new0(ScanCall, 1);
+    call->page = g_object_ref(bt->page);
+    call->adapter = g_object_ref(bt->adapter);
+    call->generation = bt->scan_generation;
+    call->on = on;
+    g_dbus_proxy_call(bt->adapter, on ? "StartDiscovery" : "StopDiscovery", NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, on_scan, call);
+}
+
+static void start_discovery(Bt *bt)
+{
+    if (!scan_wanted(bt) || bt->scan_session || bt->scan_starting || bt->scan_stopping || bt->scan_retry)
+        return;
+    bt->scan_session = TRUE;
+    bt->scan_starting = TRUE;
+    scan_call(bt, TRUE);
+}
+
+static void stop_discovery(Bt *bt)
+{
+    if (!bt->adapter || !bt->scan_session || bt->scan_stopping)
+        return;
+    if (!prop_bool(bt->adapter, "Powered")) {
+        scan_invalidate(bt);
+        return;
+    }
+    bt->scan_stopping = TRUE;
+    scan_call(bt, FALSE);
+}
+
+static gboolean retry_scan(gpointer data)
+{
+    Bt *bt = data;
+    gboolean stop = bt->scan_retry_stop;
+    bt->scan_retry = 0;
+    bt->scan_retry_stop = FALSE;
+    if (!bt->adapter)
+        return G_SOURCE_REMOVE;
+    if (stop) {
+        if (!scan_wanted(bt) && bt->scan_session && !bt->scan_starting && !bt->scan_stopping)
+            stop_discovery(bt);
+    } else if (scan_wanted(bt) && !bt->scan_session && !bt->scan_starting && !bt->scan_stopping) {
+        start_discovery(bt);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void schedule_scan_retry(Bt *bt, gboolean stop)
+{
+    if (bt->scan_retry && bt->scan_retry_stop == stop)
+        return;
+    if (bt->scan_retry)
+        cancel_scan_retry(bt);
+    bt->scan_retry_stop = stop;
+    bt->scan_failures++;
+    guint delay = MIN(1000u * bt->scan_failures, 5000u);
+    bt->scan_retry = g_timeout_add(delay, retry_scan, bt);
+}
+
+static gboolean stop_was_inactive(const char *remote, const GError *error)
+{
+    if (remote && (g_str_equal(remote, "org.bluez.Error.NotReady") || g_str_equal(remote, "org.bluez.Error.DoesNotExist")))
+        return TRUE;
+    return error && error->message && strstr(error->message, "No discovery started") != NULL;
+}
+
+static void on_scan(GObject *source, GAsyncResult *result, gpointer data)
+{
+    ScanCall *call = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = g_dbus_proxy_call_finish(G_DBUS_PROXY(source), result, &error);
+    GtkWidget *page = call->page;
+    Bt *bt = g_object_get_data(G_OBJECT(page), "bt");
+    if (!bt || call->generation != bt->scan_generation) {
+        g_object_unref(call->page);
+        g_object_unref(call->adapter);
+        g_free(call);
+        return;
+    }
+    g_autofree char *remote = error ? g_dbus_error_get_remote_error(error) : NULL;
+    if (error)
+        g_dbus_error_strip_remote_error(error);
+    if (call->on) {
+        bt->scan_starting = FALSE;
+        if (reply) {
+            bt->scan_session = TRUE;
+            bt->scan_failures = 0;
+            if (!scan_wanted(bt)) {
+                if (prop_bool(bt->adapter, "Powered")) {
+                    cancel_scan_retry(bt);
+                    if (!bt->scan_stopping)
+                        stop_discovery(bt);
+                } else {
+                    bt->scan_session = FALSE;
+                    cancel_scan_retry(bt);
+                }
+            }
+        } else if (error) {
+            g_message("bluetooth: StartDiscovery: %s", error->message);
+            bt->scan_session = FALSE;
+            cancel_scan_retry(bt);
+            if (scan_wanted(bt) && !bt->scan_stopping)
+                schedule_scan_retry(bt, FALSE);
+        }
+    } else {
+        bt->scan_stopping = FALSE;
+        if (reply) {
+            bt->scan_session = FALSE;
+            bt->scan_failures = 0;
+            if (bt->scan_retry && bt->scan_retry_stop)
+                cancel_scan_retry(bt);
+            if (scan_wanted(bt) && !bt->scan_starting)
+                start_discovery(bt);
+        } else if (error) {
+            g_message("bluetooth: StopDiscovery: %s", error->message);
+            if (stop_was_inactive(remote, error)) {
+                bt->scan_session = FALSE;
+                if (bt->scan_retry && bt->scan_retry_stop)
+                    cancel_scan_retry(bt);
+                if (scan_wanted(bt) && !bt->scan_starting)
+                    start_discovery(bt);
+            } else if (bt->scan_session || bt->scan_starting) {
+                bt->scan_session = TRUE;
+                if (!scan_wanted(bt) && !bt->scan_starting)
+                    schedule_scan_retry(bt, TRUE);
+            } else if (scan_wanted(bt) && !bt->scan_starting) {
+                schedule_scan_retry(bt, FALSE);
+            }
+        }
+    }
+    g_object_unref(call->page);
+    g_object_unref(call->adapter);
+    g_free(call);
+}
+
 static void scan(Bt *bt, gboolean on)
 {
-    if (!bt->adapter || on == bt->scanning || (on && !prop_bool(bt->adapter, "Powered")))
+    if (!on) {
+        gboolean was_want = bt->scan_want;
+        bt->scan_want = FALSE;
+        if (was_want)
+            bt->scan_failures = 0;
+        if (!bt->adapter || !prop_bool(bt->adapter, "Powered")) {
+            if (bt->scan_session || bt->scan_starting || bt->scan_stopping || bt->scan_retry)
+                scan_invalidate(bt);
+            return;
+        }
+        if (bt->scan_retry && !bt->scan_retry_stop)
+            cancel_scan_retry(bt);
+        if (!bt->scan_session && !bt->scan_starting && !bt->scan_stopping) {
+            cancel_scan_retry(bt);
+            return;
+        }
+        if (!bt->scan_stopping)
+            stop_discovery(bt);
         return;
-    bt->scanning = on;
-    g_dbus_proxy_call(bt->adapter, on ? "StartDiscovery" : "StopDiscovery", NULL, 0, -1, NULL, NULL, NULL);
+    }
+    bt->scan_want = TRUE;
+    if (!scan_wanted(bt))
+        return;
+    if (bt->scan_session || bt->scan_starting || bt->scan_stopping) {
+        if (bt->scan_retry && bt->scan_retry_stop)
+            cancel_scan_retry(bt);
+        return;
+    }
+    if (bt->scan_retry) {
+        if (bt->scan_retry_stop)
+            cancel_scan_retry(bt);
+        else
+            return; /* a failed StartDiscovery is still in backoff */
+    }
+    start_discovery(bt);
 }
 
 static gboolean do_refresh(gpointer data)
 {
     Bt *bt = data;
     bt->idle = 0;
-    g_clear_object(&bt->adapter);
     group_clear(bt->paired);
     group_clear(bt->found);
     GList *objects = bt->manager ? g_dbus_object_manager_get_objects(bt->manager) : NULL;
+    GDBusProxy *adapter = NULL;
     for (GList *l = objects; l; l = l->next) {
-        g_autoptr(GDBusInterface) adapter = g_dbus_object_get_interface(l->data, BLUEZ ".Adapter1");
-        if (adapter && !bt->adapter)
-            bt->adapter = G_DBUS_PROXY(g_steal_pointer(&adapter));
+        g_autoptr(GDBusInterface) iface = g_dbus_object_get_interface(l->data, BLUEZ ".Adapter1");
+        if (iface && !adapter)
+            adapter = G_DBUS_PROXY(g_steal_pointer(&iface));
+    }
+    gboolean same_adapter = adapter && bt->adapter &&
+        g_str_equal(g_dbus_proxy_get_object_path(adapter), g_dbus_proxy_get_object_path(bt->adapter));
+    if (same_adapter) {
+        if (adapter != bt->adapter) {
+            g_clear_object(&bt->adapter);
+            bt->adapter = adapter;
+        } else {
+            g_clear_object(&adapter);
+        }
+    } else {
+        if (bt->adapter || adapter)
+            scan_reset(bt);
+        g_clear_object(&bt->adapter);
+        bt->adapter = adapter;
     }
     gboolean on = prop_bool(bt->adapter, "Powered");
     for (GList *l = objects; on && l; l = l->next) {
@@ -303,8 +529,8 @@ static gboolean do_refresh(gpointer data)
     gtk_widget_set_visible(GTK_WIDGET(bt->paired), paired && paired->len);
     gtk_widget_set_visible(GTK_WIDGET(bt->found), on);
     if (!on)
-        bt->scanning = FALSE;
-    if (on && gtk_widget_get_mapped(bt->page))
+        scan(bt, FALSE);
+    else if (gtk_widget_get_mapped(bt->page))
         scan(bt, TRUE);
     return G_SOURCE_REMOVE;
 }
@@ -328,7 +554,7 @@ static void on_props(GDBusObjectManagerClient *m, GDBusObjectProxy *o, GDBusProx
 static void on_owner(GDBusObjectManagerClient *manager, GParamSpec *pspec, Bt *bt)
 {
     g_autofree char *owner = g_dbus_object_manager_client_get_name_owner(manager);
-    bt->scanning = FALSE;
+    scan_reset(bt);
     if (owner)
         register_agent(bt);
     refresh(bt);
@@ -365,6 +591,7 @@ static void bt_free(gpointer p)
     close_question(bt);
     if (bt->idle)
         g_source_remove(bt->idle);
+    cancel_scan_retry(bt);
     if (bt->manager) {
         if (bt->agent_id)
             g_dbus_connection_unregister_object(g_dbus_object_manager_client_get_connection(G_DBUS_OBJECT_MANAGER_CLIENT(bt->manager)), bt->agent_id);
