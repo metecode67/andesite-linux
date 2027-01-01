@@ -6,6 +6,6 @@ Exec=andesite-software %U
 Icon=org.andesite.Software
 Categories=System;PackageManager;GTK;
 Keywords=apps;install;update;uninstall;remove;store;packages;
-MimeType=application/x-quarry-package;x-scheme-handler/andesite-software;
+MimeType=application/x-quarry-package;application/vnd.debian.binary-package;application/vnd.appimage;application/x-iso9660-appimage;application/x-executable;application/x-pie-executable;x-scheme-handler/andesite-software;
 StartupNotify=true
 DBusActivatable=false

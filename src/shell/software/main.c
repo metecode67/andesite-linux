@@ -113,7 +113,8 @@ static void show_window(GtkApplication *app)
     if (!ui.window) {
         create_window(app);
         g_object_add_weak_pointer(G_OBJECT(ui.window), (gpointer *)&ui.window);
-    }
+    } else
+        foreign_load(); /* the daily check may have brought a new list */
     gtk_window_present(ui.window);
 }
 
@@ -194,7 +195,7 @@ int main(int argc, char **argv)
         { "search", 0, 0, G_OPTION_ARG_STRING, NULL, "Search for something", "TEXT" },
         { "updates", 0, 0, G_OPTION_ARG_NONE, NULL, "Show updates", NULL },
         { "installed", 0, 0, G_OPTION_ARG_NONE, NULL, "Show what is installed", NULL },
-        { G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_FILENAME_ARRAY, NULL, NULL, "[FILE.qpk]" },
+        { G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_FILENAME_ARRAY, NULL, NULL, "[FILE.qpk or FILE.deb]" },
         { NULL }
     };
     static const GActionEntry actions[] = { { "refresh", on_refresh_action } };

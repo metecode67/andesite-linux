@@ -134,6 +134,39 @@ must be available. `--repo-dir` is only for `install`, cannot be combined with
 When two repositories have a package of the same name, the first one wins, even
 for a versioned request; a later repository cannot shadow the first copy.
 
+### Repositories that a helper fills
+
+A repository can offer packages that are only made when somebody wants them, out of another
+distribution's. [Programs from other distributions](foreign.md) works like that. Two more keys
+in its `.repo` file, which belong together, say so:
+
+```
+url = file:///var/lib/quarry-debian/repo
+foreign = debian
+helper = /usr/lib/quarry/debian/helper.py
+```
+
+`foreign = debian` gives this repository all names that begin with `debian-`, and no others.
+`helper` is run as root with
+
+* `sync`, when the indexes are refreshed: it puts packages for what has a newer version
+  into the directory;
+* `prepare NAME…`, before such a name or a `.deb` file is installed: the same, for the names
+  (without `debian-`) and for the full paths of files. `requested` in the directory says
+  what the files are called;
+* `clean`, after an installation: packages that are installed are no longer needed.
+
+It is run only for a real installation on the running system: not with `--root`, and not for
+`--dry-run`. If it fails, nothing is installed; a `sync` goes on with the other repositories.
+
+Quarry trusts such a repository less than others. Whatever its index or its packages say, they
+have no install script, no setuid or setgid file and nothing that others can write to; they cannot
+provide, replace or conflict with a name outside their own; and they have no file in places that the
+system starts something from, or where Andesite's own libraries are. `src/quarry/foreign.c`
+is the list. Where such a package and one of Andesite's own have the same file, that is no conflict:
+Andesite's file is the one that stays, also when its package comes later. If that package is
+removed again, its file is left for the other one, which gets its own back when it is reinstalled.
+
 ## Trust
 
 The index `andesite.db` is signed with Ed25519 (`andesite.db.sig`) and carries

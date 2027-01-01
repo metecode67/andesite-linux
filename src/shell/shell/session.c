@@ -11,6 +11,7 @@
  *   andesite-session greeter PROGRAM [ARG...]   the login screen's session; ends with the program
  */
 #include "session.h"
+#include "portal.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <gio/gdesktopappinfo.h>
@@ -242,6 +243,7 @@ static void mirror(void)
     g_autoptr(GSettingsSchema) schema = NULL;
     g_object_get(gnome, "settings-schema", &schema, NULL);
     g_settings_set_string(gnome, "color-scheme", session_is_dark() ? "prefer-dark" : "prefer-light");
+    portal_write_gtk3(session_is_dark());
     g_settings_set_double(gnome, "text-scaling-factor", g_settings_get_double(s, "text-scale"));
     g_settings_set_boolean(gnome, "enable-animations", g_settings_get_boolean(s, "animations"));
     g_settings_set_string(gnome, "cursor-theme", "Andesite");
@@ -356,6 +358,8 @@ static int inside(void)
     gnome = settings_if_installed("org.gnome.desktop.interface");
     gnome_windows = settings_if_installed("org.gnome.desktop.wm.preferences");
     reconfigure(NULL);
+    if (gnome)
+        portal_start(session_bus, gnome);
     config_apply_displays();
     g_signal_connect(session_settings(), "changed", G_CALLBACK(on_setting), NULL);
     g_timeout_add_seconds(60, on_quarter, NULL);
@@ -467,9 +471,17 @@ static int outer(char **argv)
         g_setenv("XDG_SESSION_TYPE", "wayland", TRUE);
         g_setenv("XDG_CURRENT_DESKTOP", "Andesite", TRUE);
         g_setenv("XCURSOR_THEME", "Andesite", FALSE);
-        g_setenv("GDK_BACKEND", "wayland", FALSE);
-        g_setenv("QT_QPA_PLATFORM", "wayland", FALSE);
-        g_setenv("SDL_VIDEODRIVER", "wayland", FALSE);
+        /* Wayland first. Programs from elsewhere that can only do X11 get Xwayland: labwc listens for
+         * them, and starts it for the first one. It need not be installed yet when the session starts. */
+        g_setenv("GDK_BACKEND", "wayland,x11", FALSE);
+        g_setenv("QT_QPA_PLATFORM", "wayland;xcb", FALSE);
+        g_setenv("SDL_VIDEODRIVER", "wayland,x11", FALSE);
+        g_setenv("ELECTRON_OZONE_PLATFORM_HINT", "auto", FALSE);
+        g_setenv("WLR_XWAYLAND", "/usr/bin/Xwayland", FALSE);
+        /* Qt's programs take colours, fonts and file dialogs from GTK. Programs made with libadwaita read the
+         * settings themselves, which takes less time than asking the session's portal. */
+        g_setenv("QT_QPA_PLATFORMTHEME", "gtk3", FALSE);
+        g_setenv("ADW_DISABLE_PORTAL", "1", FALSE);
         g_setenv("MOZ_ENABLE_WAYLAND", "1", FALSE);
         graphics_environment();
         int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);

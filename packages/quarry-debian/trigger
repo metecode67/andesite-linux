@@ -1,0 +1,4 @@
+path = usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/
+path = usr/lib/x86_64-linux-gnu/gtk-3.0/
+path = usr/share/i18n/
+run = /usr/lib/quarry/debian/helper.py generate

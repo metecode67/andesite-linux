@@ -175,6 +175,15 @@ address.
 .Ql required
 (default) or
 .Ql optional .
+.It Li foreign , helper
+For a directory that a program fills with packages made from another
+distribution's.
+.Li foreign
+is the word that the names of all its packages begin with, and
+.Li helper
+the full path of the program.
+Such packages cannot have install scripts, setuid files, or files in the
+places that the system starts something from.
 .El
 .Pp
 Files are read in alphabetical order and the first repository that has a

@@ -73,6 +73,8 @@ pkg *pkg_parse(const char *text, size_t len, const char *what)
 			p->csize = number(v, what);
 		else if (!strcmp(line, "reason"))
 			p->explicit_ = !strcmp(v, "explicit");
+		else if (!strcmp(line, "foreign"))
+			p->foreign = true;
 	}
 	if (!p->name || !name_ok(p->name))
 		die("%s: bad or missing package name", what);

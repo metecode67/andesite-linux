@@ -88,6 +88,10 @@ find there on a pull request of theirs instead of opening your own.
   (`src/quarry`), the desktop shell (`src/shell/shell`) and the start of the system
   (`packages/andesite-init`, `packages/andesite-initramfs`) have just had a full round of
   fixes. Start from the newest `main` there, and only with something that is still wrong in it.
+* **1 January 2027:** programs from other distributions and AppImages (`src/debian`,
+  `src/quarry/foreign.c`, `packages/quarry-debian`, `gnupg` and its libraries, Xwayland in
+  `wlroots` and `labwc`, and their pages in `src/shell/software`) are being built. Read
+  [docs/foreign.md](docs/foreign.md) first. It replaces the drafts on `codex/cross-*`.
 * **Free:** recipes of packages, documentation, the small programs in `src/shell/apps`.
 
 ### The website
@@ -115,7 +119,7 @@ Without root and without an image, from the root of the repository:
 ```sh
 make host
 make lint
-make test-image test-tools test-sysuser test-service test-splash
+make test-image test-tools test-sysuser test-service test-splash test-debian
 make test-installer test-installer-ui test-installer-repo test-initramfs test-boot-tools
 tests/quarry/run.sh
 tools/buildall --dry-run
@@ -143,5 +147,5 @@ Build a package with `sudo tools/buildall NAME`, and the whole system as
 
 [Architecture and recipe format](docs/ARCHITECTURE.md),
 [packaging](docs/packaging.md), [the desktop](docs/shell.md),
-[services and boot](docs/services.md), [accessibility](docs/accessibility.md),
+[services and boot](docs/services.md), [programs from elsewhere](docs/foreign.md), [accessibility](docs/accessibility.md),
 [releases](docs/releasing.md).
