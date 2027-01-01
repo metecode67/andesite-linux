@@ -1719,7 +1719,7 @@ class Builder:
             for name, t in trees.items():
                 elfs += self.scan(name, t)
             if "nostrip" not in r.options:
-                self.strip([p for _, p, _ in elfs])
+                self.strip(elfs)
         made = {n: {"provides": set(), "needs": set()} for n in trees}
         for name, p, info in elfs:
             if info["type"] in ("dyn",) and (info["soname"] or ".so" in p.name):
@@ -1825,7 +1825,9 @@ class Builder:
                     continue
                 seen.add(key)
                 if p.suffix == ".a":
-                    if open(p, "rb").read(8) == b"!<arch>\n":
+                    with open(p, "rb") as f:
+                        archive = f.read(8) == b"!<arch>\n"
+                    if archive:
                         out.append((name, p, {"type": "ar", "needed": [], "soname": None, "runpath": ""}))
                     continue
                 info = elf_info(p)
@@ -1833,11 +1835,11 @@ class Builder:
                     out.append((name, p, info))
         return out
 
-    def strip(self, paths):
+    def strip(self, elfs):
         groups = {"--strip-all": [], "--strip-unneeded": [], "--strip-debug": []}
-        for p in paths:
-            info = elf_info(p)
-            if info is None or info["type"] == "rel":
+        # The staged files are unchanged since scan(); reuse the parsed metadata.
+        for _, p, info in elfs:
+            if info["type"] in ("ar", "rel"):
                 mode = "--strip-debug"
             elif info["type"] == "other":
                 continue
