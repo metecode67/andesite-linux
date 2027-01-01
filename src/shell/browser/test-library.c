@@ -116,16 +116,22 @@ static guint count_rows(GtkWidget *list)
     return n;
 }
 
-static void test_library_batches_long_history(void)
+static GtkApplication *app;
+
+static gboolean test_app_window(GtkWidget **window)
 {
-    g_autoptr(AdwApplication) app = adw_application_new(NULL, G_APPLICATION_NON_UNIQUE);
-    g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
-    GtkWidget *window = GTK_WIDGET(adw_application_window_new(GTK_APPLICATION(app)));
-    gtk_window_set_default_size(GTK_WINDOW(window), 700, 600);
-    gtk_window_present(GTK_WINDOW(window));
+    *window = GTK_WIDGET(adw_application_window_new(app));
+    gtk_window_set_default_size(GTK_WINDOW(*window), 700, 600);
+    gtk_window_present(GTK_WINDOW(*window));
     while (g_main_context_iteration(NULL, FALSE))
         ;
+    return TRUE;
+}
 
+static void test_library_batches_long_history(void)
+{
+    GtkWidget *window;
+    g_assert_true(test_app_window(&window));
     library_show((BrowserWindow *)window, "history");
     AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
     g_assert_nonnull(dialog);
@@ -158,16 +164,45 @@ static void test_library_batches_long_history(void)
     g_assert_cmpuint(batches, >, 1);
     g_assert_cmpfloat(slowest_ms, <, 150.0);
 
-    /* Closing while rows are still pending must not leave a callback behind. */
     gtk_window_destroy(GTK_WINDOW(window));
     while (g_main_context_iteration(NULL, FALSE))
         ;
+}
+
+static void test_close_while_rows_pending(void)
+{
+    GtkWidget *window;
+    g_assert_true(test_app_window(&window));
+    library_show((BrowserWindow *)window, "history");
+    AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
+    g_assert_nonnull(dialog);
+    GtkWidget *list = find_history_list(GTK_WIDGET(dialog));
+    g_assert_nonnull(list);
+
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (count_rows(list) == 0 && g_get_monotonic_time() < deadline) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    g_assert_cmpuint(count_rows(list), >, 0);
+    g_assert_cmpuint(count_rows(list), <, ENTRY_COUNT);
+
+    /* Destroy the dialog and window while more row batches are queued. */
+    gtk_window_destroy(GTK_WINDOW(window));
+    gint64 end = g_get_monotonic_time() + 300 * G_TIME_SPAN_MILLISECOND;
+    while (g_get_monotonic_time() < end)
+        g_main_context_iteration(NULL, FALSE);
 }
 
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     adw_init();
+    app = GTK_APPLICATION(adw_application_new(NULL, G_APPLICATION_NON_UNIQUE));
+    g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
     g_test_add_func("/library/long-history-batches", test_library_batches_long_history);
-    return g_test_run();
+    g_test_add_func("/library/close-while-pending", test_close_while_rows_pending);
+    int result = g_test_run();
+    g_object_unref(app);
+    return result;
 }
