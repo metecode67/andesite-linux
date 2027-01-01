@@ -80,12 +80,12 @@ class ReaderOutput(unittest.TestCase):
             events.append(("checked", vm.name))
 
         with tempfile.TemporaryDirectory(prefix="reader probe ") as tmp, patch.dict(g, {
-            "VM": lambda work, name, **kw: Guest(work, name, events, audible, **kw),
             "SLOW": 1, "time": SimpleNamespace(monotonic=lambda: clock, time=lambda: clock, sleep=sleep),
             "wait_desktop": Mock(), "clicker": Mock(return_value=Mock()), "install": Mock(),
             "check_first_start_desktop": user_check, "power_off_seen": Mock(), "say": Mock(),
         }):
-            ctx = SimpleNamespace(iso="desktop.iso", disk=lambda *_: "disk")
+            ctx = SimpleNamespace(iso="desktop.iso", disk=lambda *_: "disk",
+                                  vm=lambda work, name, **kw: Guest(work, name, events, audible, **kw))
             if audible:
                 boot[name](ctx, Path(tmp))
             else:

@@ -36,6 +36,17 @@ as a supported device.
 | Suspend / resume | Not tested | |
 | Installation and boot from the installed disk | Not tested | |
 
+## Optional graphics performance details
+
+- Renderer / EGL driver (hardware or software, if checked):
+- Display resolution and refresh rate:
+- Video codec and resolution, decoder actually in use, dropped output frames
+  and CPU time (if checked):
+
+See the [graphics performance checks](https://github.com/metecode67/andesite-linux/blob/main/docs/desktop.md#checking-graphics-performance).
+A working display or virtual-machine boot is not proof of accelerated graphics.
+Leave untested fields blank; do not install extra packages just for a report.
+
 ## Problems (if any)
 
 What were you doing, and what did you expect to happen? What happened instead?

@@ -124,6 +124,60 @@ from disk. If you have edits, the editor asks before replacing them. Cancel
 to keep working, or use Ctrl+Shift+S to save a separate copy. A failed reload
 leaves the open document and its undo history in place.
 
+### Comparing responsiveness
+
+Compare two Andesite builds on **each** computer, old or new, before comparing
+results across machines. Record the release/ISO or source commit, live or
+installed session, CPU, GPU, RAM, storage type, display resolution and refresh
+rate, desktop style, AC or battery power, and the Power mode in Settings (if
+shown). Keep these and the workload the same for both runs. Do not change
+renderer or CPU policy settings, disable security features or thermal limits,
+or compare a VM with a physical computer as if they were the same hardware.
+Power mode, when shown, requests a firmware or CPU energy preference; it does
+not specify a fixed clock speed.
+
+These are interactive tests, not GPU utilization or frame-latency measurements.
+System Monitor shows total CPU usage and per-thread bars: one busy thread can
+be a bottleneck without a high total. Low idle CPU usage is normal.
+
+Use a non-personal test file. This creates a new private temporary directory
+and a repeatable 100,000-line, 3.4 MB text file before timing anything:
+
+```sh
+bench=$(mktemp -d) &&
+    LC_ALL=C awk 'BEGIN {
+        for (i=1; i<=100000; i++) printf "Andesite desktop test line %06d\n", i
+    }' > "$bench/lines.txt" &&
+    printf '%s\n' "$bench/lines.txt"
+```
+
+1. After a fresh login and creating the fixture, close other apps and allow two
+   minutes to settle. Open System Monitor (Ctrl+Shift+Esc), select Resources
+   and observe Processor and Memory for one minute. Record typical and peak
+   values, plus swap use, CPU speed and temperature when shown. Keep Resources
+   visible during both sets of timed trials, or close it for both if there is
+   too little room on the screen (report only idle resource readings then).
+2. Open Text Editor and use Open to choose the printed path. Time from the Open
+   confirmation to the document being displayed and responsive. Keep the first
+   open after login separate; close the document and repeat five times for warm
+   runs. Report the median and slowest of those five, and any visible stalls.
+3. Repeat the five warm runs with a non-sensitive local video playing in the
+   native media player (mpv). Use a clip long enough to cover each trial and
+   restart it before the next one. Keep the same clip, window size and player
+   options. Switch between editor and player with Alt+Tab ten times after each
+   open; note visible pauses, playback interruptions, and resource readings
+   if the monitor is visible.
+   Compare the warm loaded results with the warm results without playback.
+   Skip this part if you have no comparable local clip.
+
+Use the same timing method (a stopwatch is enough for delays large enough to
+measure with it). Report the actual elapsed times, not estimated frame rates.
+Repeat after a fresh login to account for variation, and stop if there are
+overheating symptoms or hardware warnings. Report actual results,
+including failures, in a
+[hardware report](https://github.com/metecode67/andesite-linux/issues/new?template=hardware-report.md).
+Do not include personal files or unreviewed logs.
+
 ## Web browser
 
 Web Browser (`andesite-browser`) is built on WebKitGTK. Web pages run in
@@ -164,6 +218,63 @@ r300), NVIDIA (nouveau) and virtual cards (virgl, svga), and llvmpipe, which
 draws on the processor. `eglinfo -B` from the package `mesa-demos` tells which one is
 in use. Programs that use Vulkan pull in `vulkan-loader` and with it `mesa-vulkan`
 (Intel, AMD, virtual cards and the processor; there is no Vulkan for NVIDIA).
+
+### Checking graphics performance
+
+A working picture alone does not tell whether a GPU is doing the drawing. From
+a terminal in the desktop session, as your normal user, run:
+
+```sh
+timeout 15s /usr/lib/andesite/gpu-check
+printf 'GPU probe exit: %s\n' "$?"
+eglinfo -B  # optional: from mesa-demos, if already available
+```
+
+A probe exit of 0 means that at least one render node made a usable OpenGL ES
+context without a recognized software renderer. Exit 1 means the probe did not
+find one; 124 means it timed out. Other failures are worth noting, too. If
+`eglinfo` is available, record its EGL driver and renderer names (including
+the platform). Names such as llvmpipe indicate CPU rendering. Neither a render
+node nor a successful probe measures utilization, frame time or the particular
+GPU a program will choose on a computer with more than one. A QEMU boot using
+virtual graphics or the safe, non-accelerated menu entry checks the fallback,
+not physical GPU performance.
+
+For video, mpv is already included in the desktop. If you have a local,
+non-sensitive video clip at least one minute long, compare software decoding
+with automatically selected hardware decoding. Use Bash in the terminal:
+
+```sh
+clip='/path/to/your/local-video.mp4'
+for mode in no auto; do
+    printf '\nRequested decoder: %s\n' "$mode"
+    time mpv --no-config --hwdec="$mode" --framedrop=vo --length=60 \
+        --term-status-msg='hwdec=${hwdec-current} output-drops=${frame-drop-count}' \
+        "$clip"
+done
+```
+
+The status line reports the decoder actually in use (`no` is software) and
+frames dropped by mpv's video output. Note the final counters and the user and
+system CPU times printed by Bash. The requested hardware mode may fall back
+to software: support depends on the actual GPU, driver and video codec, not
+just OpenGL acceleration. This comparison measures playback, not the peak
+throughput or power consumption of the entire computer.
+
+Run the same clip at the same window size or full-screen resolution at least
+three times per mode; alternate which mode goes first, keeping the power mode,
+display refresh rate, background work and cooling conditions as similar as
+possible. Compare the typical CPU time and dropped frames, not just a single
+run. A useful desktop should have low idle work and use available resources when
+a workload needs them; constant 100% CPU or GPU use is not itself a speed goal.
+
+In a hardware report, include the ISO or commit, CPU/GPU, memory, live or
+installed session, renderer, display mode, and video codec/resolution if tested.
+Mark acceleration separately from basic display success. By default the live
+system does not include the dedicated NVIDIA firmware in its running filesystem
+(the installer can use it if available in the medium's repository), so results can differ
+after installation. Do not install or change firmware just for a report. Do not
+include private paths, video data or unredacted logs.
 
 ## Sound
 

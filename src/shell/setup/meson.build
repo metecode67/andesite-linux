@@ -11,7 +11,7 @@ if desktop_tests
   close_test = executable('test-installer-close', 'test-installer-close.c', link_with: setup_common, dependencies: [andesite_dep])
   test('installer close request', test_session, args: [close_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
   choice_test = executable('test-choice', 'test-choice.c', link_with: setup_common,
-    dependencies: [andesite_dep], link_args: ['-Wl,--wrap=g_timeout_add'])
+    dependencies: [andesite_dep], link_args: ['-Wl,--wrap=g_timeout_add', '-Wl,--wrap=g_str_tokenize_and_fold'])
   test('setup choice', test_session, args: [choice_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
   wifi_test = executable('test-assistant-wifi', 'test-assistant-wifi.c', '../greeter/client.c',
     link_with: setup_common, dependencies: [andesite_dep], link_args: ['-Wl,--wrap=andesite_call'])
