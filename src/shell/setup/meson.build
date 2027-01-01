@@ -10,6 +10,10 @@ if desktop_tests
   test('setup pages', test_session, args: [page_test], env: ['G_DEBUG=fatal-criticals'], timeout: 60)
   close_test = executable('test-installer-close', 'test-installer-close.c', link_with: setup_common, dependencies: [andesite_dep])
   test('installer close request', test_session, args: [close_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
+  flow_test = executable('test-flow-announce', 'test-flow-announce.c', link_with: setup_common,
+    dependencies: [andesite_dep], link_args: ['-Wl,--wrap=andesite_say'])
+  test('setup first announcement', test_session, args: [flow_test],
+    env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data', 'G_DEBUG=fatal-criticals'], timeout: 30)
   choice_test = executable('test-choice', 'test-choice.c', link_with: setup_common,
     dependencies: [andesite_dep], link_args: ['-Wl,--wrap=g_timeout_add', '-Wl,--wrap=g_str_tokenize_and_fold'])
   test('setup choice', test_session, args: [choice_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
