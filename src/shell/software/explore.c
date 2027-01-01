@@ -441,7 +441,9 @@ GtkWidget *search_new(void)
     s->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     GtkWidget *scroll = page_scroller(s->box, 1000);
     g_object_set_data_full(G_OBJECT(scroll), "search", s, search_owner_free);
-    store_watch(s->box, search_fill, s);
+    /* The scroller owns Search. A toolkit-held reference can keep its
+     * child box alive after the scroller and Search have gone away. */
+    store_watch(scroll, search_fill, s);
     return scroll;
 }
 

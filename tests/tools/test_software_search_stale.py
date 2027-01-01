@@ -246,9 +246,14 @@ static gboolean test_subprocess_finish(GSubprocess *subprocess, GAsyncResult *re
 typedef void (*AndesiteFunc)(gpointer);
 static AndesiteFunc watch_fn;
 static gpointer watch_data;
+static void unwatch(gpointer data, GObject *gone)
+{
+    watch_fn = NULL;
+    watch_data = NULL;
+}
 static void store_watch(gpointer lifetime, AndesiteFunc fn, gpointer data)
 {
-    (void)lifetime;
+    g_object_weak_ref(G_OBJECT(lifetime), unwatch, NULL);
     watch_fn = fn;
     watch_data = data;
     fn(data);
@@ -372,7 +377,13 @@ int main(void)
     search_set_text(page, "fourth");
     pump(180);
     CHECK(n_calls == 4 && n_foreign == 4, "fourth query did not start both searches");
+    /* GTK and accessibility may retain the child after the scroller (which
+     * owns Search) has been destroyed. A store watch must not outlive that
+     * owner even while the pending jobs still hold Search. */
+    GtkWidget *held_child = g_object_ref(s->box);
     g_object_unref(page);
+    CHECK(!watch_fn && !watch_data, "store watcher outlived its Search owner");
+    g_object_unref(held_child);
     /* The page is gone; delivering its pending callbacks must only release Search. */
     g_autoptr(GVariant) after_destroy = reply_with_name("after-destroy");
     deliver_call(3, after_destroy, NULL);
