@@ -1,0 +1,14 @@
+# Temporary, on this branch alone: fetch every source with the new tools/fetch
+name: Try the downloads
+on: { push: { branches: [claude/trial-downloads] } }
+permissions: { contents: read }
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          s=$(date +%s); rc=0; tools/fetch > log 2>&1 || rc=$?
+          echo "::notice title=fetch::exit $rc after $(( $(date +%s) - s )) s, $(ls build/sources | wc -l) files, $(du -sm build/sources | cut -f1) MB"
+          echo "::notice title=warnings::$(grep -E '^(warning|error)' log | cut -c1-200 | head -30 | sed 's/$/%0A/' | tr -d '\n')"
