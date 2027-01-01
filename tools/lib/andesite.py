@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import types
 import urllib.parse
@@ -85,7 +86,7 @@ def make_dirs():
 
 
 @contextlib.contextmanager
-def lock(name, shared=False, wait_msg=None):
+def lock(name, shared=False, wait_msg=None, cancel=None):
     LOCKS.mkdir(parents=True, exist_ok=True)
     with open(LOCKS / name, "a") as f:
         kind = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
@@ -94,7 +95,22 @@ def lock(name, shared=False, wait_msg=None):
         except BlockingIOError:
             if wait_msg:
                 say(wait_msg)
-            fcntl.flock(f, kind)
+            if cancel is None:
+                fcntl.flock(f, kind)
+            else:
+                # An independent fetch/build may own this lock. Don't wait for
+                # its download to finish after the current command is stopped.
+                delay = 0.002
+                while True:
+                    cancel.wait(delay)
+                    delay = min(delay * 2, 0.05)
+                    try:
+                        fcntl.flock(f, kind | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        pass
+        if cancel is not None:
+            cancel.check()
         yield
 
 
@@ -629,9 +645,29 @@ def content_hash(archive=None, *, fileobj=None):
     return hashlib.sha256(repr(sorted(entries)).encode()).hexdigest()
 
 
-def source_hash(path, content):
+class _FetchReader:
+    """Check for interruption between reads without changing what is hashed."""
+    def __init__(self, fileobj, cancel):
+        self.fileobj = fileobj
+        self.cancel = cancel
+
+    def __getattr__(self, name):
+        return getattr(self.fileobj, name)
+
+    def read(self, *args):
+        self.cancel.check()
+        return self.fileobj.read(*args)
+
+    def readinto(self, buf):
+        self.cancel.check()
+        return self.fileobj.readinto(buf)
+
+
+def source_hash(path, content, *, cancel=None):
     """What a recipe's sha256 entry is compared with: of the file, or with "content:" of what is in it."""
     with open_archive(path) as archive:
+        if cancel is not None:
+            archive = _FetchReader(archive, cancel)
         if content:
             return CONTENT + (content_hash(fileobj=archive) or "unreadable")
         return hashlib.file_digest(archive, "sha256").hexdigest()
@@ -642,7 +678,49 @@ QUICK = ("--connect-timeout", "10", "--speed-limit", "250000", "--speed-time", "
 PATIENT = ("--connect-timeout", "30", "--speed-limit", "500", "--speed-time", "60", "--retry", "2")
 
 
-def download(url, dest, want=None):
+class FetchControl:
+    """Cancel this command's transfer children and interrupt retry/lock waits."""
+
+    def __init__(self):
+        self.stopped = threading.Event()
+        self.mutex = threading.Lock()
+        self.children = set()
+
+    def check(self):
+        if self.stopped.is_set():
+            raise KeyboardInterrupt
+
+    def wait(self, seconds):
+        if self.stopped.wait(seconds):
+            raise KeyboardInterrupt
+
+    def cancel(self):
+        # Serialize with launching a child, so a late transfer cannot escape.
+        with self.mutex:
+            self.stopped.set()
+            for child in self.children:
+                child.kill()
+
+    def curl(self, args):
+        with self.mutex:
+            self.check()
+            child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.children.add(child)
+        try:
+            with child:
+                out, err = child.communicate()
+        finally:
+            with self.mutex:
+                self.children.discard(child)
+        self.check()
+        # The foreground process group may receive Ctrl-C before the main
+        # thread unwinds its executor. A stopped curl isn't a failed mirror.
+        if child.returncode in (-signal.SIGINT, -signal.SIGTERM, -signal.SIGHUP):
+            raise KeyboardInterrupt
+        return subprocess.CompletedProcess(args, child.returncode, out, err)
+
+
+def download(url, dest, want=None, *, cancel=None):
     part = dest.with_name(f".{dest.name}.{os.getpid()}.part")
     bad = dest.with_name(dest.name + ".mismatch")
     mismatched = False
@@ -651,14 +729,16 @@ def download(url, dest, want=None):
         """(hash of what came, or None; how often this server may be asked in all)"""
         nonlocal mismatched
         # Not --fail-with-body: an error page must never become a source.
-        r = subprocess.run(["curl", "-fsSL", "--proto", "=https,http,ftp", *options,
-                            "-w", "%{http_code}", "-o", str(part), "--", u],
-                           capture_output=True, text=True)
+        args = ["curl", "-fsSL", "--proto", "=https,http,ftp", *options,
+                "-w", "%{http_code}", "-o", str(part), "--", u]
+        r = cancel.curl(args) if cancel is not None else subprocess.run(args, capture_output=True, text=True)
         code = r.stdout.strip()
         if r.returncode:
             warn(f"{u}: {r.stderr.strip()}")
             return None, {"403": 0, "404": 0, "410": 0, "429": 6}.get(code, 3)
-        got = source_hash(part, want.startswith(CONTENT) if want else generated(url))
+        got = source_hash(part, want.startswith(CONTENT) if want else generated(url), cancel=cancel)
+        if cancel is not None:
+            cancel.check()
         if want is None or got == want:
             part.replace(dest)
             return got, 0
@@ -693,7 +773,10 @@ def download(url, dest, want=None):
                     break
                 if tries > 3:
                     say("rate limited (429), waiting a minute")
-                    time.sleep(60)
+                    if cancel is not None:
+                        cancel.wait(60)
+                    else:
+                        time.sleep(60)
         if mismatched:
             raise Error(f"cannot download a verified source for {url}: sha256 mismatch; "
                         f"last invalid download kept as {bad.name}")
@@ -702,23 +785,28 @@ def download(url, dest, want=None):
         part.unlink(missing_ok=True)
 
 
-def fetch(recipe, verify=True):
+def fetch(recipe, verify=True, *, cancel=None):
     make_dirs()
     result = []
     for fn, url, want in recipe.source_list():
+        if cancel is not None:
+            cancel.check()
         if url is None:
             result.append((recipe.dir / fn, None))
             continue
         dest = SOURCES / fn
-        with lock("src." + fn, wait_msg=f"waiting for another download of {fn}"):
-            got = source_hash(dest, want.startswith(CONTENT) if verify else generated(url)) if dest.exists() else None
+        with lock("src." + fn, wait_msg=f"waiting for another download of {fn}", cancel=cancel):
+            content = want.startswith(CONTENT) if verify else generated(url)
+            got = source_hash(dest, content, cancel=cancel) if dest.exists() else None
+            if cancel is not None:
+                cancel.check()
             if got is not None and verify and got != want:
                 bad = dest.with_name(dest.name + ".mismatch")
                 dest.rename(bad)
                 warn(f"{fn} in build/sources has the wrong sha256; moved to {bad.name}, fetching again")
                 got = None
             if got is None:
-                got = download(url, dest, want if verify else None)
+                got = download(url, dest, want if verify else None, cancel=cancel)
         result.append((dest, got))
     return result
 

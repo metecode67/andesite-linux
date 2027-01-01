@@ -15,15 +15,17 @@ def main():
     ap.add_argument("--hash", action="store_true",
                     help="do not verify; print the sha256=(...) array to put in the recipe")
     a = ap.parse_args()
+    cancel = andesite.FetchControl()
 
     def fetch(name):
         """(whether it worked, hash text to print)"""
         try:
+            cancel.check()
             r = andesite.Recipe(name)
             if a.hash:
                 n = sum(1 for s in r.vars["sources"] if "://" in s)
                 r.vars["sha256"] = ["0" * 64] * n
-            files = andesite.fetch(r, verify=not a.hash)
+            files = andesite.fetch(r, verify=not a.hash, cancel=cancel)
             if a.hash:
                 sums = [h for _, h in files if h]
                 return True, "sha256=(" + "\n        ".join(f'"{h}"' for h in sums) + ")"
@@ -35,12 +37,16 @@ def main():
     names = a.name or andesite.all_recipes()
     # One slow server must not hold up the others. Printed hashes stay in order.
     failed = []
-    with ThreadPoolExecutor(4) as pool:
+    pool = ThreadPoolExecutor(4)
+    try:
         for name, (ok, hashes) in zip(names, pool.map(fetch, names)):
             if hashes is not None:
                 print(hashes)
             if not ok:
                 failed.append(name)
+    finally:
+        cancel.cancel()
+        pool.shutdown(wait=True, cancel_futures=True)
     if failed:
         raise andesite.Error("failed: " + " ".join(failed))
 
