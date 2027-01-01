@@ -1,6 +1,22 @@
 #!/bin/sh
 # labwc watches this primary client, so it ends even if the greeter crashes.
 status=0
-andesite-session greeter "$@" || status=$?
+# Keep the terminal on stdin even though the child is asynchronous so signals can
+# be forwarded; andesite-session greeter inherits stdin for the greeter program.
+exec 3<&0
+# A background child gets SIGINT and SIGQUIT ignored from a non-interactive shell;
+# restore their default handling before exec so forwarded signals reach it.
+env --default-signal=INT --default-signal=QUIT andesite-session greeter "$@" <&3 3<&- &
+child=$!
+exec 3<&-
+trap 'kill -TERM "$child" 2>/dev/null' TERM
+trap 'kill -INT "$child" 2>/dev/null' INT
+trap 'kill -HUP "$child" 2>/dev/null' HUP
+while :; do
+	wait "$child"
+	status=$?
+	kill -0 "$child" 2>/dev/null || break
+done
+trap - TERM INT HUP
 printf '%s\n' "$status" >"${ANDESITE_GREETER_STATUS_FILE:?}" || exit 1
 exit "$status"
