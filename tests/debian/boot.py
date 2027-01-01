@@ -12,6 +12,7 @@ import json
 import platform
 from pathlib import Path
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -95,6 +96,8 @@ def f4_inputs(a):
                    "acceleration": "KVM" if SLOW == 1 else "TCG"},
             "host": {"system": platform.system(), "machine": platform.machine(),
                      "kernel": platform.release()},
+            "isolation": ("disposable live guest; app starts with live UID, which has passwordless doas; "
+                          "apps of that UID can also write the guest serial evidence channel"),
             "meaning": "observations only; screenshots and last words need review, not a compatibility pass"}
 
 
@@ -143,33 +146,69 @@ def f4_context(vm, graphics=False):
                   check=False)[-6000:]
 
 
-def f4_observe(vm, name, command, seconds):
+def f4_observe(vm, name, command, seconds, state=None, save=lambda: None):
     """A disposable user's isolated command; record observations rather than declaring it works."""
+    state = {} if state is None else state
+    state.update(command=command, observations=[])
+    save()
     work = "/tmp/andesite-f4-" + name
     q = shlex.quote(work)
     wrapper = 'd=$1; shift; echo $$ > "$d/group"; "$@" >"$d/app.log" 2>&1; echo $? > "$d/exit"'
     vm.run(f"mkdir {q}")
     before = vm.screenshot(name + "-before")
+    state["before"] = before.name
+    save()
     vm.run("(setsid sh -c " + shlex.quote(wrapper) + " f4 " + q + " " +
            shlex.join(command) + " </dev/null >/dev/null 2>&1 &)")
-    state = {"command": command, "before": before.name, "observations": []}
+    launch_time = time.monotonic()
+    group = vm.run(f"for n in 1 2 3 4 5; do test -s {q}/group && break; sleep 1; done; cat {q}/group", 10)
+    # Capture the exact session ID once, rather than reread a file which a
+    # same-UID application could later change.
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", group) or not 2 <= int(group) < 2**31:
+        raise Failure(f"{name}: no valid launch group")
+    state["launch_group"] = int(group)
+    save()
+    failed = False
     try:
         # Observe again after the first window, including GNU Radio's later crash.
         for number, delay in enumerate((seconds, 15), 1):
             time.sleep(delay * SLOW)
             picture = vm.screenshot(f"{name}-{number}")
-            status = vm.run(f"if test -f {q}/exit; then printf 'launcher-exit='; cat {q}/exit; "
-                            f"elif test -f {q}/group && kill -0 \"$(cat {q}/group)\" 2>/dev/null; "
-                            "then echo launcher-active; else echo launcher-unobserved; fi", check=False)
-            state["observations"].append({"after_seconds": (seconds + (15 if number == 2 else 0)) * SLOW,
-                                           "picture": picture.name, "launcher": status,
-                                           "last_words": vm.run(f"tail -n 40 {q}/app.log | tail -c 4096", check=False),
-                                           "services": f4_context(vm, graphics=name == "cura" and number == 2)})
+            observation = {"after_seconds": round(time.monotonic() - launch_time, 1),
+                           "picture": picture.name}
+            state["observations"].append(observation)
+            save()
+            observation["launcher"] = vm.run(f"if test -f {q}/exit; then printf 'launcher-exit='; cat {q}/exit; "
+                                             f"elif kill -0 {group} 2>/dev/null; "
+                                             "then echo launcher-active; else echo launcher-unobserved; fi", check=False)
+            save()
+            observation["last_words"] = vm.run(f"tail -n 40 {q}/app.log | tail -c 4096", check=False)
+            save()
+            observation["services"] = f4_context(vm, graphics=name == "cura" and number == 2)
+            save()
+    except BaseException:
+        failed = True
+        raise
     finally:
         # Stop only this launch's session/process group, never a general pkill pattern.
-        vm.run(f"if test -f {q}/group; then p=$(cat {q}/group); "
-               "case $p in ''|*[!0-9]*) :;; *) if test \"$p\" -gt 1; then kill -TERM -- \"-$p\" 2>/dev/null || :; fi;; esac; fi",
-               check=False)
+        try:
+            state["cleanup"] = vm.run(f"p={group}; if kill -0 -- \"-$p\" 2>/dev/null; then "
+                                     "if kill -TERM -- \"-$p\" 2>/dev/null; then "
+                                     "for n in 1 2 3; do kill -0 -- \"-$p\" 2>/dev/null || break; sleep 1; done; "
+                                     "if kill -0 -- \"-$p\" 2>/dev/null; then echo term-pending; else echo group-stopped; fi; "
+                                     "else echo term-failed; fi; else echo group-gone; fi",
+                                     check=False)
+            save()
+            if state["cleanup"] not in ("group-stopped", "group-gone"):
+                state["cleanup_blocked"] = "launch group not confirmed stopped"
+                save()
+                if not failed:
+                    raise Failure(f"{name}: launch group not confirmed stopped")
+        except (Failure, OSError) as e:
+            state["cleanup_blocked"] = str(e)[-1800:]
+            save()
+            if not failed:
+                raise
     return state
 
 
@@ -212,13 +251,21 @@ def f4_main(a):
                     raise Failure("no desktop")
                 time.sleep(2)
             vm.screenshot("0-desktop")
-            # Only the fresh live guest's serial port is changed; the launching shell is unprivileged.
+            # Only the fresh live guest's serial port is changed. The shell
+            # starts as the live UID, which can request passwordless doas.
             vm.key("meta_l", "ret")
             time.sleep(4 * SLOW)
-            vm.type("doas chmod 666 /dev/ttyS0; setsid bash -i </dev/ttyS0 >/dev/ttyS0 2>&1 & disown; exit\n")
+            # A generic graphical frame can be transitional. Prove that a
+            # terminal actually accepts keyboard input before configuring it.
+            marker = "f4-terminal-" + secrets.token_hex(8)
+            vm.type(f"doas sh -c 'printf \"\\n{marker}\\n\" >/dev/ttyS0'\n")
+            vm.expect(rf"^{marker}$", 30)
+            vm.type('doas chown "$(id -u):$(id -g)" /dev/ttyS0 && doas chmod 600 /dev/ttyS0 && '
+                    '(setsid bash -i </dev/ttyS0 >/dev/ttyS0 2>&1 &); exit\n')
             time.sleep(3 * SLOW)
             vm.prepare_shell()
             vm.run('test "$(id -u)" != 0')
+            record["guest_uid"] = vm.run("id")
             vm.run("doas rm -f /etc/quarry.d/0-medium.repo")
             vm.run("pkill -x andesite-welcom || true")
             # Unlike the older broad trial, do not accept an unsigned/mismatched local repository.
@@ -231,6 +278,8 @@ def f4_main(a):
             save()
             for name in record["selected"]:
                 package, candidates, seconds = F4[name]
+                state = record["applications"][name] = {}
+                save()
                 try:
                     if package:
                         f4_guest_command(vm, f"doas quarry --yes install debian-{package}", 600)
@@ -247,16 +296,16 @@ def f4_main(a):
                                          f"http://10.0.2.2:{server.server_port}/f4-cura.AppImage && "
                                          f"printf '%s  /tmp/f4-cura.AppImage\\n' {shlex.quote(a.cura_sha256)} | sha256sum -c", 360)
                         args = ["andesite-appimage", "start", "/tmp/f4-cura.AppImage"]
-                    record["applications"][name] = f4_observe(vm, name, args, seconds)
+                    f4_observe(vm, name, args, seconds, state, save)
                     if package:
-                        record["applications"][name]["installed"] = vm.run(
+                        state["installed"] = vm.run(
                             f"quarry list | grep '^debian-{package} '", check=False)
                     say(f"{name}: observations saved (not a compatibility verdict)")
                 except F4Blocked as e:
-                    record["applications"][name] = {"blocked": str(e)[-1800:]}
+                    state["blocked"] = str(e)[-1800:]
                     say(f"{name}: blocked")
-                except Failure as e:
-                    record["applications"][name] = {"blocked": str(e)[-1800:]}
+                except (Failure, OSError) as e:
+                    state["blocked"] = str(e)[-1800:]
                     # Abort the suite rather than starting another package
                     # manager or GUI command on a lost guest/session.
                     raise
