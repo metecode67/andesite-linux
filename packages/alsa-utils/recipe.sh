@@ -1,6 +1,6 @@
 name=alsa-utils
 version=1.2.16
-release=1
+release=2
 summary="ALSA mixer, player and sound card tools"
 url="https://www.alsa-project.org/"
 license="GPL-2.0-or-later"

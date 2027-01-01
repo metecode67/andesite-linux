@@ -1,6 +1,6 @@
 name=kbd
 version=2.10.0
-release=1
+release=2
 summary="Keyboard maps and fonts for the text console"
 url="https://kbd-project.org/"
 license="GPL-2.0-or-later"
@@ -20,4 +20,10 @@ package() {
 	make DESTDIR="$PKG" install
 	# Maps for other hardware.
 	rm -rf "${PKG:?}"/usr/share/kbd/keymaps/{amiga,atari,mac,sun,ppc}
+	# loadkeys checks the keymaps root before searching subdirectories.
+	# Resolve bare names that occur in several i386 layouts to the standard maps.
+	local keymaps="$PKG/usr/share/kbd/keymaps"
+	ln -s i386/qwerty/es.map.gz "$keymaps/es.map.gz"
+	ln -s i386/qwertz/cz.map.gz "$keymaps/cz.map.gz"
+	ln -s i386/qwerty/trf.map.gz "$keymaps/trf.map.gz"
 }

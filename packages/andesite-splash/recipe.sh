@@ -1,11 +1,11 @@
 name=andesite-splash
 version=$DISTRO_VERSION
-release=5
+release=7
 summary="Boot splash that also asks for disk passphrases"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT AND OFL-1.1"
 sources=("tree::src/splash")
-depends=(andesite-base)
+depends=(andesite-init)
 makedepends=(linux-headers)
 
 build() { make CFLAGS="$CFLAGS" LDFLAGS="$LDFLAGS"; }
