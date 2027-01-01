@@ -17,11 +17,13 @@
 #include <gio/gdesktopappinfo.h>
 #include <glib-unix.h>
 #include <glib/gstdio.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -440,9 +442,40 @@ static int greeter(char **argv)
 
 /* --- The outer process ----------------------------------------------------- */
 
-/* gpu-check sets its own alarm only after main() starts, so a driver that hangs
- * in the dynamic loader or before main must be bounded here as well. */
-#define GPU_CHECK_TIMEOUT_MS 2000
+/* Keep the desktop and greeter on the same outer budget: a slow working
+ * adapter must not pass the login screen and then be rejected at login. */
+#define GPU_CHECK_TIMEOUT_MS 3000
+#define GPU_CHECK_REAP_MS 80
+
+/* Wait without repeated wakeups on kernels with pidfds. An older kernel or
+ * resource limit can refuse a pidfd; retain a bounded wait in that case.
+ * Returns 1 for a successful exit, -1 for failure, and 0 for timeout. */
+static int gpu_check_wait(GPid pid, int fd, gint64 deadline)
+{
+    for (;;) {
+        int status;
+        pid_t done = waitpid(pid, &status, WNOHANG);
+        if (done == pid)
+            return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 1 : -1;
+        if (done < 0 && errno != EINTR)
+            return -1;
+        gint64 left = deadline - g_get_monotonic_time();
+        if (left <= 0)
+            return 0;
+        if (fd >= 0) {
+            struct pollfd p = { .fd = fd, .events = POLLIN };
+            int ready = poll(&p, 1, (int)((left + 999) / 1000));
+            if ((ready < 0 && errno != EINTR) ||
+                (ready > 0 && !(p.revents & (POLLIN | POLLHUP))))
+                fd = -1;
+        } else
+            g_usleep(MIN(left, 10000));
+    }
+}
+
+/* gpu-check may hang even before main() runs (loading a driver). Do not
+ * start GIO worker threads here: outer() still has to set the environment
+ * and exec the session. */
 static gboolean gpu_check_ok(void)
 {
     const char *configured = g_getenv("ANDESITE_GPU_CHECK");
@@ -453,27 +486,21 @@ static gboolean gpu_check_ok(void)
                        G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL | G_SPAWN_DO_NOT_REAP_CHILD,
                        NULL, NULL, &pid, &error))
         return FALSE;
-    gint64 deadline = g_get_monotonic_time() + (gint64)GPU_CHECK_TIMEOUT_MS * 1000;
-    gboolean ok = FALSE;
-    for (;;) {
-        int status = 0;
-        pid_t done = waitpid(pid, &status, WNOHANG);
-        if (done == pid) {
-            ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-            break;
-        }
-        if (done < 0 && errno != EINTR)
-            break;
-        if (g_get_monotonic_time() >= deadline) {
-            kill(pid, SIGKILL);
-            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-                ;
-            break;
-        }
-        g_usleep(10 * 1000);
+    int fd = -1;
+#ifdef SYS_pidfd_open
+    fd = syscall(SYS_pidfd_open, pid, 0);
+#endif
+    int result = gpu_check_wait(pid, fd, g_get_monotonic_time() + (gint64)GPU_CHECK_TIMEOUT_MS * 1000);
+    if (!result) {
+        kill(pid, SIGKILL);
+        /* A driver blocked in the kernel can outlast SIGKILL. Reap ordinary
+         * exits but never wait indefinitely: sessiond reaps orphaned children. */
+        gpu_check_wait(pid, fd, g_get_monotonic_time() + GPU_CHECK_REAP_MS * 1000);
     }
+    if (fd >= 0)
+        close(fd);
     g_spawn_close_pid(pid);
-    return ok;
+    return result == 1;
 }
 
 /* Virtual cards have unreliable cursor planes; without a working graphics processor the CPU draws. */
