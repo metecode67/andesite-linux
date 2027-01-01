@@ -1,14 +1,55 @@
 /* The page of one app or package, installed, available or in a file. */
 #include "software.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+typedef enum { FILE_APPIMAGE, FILE_QPK, FILE_DEB } FileKind;
 
 typedef struct {
     char *package, *file; /* file: the .qpk or .deb this page is about */
+    FileKind kind;
     GtkWidget *box, *buttons, *progress;
     GVariant *details;
     char *error;
     GCancellable *cancel;
     gboolean shown, ask_remove, installing, need_foreign; /* need_foreign: a .deb, and quarry-debian is not here */
 } Page;
+
+static gboolean has_suffix_ci(const char *path, const char *suffix)
+{
+    gsize path_len = strlen(path), suffix_len = strlen(suffix);
+    return path_len >= suffix_len && g_ascii_strcasecmp(path + path_len - suffix_len, suffix) == 0;
+}
+
+/* Identify package files by content so a renamed download still opens correctly; the
+ * case-insensitive suffix is the fallback for a damaged or unreadable package file. */
+static FileKind file_kind(const char *path)
+{
+    unsigned char magic[64];
+    ssize_t n = -1;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd >= 0) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+            do
+                n = read(fd, magic, sizeof magic);
+            while (n < 0 && errno == EINTR);
+        }
+        close(fd);
+    }
+    if (n >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd)
+        return FILE_QPK;
+    if (n >= 21 && memcmp(magic, "!<arch>\n", 8) == 0 && memcmp(magic + 8, "debian-binary", 13) == 0)
+        return FILE_DEB;
+    if (has_suffix_ci(path, ".qpk"))
+        return FILE_QPK;
+    if (has_suffix_ci(path, ".deb"))
+        return FILE_DEB;
+    return FILE_APPIMAGE;
+}
 
 static const char *title_of(Page *p, App *app)
 {
@@ -396,7 +437,7 @@ static void on_inspected(GObject *source, GAsyncResult *result, gpointer data)
     if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
     Page *p = data;
-    gboolean foreign = p->file ? g_str_has_suffix(p->file, ".deb") : TRUE;
+    gboolean foreign = p->file ? p->kind == FILE_DEB : TRUE;
     g_clear_pointer(&p->details, g_variant_unref);
     g_clear_pointer(&p->error, g_free);
     if (!ok || !g_subprocess_get_successful(G_SUBPROCESS(source))) {
@@ -415,12 +456,12 @@ static void inspect(Page *p)
 {
     const char *names[] = { p->file, NULL };
     g_autoptr(GError) error = NULL;
-    p->need_foreign = g_str_has_suffix(p->file, ".deb") && !foreign_apps();
+    p->need_foreign = p->kind == FILE_DEB && !foreign_apps();
     if (p->need_foreign) {
         fill(p);
         return;
     }
-    if (g_str_has_suffix(p->file, ".deb"))
+    if (p->kind == FILE_DEB)
         foreign_run("quarry-debian", "info", names, p->cancel, on_inspected, p, &error);
     else {
         g_autoptr(GSubprocess) q = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error,
@@ -469,13 +510,15 @@ static void on_file_job(gpointer data) /* after a successful installation show t
 
 AdwNavigationPage *file_page_new(const char *path)
 {
-    if (!g_str_has_suffix(path, ".qpk") && !g_str_has_suffix(path, ".deb"))
+    FileKind kind = file_kind(path);
+    if (kind == FILE_APPIMAGE)
         return appimage_page_new(path, NULL, FALSE);
     Page *p = g_new0(Page, 1);
     g_autofree char *base = g_path_get_basename(path);
     p->file = g_strdup(path);
+    p->kind = kind;
     p->cancel = g_cancellable_new();
-    p->need_foreign = g_str_has_suffix(path, ".deb");
+    p->need_foreign = kind == FILE_DEB;
     AdwNavigationPage *page = page_new(p, base);
     if (!p->need_foreign)
         inspect(p);
