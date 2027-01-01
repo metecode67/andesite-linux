@@ -71,6 +71,68 @@ gboolean flow_close_request(GtkWindow *w, Flow *f)
 
 static void destroyed(GtkWidget *w, Flow *f) { g_cancellable_cancel(f->cancel); }
 
+/* Decode the full-screen background in a worker: a slow or blocked picture
+ * must not hold up flow_new() or the window map. The card stays visible on
+ * the empty GtkPicture until the texture arrives. */
+typedef struct {
+	char *path;
+	GWeakRef picture;
+} BackgroundLoad;
+
+static void background_load_free(gpointer p)
+{
+	BackgroundLoad *load = p;
+	g_weak_ref_clear(&load->picture);
+	g_free(load->path);
+	g_free(load);
+}
+
+static void background_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+	BackgroundLoad *load = data;
+	if (g_task_return_error_if_cancelled(task))
+		return;
+	g_autoptr(GError) error = NULL;
+	GdkTexture *texture = gdk_texture_new_from_filename(load->path, &error);
+	if (texture)
+		g_task_return_pointer(task, texture, g_object_unref);
+	else
+		g_task_return_error(task, g_steal_pointer(&error));
+}
+
+static void background_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+	GTask *task = G_TASK(result);
+	BackgroundLoad *load = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GdkTexture) texture = g_task_propagate_pointer(task, &error);
+	g_autoptr(GObject) picture = g_weak_ref_get(&load->picture);
+	if (texture && picture && GTK_IS_PICTURE(picture))
+		gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(texture));
+}
+
+static const char *background_path(void)
+{
+	const char *files[] = { g_getenv("ANDESITE_BACKGROUND"), "/usr/share/andesite/greeter/background.png" };
+	for (guint i = 0; i < G_N_ELEMENTS(files); i++)
+		if (files[i] && g_file_test(files[i], G_FILE_TEST_EXISTS))
+			return files[i];
+	return NULL;
+}
+
+static void background_start(Flow *f, GtkWidget *picture)
+{
+	const char *path = background_path();
+	if (!path)
+		return;
+	BackgroundLoad *load = g_new0(BackgroundLoad, 1);
+	load->path = g_strdup(path);
+	g_weak_ref_init(&load->picture, G_OBJECT(picture));
+	g_autoptr(GTask) task = g_task_new(NULL, f->cancel, background_loaded, NULL);
+	g_task_set_task_data(task, load, background_load_free);
+	g_task_run_in_thread(task, background_thread);
+}
+
 Flow *flow_new(GtkApplication *app, const FlowPage *pages, guint n, gboolean assistant)
 {
 	Flow *f = g_new0(Flow, 1);
@@ -135,8 +197,7 @@ Flow *flow_new(GtkApplication *app, const FlowPage *pages, guint n, gboolean ass
 
 	if (assistant) {
 		GtkWidget *over = gtk_overlay_new(), *card = box;
-		const char *bg = g_getenv("ANDESITE_BACKGROUND");
-		GtkWidget *p = gtk_picture_new_for_filename(bg ? bg : "/usr/share/andesite/greeter/background.png");
+		GtkWidget *p = gtk_picture_new();
 		gtk_picture_set_content_fit(GTK_PICTURE(p), GTK_CONTENT_FIT_COVER);
 		gtk_overlay_set_child(GTK_OVERLAY(over), p);
 		gtk_widget_add_css_class(card, "setup-card");
@@ -147,6 +208,7 @@ Flow *flow_new(GtkApplication *app, const FlowPage *pages, guint n, gboolean ass
 		adw_application_window_set_content(ADW_APPLICATION_WINDOW(f->window), over);
 		gtk_window_set_decorated(f->window, FALSE);
 		gtk_window_fullscreen(f->window);
+		background_start(f, p);
 	} else {
 		GtkWidget *view = adw_toolbar_view_new(), *bar = adw_header_bar_new();
 		adw_header_bar_set_show_title(ADW_HEADER_BAR(bar), FALSE);
