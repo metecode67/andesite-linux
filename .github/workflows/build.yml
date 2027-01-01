@@ -17,6 +17,10 @@ on:
         description: Publish the result for everyone, including live package updates. Leave off for a trial build
         type: boolean
         default: false
+      parallel-boot:
+        description: Experimental trial only; boot and install both profiles on separate runners
+        type: boolean
+        default: false
       version:
         description: Name of the release
         default: 1.0-test2
@@ -194,6 +198,7 @@ jobs:
 
   image:
     needs: packages
+    if: ${{ inputs.publish || !inputs.parallel-boot }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
@@ -308,3 +313,440 @@ jobs:
           VERSION: ${{ inputs.version }}
           TEST_VERSION: ${{ inputs.test-version }}
         run: .github/scripts/publish.sh
+
+  # Experimental trial route: assemble once, then test both profiles in
+  # independent runners. The original serial release (and default trial)
+  # path above is deliberately unchanged.
+  image_trial:
+    needs: packages
+    if: ${{ !inputs.publish && inputs.parallel-boot }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    outputs:
+      producer_attempt: ${{ steps.manifest.outputs.producer_attempt }}
+      manifest_sha256: ${{ steps.manifest.outputs.manifest_sha256 }}
+      desktop_id: ${{ steps.desktop_artifact.outputs.artifact-id }}
+      desktop_digest: ${{ steps.desktop_artifact.outputs.artifact-digest }}
+      standard_id: ${{ steps.standard_artifact.outputs.artifact-id }}
+      standard_digest: ${{ steps.standard_artifact.outputs.artifact-digest }}
+      repo_id: ${{ steps.repo_artifact.outputs.artifact-id }}
+      repo_digest: ${{ steps.repo_artifact.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - uses: actions/cache/restore@v6
+        with:
+          path: build/repo
+          key: ${{ env.KEY }}-image
+          restore-keys: ${{ env.KEY }}-
+          fail-on-cache-miss: true
+      - name: Check that every package is there, built without the seed
+        run: bash .github/scripts/package-slice-ready.sh --require-ready
+      - name: Sign the packages and build the images
+        env:
+          PUBLISH: 'false'
+        run: .github/scripts/images.sh
+      - name: Create trial handoff manifest
+        id: manifest
+        run: |
+          sudo chown -R "$USER" build/images build/repo
+          . ./distro.conf
+          python3 .github/scripts/trial-handoff.py create \
+            --root build --version "$DISTRO_VERSION" \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --output build/trial-manifest.json
+          digest=$(sha256sum build/trial-manifest.json)
+          {
+            printf 'producer_attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'manifest_sha256=%s\n' "${digest%% *}"
+            printf 'desktop_iso=build/images/andesite-%s-x86_64.iso\n' "$DISTRO_VERSION"
+            printf 'standard_iso=build/images/andesite-%s-standard-x86_64.iso\n' "$DISTRO_VERSION"
+          } >> "$GITHUB_OUTPUT"
+      - name: Save unverified desktop trial input
+        id: desktop_artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: unverified-trial-desktop-${{ github.run_attempt }}
+          path: |
+            ${{ steps.manifest.outputs.desktop_iso }}
+            ${{ steps.manifest.outputs.desktop_iso }}.sha256
+            build/trial-manifest.json
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - name: Save unverified standard trial input
+        id: standard_artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: unverified-trial-standard-${{ github.run_attempt }}
+          path: |
+            ${{ steps.manifest.outputs.standard_iso }}
+            ${{ steps.manifest.outputs.standard_iso }}.sha256
+            build/trial-manifest.json
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - name: Save unverified signed repository for trial
+        id: repo_artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: unverified-trial-repo-${{ github.run_attempt }}
+          path: |
+            build/repo/*.qpk
+            build/repo/andesite.db
+            build/repo/andesite.db.sig
+            build/trial-manifest.json
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  boot_desktop:
+    needs: image_trial
+    if: ${{ !inputs.publish && inputs.parallel-boot }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    outputs:
+      receipt: ${{ steps.receipt.outputs.receipt }}
+    env:
+      TRIAL_PRODUCER_ATTEMPT: ${{ needs.image_trial.outputs.producer_attempt }}
+      TRIAL_MANIFEST_SHA256: ${{ needs.image_trial.outputs.manifest_sha256 }}
+      TRIAL_DESKTOP_ID: ${{ needs.image_trial.outputs.desktop_id }}
+      TRIAL_DESKTOP_DIGEST: ${{ needs.image_trial.outputs.desktop_digest }}
+      TRIAL_STANDARD_ID: ${{ needs.image_trial.outputs.standard_id }}
+      TRIAL_STANDARD_DIGEST: ${{ needs.image_trial.outputs.standard_digest }}
+      TRIAL_REPO_ID: ${{ needs.image_trial.outputs.repo_id }}
+      TRIAL_REPO_DIGEST: ${{ needs.image_trial.outputs.repo_digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Never let an empty artifact-ids input mean "all artifacts".
+      - name: Check the exact trial producer
+        run: |
+          . ./distro.conf
+          python3 .github/scripts/trial-handoff.py check-producer \
+            --version "$DISTRO_VERSION" \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256" \
+            --desktop-id "$TRIAL_DESKTOP_ID" --desktop-digest "$TRIAL_DESKTOP_DIGEST" \
+            --standard-id "$TRIAL_STANDARD_ID" --standard-digest "$TRIAL_STANDARD_DIGEST" \
+            --repo-id "$TRIAL_REPO_ID" --repo-digest "$TRIAL_REPO_DIGEST" \
+            --boot-attempt "$GITHUB_RUN_ATTEMPT" || {
+              echo "::error::Missing or invalid trial assembly outputs. Re-run all jobs if the producer cannot be reused."
+              exit 1
+            }
+      - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.image_trial.outputs.desktop_id }}
+          path: build/trial-profile
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.image_trial.outputs.repo_id }}
+          path: build/trial-repo
+          digest-mismatch: error
+      - name: Verify the image and signed repository
+        run: |
+          . ./distro.conf
+          python3 .github/scripts/trial-handoff.py verify \
+            --root build/trial-profile --manifest build/trial-profile/trial-manifest.json \
+            --version "$DISTRO_VERSION" --profile desktop \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256"
+          python3 .github/scripts/trial-handoff.py verify \
+            --root build/trial-repo --manifest build/trial-repo/trial-manifest.json \
+            --version "$DISTRO_VERSION" --profile repo \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256"
+          test ! -e build/images
+          test ! -L build/images
+          test ! -e build/repo
+          test ! -L build/repo
+          mv -T build/trial-profile/images build/images
+          mv -T build/trial-repo/repo build/repo
+      - name: Boot and install, the graphical image
+        id: boot
+        run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh desktop
+      - name: Prepare desktop boot evidence for upload
+        if: ${{ always() && !cancelled() && (steps.boot.outcome == 'success' || steps.boot.outcome == 'failure') }}
+        run: |
+          if [ -d build/test/boot-results/desktop ]; then
+            sudo chown -R "$USER" build/test/boot-results/desktop
+          fi
+      - name: Save desktop boot evidence
+        if: ${{ always() && !cancelled() && (steps.boot.outcome == 'success' || steps.boot.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: boot-tests-desktop-${{ github.run_attempt }}
+          path: |
+            build/test/boot-results/desktop/**/*.png
+            build/test/boot-results/desktop/**/*.ppm
+            build/test/boot-results/desktop/**/*.log
+            build/test/boot-results/desktop/**/qemu.err
+            build/test/boot-results/desktop/**/command
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Record successful desktop boot
+        id: receipt
+        run: |
+          . ./distro.conf
+          python3 .github/scripts/trial-handoff.py receipt \
+            --version "$DISTRO_VERSION" \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256" \
+            --desktop-id "$TRIAL_DESKTOP_ID" --desktop-digest "$TRIAL_DESKTOP_DIGEST" \
+            --standard-id "$TRIAL_STANDARD_ID" --standard-digest "$TRIAL_STANDARD_DIGEST" \
+            --repo-id "$TRIAL_REPO_ID" --repo-digest "$TRIAL_REPO_DIGEST" \
+            --profile desktop --boot-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output build/trial-receipt.json
+          receipt=$(cat build/trial-receipt.json)
+          printf 'receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
+
+  boot_standard:
+    needs: image_trial
+    if: ${{ !inputs.publish && inputs.parallel-boot }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    outputs:
+      receipt: ${{ steps.receipt.outputs.receipt }}
+    env:
+      TRIAL_PRODUCER_ATTEMPT: ${{ needs.image_trial.outputs.producer_attempt }}
+      TRIAL_MANIFEST_SHA256: ${{ needs.image_trial.outputs.manifest_sha256 }}
+      TRIAL_DESKTOP_ID: ${{ needs.image_trial.outputs.desktop_id }}
+      TRIAL_DESKTOP_DIGEST: ${{ needs.image_trial.outputs.desktop_digest }}
+      TRIAL_STANDARD_ID: ${{ needs.image_trial.outputs.standard_id }}
+      TRIAL_STANDARD_DIGEST: ${{ needs.image_trial.outputs.standard_digest }}
+      TRIAL_REPO_ID: ${{ needs.image_trial.outputs.repo_id }}
+      TRIAL_REPO_DIGEST: ${{ needs.image_trial.outputs.repo_digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Never let an empty artifact-ids input mean "all artifacts".
+      - name: Check the exact trial producer
+        run: |
+          . ./distro.conf
+          python3 .github/scripts/trial-handoff.py check-producer \
+            --version "$DISTRO_VERSION" \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256" \
+            --desktop-id "$TRIAL_DESKTOP_ID" --desktop-digest "$TRIAL_DESKTOP_DIGEST" \
+            --standard-id "$TRIAL_STANDARD_ID" --standard-digest "$TRIAL_STANDARD_DIGEST" \
+            --repo-id "$TRIAL_REPO_ID" --repo-digest "$TRIAL_REPO_DIGEST" \
+            --boot-attempt "$GITHUB_RUN_ATTEMPT" || {
+              echo "::error::Missing or invalid trial assembly outputs. Re-run all jobs if the producer cannot be reused."
+              exit 1
+            }
+      - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.image_trial.outputs.standard_id }}
+          path: build/trial-profile
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.image_trial.outputs.repo_id }}
+          path: build/trial-repo
+          digest-mismatch: error
+      - name: Verify the image and signed repository
+        run: |
+          . ./distro.conf
+          python3 .github/scripts/trial-handoff.py verify \
+            --root build/trial-profile --manifest build/trial-profile/trial-manifest.json \
+            --version "$DISTRO_VERSION" --profile standard \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256"
+          python3 .github/scripts/trial-handoff.py verify \
+            --root build/trial-repo --manifest build/trial-repo/trial-manifest.json \
+            --version "$DISTRO_VERSION" --profile repo \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256"
+          test ! -e build/images
+          test ! -L build/images
+          test ! -e build/repo
+          test ! -L build/repo
+          mv -T build/trial-profile/images build/images
+          mv -T build/trial-repo/repo build/repo
+      - name: Boot and install, the text image
+        id: boot
+        run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh standard
+      - name: Prepare standard boot evidence for upload
+        if: ${{ always() && !cancelled() && (steps.boot.outcome == 'success' || steps.boot.outcome == 'failure') }}
+        run: |
+          if [ -d build/test/boot-results/standard ]; then
+            sudo chown -R "$USER" build/test/boot-results/standard
+          fi
+      - name: Save standard boot evidence
+        if: ${{ always() && !cancelled() && (steps.boot.outcome == 'success' || steps.boot.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: boot-tests-standard-${{ github.run_attempt }}
+          path: |
+            build/test/boot-results/standard/**/*.png
+            build/test/boot-results/standard/**/*.ppm
+            build/test/boot-results/standard/**/*.log
+            build/test/boot-results/standard/**/qemu.err
+            build/test/boot-results/standard/**/command
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Record successful standard boot
+        id: receipt
+        run: |
+          . ./distro.conf
+          python3 .github/scripts/trial-handoff.py receipt \
+            --version "$DISTRO_VERSION" \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256" \
+            --desktop-id "$TRIAL_DESKTOP_ID" --desktop-digest "$TRIAL_DESKTOP_DIGEST" \
+            --standard-id "$TRIAL_STANDARD_ID" --standard-digest "$TRIAL_STANDARD_DIGEST" \
+            --repo-id "$TRIAL_REPO_ID" --repo-digest "$TRIAL_REPO_DIGEST" \
+            --profile standard --boot-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output build/trial-receipt.json
+          receipt=$(cat build/trial-receipt.json)
+          printf 'receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
+
+  # This is the only path to the canonical artifacts for parallel trials.
+  # Record the original producer attempt, not the rerun's current attempt.
+  trial_verified:
+    needs: [image_trial, boot_desktop, boot_standard]
+    if: >-
+      ${{ !inputs.publish && inputs.parallel-boot &&
+        needs.image_trial.result == 'success' &&
+        needs.boot_desktop.result == 'success' &&
+        needs.boot_standard.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      TRIAL_PRODUCER_ATTEMPT: ${{ needs.image_trial.outputs.producer_attempt }}
+      TRIAL_MANIFEST_SHA256: ${{ needs.image_trial.outputs.manifest_sha256 }}
+      TRIAL_DESKTOP_ID: ${{ needs.image_trial.outputs.desktop_id }}
+      TRIAL_DESKTOP_DIGEST: ${{ needs.image_trial.outputs.desktop_digest }}
+      TRIAL_STANDARD_ID: ${{ needs.image_trial.outputs.standard_id }}
+      TRIAL_STANDARD_DIGEST: ${{ needs.image_trial.outputs.standard_digest }}
+      TRIAL_REPO_ID: ${{ needs.image_trial.outputs.repo_id }}
+      TRIAL_REPO_DIGEST: ${{ needs.image_trial.outputs.repo_digest }}
+      TRIAL_DESKTOP_RECEIPT: ${{ needs.boot_desktop.outputs.receipt }}
+      TRIAL_STANDARD_RECEIPT: ${{ needs.boot_standard.outputs.receipt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify both successful receipts against the producer
+        run: |
+          mkdir -p build/trial
+          printf '%s\n' "$TRIAL_DESKTOP_RECEIPT" > build/trial/desktop-receipt.json
+          printf '%s\n' "$TRIAL_STANDARD_RECEIPT" > build/trial/standard-receipt.json
+          . ./distro.conf
+          python3 .github/scripts/trial-handoff.py verify-receipts \
+            --version "$DISTRO_VERSION" \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256" \
+            --desktop-id "$TRIAL_DESKTOP_ID" --desktop-digest "$TRIAL_DESKTOP_DIGEST" \
+            --standard-id "$TRIAL_STANDARD_ID" --standard-digest "$TRIAL_STANDARD_DIGEST" \
+            --repo-id "$TRIAL_REPO_ID" --repo-digest "$TRIAL_REPO_DIGEST" \
+            --desktop-receipt build/trial/desktop-receipt.json --standard-receipt build/trial/standard-receipt.json \
+            --verification-attempt "$GITHUB_RUN_ATTEMPT" --output build/trial/verification.json || {
+              echo "::error::Missing or inconsistent trial receipts. Re-run all jobs if the original assembly cannot be reused."
+              exit 1
+            }
+      - uses: ./.github/actions/prepare
+        with: { mode: space }
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.image_trial.outputs.desktop_id }}
+          path: build/trial/desktop
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.image_trial.outputs.standard_id }}
+          path: build/trial/standard
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.image_trial.outputs.repo_id }}
+          path: build/trial/repo
+          digest-mismatch: error
+      - name: Verify all trial inputs before saving canonical artifacts
+        id: verify_inputs
+        run: |
+          . ./distro.conf
+          python3 .github/scripts/trial-handoff.py verify \
+            --root build/trial/desktop --manifest build/trial/desktop/trial-manifest.json \
+            --version "$DISTRO_VERSION" --profile desktop \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256"
+          python3 .github/scripts/trial-handoff.py verify \
+            --root build/trial/standard --manifest build/trial/standard/trial-manifest.json \
+            --version "$DISTRO_VERSION" --profile standard \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256"
+          python3 .github/scripts/trial-handoff.py verify \
+            --root build/trial/repo --manifest build/trial/repo/trial-manifest.json \
+            --version "$DISTRO_VERSION" --profile repo \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$TRIAL_PRODUCER_ATTEMPT" \
+            --manifest-sha256 "$TRIAL_MANIFEST_SHA256"
+          mkdir build/images
+          mv -t build/images -- build/trial/desktop/images/* build/trial/standard/images/*
+          test ! -e build/repo
+          test ! -L build/repo
+          mv -T build/trial/repo/repo build/repo
+          cp build/trial/verification.json build/images/verification.json
+          cp build/trial/verification.json build/repo/verification.json
+          cmp build/trial/verification.json build/images/verification.json
+          cmp build/trial/verification.json build/repo/verification.json
+          digest=$(sha256sum build/trial/verification.json)
+          printf 'verification_sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Save boot-verified trial images
+        id: images_artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: images
+          path: |
+            build/images/*.iso
+            build/images/*.iso.sha256
+            build/images/verification.json
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+      - name: Save verified trial repository
+        id: repo_artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: repo
+          path: |
+            build/repo/*.qpk
+            build/repo/andesite.db
+            build/repo/andesite.db.sig
+            build/repo/verification.json
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+      - name: Record the complete verified artifact pair
+        env:
+          VERIFICATION_SHA256: ${{ steps.verify_inputs.outputs.verification_sha256 }}
+          VERIFIED_IMAGES_ID: ${{ steps.images_artifact.outputs.artifact-id }}
+          VERIFIED_IMAGES_DIGEST: ${{ steps.images_artifact.outputs.artifact-digest }}
+          VERIFIED_REPO_ID: ${{ steps.repo_artifact.outputs.artifact-id }}
+          VERIFIED_REPO_DIGEST: ${{ steps.repo_artifact.outputs.artifact-digest }}
+        run: |
+          python3 .github/scripts/trial-handoff.py seal \
+            --verification build/trial/verification.json --verification-sha256 "$VERIFICATION_SHA256" \
+            --images-id "$VERIFIED_IMAGES_ID" --images-digest "$VERIFIED_IMAGES_DIGEST" \
+            --repo-id "$VERIFIED_REPO_ID" --repo-digest "$VERIFIED_REPO_DIGEST" \
+            --output build/trial/complete.json
+      - name: Save the verified trial completion record
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-trial-${{ github.run_attempt }}
+          path: build/trial/complete.json
+          retention-days: 14
+          if-no-files-found: error
