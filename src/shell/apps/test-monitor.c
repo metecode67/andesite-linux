@@ -263,10 +263,40 @@ static void test_only_changed_values_notify(void)
   monitor_free_for_test(m);
 }
 
+/* Deterministic source lifecycle, including suspension before the first idle.
+ * The display test separately drives actual GTK map and unmap signals. */
+static void test_sampling_sources(void)
+{
+  Monitor m = { 0 };
+  set_sampling(&m, TRUE);
+  guint start = m.initial;
+  g_assert_cmpuint(start, !=, 0);
+  set_sampling(&m, TRUE);
+  g_assert_cmpuint(m.initial, ==, start);
+  set_sampling(&m, FALSE);
+  g_assert_null(g_main_context_find_source_by_id(NULL, start));
+  g_assert_cmpuint(m.initial, ==, 0);
+  g_assert_cmpuint(m.timer, ==, 0);
+
+  /* Suspend an established periodic read, then resume only once. */
+  m.timer = g_timeout_add_seconds(1, refresh, &m);
+  guint timer = m.timer;
+  m.old_total = 1000;
+  m.last_time = 2000;
+  set_sampling(&m, FALSE);
+  g_assert_null(g_main_context_find_source_by_id(NULL, timer));
+  g_assert_cmpuint(m.old_total, ==, 0);
+  g_assert_cmpint(m.last_time, ==, 0);
+  set_sampling(&m, TRUE);
+  g_assert_cmpuint(m.initial, !=, 0);
+  set_sampling(&m, FALSE);
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/monitor/cpu-baseline", test_cpu_baseline);
+  g_test_add_func("/monitor/sampling-sources", test_sampling_sources);
   g_test_add_func("/monitor/hidden-interval", test_hidden_interval);
   g_test_add_func("/monitor/recycled-process", test_recycled_process_and_exit);
   g_test_add_func("/monitor/only-changed-notify", test_only_changed_values_notify);

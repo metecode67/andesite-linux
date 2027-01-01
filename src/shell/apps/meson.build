@@ -24,6 +24,9 @@ test('editor abandoned loads', executable('test-editor-load', 'test-editor-load.
 # Use a private bus and display on development hosts. The distribution
 # itself is Wayland-only and does not need X11 to build the editor.
 if desktop_tests
+  monitor_window_test = executable('test-monitor-window', 'test-monitor-window.c', 'procs.c', dependencies: [andesite_dep, libm])
+  test('monitor-window', test_session, args: [monitor_window_test], timeout: 45,
+       env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'])
   editor_test = executable('test-editor', 'test-editor.c', dependencies: [andesite_dep, sourceview])
   test('editor', test_session, args: [editor_test], timeout: 45)
   viewer_test = executable('test-viewer', 'test-viewer.c', dependencies: [andesite_dep, libm])

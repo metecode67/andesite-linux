@@ -130,6 +130,87 @@ class PackageSlice(unittest.TestCase):
         self.assertIn("if: inputs.mode != 'tools'", action)
         self.assertIn("if: inputs.mode != 'space'", action)
 
+    def cache_save_condition(self):
+        workflow = (TOP / ".github/workflows/build.yml").read_text()
+        packages, image = workflow.split("\n  packages:\n", 1)[1].split("\n  image:\n", 1)
+        self.assertIn("KEY: repo-${{ github.run_id }}", workflow)
+        self.assertEqual(packages.count("id: repo_cache"), 1)
+        self.assertIn("uses: actions/cache/restore@v6\n"
+                      "        id: repo_cache\n"
+                      "        with:\n"
+                      "          path: build/repo\n", packages)
+        restore = packages.index("id: repo_cache")
+        ready = packages.index("id: plan")
+        save = packages.index("uses: actions/cache/save@v6")
+        self.assertLess(restore, ready)
+        self.assertLess(ready, save)
+        self.assertNotIn("lookup-only:", packages)
+        self.assertIn("restore-keys: |\n            ${{ env.KEY }}-\n            repo-", packages)
+        self.assertIn("restore-keys: ${{ env.KEY }}-\n          fail-on-cache-miss: true", image)
+        self.assertIn("bash .github/scripts/package-slice-ready.sh --require-ready", image)
+        self.assertIn("key: ${{ env.KEY }}-${{ matrix.part }}-${{ github.run_attempt }}", packages)
+        # Parse the actual folded 'if' scalar for the only save step. Fail
+        # on any unsupported grouping/term rather than treating it as safe.
+        before_save = packages[:save]
+        marker = "      - if: >-\n"
+        self.assertIn(marker, before_save)
+        condition = " ".join(before_save.rsplit(marker, 1)[1].split())
+        prefix, suffix = "${{ always() && (", ") }}"
+        self.assertTrue(condition.startswith(prefix) and condition.endswith(suffix), condition)
+        return condition[len(prefix):-len(suffix)].split(" || ")
+
+    def test_save_only_when_needed_for_current_run_handoff(self):
+        terms = self.cache_save_condition()
+
+        def save(ready="true", matched="repo-123-2-1", outcome="success",
+                 failed=False, cancelled=False, key="repo-123"):
+            # Model the documented Actions status/string predicates used by
+            # the parsed expression. No action or repository cache is invoked.
+            values = {
+                "failure()": failed,
+                "cancelled()": cancelled,
+                "steps.repo_cache.outcome != 'success'": outcome.casefold() != "success",
+                "steps.plan.outputs.ready != 'true'": ready.casefold() != "true",
+                "!startsWith(steps.repo_cache.outputs.cache-matched-key, format('{0}-', env.KEY))":
+                    not matched.casefold().startswith((key + "-").casefold()),
+            }
+            self.assertTrue(set(terms) <= values.keys(), terms)
+            return any(values[term] for term in terms)
+
+        cases = (
+            ("ready-current", {}, False),
+            ("ready-current-earlier-attempt", {"matched": "repo-123-2-7"}, False),
+            ("historic-fallback", {"matched": "repo-122-8-1"}, True),
+            ("similar-run-id", {"matched": "repo-1234-8-1"}, True),
+            ("no-separator", {"matched": "repo-123"}, True),
+            ("cache-miss", {"matched": ""}, True),
+            ("restore-failed", {"outcome": "failure"}, True),
+            ("restore-skipped", {"outcome": "skipped"}, True),
+            ("restore-unknown", {"outcome": ""}, True),
+            ("needs-build", {"ready": "false"}, True),
+            ("plan-missing", {"ready": ""}, True),
+            ("prior-failure", {"failed": True}, True),
+            ("cancelled", {"cancelled": True}, True),
+        )
+        for label, inputs, expected in cases:
+            with self.subTest(label=label):
+                self.assertEqual(save(**inputs), expected)
+
+        # Model prefix restores choosing the most recent matching entry.
+        # A historical complete cache must first be saved under this run's
+        # key; after that the same complete cache serves remaining slices
+        # and the image, including a later attempt under the same run ID.
+        caches = ["repo-122-8-1"]
+        saves = []
+        for part in range(1, 9):
+            matched = next((k for k in reversed(caches) if k.startswith("repo-123-")), caches[-1])
+            if save(matched=matched):
+                key = f"repo-123-{part}-1"
+                caches.append(key)
+                saves.append(key)
+        self.assertEqual(saves, ["repo-123-1-1"])
+        self.assertEqual(next(k for k in reversed(caches) if k.startswith("repo-123-")), saves[-1])
+
     def test_unrecognised_mode_fails_closed(self):
         p = subprocess.run(["bash", str(PROBE), "--require"], cwd=TOP, env=self.env,
                            text=True, capture_output=True, timeout=15)
