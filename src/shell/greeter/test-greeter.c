@@ -135,6 +135,40 @@ static void close_screen(Screen *s)
 	pump();
 }
 
+static void assert_window_callbacks(Greeter *g, gboolean active)
+{
+	GdkSeat *seat = gdk_display_get_default_seat(gdk_display_get_default());
+	GdkDevice *kbd = seat ? gdk_seat_get_keyboard(seat) : NULL;
+	g_assert_cmpint(g_main_context_find_source_by_user_data(NULL, g) != NULL, ==, active);
+	if (kbd) {
+		gulong id = g_signal_handler_find(kbd, G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA,
+						  0, 0, NULL, caps_changed, g);
+		g_assert_cmpint(id != 0, ==, active);
+	}
+}
+
+static void test_window_callbacks(void)
+{
+	Screen s;
+	open_screen(&s);
+	Greeter *g = &s.g;
+	assert_window_callbacks(g, TRUE);
+	gtk_widget_set_visible(GTK_WIDGET(g->window), FALSE);
+	assert_window_callbacks(g, FALSE);
+
+	/* Unmap before the first idle has a chance to set focus. */
+	gtk_window_present(g->window);
+	assert_window_callbacks(g, TRUE);
+	gtk_widget_set_visible(GTK_WIDGET(g->window), FALSE);
+	assert_window_callbacks(g, FALSE);
+
+	gtk_window_present(g->window);
+	pump();
+	g_assert_true(password_focused(g));
+	close_screen(&s);
+	assert_window_callbacks(g, FALSE);
+}
+
 static void answer_status(FakeCall *c, const char *last_user)
 {
 	answer(c, NULL, "", last_user, "andesite", NULL);
@@ -273,6 +307,7 @@ int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	gtk_init();
+	g_test_add_func("/greeter/window-callbacks", test_window_callbacks);
 	g_test_add_func("/greeter/startup-takes-typing-at-once", test_startup_takes_typing_at_once);
 	g_test_add_func("/greeter/enter-before-users-load", test_enter_before_users_load);
 	g_test_add_func("/greeter/wrong-password-keeps-quick-typing", test_wrong_password_keeps_quick_typing);
