@@ -50,8 +50,10 @@ static void test_navigation(void)
   Viewer *v = viewer_new(GTK_APPLICATION(app));
   gtk_window_present(GTK_WINDOW(v->window));
   g_autoptr(GFile) fb = g_file_new_for_path(b);
+  GActionGroup *actions = G_ACTION_GROUP(v->window);
   open_file(v, fb);
   wait_load(v);
+  g_assert_true(g_action_group_get_action_enabled(actions, "trash"));
   g_assert_cmpuint(v->files->len, ==, 3);
   g_assert_cmpint(v->index, ==, 1);
   g_assert_nonnull(v->canvas->texture);
@@ -60,7 +62,18 @@ static void test_navigation(void)
   g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "b.png");
 
   go(v, 1);
+  /* The worker cannot present c.png until this main-loop turn ends. A redraw
+   * or Delete in this interval must not label or trash the unseen file. */
+  g_assert_nonnull(v->loading);
+  g_action_group_activate_action(actions, "trash", NULL);
+  g_assert_true(g_file_test(c, G_FILE_TEST_EXISTS));
+  g_assert_true(g_file_test(b, G_FILE_TEST_EXISTS));
+  g_assert_false(g_action_group_get_action_enabled(actions, "trash"));
+  update(v);
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "b.png");
+  g_assert_cmpstr(gtk_window_get_title(GTK_WINDOW(v->window)), ==, "b.png");
   wait_load(v);
+  g_assert_true(g_action_group_get_action_enabled(actions, "trash"));
   g_assert_cmpint(v->index, ==, 2);
   g_assert_cmpint(gdk_texture_get_width(v->canvas->texture), ==, 6);
   g_assert_cmpint(gdk_texture_get_height(v->canvas->texture), ==, 7);
@@ -228,6 +241,8 @@ static void test_broken_image(void)
   Viewer *v = viewer_new(GTK_APPLICATION(app));
   gtk_window_present(GTK_WINDOW(v->window));
   g_autoptr(GFile) f = g_file_new_for_path(path);
+  GActionGroup *actions = G_ACTION_GROUP(v->window);
+  g_assert_false(g_action_group_get_action_enabled(actions, "trash"));
   open_file(v, f);
   wait_load(v);
   g_assert_null(v->canvas->texture);
@@ -235,14 +250,19 @@ static void test_broken_image(void)
   g_assert_cmpstr(adw_status_page_get_title(ADW_STATUS_PAGE(v->status)), ==, "This picture cannot be shown");
   g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "broken.png");
 
+  g_assert_cmpstr(gtk_window_get_title(GTK_WINDOW(v->window)), ==, "broken.png");
+
   /* Trashing the last (broken) picture returns to the empty state, not the old error text. */
-  act_trash(NULL, NULL, v);
+  g_assert_true(g_action_group_get_action_enabled(actions, "trash"));
+  g_action_group_activate_action(actions, "trash", NULL);
+  g_assert_false(g_action_group_get_action_enabled(actions, "trash"));
   g_assert_null(v->file);
   g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
   g_assert_cmpstr(adw_status_page_get_title(ADW_STATUS_PAGE(v->status)), ==, "No picture open");
   g_assert_cmpstr(adw_status_page_get_description(ADW_STATUS_PAGE(v->status)), ==, "Drop one here, or choose one");
   g_assert_cmpstr(adw_status_page_get_icon_name(ADW_STATUS_PAGE(v->status)), ==, "image-x-generic-symbolic");
   g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "Image Viewer");
+  g_assert_cmpstr(gtk_window_get_title(GTK_WINDOW(v->window)), ==, "Image Viewer");
   g_assert_cmpstr(gtk_stack_get_visible_child_name(GTK_STACK(v->stack)), ==, "status");
 
   gtk_window_close(GTK_WINDOW(v->window));

@@ -1,6 +1,7 @@
 /* iconv: convert text between character sets with the C library's iconv(3).
  * Part of Andesite Linux, MIT licence. */
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <iconv.h>
 #include <langinfo.h>
@@ -8,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* The names musl knows; anything it accepts beyond these works as well. */
 static const char charsets[] =
@@ -89,6 +92,39 @@ static const char *charset(char *s)
 	return *s ? s : nl_langinfo(CODESET);
 }
 
+/* Opening in "w" mode would already have destroyed an aliased input. Keep
+ * the output descriptor and delay truncation until all operands are checked. */
+static FILE *open_output(const char *name, char **inputs)
+{
+	char *standard_input[] = { "-", NULL };
+	struct stat dest;
+	int fd = open(name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+	if (fd < 0 || fstat(fd, &dest) < 0) goto error;
+	if (S_ISREG(dest.st_mode)) {
+		for (char **p = *inputs ? inputs : standard_input; *p; p++) {
+			struct stat in;
+			int r = !strcmp(*p, "-") ? fstat(STDIN_FILENO, &in) : stat(*p, &in);
+			if (r < 0) {
+				fprintf(stderr, "iconv: %s: %s\n", *p, strerror(errno));
+				close(fd);
+				return NULL;
+			}
+			if (in.st_dev == dest.st_dev && in.st_ino == dest.st_ino) {
+				fprintf(stderr, "iconv: %s: input and output are the same file\n", name);
+				close(fd);
+				return NULL;
+			}
+		}
+		if (ftruncate(fd, 0) < 0) goto error;
+	}
+	FILE *out = fdopen(fd, "w");
+	if (out) return out;
+error:
+	fprintf(stderr, "iconv: %s: %s\n", name, strerror(errno));
+	if (fd >= 0) close(fd);
+	return NULL;
+}
+
 int main(int argc, char **argv)
 {
 	static const struct option opts[] = {
@@ -115,10 +151,7 @@ int main(int argc, char **argv)
 		        "usage: iconv [-cs] [-f from] [-t to] [-o file] [file...]\n       iconv -l\n");
 		return c != 'h';
 	}
-	if (outname && !(out = fopen(outname, "we"))) {
-		fprintf(stderr, "iconv: %s: %s\n", outname, strerror(errno));
-		return 1;
-	}
+	if (outname && !(out = open_output(outname, argv + optind))) return 1;
 	if (optind == argc) rc = convert(stdin, "standard input", out);
 	for (; optind < argc; optind++) {
 		const char *name = argv[optind];

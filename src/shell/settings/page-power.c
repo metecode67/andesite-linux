@@ -25,13 +25,6 @@ static const char *const profile_titles[][3] = {
     { "performance", "Performance", "Always fast, uses more power" },
 };
 
-static void on_profile(GtkCheckButton *check, const char *nick)
-{
-    g_autofree char *now = andesite_get_string("Power", "Profile", "");
-    if (gtk_check_button_get_active(check) && !g_str_equal(now, nick))
-        andesite_run(GTK_WIDGET(check), "Power", "SetProfile", g_variant_new("(s)", nick), NULL);
-}
-
 static void update_profiles(gpointer data)
 {
     GtkWidget *group = data;
@@ -41,6 +34,38 @@ static void update_profiles(gpointer data)
         gtk_check_button_set_active(GTK_CHECK_BUTTON(check), g_str_equal(now, profile_titles[i][0]));
     }
     gtk_widget_set_visible(group, *now != '\0');
+}
+
+static void on_profile_called(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GWeakRef *weak = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    g_autoptr(GObject) group = g_weak_ref_get(weak);
+    if (!reply) {
+        g_autofree char *text = andesite_error_text(error);
+        if (text && group)
+            andesite_toast((GtkWidget *)group, "%s", text);
+        else if (text)
+            g_message("%s", text);
+        if (group)
+            update_profiles(group);
+    }
+    g_weak_ref_clear(weak);
+    g_free(weak);
+}
+
+static void on_profile(GtkCheckButton *check, const char *nick)
+{
+    g_autofree char *now = andesite_get_string("Power", "Profile", "");
+    if (!gtk_check_button_get_active(check) || g_str_equal(now, nick))
+        return;
+    GtkWidget *group = g_object_get_data(G_OBJECT(check), "profile-group");
+    if (!group)
+        return;
+    GWeakRef *weak = g_new0(GWeakRef, 1);
+    g_weak_ref_init(weak, G_OBJECT(group));
+    andesite_call("Power", "SetProfile", g_variant_new("(s)", nick), NULL, NULL, on_profile_called, weak);
 }
 
 static const char *const minutes[] = { "1", "3", "5", "10", "15", "30", "60", "0", NULL };
@@ -75,6 +100,7 @@ GtkWidget *page_power_new(void)
         adw_action_row_add_prefix(ADW_ACTION_ROW(r), check);
         adw_action_row_set_activatable_widget(ADW_ACTION_ROW(r), check);
         g_object_set_data(G_OBJECT(mode), profile_titles[i][0], check);
+        g_object_set_data(G_OBJECT(check), "profile-group", mode);
         g_signal_connect(check, "toggled", G_CALLBACK(on_profile), (gpointer)profile_titles[i][0]);
         adw_preferences_group_add(mode, r);
     }

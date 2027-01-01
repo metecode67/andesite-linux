@@ -40,6 +40,20 @@ static void test_errors(void)
   g_string_append_c(roots, '1');
   bad(roots->str);
 }
+static void test_long_input(void)
+{
+  g_autoptr(GString) sum = g_string_new("1");
+  for (int i = 0; i < 200000; i++)
+    g_string_append(sum, "+1");
+  long double v = 0;
+  const char *error = NULL;
+  gint64 start = g_get_monotonic_time();
+  g_assert_true(calc_eval(sum->str, TRUE, 0, &v, &error));
+  g_assert_cmpint(g_get_monotonic_time() - start, <, 1000000); /* linear, not quadratic */
+  g_assert_true(fabsl(v - 200001) < 0.5);
+  g_autofree char *text = calc_format(v, FALSE);
+  g_assert_cmpstr(text, ==, "200001");
+}
 static void test_format(void)
 {
   g_autofree char *a = calc_format(-1234567.5L, TRUE), *b = calc_format(-0.0L, TRUE), *c = calc_format(1e30L, TRUE), *d = calc_format(123, TRUE);
@@ -57,5 +71,6 @@ int main(int argc, char **argv)
   g_test_add_func("/calc/values", test_values);
   g_test_add_func("/calc/errors", test_errors);
   g_test_add_func("/calc/format", test_format);
+  g_test_add_func("/calc/long-input", test_long_input);
   return g_test_run();
 }

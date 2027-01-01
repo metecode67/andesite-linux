@@ -95,7 +95,8 @@ static void update(Sound *s)
         g_string_append_printf(shape, "|%d", k);
         for (guint i = 0; i < lists[k]->len; i++) {
             AndesiteAudioNode *n = lists[k]->pdata[i];
-            g_string_append_printf(shape, ",%u:%s", n->id, n->name);
+            /* Length-prefix names so a comma or colon in one cannot make two different lists look equal. */
+            g_string_append_printf(shape, ",%u:%zu:%s", n->id, strlen(n->name), n->name);
         }
     }
     gboolean rebuild = g_strcmp0(shape->str, s->shape) != 0;

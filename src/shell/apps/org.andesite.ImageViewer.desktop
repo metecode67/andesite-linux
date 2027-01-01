@@ -8,4 +8,4 @@ Icon=org.andesite.ImageViewer
 Categories=GTK;Graphics;Viewer;
 Keywords=photo;picture;image;
 StartupNotify=true
-MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/tiff;image/svg+xml;image/x-icon;image/avif;image/heif;image/jxl;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/tiff;image/x-icon;

@@ -75,6 +75,8 @@ static void on_history(GtkListBox *box, GtkListBoxRow *row, gpointer data)
   update(c);
   gtk_widget_grab_focus(c->entry);
   gtk_editable_set_position(GTK_EDITABLE(c->entry), -1);
+  /* A recalled value is a shown result: the next digit starts a new sum. */
+  c->fresh = TRUE;
 }
 
 static void equals(Calc *c)

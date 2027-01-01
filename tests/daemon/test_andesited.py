@@ -911,6 +911,22 @@ class PackagesTest(Base):
     def names(self, method):
         return [p["name"] for p in self.ben.call(method)]
 
+    def test_failure_reason_after_long_output(self):
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        (self.bin / "quarry").unlink()
+        self.fake("quarry", r'''case " $* " in
+*" install "*)
+  i=0; while [ "$i" -lt 1200 ]; do
+    echo "warning: noise $i xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" >&2
+    i=$((i+1))
+  done
+  echo "error: the real reason" >&2
+  exit 1;;
+*) exit 0;;
+esac''')
+        self.unlock(self.anna)
+        self.assertEqual(self.finish(self.anna, self.anna.call("Packages.Install", "as", ["paint"])), ("failed", "the real reason"))
+
     def test_queries(self):
         self.wait(lambda: self.names("Packages.ListInstalled") == ["bash"])
         app, = self.ben.call("Packages.ListApps")
