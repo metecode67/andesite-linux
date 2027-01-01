@@ -28,6 +28,8 @@ int main(int argc, char **argv)
     gtk_window_present(GTK_WINDOW(window));
     add_wallpaper(flow, large, large);
     add_wallpaper(flow, small, small);
+    add_wallpaper(flow, small, small); /* choosing it again must not duplicate the tile */
+    g_assert_null(gtk_flow_box_get_child_at_index(GTK_FLOW_BOX(flow), 2));
     GtkWidget *big = gtk_flow_box_child_get_child(gtk_flow_box_get_child_at_index(GTK_FLOW_BOX(flow), 0));
     GtkWidget *little = gtk_flow_box_child_get_child(gtk_flow_box_get_child_at_index(GTK_FLOW_BOX(flow), 1));
     GtkStack *big_stack = GTK_STACK(gtk_button_get_child(GTK_BUTTON(big)));
