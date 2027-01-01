@@ -126,6 +126,38 @@ static gboolean policy_name(const char *name)
 	return TRUE;
 }
 
+/* CPUFreq sysfs show() returns EBUSY for an inactive policy, but other
+ * read errors mean we do not know its state. read_text() can return an
+ * empty or partial string after a failed read, so keep this stricter
+ * reader local to the policy preflight. Only EBUSY from a read before
+ * any bytes have arrived is evidence of inactivity. */
+static char *read_policy_text(const char *path, gboolean *inactive)
+{
+	g_autofree char *p = root_path(path);
+	if (inactive)
+		*inactive = FALSE;
+	int fd = open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0)
+		return NULL;
+	g_autoptr(GString) s = g_string_new(NULL);
+	char buf[4096];
+	while (s->len < 1 << 20) {
+		ssize_t n = read(fd, buf, sizeof buf);
+		if (n > 0)
+			g_string_append_len(s, buf, n);
+		else if (!n) {
+			close(fd);
+			return g_strchomp(g_string_free(g_steal_pointer(&s), FALSE));
+		} else if (errno != EINTR) {
+			if (inactive && !s->len && errno == EBUSY)
+				*inactive = TRUE;
+			break;
+		}
+	}
+	close(fd);
+	return NULL; /* read failure or size limit: do not use a partial value */
+}
+
 /* Each CPUFreq policy may cover one CPU or many. Offer only the preferences
  * every online policy supports, and report a selected mode only if they agree.
  * Neither EPP nor its available choices is guaranteed to exist. */
@@ -141,31 +173,42 @@ static guint cpu_profiles(GPtrArray *paths, const char *target, const char **now
 			continue;
 		g_autofree char *dir = g_strdup_printf(CPUFREQ "/%s", e);
 		g_autofree char *affected = g_strconcat(dir, "/affected_cpus", NULL);
-		g_autofree char *online = read_text(affected);
-		if (online && !*online)
+		gboolean inactive;
+		g_autofree char *online = read_policy_text(affected, &inactive);
+		if (inactive || (online && !*online))
 			continue;
+		if (!online) {
+			*now = "";
+			return 0;
+		}
 		g_autofree char *path = g_strconcat(dir, "/" EPP, NULL);
 		g_autofree char *choicepath = g_strconcat(dir, "/" EPP_CHOICES, NULL);
-		g_autofree char *cur = read_text(path), *choices = read_text(choicepath);
+		g_autofree char *cur = read_policy_text(path, NULL), *choices = read_policy_text(choicepath, NULL);
+		if (!cur || !*cur || !choices || !*choices) {
+			*now = "";
+			return 0;
+		}
+		g_autofree char *driverpath = g_strconcat(dir, "/scaling_driver", NULL);
+		g_autofree char *driver = read_policy_text(driverpath, NULL);
+		if (!driver || !*driver) {
+			*now = "";
+			return 0;
+		}
 		gboolean performance_only = FALSE;
-		if (cur && choices) {
-			g_autofree char *driverpath = g_strconcat(dir, "/scaling_driver", NULL);
-			g_autofree char *driver = read_text(driverpath);
-			/* Active intel_pstate advertises all EPP strings even when its
-			 * performance governor rejects every nonzero hint (EBUSY).
-			 * Do not change governors, and do not apply this restriction
-			 * to the passive intel_cpufreq driver or other EPP drivers.
-			 * An unreadable active-mode governor is not known to allow
-			 * nonzero hints either. */
-			if (!g_strcmp0(driver, "intel_pstate")) {
-				g_autofree char *governorpath = g_strconcat(dir, "/scaling_governor", NULL);
-				g_autofree char *governor = read_text(governorpath);
-				performance_only = g_strcmp0(governor, "powersave") != 0;
-			}
+		/* Active intel_pstate advertises all EPP strings even when its
+		 * performance governor rejects every nonzero hint (EBUSY).
+		 * Do not change governors, and do not apply this restriction
+		 * to the passive intel_cpufreq driver or other EPP drivers.
+		 * An unreadable active-mode governor is not known to allow
+		 * nonzero hints either. */
+		if (!strcmp(driver, "intel_pstate")) {
+			g_autofree char *governorpath = g_strconcat(dir, "/scaling_governor", NULL);
+			g_autofree char *governor = read_policy_text(governorpath, NULL);
+			performance_only = g_strcmp0(governor, "powersave") != 0;
 		}
 		const char *mode = "";
 		guint supported = 0;
-		for (gsize i = 0; cur && choices && i < G_N_ELEMENTS(profiles); i++) {
+		for (gsize i = 0; i < G_N_ELEMENTS(profiles); i++) {
 			if ((performance_only && strcmp(profiles[i].epp, "performance")) ||
 			    !has_word(choices, profiles[i].epp))
 				continue;
