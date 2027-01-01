@@ -276,7 +276,7 @@ def _add(path, source, elf, about):
         text = inside(new / "app", desktop).read_text("utf-8", "replace")
         shown = home / ("icon" + image_type(icon)) if icon else "application-x-executable"
         # Electron's own way out when there are no 3D graphics, as in many virtual machines, can end without a window
-        software = '[ -z "$LIBGL_ALWAYS_SOFTWARE" ] || set -- --disable-gpu "$@"\n' if any((new / "app").rglob("chrome_100_percent.pak")) else ""
+        software = 'case $LIBGL_ALWAYS_SOFTWARE in ""|0|[Nn]|[Nn][Oo]|[Ff]|[Ff][Aa][Ll][Ss][Ee]) ;; *) set -- --disable-gpu "$@" ;; esac\n' if any((new / "app").rglob("chrome_100_percent.pak")) else ""
         (new / "run").write_text(f'#!/bin/sh\n# Starts {re.sub("[^ -~]", "?", keys["Name"])}\nexport APPDIR={shell(home / "app")} OWD="$PWD" ARGV0={shell(path.name)}\n'
                                  ': "${ELECTRON_OZONE_PLATFORM_HINT:=auto}"; export ELECTRON_OZONE_PLATFORM_HINT\nunset APPIMAGE\n'
                                  f'{software}exec "$APPDIR/AppRun" "$@"\n')

@@ -131,6 +131,14 @@ class AppImages(unittest.TestCase):
                 else:
                     self.assertEqual(self.run_tool("open", file, "/S"), f"wine start /unix {file} /S\n")
 
+    def test_starter_for_electron(self):
+        """What a .deb file's program gets: nothing more than its own words, unless the session found no 3D."""
+        for value, more in ((None, ""), ("", ""), ("0", ""), ("False", ""), ("no", ""), ("1", "|--ozone-platform=x11|--disable-gpu"), ("true", "|--ozone-platform=x11|--disable-gpu")):
+            env = {k: v for k, v in self.env.items() if k != "LIBGL_ALWAYS_SOFTWARE"} | ({} if value is None else {"LIBGL_ALWAYS_SOFTWARE": value})
+            out = subprocess.run(["sh", str(TOP / "packages/quarry-debian/andesite-electron"), "printf", "%s|", "a b", "", "$HOME"], env=env, capture_output=True, text=True).stdout
+            with self.subTest(value):
+                self.assertEqual(out, "a b||$HOME|" + "".join(f"{x}|" for x in more.split("|")[1:]))
+
     def test_electron_without_3d(self):
         """Its own way out can end without a window. Nothing changes for other programs, or where there is 3D."""
         run, env = appimage.APPS / "sea-chart/run", dict(self.env, LIBGL_ALWAYS_SOFTWARE="1")

@@ -1,6 +1,9 @@
 #!/bin/sh
 # Starts a program made with Electron. Where there is no 3D, many of them never show their window on
 # Wayland: they wait for a first picture that does not come. Through Xwayland it does. The session
-# sets the variable when it has found no 3D.
-[ -z "$LIBGL_ALWAYS_SOFTWARE" ] || set -- "$@" --ozone-platform=x11 --disable-gpu
+# sets the variable when it has found no 3D. Mesa reads the same words as "no".
+case $LIBGL_ALWAYS_SOFTWARE in
+'' | 0 | [Nn] | [Nn][Oo] | [Ff] | [Ff][Aa][Ll][Ss][Ee]) ;;
+*) set -- "$@" --ozone-platform=x11 --disable-gpu ;;
+esac
 exec "$@"
