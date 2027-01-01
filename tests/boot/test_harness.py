@@ -672,6 +672,65 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
             boot["check_package"](ctx, vm)
         vm.run.assert_called_once()
 
+    def test_first_start_does_not_type_on_a_stale_page(self):
+        # Build #21 saw a pre-wizard frame, then had a page of lag all the
+        # way to Time zone. Space in "Grace Hopper" activated Next.
+        w, h = 640, 400
+        def frame(page):
+            px = bytearray(w * h * 3)
+            for i, x in enumerate(range(598, 683, 14), 1):
+                offset = (342 * w + x // 2) * 3
+                if page:
+                    px[offset:offset + 3] = b"\xd9\x69\x1f" if i <= page else b"\x39\x3c\x42"
+            return w, h, px
+
+        frames = {n: frame(n) for n in range(1, 6)}
+        requested, visible = 1, 0
+        vm = Mock(name="guest")
+        vm.proc.poll.return_value = None
+        def screen(_name):
+            nonlocal visible
+            old, visible = visible, requested
+            return frames[old] if old else frame(0)
+        vm._screen.side_effect = screen
+
+        def next_page(x, y, *args, **kwargs):
+            nonlocal requested
+            self.assertEqual((x, y), (973, 684))
+            self.assertEqual(visible, requested, "click before setup was ready")
+            requested += 1
+
+        class ReachedAccount(Exception):
+            pass
+        def enter_name(value):
+            self.assertEqual((value, visible), ("Grace Hopper", 5))
+            raise ReachedAccount
+        vm.type.side_effect = enter_name
+        ctx = Mock()
+        ctx.vm.return_value = nullcontext(vm)
+        with patch.dict(boot["first_start"].__globals__, {
+            "install": Mock(), "wait_desktop": Mock(),
+            "clicker": lambda _: next_page, "time": Mock(monotonic=Mock(side_effect=range(1000))),
+        }), self.assertRaises(ReachedAccount):
+            boot["first_start"](ctx, HERE)
+        self.assertEqual(vm.screenshot.call_args_list, [
+            call("1-language"), call("2-keyboard"), call("3-network"), call("4-time-zone"), call("5-account"),
+        ])
+
+    def test_first_start_wrong_page_times_out_without_clicking(self):
+        vm = Mock()
+        vm.proc.poll.return_value = None
+        # A broad accent band across the footer is not a row of progress dots.
+        vm._screen.return_value = (1, 1, b"\xd9\x69\x1f")
+        clock = Mock(monotonic=Mock(side_effect=[0, 0.5, 1.5, 3]))
+        with patch.dict(boot["first_start_page"].__globals__, {"SLOW": 1, "time": clock}), \
+             self.assertRaisesRegex(Failure, "5-account"):
+            boot["first_start_page"](vm, 5, "5-account", 3)
+        self.assertEqual(vm._screen.call_count, 2)
+        vm.screenshot.assert_called_once_with("5-account-timeout")
+        vm.click.assert_not_called()
+        vm.type.assert_not_called()
+
     def test_first_start_desktop(self):
         output = ("grace-pc\nuid=1000(grace) gid=1000(grace) groups=1000(grace),10(wheel)\n"
                   "'dock'\n/usr/share/zoneinfo/America/New_York\norca-running\nscreen-reader=true\n"
