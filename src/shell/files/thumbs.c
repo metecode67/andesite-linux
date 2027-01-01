@@ -7,6 +7,7 @@
 #define THUMB_SIZE 256
 #define MAX_BYTES (100 << 20)
 #define MAX_PIXELS (120 * 1000 * 1000)
+#define MAX_CACHE_BYTES (2 << 20)   /* large thumbnails are 256x256 */
 #define MEMORY 400   /* textures */
 #define WORKERS 2
 
@@ -97,6 +98,13 @@ static void remember(const char *path, gint64 mtime, GdkTexture *texture)
 
 static GdkPixbuf *load_cached(const char *cached, const char *uri, gint64 mtime)
 {
+  GStatBuf st;
+  if (g_stat(cached, &st) || st.st_size <= 0 || st.st_size > MAX_CACHE_BYTES)
+    return NULL;
+  int w = 0, h = 0;
+  if (!gdk_pixbuf_get_file_info(cached, &w, &h) || w <= 0 || h <= 0 ||
+      w > THUMB_SIZE || h > THUMB_SIZE)
+    return NULL;
   g_autoptr(GdkPixbuf) p = gdk_pixbuf_new_from_file(cached, NULL);
   if (!p)
     return NULL;
