@@ -84,6 +84,17 @@ class ReleaseGuard(unittest.TestCase):
         self.assertEqual(log.read_text().splitlines(), ["extract", "extract"])
         self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
 
+    def test_successful_extractor_can_leave_tar_padding(self):
+        # A tar reader can finish at the end marker, before the producer has
+        # written every trailing zero block. Exceed the pipe's capacity.
+        env = self.wrap_tool("git", """
+            if [ "$3" != archive ]; then exec "$REAL_TOOL" "$@"; fi
+            "$REAL_TOOL" "$@"
+            if [ "$5" = -o ]; then exec >> "$6"; fi
+            dd if=/dev/zero bs=65536 count=32 2>/dev/null
+        """)
+        self.guard(env=env)
+
     def test_archive_and_extractor_failures_are_not_swallowed(self):
         # A producer can send a complete valid tar, then exit unsuccessfully.
         env = self.wrap_tool("git", """

@@ -39,6 +39,10 @@ def read_snapshot(commit, root):
         with archive.stdout:
             extract = subprocess.run(["tar", "-xf", "-", "-C", str(root)], stdin=archive.stdout,
                                      stderr=diagnostics)
+            if extract.returncode == 0:
+                # tar may stop at its end marker with valid zero padding still in flight.
+                while archive.stdout.read(64 * 1024):
+                    pass
         # Close our pipe end before waiting: tar can fail before reading everything.
         status = archive.wait()
         if status and not (extract.returncode and status == -signal.SIGPIPE):
