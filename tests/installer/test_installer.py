@@ -878,7 +878,7 @@ install_boot
 
 
 class PackageProgress(unittest.TestCase):
-    def install(self, records, *, exit_code=0, mode="progress", split=False, inherited=False, repo="/fixture/repo"):
+    def install(self, records, *, exit_code=0, mode="progress", split=False, inherited=False, chatty=False, flood=False, repo="/fixture/repo"):
         # Run only the package phase of the actual backend. All storage,
         # mounting and later installation actions are intercepted.
         with tempfile.TemporaryDirectory() as tmp:
@@ -895,12 +895,19 @@ fi
 cat "$MARK/records"
 if [[ $TEST_INHERITED == yes ]]; then
     (
-        for i in {1..100}; do
+        trap '' PIPE
+        deadline=$((SECONDS + 6))
+        while ((SECONDS < deadline)); do
             if [[ -e "$MARK/advanced" ]]; then
                 printf 'installer advanced\n' > "$MARK/events"
                 exit 0
             fi
-            command sleep 0.05
+            if [[ $TEST_FLOOD == yes ]]; then
+                printf 'inherited flood %04070d\n' 0 2>/dev/null || command sleep 0.01
+            else
+                if [[ $TEST_CHATTY == yes ]]; then printf 'inherited diagnostic\n' 2>/dev/null || :; fi
+                command sleep 0.03
+            fi
         done
         printf 'timeout\n' > "$MARK/events"
     ) &
@@ -926,6 +933,11 @@ make_swap() { :; }
 mount_kernel() { :; }
 ui_progress_start() { :; }
 ui_progress() { printf 'PROGRESS %s %s\n' "$2" "${STEPS[$1]:-Done}"; }
+printf() {
+    # Simulate slow writes only for inherited flood diagnostics.
+    if [[ $TEST_FLOOD == yes && ${2-} == "inherited flood "* ]]; then command sleep 0.04; fi
+    builtin printf "$@"
+}
 du() { printf 'unexpected filesystem scan\n' >> "$MARK/scans"; echo 2000; }
 configure_system() { : > "$MARK/advanced"; echo configured; exit 0; }
 cleanup() { stop_packages; }
@@ -939,9 +951,11 @@ do_install
                        PATH=str(m) + os.pathsep + os.environ["PATH"],
                        TEST_STATUS=str(exit_code), TEST_MODE=mode, TEST_REPO=repo,
                        TEST_SPLIT="yes" if split else "no",
-                       TEST_INHERITED="yes" if inherited else "no")
+                       TEST_INHERITED="yes" if inherited else "no",
+                       TEST_CHATTY="yes" if chatty else "no",
+                       TEST_FLOOD="yes" if flood else "no")
             r = subprocess.run(["bash", "-c", harness], env=env, text=True,
-                               capture_output=True, timeout=5)
+                               capture_output=True, timeout=10)
             self.assertEqual(r.returncode, 0 if exit_code == 0 else 1, (r.stdout, r.stderr))
             log = (m / "install.log").read_text()
             args = (m / "args").read_text().splitlines()
@@ -1009,6 +1023,33 @@ do_install
         self.assertIn("PROGRESS 74 Install the packages", out)
         self.assertIn("progress\t50.0\t0\tSplit line", log)
         self.assertIn("configured", out)
+
+    def test_chatty_inherited_stdout_does_not_hold_up_package_completion(self):
+        out, log, _, scanned = self.install("human diagnostic\n", inherited=True,
+                                           chatty=True, repo="")
+        self.assertFalse(scanned)
+        self.assertIn("configured", out)
+        self.assertIn("human diagnostic", log)
+
+    def test_continuous_inherited_output_has_bounded_drain(self):
+        out, log, _, scanned = self.install("human diagnostic\n", inherited=True,
+                                           flood=True, repo="")
+        self.assertFalse(scanned)
+        self.assertIn("configured", out)
+        self.assertIn("human diagnostic", log)
+        self.assertIn("stopped reading inherited package output", log)
+
+    def test_missing_or_unrelated_worker_is_not_success(self):
+        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB))
+        shell = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+for PACKAGES_PID in "" -1 0 2147483647; do
+    if follow_packages; then exit 91; fi
+    [[ -z $PACKAGES_PID ]] || exit 92
+done
+'''
+        r = subprocess.run(["bash", "-c", shell], env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_oversized_diagnostic_is_logged_but_not_parsed(self):
         long_line = "x" * 4096 + "progress\t99.0\t0\tNot a record" + "y" * 5000
