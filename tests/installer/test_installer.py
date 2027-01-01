@@ -533,11 +533,18 @@ printf 'ROOT:%s MOUNTED:%s\n' "$ROOT_DEV" "$MOUNTED"
             return self.shell(f'''
 df() {{ printf 'Filesystem 1M used avail capacity mounted\\nfs 0 0 {free} 0% /\\n'; }}
 awk() {{ if [[ "$*" == *MemTotal* ]]; then echo {ram}; else command awk "$@"; fi; }}
+# No real allocation: verify mkswap gets an empty, private temporary file.
+run() {{ "$@"; }}
+mkswap() {{
+    [[ $# == 4 && $1 == --file && $2 == --size &&
+       $4 == "$T/"* && -f $4 && ! -s $4 && $(stat -c %a "$4") == 600 ]] || return 93
+    printf '%s\\n' "$3" > "$4"
+}}
 FSTAB=
 SWAP={value}
-T=$ANDESITE_TARGET
 make_swap
 printf 'FSTAB:%s:|\\n' "$FSTAB"
+if [[ -e $T/swapfile ]]; then printf 'created: '; cat "$T/swapfile"; fi
 cat "$LOG" 2>/dev/null || true
 ''')
         for value, free, ram, expected in (
@@ -552,16 +559,53 @@ cat "$LOG" 2>/dev/null || true
             with self.subTest(value=value, free=free, ram=ram):
                 out = swap(value, free, ram)
                 if expected is None:
-                    self.assertNotIn("fallocate", out)
                     self.assertNotIn("/swapfile", out)
+                    self.assertNotIn("created:", out)
                 else:
-                    self.assertIn(f"fallocate -l {expected}", out)
-                    self.assertIn("chmod 600", out)
-                    self.assertIn("mkswap", out)
+                    self.assertIn("created: " + expected, out.splitlines())
                     self.assertIn("/swapfile none swap defaults 0 0", out)
         out = swap("512", 1000, 8192)
-        self.assertNotIn("fallocate", out)
+        self.assertNotIn("/swapfile", out)
         self.assertIn("no room for 512 MiB of swap", out)
+
+    def test_swapfile_never_replaces_an_existing_path(self):
+        setup = r'''
+SWAP=1 FSTAB=
+df() { printf 'fs 1M used avail\nfs 0 0 1000\n'; }
+run() { printf 'UNEXPECTED: %s\n' "$*"; return 1; }
+fail() { echo "$*"; exit 1; }
+'''
+        for prepare in ('echo existing > "$T/swapfile"', 'ln -s missing "$T/swapfile"',
+                        'mkdir "$T/swapfile"'):
+            with self.subTest(prepare=prepare):
+                out = self.shell(setup + prepare + "\nmake_swap", success=False)
+                self.assertIn("/swapfile already exists", out)
+                self.assertNotIn("UNEXPECTED", out)
+        untouched = self.shell(setup + """
+echo existing > "$T/swapfile"
+SWAP=0
+make_swap
+printf 'fstab=[%s] file=%s' "$FSTAB" "$(cat "$T/swapfile")"
+""")
+        self.assertEqual(untouched, "fstab=[] file=existing")
+
+    def test_swapfile_failure_leaves_no_partial_file_or_fstab_entry(self):
+        out = self.shell(r'''
+SWAP=1 FSTAB=
+df() { printf 'fs 1M used avail\nfs 0 0 1000\n'; }
+run() { "$@"; }
+mkswap() { printf 'partial header' > "${!#}"; return 1; }
+fail() { echo "failure: $*"; exit 1; }
+remaining() {
+    shopt -s nullglob dotglob
+    files=("$T"/*)
+    printf 'left %s files, fstab=[%s]\n' "${#files[@]}" "$FSTAB"
+}
+trap remaining EXIT
+make_swap
+''', success=False)
+        self.assertIn("failure:", out)
+        self.assertIn("left 0 files, fstab=[]", out)
 
     def test_mount_kernel_mounts_required_trees(self):
         out = self.shell(r'''

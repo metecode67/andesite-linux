@@ -468,6 +468,15 @@ mount_manual() {
 	done < <(for m in "${entries[@]}"; do IFS=: read -r dev mp act <<<"$m"; echo "$mp $dev $act"; done | sort)
 }
 
+# Prepare a new inode: Btrfs needs NOCOW before blocks are allocated. Link the
+# finished file in place without ever truncating a target on a kept filesystem.
+create_swapfile() (
+	local size=$1 dest=$2 tmp
+	tmp=$(mktemp -- "${dest}.XXXXXXXX") || exit 1
+	trap 'rm -f -- "$tmp"' EXIT
+	mkswap --file --size "$size" "$tmp" && ln -T -- "$tmp" "$dest"
+)
+
 make_swap() {
 	local mib=$SWAP free ram
 	free=$(df -Pm "$T" | awk 'NR == 2 {print $4}')
@@ -479,9 +488,10 @@ make_swap() {
 	mib=$((10#$mib))
 	((mib > 0)) || return 0
 	((mib < free / 2)) || { log "no room for $mib MiB of swap"; return 0; }
-	must fallocate -l "${mib}MiB" "$T/swapfile"
-	must chmod 600 "$T/swapfile"
-	must mkswap "$T/swapfile"
+	if [[ -e $T/swapfile || -L $T/swapfile ]]; then
+		fail "/swapfile already exists on the target. Move it first, or set SWAP=0 to leave it alone."
+	fi
+	run create_swapfile "${mib}MiB" "$T/swapfile" || fail "Cannot create /swapfile."
 	FSTAB+="/swapfile none swap defaults 0 0"$'\n'
 }
 
