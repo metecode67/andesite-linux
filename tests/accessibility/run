@@ -6,13 +6,14 @@ when news away from the focus is not announced.
 usage: run BUILD [-k TEXT] [--tree]     (as root: it also starts a private andesited)
 BUILD   build directory of src/shell    -k  only screens whose name contains this    --tree  print what was read
 
-Needs labwc, at-spi2-core, dbus-daemon and Python with GObject bindings.
+Needs labwc, wtype, at-spi2-core, dbus-daemon and Python with GObject bindings.
 """
 import argparse
 import concurrent.futures
 import os
 import pwd
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -349,8 +350,73 @@ def screenshots(d):
     yield "screenshots: the area chooser explains its keys without saving the whole screen", outputs() == before
 
 
+def welcome(d):
+    """The live welcome window: keyboard focus, Install unavailable, and closing with Try it."""
+    empty = d.t / "no-applications"
+    empty.mkdir()
+    # The headless compositor has no physical input device until wtype creates
+    # its virtual keyboard; without one it never activates a new window.
+    keyboard = subprocess.Popen(["wtype", "-"], stdin=subprocess.PIPE, env=d.env)
+
+    def stop_keyboard():
+        if keyboard.poll() is None:
+            keyboard.terminate()
+            keyboard.wait(timeout=5)
+        keyboard.stdin.close()
+
+    d.addCleanup(stop_keyboard)
+    time.sleep(0.4)
+    p = d.start("setup/andesite-welcome", ANDESITE_WELCOME="1", XDG_DATA_DIRS=str(empty))
+    yield "welcome", p
+
+    def nodes(seconds=2):
+        return list(d.bus.tree(p.pid, seconds=seconds).walk())
+
+    def find_button(prefix, focused=False, seconds=5):
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                for n in nodes():
+                    if n.role == "button" and n.name.startswith(prefix) and n.has(atspi.SHOWING, atspi.FOCUSABLE) and (
+                            not focused or n.has(atspi.FOCUSED)):
+                        return n
+            except (TimeoutError, GLib.Error):
+                pass
+            time.sleep(0.1)
+        return None
+
+    focused = find_button("Try it", focused=True)
+    label = f"welcome: Try it has keyboard focus ({focused.name})" if focused else "welcome: Try it has keyboard focus"
+    yield label, bool(focused and focused.has(atspi.FOCUSABLE, atspi.SENSITIVE, atspi.SHOWING, atspi.FOCUSED))
+
+    install = find_button("Install")
+    missing = None
+    stayed_open = False
+    if install:
+        d.bus.press(install)
+        end = time.time() + 5
+        while time.time() < end:
+            try:
+                missing = next((n for n in nodes() if n.name == "The installer is missing" and n.has(atspi.SHOWING)), None)
+            except (TimeoutError, GLib.Error):
+                missing = None
+            if missing:
+                break
+            time.sleep(0.1)
+        stayed_open = p.poll() is None and find_button("Try it") is not None
+    yield "welcome: missing installer is reported and the window stays open", bool(missing and stayed_open)
+
+    try_it = find_button("Try it")
+    if try_it:
+        d.bus.press(try_it)
+    end = time.time() + 5
+    while time.time() < end and p.poll() is None:
+        time.sleep(0.05)
+    yield "welcome: Try it closes the welcome window", bool(try_it and p.poll() == 0)
+
+
 GROUPS = [app("apps/andesite-calculator"), app("apps/andesite-image-viewer"), app("apps/andesite-monitor"), editor, files, settings,
-          app("software/andesite-software"), app("browser/andesite-browser"), app("setup/andesite-welcome", ANDESITE_WELCOME="1"),
+          app("software/andesite-software"), app("browser/andesite-browser"), welcome,
           flow("setup/andesite-setup", "src/shell/setup/assistant.c"), flow("setup/andesite-installer", "src/shell/setup/installer.c"),
           greeter, shell, dock, screenshots, reader]
 
