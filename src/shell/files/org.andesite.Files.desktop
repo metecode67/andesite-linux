@@ -7,7 +7,7 @@ Exec=andesite-files %U
 Icon=org.andesite.Files
 Categories=GTK;System;FileManager;Utility;
 Keywords=folder;directory;explorer;copy;move;trash;usb;drive;
-MimeType=inode/directory;
+MimeType=inode/directory;x-scheme-handler/trash;
 StartupNotify=true
 Actions=home;trash;
 

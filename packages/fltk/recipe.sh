@@ -1,12 +1,12 @@
 name=fltk
 version=1.4.5
-release=1
+release=2
 summary="Small C++ toolkit, Wayland backend"
 url="https://www.fltk.org/"
 license="LGPL-2.0-only WITH FLTK-exception"
 sources=("fltk-$version.tar.gz::https://github.com/fltk/fltk/archive/refs/tags/release-$version.tar.gz")
 sha256=("7715e69ce081fa9ce6da48bb0dd3b07a4cf2cf937813814c04272f36fff593ea")
-depends=(gcc-libs wayland libxkbcommon cairo pango dbus libpng libjpeg-turbo zlib)
+depends=(gcc-libs wayland libxkbcommon cairo pango dbus libpng libjpeg-turbo zlib bash coreutils)
 makedepends=(cmake ninja wayland-protocols)
 
 build() {

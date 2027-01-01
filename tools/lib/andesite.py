@@ -1775,10 +1775,13 @@ class Builder:
                 raise Error(f"{name}: installs to /{sub}")
         for dirpath, dirs, files in os.walk(t):
             for f in files:
-                p = Path(dirpath) / f
-                if f.endswith(".la") or f == ".packlist" or f == "perllocal.pod" or \
-                        p.relative_to(t).as_posix() in ("usr/share/info/dir", "usr/lib/charset.alias"):
-                    p.unlink()
+                if f.endswith(".la") or f in (".packlist", "perllocal.pod"):
+                    (Path(dirpath) / f).unlink()
+                elif f in ("dir", "charset.alias"):
+                    # Only these two basenames need a package-relative path check.
+                    p = Path(dirpath) / f
+                    if p.relative_to(t).as_posix() in ("usr/share/info/dir", "usr/lib/charset.alias"):
+                        p.unlink()
         man = t / "usr/share/man"
         if man.is_dir():
             done = {}

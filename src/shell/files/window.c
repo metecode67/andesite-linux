@@ -412,8 +412,6 @@ static FilesView *add_tab(FilesWindow *w, const char *location, gboolean select)
 {
   FilesView *v = files_view_new(location);
   AdwTabPage *p = adw_tab_view_add_page(ADW_TAB_VIEW(w->tabs), GTK_WIDGET(v), NULL);
-  g_signal_connect_object(v, "changed", G_CALLBACK(on_view_changed), w, 0);
-  g_signal_connect_object(v, "open-tab", G_CALLBACK(on_open_tab), w, 0);
   if (select)
     adw_tab_view_set_selected_page(ADW_TAB_VIEW(w->tabs), p);
   on_view_changed(v, w);
