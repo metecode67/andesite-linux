@@ -109,8 +109,10 @@ button.pill-small { border-radius: 99px; padding: 3px 15px; min-height: 26px; }
 .quick-tile button.more { padding: 0 8px; min-width: 18px; }
 .quick-tile.on { background-color: @accent_bg_color; color: @accent_fg_color; }
 .quick-tile.on button { color: @accent_fg_color; }
+.quick-tile.on button:hover { background-color: alpha(@andesite_accent_feedback_color, 0.07); }
 .quick-tile .heading { font-weight: 600; font-size: 0.95em; }
 .quick-tile .state { opacity: 0.78; font-weight: 400; }
+.quick-tile.on .state { opacity: 1; }
 list.choices { background: none; }
 list.choices row { border-radius: 10px; padding: 9px 11px; }
 

@@ -44,6 +44,9 @@ static void update_colors(void)
 
     define(css, vars, "accent_bg_color", accents[a].bg);
     define(css, vars, "accent_fg_color", accents[a].fg);
+    /* Interaction tints move the fill away from its pure black/white foreground. */
+    define(css, vars, "andesite_accent_feedback_color",
+           g_str_equal(accents[a].fg, "#ffffff") ? "#000000" : "#ffffff");
     define(css, vars, "accent_color", dark ? accents[a].on_dark : accents[a].on_light);
     static const char *const scheme[][5] = {
         /* name, dark, light; the same with the dock: neutral greys */

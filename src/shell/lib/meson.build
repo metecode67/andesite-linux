@@ -25,3 +25,10 @@ test('audio', audio_test)
 
 style_test = executable('test-style', 'test-style.c', dependencies: andesite_dep)
 test('style', style_test)
+
+if desktop_tests
+  accent_controls = executable('test-accent-controls', 'test-accent-controls.c',
+    dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
+  test('accent-controls', test_session, args: [accent_controls] + files('../shell/shell.css'),
+    timeout: 60, env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'])
+endif

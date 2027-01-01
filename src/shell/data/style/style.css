@@ -14,3 +14,15 @@ button.accent-swatch.selected { outline: 2px solid currentColor; outline-offset:
 /* Wallpaper and scheme previews */
 .andesite-preview { border-radius: 12px; }
 .andesite-preview.selected { outline: 3px solid @accent_bg_color; outline-offset: 2px; }
+
+/* Keep the filled button's palette and its interaction feedback. Tint away
+ * from the foreground so hover and press never make normal text less legible. */
+button.suggested-action:hover { background-image: image(alpha(@andesite_accent_feedback_color, 0.10)); }
+button.suggested-action:checked { background-image: image(alpha(@andesite_accent_feedback_color, 0.15)); }
+button.suggested-action:checked:hover { background-image: image(alpha(@andesite_accent_feedback_color, 0.05)); }
+button.suggested-action:active, button.suggested-action.keyboard-activating {
+  background-image: image(alpha(@andesite_accent_feedback_color, 0.20));
+}
+button.suggested-action:checked:active, button.suggested-action:checked.keyboard-activating {
+  background-image: image(alpha(@andesite_accent_feedback_color, 0.30));
+}
