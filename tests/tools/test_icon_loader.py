@@ -47,7 +47,36 @@ static int visible_pixels(GdkPixbuf *pixbuf)
     return visible;
 }
 
-static int check_pixbuf(const char *path, GdkPixbuf *pixbuf, const char *how)
+/* Four solid white bars cover a quarter, half, three quarters and full opacity.
+ * GdkPixbuf exposes straight RGB. Compositing should apply that coverage once. */
+static int check_alpha_samples(const char *path, GdkPixbuf *pixbuf, const char *how)
+{
+    const int alpha[] = {64, 128, 191, 255};
+    GdkPixbuf *black = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, 48, 48);
+    gdk_pixbuf_fill(black, 0x000000ff);
+    gdk_pixbuf_composite(pixbuf, black, 0, 0, 48, 48, 0, 0, 1, 1,
+                         GDK_INTERP_NEAREST, 255);
+    int failures = 0;
+    for (int i = 0; i < 4; i++) {
+        int x = 12 * i + 6;
+        const guchar *p = gdk_pixbuf_get_pixels(pixbuf)
+            + 24 * gdk_pixbuf_get_rowstride(pixbuf) + x * 4;
+        const guchar *rgb = gdk_pixbuf_get_pixels(black)
+            + 24 * gdk_pixbuf_get_rowstride(black) + x * 3;
+        if (p[0] != 255 || p[1] != 255 || p[2] != 255 || ABS(p[3] - alpha[i]) > 1 ||
+            ABS(rgb[0] - alpha[i]) > 1 || ABS(rgb[1] - alpha[i]) > 1 ||
+            ABS(rgb[2] - alpha[i]) > 1) {
+            fprintf(stderr, "FAIL %s (%s): white at alpha %d: RGBA %u,%u,%u,%u; "
+                    "over black %u,%u,%u\n", path, how, alpha[i], p[0], p[1], p[2],
+                    p[3], rgb[0], rgb[1], rgb[2]);
+            failures++;
+        }
+    }
+    g_object_unref(black);
+    return failures;
+}
+
+static int check_pixbuf(const char *path, GdkPixbuf *pixbuf, const char *how, gboolean samples)
 {
     if (!pixbuf) {
         fprintf(stderr, "FAIL %s (%s): no pixbuf\n", path, how);
@@ -61,29 +90,18 @@ static int check_pixbuf(const char *path, GdkPixbuf *pixbuf, const char *how)
     }
     if (!gdk_pixbuf_get_has_alpha(pixbuf) || gdk_pixbuf_get_n_channels(pixbuf) != 4) {
         fprintf(stderr, "FAIL %s (%s): no RGBA\n", path, how);
-        failures++;
+        return failures + 1;
     }
     if (visible_pixels(pixbuf) == 0) {
         fprintf(stderr, "FAIL %s (%s): transparent image\n", path, how);
         failures++;
     }
-    int width = gdk_pixbuf_get_width(pixbuf);
-    int height = gdk_pixbuf_get_height(pixbuf);
-    int stride = gdk_pixbuf_get_rowstride(pixbuf);
-    const guchar *pixels = gdk_pixbuf_get_pixels(pixbuf);
-    for (int y = 0; y < height && !failures; y++)
-        for (int x = 0; x < width; x++) {
-            const guchar *p = pixels + y * stride + x * 4;
-            if (p[0] > p[3] || p[1] > p[3] || p[2] > p[3]) {
-                fprintf(stderr, "FAIL %s (%s): alpha is not premultiplied\n", path, how);
-                failures++;
-                break;
-            }
-        }
+    if (samples && !failures)
+        failures += check_alpha_samples(path, pixbuf, how);
     return failures;
 }
 
-static int check_icon(const char *path)
+static int check_icon(const char *path, gboolean samples)
 {
     GError *error = NULL;
     int failures = 0;
@@ -109,7 +127,7 @@ static int check_icon(const char *path)
         g_clear_error(&error);
         return failures + 1;
     }
-    failures += check_pixbuf(path, pixbuf, "file");
+    failures += check_pixbuf(path, pixbuf, "file", samples);
     g_object_unref(pixbuf);
 
     gchar *data = NULL;
@@ -126,6 +144,7 @@ static int check_icon(const char *path)
         g_free(data);
         return failures + 1;
     }
+    int before_stream = failures;
     gdk_pixbuf_loader_set_size(loader, 48, 48);
     for (gsize offset = 0; offset < len; offset += 17) {
         gsize chunk = MIN((gsize)17, len - offset);
@@ -136,14 +155,14 @@ static int check_icon(const char *path)
             break;
         }
     }
-    if (!failures && !gdk_pixbuf_loader_close(loader, &error)) {
+    if (!gdk_pixbuf_loader_close(loader, &error)) {
         fprintf(stderr, "FAIL %s: close: %s\n", path, error ? error->message : "?");
         g_clear_error(&error);
         failures++;
     }
     GdkPixbuf *streamed = gdk_pixbuf_loader_get_pixbuf(loader);
-    if (!failures)
-        failures += check_pixbuf(path, streamed, "stream");
+    if (failures == before_stream)
+        failures += check_pixbuf(path, streamed, "stream", samples);
     g_object_unref(loader);
     g_free(data);
     return failures;
@@ -152,11 +171,13 @@ static int check_icon(const char *path)
 int main(int argc, char **argv)
 {
     int failures = 0;
-    for (int i = 1; i < argc; i++)
-        failures += check_icon(argv[i]);
+    gboolean samples = argc > 1 && strcmp(argv[1], "--alpha-samples") == 0;
+    int first = samples ? 2 : 1;
+    for (int i = first; i < argc; i++)
+        failures += check_icon(argv[i], samples);
     if (failures)
         return 1;
-    printf("loaded %d SVG icons\n", argc - 1);
+    printf("loaded %d SVG icons\n", argc - first);
     return 0;
 }
 """
@@ -266,6 +287,16 @@ class PackagedLoader(unittest.TestCase):
                                 env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"loaded {len(PROJECT_ICONS)} SVG icons", result.stdout)
+
+    def test_translucent_colors_composite_once(self):
+        path = self.root / "opacity.svg"
+        bars = "".join(
+            f'<rect x="{12 * i}" width="12" height="48" fill="#ffffff" fill-opacity="{opacity}"/>'
+            for i, opacity in enumerate(("0.25", "0.5", "0.75", "1")))
+        path.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48">{bars}</svg>')
+        result = subprocess.run([str(self.harness), "--alpha-samples", str(path)],
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_gtk_icon_theme_resolves_project_icon(self):
         probe = subprocess.run(

@@ -486,21 +486,11 @@ static GdkPixbuf *render_svg(const char *data, gsize len, GdkPixbufModuleSizeFun
 	double scale = MIN((double)width / image->width, (double)height / image->height);
 	double tx = (width - image->width * scale) / 2.0;
 	double ty = (height - image->height * scale) / 2.0;
+	/* NanoSVG already outputs the straight RGBA GdkPixbuf expects. */
 	nsvgRasterize(rasterizer, image, (float)tx, (float)ty, (float)scale,
 		      pixels, width, height, stride);
 	nsvgDeleteRasterizer(rasterizer);
 	nsvgDelete(image);
-	/* GdkPixbuf stores premultiplied alpha; nanosvg outputs straight RGBA. */
-	for (int y = 0; y < height; y++) {
-		guchar *row = pixels + (gsize)y * stride;
-		for (int x = 0; x < width; x++) {
-			guchar *p = row + x * 4;
-			unsigned alpha = p[3];
-			p[0] = (guchar)((p[0] * alpha + 127) / 255);
-			p[1] = (guchar)((p[1] * alpha + 127) / 255);
-			p[2] = (guchar)((p[2] * alpha + 127) / 255);
-		}
-	}
 	return pixbuf;
 }
 
