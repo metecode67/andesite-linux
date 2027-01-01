@@ -542,6 +542,89 @@ static void test_search_debounce(void)
   gtk_window_close(GTK_WINDOW(e->window));
 }
 
+static gboolean menu_has_language(GMenuModel *model, const char *id)
+{
+  for (int i = 0; i < g_menu_model_get_n_items(model); i++) {
+    g_autoptr(GMenuModel) sub = g_menu_model_get_item_link(model, i, G_MENU_LINK_SUBMENU);
+    if (sub && menu_has_language(sub, id))
+      return TRUE;
+    g_autoptr(GVariant) action = g_menu_model_get_item_attribute_value(model, i, G_MENU_ATTRIBUTE_ACTION, G_VARIANT_TYPE_STRING);
+    g_autoptr(GVariant) target = g_menu_model_get_item_attribute_value(model, i, G_MENU_ATTRIBUTE_TARGET, G_VARIANT_TYPE_STRING);
+    if (action && target && g_str_equal(g_variant_get_string(action, NULL), "win.language") &&
+        g_str_equal(g_variant_get_string(target, NULL), id))
+      return TRUE;
+  }
+  return FALSE;
+}
+
+static void test_lazy_language_menu(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorLazyLanguage", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  g_assert_null(gtk_menu_button_get_menu_model(GTK_MENU_BUTTON(e->language)));
+  g_assert_null(gtk_menu_button_get_popover(GTK_MENU_BUTTON(e->language)));
+  /* Closing a window which never opens the selector needs no menu. */
+  gtk_window_close(GTK_WINDOW(e->window));
+
+  e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  GtkMenuButton *button = GTK_MENU_BUTTON(e->language);
+  g_assert_cmpstr(gtk_menu_button_get_label(button), ==, "Plain Text");
+  g_assert_null(gtk_menu_button_get_menu_model(button));
+  g_assert_null(gtk_menu_button_get_popover(button));
+
+  /* Activate the real button, as keyboard/accessibility activation does.
+   * Wait for the anchor's layout, then for GTK's activation animation. */
+  gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+  while ((!gtk_widget_get_mapped(e->language) || gtk_widget_get_width(e->language) <= 0) &&
+         g_get_monotonic_time() < deadline) {
+    if (!g_main_context_iteration(NULL, FALSE))
+      g_usleep(1000);
+  }
+  g_assert_true(gtk_widget_get_mapped(e->language));
+  g_assert_cmpint(gtk_widget_get_width(e->language), >, 0);
+  g_assert_true(gtk_widget_activate(e->language));
+  deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+  while (!gtk_menu_button_get_menu_model(button) && g_get_monotonic_time() < deadline) {
+    if (!g_main_context_iteration(NULL, FALSE))
+      g_usleep(1000);
+  }
+  GMenuModel *model = gtk_menu_button_get_menu_model(button);
+  g_assert_nonnull(model);
+  g_autoptr(GMenuModel) hold = g_object_ref(model);
+  GtkPopover *popover = gtk_menu_button_get_popover(button);
+  g_assert_nonnull(popover);
+  g_autoptr(GtkPopover) hold_popover = g_object_ref(popover);
+  g_assert_true(gtk_menu_button_get_active(button));
+  g_assert_true(gtk_widget_get_visible(GTK_WIDGET(popover)));
+  g_assert_true(menu_has_language(model, ""));
+  g_assert_true(menu_has_language(model, "c"));
+
+  gtk_menu_button_popdown(button);
+  gtk_menu_button_popup(button);
+  g_assert_true(gtk_menu_button_get_active(button));
+  g_assert_true(gtk_menu_button_get_menu_model(button) == model);
+  g_assert_true(gtk_menu_button_get_popover(button) == popover);
+  gtk_menu_button_popdown(button);
+  g_clear_object(&hold_popover);
+  g_clear_object(&hold);
+
+  g_assert_true(gtk_widget_activate_action(e->language, "win.language", "s", "c"));
+  GtkSourceLanguage *language = gtk_source_buffer_get_language(d->buffer);
+  g_assert_nonnull(language);
+  g_assert_cmpstr(gtk_source_language_get_id(language), ==, "c");
+  g_assert_cmpstr(gtk_menu_button_get_label(button), ==, gtk_source_language_get_name(language));
+  g_assert_true(gtk_widget_activate_action(e->language, "win.language", "s", ""));
+  g_assert_null(gtk_source_buffer_get_language(d->buffer));
+  g_assert_cmpstr(gtk_menu_button_get_label(button), ==, "Plain Text");
+  gtk_window_close(GTK_WINDOW(e->window));
+}
+
 static void test_language(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorLanguage", G_APPLICATION_NON_UNIQUE);
@@ -559,6 +642,7 @@ static void test_language(void)
   GtkSourceLanguage *language = gtk_source_buffer_get_language(d->buffer);
   g_assert_nonnull(language);
   g_assert_cmpstr(gtk_source_language_get_id(language), ==, "c");
+  g_assert_null(gtk_menu_button_get_menu_model(GTK_MENU_BUTTON(e->language)));
 
   /* Saving under a new name chooses the language of the new name. */
   g_autofree char *pypath = g_build_filename(dir, "sample.py", NULL);
@@ -568,6 +652,7 @@ static void test_language(void)
   language = gtk_source_buffer_get_language(d->buffer);
   g_assert_nonnull(language);
   g_assert_true(g_str_has_prefix(gtk_source_language_get_id(language), "python"));
+  g_assert_null(gtk_menu_button_get_menu_model(GTK_MENU_BUTTON(e->language)));
 
   /* An explicit language choice, including Plain Text, survives saving and reloading. */
   g_autoptr(GVariant) plain = g_variant_ref_sink(g_variant_new_string(""));
@@ -752,6 +837,7 @@ int main(int argc, char **argv)
   g_test_add_func("/editor/close-loading", test_close_loading);
   g_test_add_func("/editor/home-directory", test_home_directory);
   g_test_add_func("/editor/open-failure", test_open_failure);
+  g_test_add_func("/editor/lazy-language-menu", test_lazy_language_menu);
   g_test_add_func("/editor/language", test_language);
   g_test_add_func("/editor/long-line", test_long_line);
   g_test_add_func("/editor/replace", test_replace);
