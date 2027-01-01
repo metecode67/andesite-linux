@@ -10,6 +10,9 @@ if desktop_tests
   test('setup pages', test_session, args: [page_test], env: ['G_DEBUG=fatal-criticals'], timeout: 60)
   close_test = executable('test-installer-close', 'test-installer-close.c', link_with: setup_common, dependencies: [andesite_dep])
   test('installer close request', test_session, args: [close_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
+  progress_test = executable('test-installer-progress', 'test-installer-progress.c', link_with: setup_common,
+    dependencies: [andesite_dep], link_args: ['-Wl,--wrap=gtk_window_is_suspended'])
+  test('installer progress timers', test_session, args: [progress_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
   choice_test = executable('test-choice', 'test-choice.c', link_with: setup_common,
     dependencies: [andesite_dep], link_args: ['-Wl,--wrap=g_timeout_add', '-Wl,--wrap=g_str_tokenize_and_fold'])
   test('setup choice', test_session, args: [choice_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)

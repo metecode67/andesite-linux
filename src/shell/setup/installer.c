@@ -281,10 +281,51 @@ static gboolean glide(gpointer data)
 	return G_SOURCE_CONTINUE;
 }
 
+static gboolean progress_visible(void)
+{
+	GtkRoot *root = gtk_widget_get_root(bar);
+	return gtk_widget_get_mapped(bar) && GTK_IS_WINDOW(root) && !gtk_window_is_suspended(GTK_WINDOW(root));
+}
+
 static void glide_start(void)
 {
-	if (!glide_timer && shown != target)
+	if (!glide_timer && shown != target && progress_visible())
 		glide_timer = g_timeout_add(50, glide, NULL);
+}
+
+static void stop_progress_timers(void)
+{
+	g_clear_handle_id(&tips_timer, g_source_remove);
+	g_clear_handle_id(&glide_timer, g_source_remove);
+}
+
+static void sync_progress_timers(void)
+{
+	if (!job || !progress_visible()) {
+		stop_progress_timers();
+		return;
+	}
+	if (!tips_timer) {
+		/* On return, show the latest backend value; don't replay missed frames. */
+		shown = target;
+		gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), shown);
+		tips_timer = g_timeout_add_seconds(9, next_tip, NULL);
+	}
+}
+
+static void progress_mapped(GtkWidget *widget, gpointer data)
+{
+	sync_progress_timers();
+}
+
+static void progress_unmapped(GtkWidget *widget, gpointer data)
+{
+	stop_progress_timers();
+}
+
+static void progress_suspended(GObject *window, GParamSpec *pspec, gpointer data)
+{
+	sync_progress_timers();
 }
 
 static void exited(GObject *o, GAsyncResult *r, gpointer data)
@@ -292,8 +333,7 @@ static void exited(GObject *o, GAsyncResult *r, gpointer data)
 	Flow *f = data;
 	g_autoptr(GError) e = NULL;
 	gboolean success = g_subprocess_wait_check_finish(G_SUBPROCESS(o), r, &e);
-	g_clear_handle_id(&tips_timer, g_source_remove);
-	g_clear_handle_id(&glide_timer, g_source_remove);
+	stop_progress_timers();
 	g_clear_object(&lines);
 	g_clear_object(&job);
 	if (success && done && !failure) {
@@ -397,8 +437,7 @@ static void install_enter(Flow *f)
 	gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), 0);
 	gtk_label_set_text(GTK_LABEL(bar_text), _("Starting the installer…"));
 	next_tip(NULL);
-	tips_timer = g_timeout_add_seconds(9, next_tip, NULL);
-	glide_start();
+	sync_progress_timers();
 	lines = g_data_input_stream_new(g_subprocess_get_stdout_pipe(job));
 	g_data_input_stream_read_line_async(lines, G_PRIORITY_DEFAULT, NULL, line_read, f);
 }
@@ -408,6 +447,9 @@ static GtkWidget *page_progress(Flow *f)
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
 	gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
 	bar = gtk_progress_bar_new();
+	g_signal_connect(bar, "map", G_CALLBACK(progress_mapped), NULL);
+	g_signal_connect(bar, "unmap", G_CALLBACK(progress_unmapped), NULL);
+	g_signal_connect_object(f->window, "notify::suspended", G_CALLBACK(progress_suspended), bar, 0);
 	bar_text = gtk_label_new(NULL);
 	gtk_widget_add_css_class(bar_text, "heading");
 	tip = gtk_label_new(NULL);
