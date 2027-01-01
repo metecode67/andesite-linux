@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "wallpaper-preview.h"
 #include <string.h>
 
 /* --- Taskbar, or menu bar and dock ----------------------------------------- */
@@ -222,82 +223,34 @@ static void mark_wallpaper(GtkWidget *flow)
     }
 }
 
-typedef struct { int width, height, stride; GdkMemoryFormat format; GBytes *bytes; } Thumb;
-typedef struct { GWeakRef button; char *path; } ThumbJob;
+typedef struct { GWeakRef button; } ThumbJob;
 
-static void thumb_free(gpointer data)
-{
-    Thumb *t = data;
-    g_bytes_unref(t->bytes);
-    g_free(t);
-}
-
-static void thumb_job_free(gpointer data)
+static void thumb_loaded(GObject *source, GAsyncResult *result, gpointer data)
 {
     ThumbJob *job = data;
+    g_autoptr(GObject) held = g_weak_ref_get(&job->button);
     g_weak_ref_clear(&job->button);
-    g_free(job->path);
     g_free(job);
-}
-
-/* Decoding and scaling a large picture is slow; do it away from the main loop. */
-static void thumb_thread(GTask *task, gpointer source, gpointer unused, GCancellable *cancellable)
-{
-    ThumbJob *job = g_task_get_task_data(task);
-    GError *error = NULL;
-    if (g_task_return_error_if_cancelled(task))
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GdkPixbuf) pixbuf = wallpaper_preview_finish(result, &error);
+    if (!held || !gtk_widget_get_root(GTK_WIDGET(held)))
         return;
-    GdkPixbuf *pixbuf = gdk_pixbuf_new_from_file_at_scale(job->path, 340, 220, TRUE, &error);
-    if (!pixbuf) {
-        g_task_return_error(task, error);
-        return;
-    }
-    int w = gdk_pixbuf_get_width(pixbuf), h = gdk_pixbuf_get_height(pixbuf);
-    int channels = gdk_pixbuf_get_n_channels(pixbuf), rowstride = gdk_pixbuf_get_rowstride(pixbuf), stride = w * channels;
-    const guchar *pixels = gdk_pixbuf_get_pixels(pixbuf);
-    guchar *copy = g_malloc((gsize)stride * h);
-    for (int y = 0; y < h; y++)
-        memcpy(copy + (gsize)y * stride, pixels + (gsize)y * rowstride, stride);
-    Thumb *thumb = g_new0(Thumb, 1);
-    thumb->width = w;
-    thumb->height = h;
-    thumb->stride = stride;
-    thumb->format = channels == 4 ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8;
-    thumb->bytes = g_bytes_new_take(copy, (gsize)stride * h);
-    g_object_unref(pixbuf);
-    g_task_return_pointer(task, thumb, thumb_free);
-}
-
-static void thumb_loaded(GObject *source, GAsyncResult *result, gpointer unused)
-{
-    GTask *task = G_TASK(result);
-    ThumbJob *job = g_task_get_task_data(task);
-    GObject *held = g_weak_ref_get(&job->button);
-    GtkWidget *button = held ? GTK_WIDGET(held) : NULL;
-    GError *error = NULL;
-    Thumb *thumb = g_task_propagate_pointer(task, &error);
-    if (!button) {
-        if (thumb)
-            thumb_free(thumb);
-        g_clear_error(&error);
-        return;
-    }
-    if (!thumb) {
-        g_message("%s: %s", job->path, error ? error->message : "cannot read the picture");
-        GtkWidget *child = gtk_widget_get_parent(button);
-        GtkWidget *flow = child ? gtk_widget_get_parent(child) : NULL;
-        if (flow && GTK_IS_FLOW_BOX(flow))
-            gtk_flow_box_remove(GTK_FLOW_BOX(flow), child);
-        g_clear_error(&error);
-        g_object_unref(button);
-        return;
-    }
-    g_autoptr(GdkTexture) texture = gdk_memory_texture_new(thumb->width, thumb->height, thumb->format, thumb->bytes, thumb->stride);
-    GtkWidget *picture = gtk_button_get_child(GTK_BUTTON(button));
-    if (GTK_IS_PICTURE(picture))
+    GtkWidget *button = GTK_WIDGET(held);
+    if (pixbuf) {
+        g_autoptr(GdkTexture) texture = gdk_texture_new_for_pixbuf(pixbuf);
+        GtkWidget *stack = gtk_button_get_child(GTK_BUTTON(button));
+        GtkWidget *picture = gtk_stack_get_child_by_name(GTK_STACK(stack), "picture");
         gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(texture));
-    thumb_free(thumb);
-    g_object_unref(button);
+        gtk_stack_set_visible_child(GTK_STACK(stack), picture);
+    } else if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        /* Choosing a wallpaper is independent of whether decoding its tiny
+         * preview is affordable. Leave the selectable placeholder in place. */
+        const char *title = gtk_widget_get_tooltip_text(button);
+        g_autofree char *tip = title ? g_strdup_printf("%s — Preview unavailable", title) :
+                                      g_strdup("Preview unavailable");
+        gtk_widget_set_tooltip_text(button, tip);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, "Preview unavailable", -1);
+    }
 }
 
 static void cancel_thumb(gpointer data)
@@ -308,15 +261,13 @@ static void cancel_thumb(gpointer data)
 
 static void load_thumb(GtkWidget *button, const char *path)
 {
+    if (!gtk_widget_get_root(button))
+        return;
     ThumbJob *job = g_new0(ThumbJob, 1);
     g_weak_ref_init(&job->button, G_OBJECT(button));
-    job->path = g_strdup(path);
     GCancellable *cancel = g_cancellable_new();
     g_object_set_data_full(G_OBJECT(button), "thumb-cancel", cancel, cancel_thumb);
-    GTask *task = g_task_new(NULL, cancel, thumb_loaded, NULL);
-    g_task_set_task_data(task, job, thumb_job_free);
-    g_task_run_in_thread(task, thumb_thread);
-    g_object_unref(task);
+    wallpaper_preview_async(path, cancel, thumb_loaded, job);
 }
 
 static void add_wallpaper(GtkWidget *flow, const char *path, const char *shown)
@@ -324,10 +275,20 @@ static void add_wallpaper(GtkWidget *flow, const char *path, const char *shown)
     g_autofree char *base = g_path_get_basename(shown);
     const char *title = *path ? base : "Changes with dark and light";
     GtkWidget *button = andesite_option_new(title), *picture = gtk_picture_new();
+    GtkWidget *stack = gtk_stack_new(), *placeholder = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget *icon = gtk_image_new_from_icon_name("image-x-generic-symbolic"), *label = gtk_label_new(title);
+    gtk_image_set_pixel_size(GTK_IMAGE(icon), 32);
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 18);
+    gtk_widget_set_valign(placeholder, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(placeholder), icon);
+    gtk_box_append(GTK_BOX(placeholder), label);
+    gtk_stack_add_named(GTK_STACK(stack), placeholder, "placeholder");
+    gtk_stack_add_named(GTK_STACK(stack), picture, "picture");
     char *copy = g_strdup(path);
     gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
-    gtk_widget_set_size_request(picture, 160, 100);
-    gtk_button_set_child(GTK_BUTTON(button), picture);
+    gtk_widget_set_size_request(stack, 160, 100);
+    gtk_button_set_child(GTK_BUTTON(button), stack);
     gtk_widget_add_css_class(button, "flat");
     gtk_widget_add_css_class(button, "andesite-preview");
     gtk_widget_set_overflow(button, GTK_OVERFLOW_HIDDEN);
