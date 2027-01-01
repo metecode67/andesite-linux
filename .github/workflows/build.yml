@@ -128,6 +128,7 @@ jobs:
       - uses: ./.github/actions/prepare
         with: { mode: space }
       - uses: actions/cache/restore@v6
+        id: repo_cache
         with:
           path: build/repo
           key: ${{ env.KEY }}-${{ matrix.part }}
@@ -170,7 +171,14 @@ jobs:
           [ $rc = 0 ] || [ $rc = 3 ] || exit $rc
       - if: always()
         run: sudo chown -R "$USER" build/repo build/logs
-      - if: always()
+      # A verified complete repository restored from this run already has a
+      # key the next slice and image can restore. Save incomplete/failing
+      # slices and the first ready slice restored from an older run as before.
+      - if: >-
+          ${{ always() &&
+              (failure() || cancelled() || steps.repo_cache.outcome != 'success' ||
+               steps.plan.outputs.ready != 'true' ||
+               !startsWith(steps.repo_cache.outputs.cache-matched-key, format('{0}-', env.KEY))) }}
         uses: actions/cache/save@v6
         with:
           path: build/repo
