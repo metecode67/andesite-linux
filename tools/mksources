@@ -96,8 +96,9 @@ def pack_sources(directory, found):
             size = files[n].stat().st_size
         parts[-1].append(n)
 
-    # Build complete archives beside the old ones. Publishing replaces them only
-    # after every part is packed, so an interrupted run leaves the old release intact.
+    # Build complete archives beside the old ones. Keep hard links to every
+    # file publishing may replace or remove, publish the listing last, and
+    # restore the previous complete set if any publish step fails.
     with tempfile.TemporaryDirectory(dir=directory, prefix=".mksources.") as work:
         work = Path(work)
 
@@ -113,16 +114,43 @@ def pack_sources(directory, found):
         listing.write_text(
             "# SHA-256, file, and the package it is for. The recipes and patches are in packages/ of the\n"
             "# Andesite repository, at the tag of this release.\n" + "".join(lines))
-        keep = set()
-        for i, (tmp, _) in enumerate(built):
-            final = directory / f"{prefix}-sources-{i + 1}.tar"
-            os.replace(tmp, final)
-            keep.add(final.name)
-            andesite.say(f"{final.name}: {len(parts[i])} archives, {final.stat().st_size >> 20} MiB")
-        for old in directory.glob(f"{prefix}-sources-*.tar"):
-            if old.name not in keep and re.fullmatch(re.escape(prefix) + r"-sources-\d+\.tar", old.name):
+
+        finals = [directory / f"{prefix}-sources-{i + 1}.tar" for i in range(len(built))]
+        keep = {final.name for final in finals}
+        stale = [old for old in directory.glob(f"{prefix}-sources-*.tar")
+                 if old.name not in keep and re.fullmatch(re.escape(prefix) + r"-sources-\d+\.tar", old.name)]
+        listing_final = directory / f"{prefix}-sources.txt"
+        backups = work / "previous"
+        backups.mkdir()
+        old_files = {}
+        for path in [*finals, listing_final, *stale]:
+            if path.exists() or path.is_symlink():
+                backup = backups / path.name
+                os.link(path, backup, follow_symlinks=False)
+                old_files[path] = backup
+
+        replaced, removed = [], []
+        try:
+            for i, (tmp, _) in enumerate(built):
+                final = finals[i]
+                os.replace(tmp, final)
+                replaced.append(final)
+                andesite.say(f"{final.name}: {len(parts[i])} archives, {final.stat().st_size >> 20} MiB")
+            os.replace(listing, listing_final)
+            replaced.append(listing_final)
+            for old in stale:
                 old.unlink()
-        os.replace(listing, directory / f"{prefix}-sources.txt")
+                removed.append(old)
+        except BaseException:
+            for path in reversed(replaced):
+                backup = old_files.get(path)
+                if backup is not None:
+                    os.rename(backup, path)
+                else:
+                    path.unlink(missing_ok=True)
+            for path in reversed(removed):
+                os.rename(old_files[path], path)
+            raise
 
 
 if __name__ == "__main__":
