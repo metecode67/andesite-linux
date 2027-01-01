@@ -129,9 +129,17 @@ class StripCommands(unittest.TestCase):
         b.run = lambda command: b.calls.append(command) or 0
         return b
 
+    def strip_paths(self, builder, paths):
+        # Use the real scanned entries consumed by finish(), in the fixture's
+        # original order so the exact script assertion still tests ordering.
+        entries = {entry[1]: entry for entry in builder.scan("demo", self.pkg)}
+        self.assertEqual(set(entries), {self.exe, self.shared, self.rel, self.other,
+                                        self.spaced, self.archive})
+        builder.strip([entries[p] for p in paths])
+
     def test_strip_selects_modes_and_quotes_build_paths(self):
         b = self.builder()
-        b.strip([self.exe, self.shared, self.rel, self.other, self.spaced, self.archive])
+        self.strip_paths(b, [self.exe, self.shared, self.rel, self.other, self.spaced, self.archive])
 
         expected = [
             ("--strip-all", "/build/pkg/usr/bin/demo"),
@@ -153,7 +161,7 @@ class StripCommands(unittest.TestCase):
         script = self.meta / "strip.sh"
         script.unlink(missing_ok=True)
         b = self.builder()
-        b.strip([self.other])
+        self.strip_paths(b, [self.other])
         self.assertFalse(script.exists())
         self.assertEqual(b.calls, [])
         self.assertEqual(b.logf.getvalue(), "")
