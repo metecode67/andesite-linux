@@ -468,13 +468,37 @@ mount_manual() {
 	done < <(for m in "${entries[@]}"; do IFS=: read -r dev mp act <<<"$m"; echo "$mp $dev $act"; done | sort)
 }
 
+# Check the flag field, not the filename printed by lsattr. Btrfs can
+# silently leave NOCOW unset when a change is too late or incompatible.
+check_btrfs_swapfile_flags() {
+	local attrs
+	attrs=$(lsattr -- "$1") || return 1
+	case ${attrs%% *} in
+		*[cm]*) ;;
+		*C*) return 0 ;;
+	esac
+	echo "Btrfs swap file must have NOCOW and no compression flags." >&2
+	return 1
+}
+
 # Prepare a new inode: Btrfs needs NOCOW before blocks are allocated. Link the
 # finished file in place without ever truncating a target on a kept filesystem.
 create_swapfile() (
-	local size=$1 dest=$2 tmp
+	local size=$1 dest=$2 tmp fs
 	tmp=$(mktemp -- "${dest}.XXXXXXXX") || exit 1
 	trap 'rm -f -- "$tmp"' EXIT
-	mkswap --file --size "$size" "$tmp" && ln -T -- "$tmp" "$dest"
+	fs=$(stat -f -c %T -- "$tmp") || exit 1
+	if [[ $fs == btrfs ]]; then
+		# Clear both inherited compression flags first. The kernel rejects
+		# setting NOCOW while either old flag is set, and mkswap ignores EINVAL.
+		chattr -cm -- "$tmp" && chattr +C -- "$tmp" &&
+			check_btrfs_swapfile_flags "$tmp" || exit 1
+	fi
+	mkswap --file --size "$size" "$tmp" || exit 1
+	if [[ $fs == btrfs ]]; then
+		check_btrfs_swapfile_flags "$tmp" || exit 1
+	fi
+	ln -T -- "$tmp" "$dest"
 )
 
 make_swap() {
@@ -491,7 +515,7 @@ make_swap() {
 	if [[ -e $T/swapfile || -L $T/swapfile ]]; then
 		fail "/swapfile already exists on the target. Move it first, or set SWAP=0 to leave it alone."
 	fi
-	run create_swapfile "${mib}MiB" "$T/swapfile" || fail "Cannot create /swapfile."
+	run create_swapfile "${mib}MiB" "$T/swapfile" || fail "Cannot create /swapfile. Use a swap partition or set SWAP=0 if this file system does not support it."
 	FSTAB+="/swapfile none swap defaults 0 0"$'\n'
 }
 
