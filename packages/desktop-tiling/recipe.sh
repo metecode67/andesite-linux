@@ -1,6 +1,6 @@
 name=desktop-tiling
 version=$DISTRO_VERSION
-release=9
+release=18
 summary="An additional session: the tiling compositor sway with matching tools"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
@@ -29,5 +29,4 @@ package() {
 	install -Dm644 "$RECIPE/etc/fuzzel/fuzzel.ini" "$PKG/etc/xdg/fuzzel/fuzzel.ini"
 	install -Dm644 "$RECIPE/etc/swaylock/config" "$PKG/etc/swaylock/config"
 	install -Dm644 "$RECIPE/etc/mako.conf" "$PKG/etc/andesite/mako.conf"
-	install -Dm644 "$RECIPE/share/90-backlight.rules" "$PKG/usr/lib/udev/rules.d/90-backlight.rules"
 }
