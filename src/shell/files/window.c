@@ -11,6 +11,7 @@ struct _FilesWindow {
   GtkWidget *search_bar, *search, *status, *back, *forward, *up, *jobs_box, *jobs_revealer, *view_button;
   GCancellable *cancel;
   guint jobs_timer, search_timer;
+  gboolean syncing_search;
 };
 G_DEFINE_FINAL_TYPE(FilesWindow, files_window, ADW_TYPE_APPLICATION_WINDOW)
 
@@ -397,13 +398,21 @@ static void on_view_changed(FilesView *v, gpointer data)
     mark_current(w);
     gtk_stack_set_visible_child_name(GTK_STACK(w->path_stack), "crumbs");
   }
-  /* Each tab owns its query; the search bar is shared by all of them. */
+  update(w);
+}
+
+/* Each tab owns its query; the search bar is shared by all of them. */
+static void sync_search(FilesWindow *w, FilesView *v)
+{
   const char *query = files_view_get_search(v);
+  /* GtkSearchEntry can emit search-changed while gtk_editable_set_text() clears
+   * the old text. That intermediate empty text must not clear the tab's query. */
+  w->syncing_search = TRUE;
   if (g_strcmp0(gtk_editable_get_text(GTK_EDITABLE(w->search)), query ? query : ""))
     gtk_editable_set_text(GTK_EDITABLE(w->search), query ? query : "");
   if (gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(w->search_bar)) != (query != NULL))
     gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(w->search_bar), query != NULL);
-  update(w);
+  w->syncing_search = FALSE;
 }
 
 static void on_open_tab(FilesView *v, const char *location, gpointer w);
@@ -417,6 +426,8 @@ static FilesView *add_tab(FilesWindow *w, const char *location, gboolean select)
   if (select)
     adw_tab_view_set_selected_page(ADW_TAB_VIEW(w->tabs), p);
   on_view_changed(v, w);
+  if (v == current(w))
+    sync_search(w, v);
   return v;
 }
 
@@ -430,6 +441,7 @@ static void on_tab_switched(GObject *o, GParamSpec *ps, gpointer data)
     return;
   g_object_set_data(G_OBJECT(w->crumbs), "location", NULL);
   on_view_changed(v, w);
+  sync_search(w, v);
   files_view_refresh_prefs(v);
 }
 
@@ -461,6 +473,8 @@ static void on_attached(AdwTabView *t, AdwTabPage *p, int pos, gpointer w)
 static void on_search(GtkSearchEntry *e, gpointer data)
 {
   FilesWindow *w = data;
+  if (w->syncing_search)
+    return;
   FilesView *v = current(w);
   if (v)
     files_view_search(v, gtk_editable_get_text(GTK_EDITABLE(e)));
@@ -469,6 +483,8 @@ static void on_search(GtkSearchEntry *e, gpointer data)
 static void on_search_mode(GObject *o, GParamSpec *ps, gpointer data)
 {
   FilesWindow *w = data;
+  if (w->syncing_search)
+    return;
   FilesView *v = current(w);
   if (v && !gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(o))) {
     files_view_search(v, NULL);
