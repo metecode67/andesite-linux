@@ -3,12 +3,21 @@
 status=0
 # Keep the terminal on stdin even though the child is asynchronous so signals can
 # be forwarded; andesite-session greeter inherits stdin for the greeter program.
-exec 3<&0
+saved_input=
+if [ -e /dev/fd/0 ]; then
+	exec 3<&0
+	saved_input=3
+fi
 # A background child gets SIGINT and SIGQUIT ignored from a non-interactive shell;
 # restore their default handling before exec so forwarded signals reach it.
-env --default-signal=INT --default-signal=QUIT andesite-session greeter "$@" <&3 3<&- &
-child=$!
-exec 3<&-
+if [ -n "$saved_input" ]; then
+	env --default-signal=INT --default-signal=QUIT andesite-session greeter "$@" <&3 3<&- &
+	child=$!
+	exec 3<&-
+else
+	env --default-signal=INT --default-signal=QUIT andesite-session greeter "$@" &
+	child=$!
+fi
 trap 'kill -TERM "$child" 2>/dev/null' TERM
 trap 'kill -INT "$child" 2>/dev/null' INT
 trap 'kill -HUP "$child" 2>/dev/null' HUP

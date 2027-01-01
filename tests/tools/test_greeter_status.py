@@ -72,6 +72,12 @@ printf '%s\n' "$*" >"$CALLS"
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(missing.exists())
 
+    def test_closed_stdin_does_not_abort_the_wrapper(self):
+        result = subprocess.run(["sh", "-c", 'exec 0<&-; exec sh "$1" greeter', "sh", str(WRAPPER)],
+                                env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.status.read_text(), "0\n")
+
     def test_signals_are_forwarded_and_status_is_recorded(self):
         ready = self.root / "marker.ready"
         for sig, expected, name in ((signal.SIGTERM, 143, "TERM"),
