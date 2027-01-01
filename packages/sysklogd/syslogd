@@ -1,6 +1,7 @@
 description = System log
 type = process
-command = /usr/bin/syslogd -F
+# -T: the time of arrival, in local time. musl's syslog() stamps messages in UTC, the kernel's are local.
+command = /usr/bin/syslogd -F -T
 depends-on: tmpfiles
 after: hostname
 restart = on-failure

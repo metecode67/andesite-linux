@@ -1,6 +1,6 @@
 name=sysklogd
 version=2.8.0
-release=3
+release=4
 summary="System and kernel logger with log rotation"
 url="https://github.com/troglobit/sysklogd"
 license="BSD-3-Clause"
