@@ -459,6 +459,95 @@ static void observe_debounce_notification(Editor *e, guint *notifications)
   g_assert_cmpuint(*notifications, ==, 1);
 }
 
+/* Keep the last events in memory rather than printing from the callbacks:
+ * the debounce test must preserve the actual timing and selection assertions.
+ * The PRIMARY metadata helps distinguish a cursor move from a provider
+ * detaching the selection. Never read clipboard data. */
+typedef struct {
+  gint64 elapsed;
+  const char *phase, *event, *provider;
+  int insert, bound, occurrences;
+  guint steps, queued, idle;
+  gboolean executing, pending, local;
+} DebounceEvent;
+
+typedef struct {
+  Doc *doc;
+  GdkClipboard *primary;
+  const char *phase;
+  gint64 started;
+  guint total;
+  DebounceEvent events[128];
+} DebounceTrace;
+
+static void trace_debounce(DebounceTrace *trace, const char *event)
+{
+  Doc *d = trace->doc;
+  GtkTextBuffer *buffer = GTK_TEXT_BUFFER(d->buffer);
+  GtkTextIter insert, bound;
+  gtk_text_buffer_get_iter_at_mark(buffer, &insert, gtk_text_buffer_get_insert(buffer));
+  gtk_text_buffer_get_iter_at_mark(buffer, &bound, gtk_text_buffer_get_selection_bound(buffer));
+  GdkContentProvider *provider = gdk_clipboard_get_content(trace->primary);
+  DebounceEvent *entry = &trace->events[trace->total++ % G_N_ELEMENTS(trace->events)];
+  *entry = (DebounceEvent) {
+    .elapsed = g_get_monotonic_time() - trace->started,
+    .phase = trace->phase, .event = event,
+    .provider = provider ? G_OBJECT_TYPE_NAME(provider) : "-",
+    .insert = gtk_text_iter_get_offset(&insert), .bound = gtk_text_iter_get_offset(&bound),
+    .occurrences = d->search ? gtk_source_search_context_get_occurrences_count(d->search) : -2,
+    .steps = d->search_steps, .queued = g_queue_get_length(&d->search_actions),
+    .idle = d->search_idle != 0, .executing = d->executing_search,
+    .pending = d->editor->query_pending, .local = gdk_clipboard_is_local(trace->primary),
+  };
+}
+
+static void trace_debounce_phase(DebounceTrace *trace, const char *phase)
+{
+  trace->phase = phase;
+  trace_debounce(trace, "phase");
+}
+
+/* A regular mark-set handler observes the state before the default handler
+ * emits cursor/selection notifications that may cancel the search queue. */
+static void trace_debounce_mark(GtkTextBuffer *buffer, GtkTextIter *iter, GtkTextMark *mark, DebounceTrace *trace)
+{
+  if (mark == gtk_text_buffer_get_insert(buffer))
+    trace_debounce(trace, "mark:insert");
+  else if (mark == gtk_text_buffer_get_selection_bound(buffer))
+    trace_debounce(trace, "mark:bound");
+}
+
+static void trace_debounce_notify(GObject *object, GParamSpec *pspec, DebounceTrace *trace)
+{
+  trace_debounce(trace, pspec->name);
+}
+
+static void trace_debounce_clipboard(GdkClipboard *clipboard, DebounceTrace *trace)
+{
+  trace_debounce(trace, "PRIMARY:changed");
+}
+
+static void trace_debounce_if_mismatch(DebounceTrace *trace, int offset, const char *wanted)
+{
+  GtkTextBuffer *buffer = GTK_TEXT_BUFFER(trace->doc->buffer);
+  GtkTextIter a, b;
+  if (gtk_text_buffer_get_selection_bounds(buffer, &a, &b) && gtk_text_iter_get_offset(&a) == offset) {
+    g_autofree char *text = gtk_text_buffer_get_text(buffer, &a, &b, FALSE);
+    if (g_strcmp0(text, wanted) == 0)
+      return;
+  }
+  guint first = trace->total - MIN(trace->total, G_N_ELEMENTS(trace->events));
+  g_test_message("debounce trace: wanted offset %d; last %u of %u synthetic events",
+                 offset, trace->total - first, trace->total);
+  for (guint i = first; i < trace->total; i++) {
+    DebounceEvent *entry = &trace->events[i % G_N_ELEMENTS(trace->events)];
+    g_test_message("trace %u +%" G_GINT64_FORMAT " us %s/%s insert=%d bound=%d count=%d steps=%u queued=%u idle=%u executing=%d pending=%d PRIMARY-local=%d provider-type=%s",
+                   i, entry->elapsed, entry->phase, entry->event, entry->insert, entry->bound,
+                   entry->occurrences, entry->steps, entry->queued, entry->idle,
+                   entry->executing, entry->pending, entry->local, entry->provider);
+  }
+}
+
 static void test_search_debounce(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorDebounce", G_APPLICATION_NON_UNIQUE);
@@ -506,23 +595,39 @@ static void test_search_debounce(void)
   g_assert_false(gtk_text_buffer_get_has_selection(GTK_TEXT_BUFFER(d->buffer)));
   check_text(d, "one two one two");
 
+  DebounceTrace trace = {
+    .doc = d, .primary = gtk_widget_get_primary_clipboard(d->view), .started = g_get_monotonic_time(),
+  };
+  GtkTextBuffer *buffer = GTK_TEXT_BUFFER(d->buffer);
+  gulong mark_trace = g_signal_connect(buffer, "mark-set", G_CALLBACK(trace_debounce_mark), &trace);
+  gulong cursor_trace = g_signal_connect(buffer, "notify::cursor-position", G_CALLBACK(trace_debounce_notify), &trace);
+  gulong selection_trace = g_signal_connect(buffer, "notify::has-selection", G_CALLBACK(trace_debounce_notify), &trace);
+  gulong primary_trace = g_signal_connect(trace.primary, "changed", G_CALLBACK(trace_debounce_clipboard), &trace);
+  trace_debounce_phase(&trace, "previous-query");
   set_query(e, "two");
   wait_matches(d, 2);
+  trace_debounce_phase(&trace, "clear-previous-selection");
   gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &it);
   gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
   guint notifications = 0;
   gulong notification = g_signal_connect_after(e->search, "search-changed",
                                                 G_CALLBACK(count_search_notification), &notifications);
+  trace_debounce_phase(&trace, "edit-visible-query");
   nonempty_query_edit(e, "one");
   g_assert_true(e->query_pending);
   g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "two");
   g_assert_cmpuint(notifications, ==, 0);
+  trace_debounce_phase(&trace, "enter");
   g_signal_emit_by_name(e->search, "activate"); /* Enter before debounce */
+  trace_debounce_phase(&trace, "enter-return");
   g_assert_false(e->query_pending);
   g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "one");
   wait_matches(d, 2);
+  trace_debounce_phase(&trace, "enter-wait-complete");
   g_test_message("debounce: Enter before the delay selects second match");
+  trace_debounce_if_mismatch(&trace, 8, "one");
   assert_match(d, 8, "one"); /* automatic first result, then explicit Next */
+  trace_debounce_phase(&trace, "move-cursor-before-delayed-notification");
   gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &it);
   gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
   /* The delayed search-changed must not reselect a match after the user
@@ -535,9 +640,16 @@ static void test_search_debounce(void)
   g_assert_cmpuint(d->search_steps, ==, 0);
   g_assert_cmpuint(d->search_idle, ==, 0);
   g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "one");
+  trace_debounce_phase(&trace, "warm-f3");
   act_find_next(NULL, NULL, e);
+  trace_debounce_phase(&trace, "warm-f3-return");
   g_test_message("debounce: later warm F3 selects first match immediately");
+  trace_debounce_if_mismatch(&trace, 0, "one");
   assert_match(d, 0, "one"); /* later warm F3 still works */
+  g_signal_handler_disconnect(trace.primary, primary_trace);
+  g_signal_handler_disconnect(buffer, selection_trace);
+  g_signal_handler_disconnect(buffer, cursor_trace);
+  g_signal_handler_disconnect(buffer, mark_trace);
   gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
   gtk_window_close(GTK_WINDOW(e->window));
 }
