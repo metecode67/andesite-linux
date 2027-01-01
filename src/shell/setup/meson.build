@@ -14,7 +14,8 @@ if desktop_tests
     dependencies: [andesite_dep], link_args: ['-Wl,--wrap=g_timeout_add', '-Wl,--wrap=g_str_tokenize_and_fold'])
   test('setup choice', test_session, args: [choice_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
   wifi_test = executable('test-assistant-wifi', 'test-assistant-wifi.c', '../greeter/client.c',
-    link_with: setup_common, dependencies: [andesite_dep], link_args: ['-Wl,--wrap=andesite_call'])
+    link_with: setup_common, dependencies: [andesite_dep],
+    link_args: ['-Wl,--wrap=andesite_call', '-Wl,--wrap=andesite_get_string', '-Wl,--wrap=andesite_get_bool'])
   test('assistant wi-fi prompt', test_session, args: [wifi_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
 endif
 

@@ -10,6 +10,8 @@
 static GtkWidget *net_list, *net_state;
 static char *wifi_ssid;
 
+static void network_changed(gpointer data);
+
 static void connected(GObject *o, GAsyncResult *r, gpointer data)
 {
 	g_autoptr(GError) e = NULL;
@@ -19,6 +21,7 @@ static void connected(GObject *o, GAsyncResult *r, gpointer data)
 	if (!v) {
 		g_autofree char *text = andesite_error_text(e);
 		flow_alert(data, _("Could not connect"), text ? text : _("Please try again."));
+		network_changed(data);
 	}
 }
 
