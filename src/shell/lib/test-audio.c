@@ -89,6 +89,34 @@ static void stale_socket(gconstpointer data)
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void test_text(void)
+{
+    char *bad = andesite_audio_text("bad\xffname", 128);
+    g_assert_nonnull(bad);
+    g_assert_true(g_utf8_validate(bad, -1, NULL));
+    g_assert_nonnull(strstr(bad, "bad"));
+    g_assert_nonnull(strstr(bad, "name"));
+    (void)g_utf8_collate(bad, "good");
+    g_free(bad);
+
+    char *ctrl = andesite_audio_text("  a\nb\tc  ", 128);
+    g_assert_cmpstr(ctrl, ==, "a b c");
+    g_free(ctrl);
+    char *long_name = g_strnfill(300, 'x');
+    char *cut = andesite_audio_text(long_name, 16);
+    g_assert_nonnull(cut);
+    g_assert_cmpuint(strlen(cut), <=, 16);
+    g_free(cut);
+    g_free(long_name);
+    char *multi = andesite_audio_text("éééé", 5);
+    g_assert_cmpstr(multi, ==, "éé");
+    g_assert_true(g_utf8_validate(multi, -1, NULL));
+    g_free(multi);
+    g_assert_null(andesite_audio_text("", 16));
+    g_assert_null(andesite_audio_text(NULL, 16));
+    g_assert_null(andesite_audio_text("   ", 16));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -96,5 +124,6 @@ int main(int argc, char **argv)
     g_test_add_data_func("/audio/missing-client-config", "missing-client-config", offline);
     g_test_add_data_func("/audio/missing-spa", "missing-spa", offline);
     g_test_add_data_func("/audio/stale-socket", NULL, stale_socket);
+    g_test_add_func("/audio/text", test_text);
     return g_test_run();
 }
