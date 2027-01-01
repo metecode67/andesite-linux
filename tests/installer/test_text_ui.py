@@ -69,6 +69,45 @@ exit "$rc"
         self.assertIn(b"\x1b[?25h", r.stdout)
         self.assertNotIn(b"RESULT:", r.stdout)
 
+    def test_menu_position_counter_stays_in_the_menu_shell(self):
+        # Count the position-counter arithmetic in the real menu's shell
+        # (or a command-substitution child), without timing assertions.
+        trace = r'''set -T
+trap 'if [[ $BASH_COMMAND == "((n > rows))" ]]; then
+    if [[ $BASHPID == $$ ]]; then builtin printf "POSITION parent\n" >&2
+    else builtin printf "POSITION child\n" >&2; fi
+fi' DEBUG
+'''
+        cases = (
+            ('ui_menu -d b Fixture "Short menu" a Alpha b Beta c Charlie',
+             b"\x1b[B\n", "c", False),
+            (r'''args=()
+for ((i = 0; i < 20; i++)); do
+    printf -v tag 'tag%02d' "$i"
+    printf -v label 'Fixture row %02d' "$i"
+    args+=("$tag" "$label")
+done
+ui_menu -f -d tag19 Fixture "Long menu" "${args[@]}"
+''', b"\x1b[Htag00\x15\n", "tag00", True),
+        )
+        for menu, keys, expected, long_menu in cases:
+            with self.subTest(long_menu=long_menu):
+                r = self.run_ui(trace + menu + r'''
+rc=$?
+trap - DEBUG
+printf '\nRESULT:%d:%s\n' "$rc" "$REPLY"
+exit "$rc"
+''', keys, capture=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(f"RESULT:0:{expected}\n".encode(), r.stdout)
+                if long_menu:
+                    self.assertIn(b"20 of 20", r.stdout)
+                    self.assertIn(b"1 of 20", r.stdout)
+                else:
+                    self.assertNotIn(b" of 3", r.stdout)
+                self.assertIn(b"POSITION parent\n", r.stderr)
+                self.assertNotIn(b"POSITION child\n", r.stderr)
+
     def test_filter_cache_is_local_to_each_menu(self):
         code = r'''ui_menu -f Fixture "First list" old "Shared name" &&
 [[ $REPLY == old ]] &&

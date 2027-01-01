@@ -667,6 +667,7 @@ class CpuPowerTest(Base):
             self.put(self.path + policy + "/affected_cpus", policy[6:] + "\n")
             self.put(self.path + policy + self.epp, "power\n")
             self.put(self.path + policy + self.choices, "power balance_performance performance\n")
+            self.put(self.path + policy + "/scaling_driver", "amd-pstate-epp\n")
         self.put(self.path + "policy9/affected_cpus", "\n")  # offline
 
     def test_nonzero_policies(self):
@@ -684,6 +685,26 @@ class CpuPowerTest(Base):
         self.assertEqual(self.ben.get("Power.Profiles"), ["power-saver", "balanced"])
         for policy in ("policy4", "policy8"):
             self.assertEqual(self.read(self.path + policy + self.epp).strip(), "power")
+
+    def test_policy_read_errors_rejected_before_writing(self):
+        # Reading a directory after a successful open fails (EISDIR), just
+        # as a sysfs policy attribute can fail during its show callback.
+        for attr in ("affected_cpus", "scaling_driver"):
+            with self.subTest(attr=attr):
+                name = self.path + "policy8/" + attr
+                path = self.root / name
+                previous = self.read(name)
+                path.unlink()
+                path.mkdir()
+                try:
+                    self.denied("Unavailable", self.ben, "Power.SetProfile", "s", "performance")
+                    self.assertEqual(self.ben.get("Power.Profile"), "")
+                    self.assertEqual(self.ben.get("Power.Profiles"), [])
+                    for policy in ("policy4", "policy8"):
+                        self.assertEqual(self.read(self.path + policy + self.epp).strip(), "power")
+                finally:
+                    path.rmdir()
+                    self.put(name, previous)
 
     def test_active_intel_performance_governor_rejects_nonzero_before_writing(self):
         for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
