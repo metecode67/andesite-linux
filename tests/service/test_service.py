@@ -201,6 +201,50 @@ LIST
         self.assertEqual(r.returncode, 1)
         self.assertIn("the service manager is not running", r.stderr)
 
+    def test_logs_match_service_and_command_names_literally(self):
+        (self.etc / "watch+usb").write_text(
+            "description = Watch USB\n"
+            "type = process\n"
+            "command = /usr/bin/watch+usb --foreground\n")
+        (self.etc / "logger").write_text(
+            "description = Logger\n"
+            "type = process\n"
+            "command = /usr/bin/foo.bar --foreground\n")
+        messages = self.root / "messages"
+        auth = self.root / "auth.log"
+        messages.write_text(
+            "2026-12-31T00:00:00 host watch+usb[123]: inserted\n"
+            "2026-12-31T00:00:00 host watchhusb[124]: another service\n"
+            "2026-12-31T00:00:00 host watchusb[125]: another service\n"
+            "2026-12-31T00:00:00 host watch+usb: no pid\n"
+            "2026-12-31T00:00:00 host foo.bar[45]: dotted command\n"
+            "2026-12-31T00:00:00 host fooXbar[46]: another command\n"
+            "2026-12-31T00:00:00 host foo.bar: dotted root\n")
+        auth.write_text("2026-12-31T00:00:00 host foo.bar[7]: auth message\n")
+        local = self.root / "service-logs"
+        local.write_text(SERVICE.read_text()
+                         .replace("/etc/dinit.d", str(self.etc))
+                         .replace("/run/dinitctl", str(self.root / "no-dinitctl"))
+                         .replace("/var/log/messages", str(messages))
+                         .replace("/var/log/auth.log", str(auth)))
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
+
+        def logs(name):
+            r = subprocess.run(["sh", str(local), "logs", name], env=env, text=True,
+                               capture_output=True, timeout=5)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.splitlines()
+
+        self.assertEqual(logs("watch+usb"), [
+            "2026-12-31T00:00:00 host watch+usb[123]: inserted",
+            "2026-12-31T00:00:00 host watch+usb: no pid",
+        ])
+        self.assertEqual(logs("logger"), [
+            "2026-12-31T00:00:00 host foo.bar[7]: auth message",
+            "2026-12-31T00:00:00 host foo.bar[45]: dotted command",
+            "2026-12-31T00:00:00 host foo.bar: dotted root",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,22 @@
+When -f supplies patterns and no input files are named, pass only the
+standard-input operand to grep. An empty positional pattern is valid
+without -f, so do not use the pattern's value to distinguish the two.
+
+--- a/programs/zstdgrep
++++ b/programs/zstdgrep
+@@ -106,10 +106,13 @@
+ EXIT_CODE=0
+ # call grep ...
+ if [ "$#" -lt 1 ]; then
+-    # ... on stdin
++    # ... on stdin. With -f, the pattern file is already in grep_args.
++    if [ "${pattern_found}" -ne 2 ]; then
++        set -- "${pattern}"
++    fi
+     set -f # Disable file name generation (globbing).
+     # shellcheck disable=SC2086
+-    "${zcat}" - | "${grep}" ${grep_args} -- "${pattern}" -
++    "${zcat}" - | "${grep}" ${grep_args} -- "$@" -
+     EXIT_CODE=$?
+     set +f
+ else
