@@ -181,8 +181,8 @@ ui_menu() {
 				case $KEY in bs) pat=${pat%?} ;; clear) pat= ;; ?) pat+=$KEY ;; esac
 				# The best first: the name itself, then what starts with the text.
 				local -a start=() rest=()
-				local l p=${pat,,}
-				p=${p//_/ }
+				local l raw=${pat,,}
+				local p=${raw//_/ }
 				# The labels and tags are fixed for this invocation. Fold them
 				# lazily, so a menu opened without a search needs no cache.
 				if ((!folded)); then
@@ -196,7 +196,7 @@ ui_menu() {
 				show=()
 				for i in "${!labels[@]}"; do
 					l=${folded_labels[i]}
-					if [[ -n $p && ${folded_tags[i]} == "$p" ]]; then show+=("$i")
+					if [[ -n $raw && ${folded_tags[i]} == "$raw" ]]; then show+=("$i")
 					elif [[ $l == "$p"* ]]; then start+=("$i")
 					elif [[ $l == *"$p"* ]]; then rest+=("$i"); fi
 				done
