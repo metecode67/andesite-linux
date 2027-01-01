@@ -1,5 +1,7 @@
 """Boot harness checks that need neither a built distribution nor root."""
+import concurrent.futures
 import os
+import shlex
 from pathlib import Path
 import runpy
 import shutil
@@ -8,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -79,9 +83,70 @@ class Harness(unittest.TestCase):
         def run(*args):
             return subprocess.run([sys.executable, RUNNER, *args], capture_output=True, text=True)
         self.assertEqual(run("--list", "-k", "live_bios").stdout, "live_bios\n")
-        for args in (("-k", "typo"), ("-j", "0"), ("--package", "two names")):
+        for args in (("-k", "typo"), ("-j", "0"), ("--package", "two names"), ("--vm-size", "typo")):
             self.assertEqual(run(*args).returncode, 2)
         self.assertIn("no such image", run(HERE / "missing.iso").stderr)
+
+    def test_vm_size_reaches_qemu_and_preserves_case_defaults(self):
+        # Run the actual CLI, ISO selection, case and VM constructor; stop
+        # at exec. No host network, guest, display or KVM access is needed.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            iso = root / "desktop.iso"
+            iso.touch()
+            listing = SimpleNamespace(returncode=0, stdout="/iwd-1.qpk\n/andesite-shell-1.qpk\n")
+            server = Mock(server_port=1)
+            for case, vm_name, default_ram in (
+                ("live_bios", "live-bios", 2048), ("live_desktop_std_vga", "live-std-vga", 3072)
+            ):
+                for size, cpus, mib in ((None, 2, default_ram), ("2cpu-4g", 2, 4096), ("8cpu-16g", 8, 16384)):
+                    with self.subTest(case=case, size=size):
+                        args = [str(RUNNER), "-k", case, "--expect-profile", "desktop", "--require-all", str(iso)]
+                        if size:
+                            args += ["--vm-size", size]
+                        with patch.object(sys, "argv", args), patch("shutil.which", return_value="/fixture"), \
+                             patch("subprocess.run", return_value=listing), \
+                             patch("concurrent.futures.ThreadPoolExecutor", wraps=concurrent.futures.ThreadPoolExecutor) as pool, \
+                             patch("http.server.ThreadingHTTPServer", return_value=server), \
+                             patch("subprocess.Popen", side_effect=Failure("stopped at QEMU launch")) as launch, \
+                             patch.dict(boot["main"].__globals__, {"OUT": root / "out"}), redirect_stdout(StringIO()) as log:
+                            self.assertEqual(boot["main"](), 1)
+                        pool.assert_called_once_with(1 if size else 2)
+                        launch.assert_called_once()
+                        argv = launch.call_args.args[0]
+                        self.assertEqual(argv[0], "qemu-system-x86_64")
+                        self.assertEqual(argv[argv.index("-smp") + 1], str(cpus))
+                        self.assertEqual(argv[argv.index("-m") + 1], str(mib))
+                        command = (root / "out" / case / vm_name / "command").read_text()
+                        self.assertEqual(shlex.split(command), argv)
+                        if size:
+                            self.assertIn(f"{cpus} vCPUs, {mib} MiB; at most 1 concurrent", log.getvalue())
+                        self.assertNotIn("QEMU launch to live serial prompt", log.getvalue())
+
+    def test_serial_prompt_sample_excludes_shell_setup_and_later_checks(self):
+        # Use a fake clock: reaching the first prompt and making a test-ready
+        # shell are different endpoints. Never substitute total test time.
+        vm = Mock(buf="Linux version", launch_time=100.0)
+        vm.run.return_value = "squashfs"
+        guest = Mock()
+        guest.__enter__ = Mock(return_value=vm)
+        guest.__exit__ = Mock(return_value=False)
+        ctx = SimpleNamespace(vm=Mock(return_value=guest), iso="test.iso", text="minimal", port=1)
+        for size in (None, "2cpu-4g"):
+            ctx.vm_size = size
+            clock, say = Mock(), Mock()
+            clock.monotonic.return_value = 108.375
+            clock.time.return_value = 0
+            def prepare():
+                clock.monotonic.return_value = 140.0
+            vm.prepare_shell.side_effect = prepare
+            with patch.dict(boot["live_bios"].__globals__, {"time": clock, "say": say, "check_services": Mock(),
+                            "check_network": Mock(), "check_defaults": Mock(), "power_off": Mock()}):
+                boot["live_bios"](ctx, Path("."))
+            if size:
+                say.assert_called_once_with("live_bios: QEMU launch to live serial prompt: 8.375 s")
+            else:
+                say.assert_not_called()
 
     def test_required_cases_must_run_on_the_selected_profile(self):
         # The release wrapper names the image and chooses strictness; keep the
@@ -413,7 +478,8 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
                     setattr(vm, method, Mock())
                 start = Mock(side_effect=[vm, AssertionError("continued to the disk-only boot")])
                 clock = SimpleNamespace(time=lambda: 0, sleep=lambda _: None)
-                with patch.dict(boot[action].__globals__, {"VM": start, "time": clock, "wait_desktop": Mock(),
+                ctx.vm = start
+                with patch.dict(boot[action].__globals__, {"time": clock, "wait_desktop": Mock(),
                                                           "clicker": Mock(return_value=Mock())}):
                     with self.assertRaisesRegex(Failure, "fixture: qemu.*status 17.*fixture diagnostic"):
                         boot[action](ctx, vm.dir)

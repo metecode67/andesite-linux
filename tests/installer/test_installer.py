@@ -533,11 +533,22 @@ printf 'ROOT:%s MOUNTED:%s\n' "$ROOT_DEV" "$MOUNTED"
             return self.shell(f'''
 df() {{ printf 'Filesystem 1M used avail capacity mounted\\nfs 0 0 {free} 0% /\\n'; }}
 awk() {{ if [[ "$*" == *MemTotal* ]]; then echo {ram}; else command awk "$@"; fi; }}
+# No real allocation: verify mkswap gets an empty, private temporary file.
+# Test the generic path even if the test machine's temporary directory is Btrfs.
+stat() {{
+    if [[ $1 == -f ]]; then echo ext2/ext3; else command stat "$@"; fi
+}}
+run() {{ "$@"; }}
+mkswap() {{
+    [[ $# == 4 && $1 == --file && $2 == --size &&
+       $4 == "$T/"* && -f $4 && ! -s $4 && $(stat -c %a "$4") == 600 ]] || return 93
+    printf '%s\\n' "$3" > "$4"
+}}
 FSTAB=
 SWAP={value}
-T=$ANDESITE_TARGET
 make_swap
 printf 'FSTAB:%s:|\\n' "$FSTAB"
+if [[ -e $T/swapfile ]]; then printf 'created: '; cat "$T/swapfile"; fi
 cat "$LOG" 2>/dev/null || true
 ''')
         for value, free, ram, expected in (
@@ -552,16 +563,119 @@ cat "$LOG" 2>/dev/null || true
             with self.subTest(value=value, free=free, ram=ram):
                 out = swap(value, free, ram)
                 if expected is None:
-                    self.assertNotIn("fallocate", out)
                     self.assertNotIn("/swapfile", out)
+                    self.assertNotIn("created:", out)
                 else:
-                    self.assertIn(f"fallocate -l {expected}", out)
-                    self.assertIn("chmod 600", out)
-                    self.assertIn("mkswap", out)
+                    self.assertIn("created: " + expected, out.splitlines())
                     self.assertIn("/swapfile none swap defaults 0 0", out)
         out = swap("512", 1000, 8192)
-        self.assertNotIn("fallocate", out)
+        self.assertNotIn("/swapfile", out)
         self.assertIn("no room for 512 MiB of swap", out)
+
+    def test_swapfile_never_replaces_an_existing_path(self):
+        setup = r'''
+SWAP=1 FSTAB=
+df() { printf 'fs 1M used avail\nfs 0 0 1000\n'; }
+run() { printf 'UNEXPECTED: %s\n' "$*"; return 1; }
+fail() { echo "$*"; exit 1; }
+'''
+        for prepare in ('echo existing > "$T/swapfile"', 'ln -s missing "$T/swapfile"',
+                        'mkdir "$T/swapfile"'):
+            with self.subTest(prepare=prepare):
+                out = self.shell(setup + prepare + "\nmake_swap", success=False)
+                self.assertIn("/swapfile already exists", out)
+                self.assertNotIn("UNEXPECTED", out)
+        untouched = self.shell(setup + """
+echo existing > "$T/swapfile"
+SWAP=0
+make_swap
+printf 'fstab=[%s] file=%s' "$FSTAB" "$(cat "$T/swapfile")"
+""")
+        self.assertEqual(untouched, "fstab=[] file=existing")
+
+    def test_swapfile_failure_leaves_no_partial_file_or_fstab_entry(self):
+        out = self.shell(r'''
+SWAP=1 FSTAB=
+df() { printf 'fs 1M used avail\nfs 0 0 1000\n'; }
+stat() { echo ext2/ext3; }
+run() { "$@"; }
+mkswap() { printf 'partial header' > "${!#}"; return 1; }
+fail() { echo "failure: $*"; exit 1; }
+remaining() {
+    shopt -s nullglob dotglob
+    files=("$T"/*)
+    printf 'left %s files, fstab=[%s]\n' "${#files[@]}" "$FSTAB"
+}
+trap remaining EXIT
+make_swap
+''', success=False)
+        self.assertIn("failure:", out)
+        self.assertIn("left 0 files, fstab=[]", out)
+
+    def test_btrfs_swapfile_clears_inherited_compression_before_nocow(self):
+        # Mirror the pinned kernel's forbidden flag transitions. No real
+        # ioctl, filesystem or swap operation is performed here. Include a
+        # path containing both C and c so it cannot stand in for file flags.
+        setup = r"""
+SWAP=1 FSTAB=
+T="$T/Contains compression"
+mkdir -- "$T"
+df() { printf 'fs 1M used avail\nfs 0 0 1000\n'; }
+run() { "$@"; }
+fail() { echo "failure: $*"; exit 1; }
+remaining() {
+    shopt -s nullglob dotglob
+    files=("$T"/*)
+    printf 'left %s files, fstab=[%s]\n' "${#files[@]}" "$FSTAB"
+}
+trap remaining EXIT
+stat() {
+    [[ $# == 5 && "$*" == "-f -c %T -- "* && $5 == "$T/"* ]] || return 93
+    [[ ${FAILURE-} != stat ]] || return 1
+    echo btrfs
+}
+# chattr changes are allowed only on the new, empty inode.
+chattr() {
+    [[ $# == 3 && $2 == -- && $3 == "$T/swapfile."* && ! -s $3 ]] || return 93
+    printf 'flags operation %s\n' "$1"
+    case $1 in
+        -cm) [[ ${FAILURE-} != clear ]] || return 1
+             flags=${flags//[cm]/-} ;;
+        +C) [[ $flags != *[cm]* && ${FAILURE-} != set ]] || return 1
+            [[ ${FAILURE-} == silent ]] || flags=C ;;
+        *) return 93 ;;
+    esac
+}
+lsattr() {
+    [[ $# == 2 && $1 == -- && $2 == "$T/swapfile."* ]] || return 93
+    [[ ${FAILURE-} != read ]] || return 1
+    if [[ ${FAILURE-} == read-after && -s $2 ]]; then return 1; fi
+    printf '%s %s\n' "$flags" "$2"
+}
+mkswap() {
+    [[ $# == 4 && $1 == --file && $2 == --size && $3 == 1MiB &&
+       $4 == "$T/swapfile."* && ! -s $4 ]] || return 93
+    # Upstream mkswap attempts NOCOW, but ignores EINVAL when old flags
+    # include c or m. It can format such a file and exit successfully.
+    [[ $flags == *[cm]* || ${FAILURE-} == drop ]] && flags=c
+    printf 'formatted\n'
+    printf 'swap' > "$4"
+}
+"""
+        for inherited in ("c", "m", "C", "-"):
+            with self.subTest(inherited=inherited):
+                out = self.shell(setup + f"\nflags={inherited}; make_swap")
+                self.assertLess(out.index("flags operation -cm"),
+                                out.index("flags operation +C"))
+                self.assertLess(out.index("flags operation +C"), out.index("formatted"))
+                self.assertIn("left 1 files, fstab=[/swapfile none swap defaults 0 0", out)
+        for failure in ("stat", "clear", "set", "read", "silent", "drop", "read-after"):
+            with self.subTest(failure=failure):
+                out = self.shell(setup + f"\nflags=c FAILURE={failure}; make_swap", success=False)
+                self.assertIn("failure:", out)
+                self.assertIn("left 0 files, fstab=[]", out)
+                if failure not in ("drop", "read-after"):
+                    self.assertNotIn("formatted", out)
 
     def test_mount_kernel_mounts_required_trees(self):
         out = self.shell(r'''
