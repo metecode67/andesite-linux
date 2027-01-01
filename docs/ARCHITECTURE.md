@@ -1,9 +1,9 @@
 # Andesite Linux: architecture
 
-Andesite Linux is an independent distribution: its own packages, binaries, build
-scripts and package manager are compiled from upstream source by the tools in
-this repository. It can also run programs packaged by another distribution in an
-optional layer, described in [foreign.md](foreign.md).
+Andesite Linux is an independent distribution, with its own build recipes,
+tools and package manager. It builds its native software from sources using
+this repository. An optional layer can also run programs packaged by other
+distributions; see [foreign.md](foreign.md) for its capabilities and limits.
 
 | Area            | Choice |
 |-----------------|--------|
@@ -28,11 +28,12 @@ optional layer, described in [foreign.md](foreign.md).
    kernel headers, binutils, gcc/g++, make, bash, coreutils, findutils, grep,
    sed, gawk, diffutils, patch, tar, gzip, bzip2, xz, zstd, m4, bison, flex,
    pkgconf and perl. It is a seed and never ships.
-3. **packages** (`packages/*`): every package of Andesite itself is built
-   *natively* in a chroot by `tools/mkpkg`; the host compiler never touches a
-   shipped binary. Networking is off during the build unless the recipe declares
-   `options=(net)`. Optional programs packaged by another distribution are
-   converted separately, not built here; see [foreign.md](foreign.md).
+3. **packages** (`packages/*`): `tools/mkpkg` builds the native distribution's
+   packages in clean chroots, using Andesite's own toolchain for compilation.
+   Recipes also package data, such as firmware, configuration files and archive
+   keyrings. Networking is off during the build unless a recipe declares
+   `options=(net)`. Optional foreign programs are converted separately from
+   already-built packages, not rebuilt here; see [foreign.md](foreign.md).
 4. **images** (`image/`): `quarry --root` assembles a root file system from the
    repository, which becomes the live ISO.
 
