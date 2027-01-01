@@ -9,7 +9,7 @@ typedef struct { char *name, *full, *icon; gboolean password; GtkWidget *button;
 
 typedef struct {
 	GtkWindow *window;
-	GtkWidget *clock, *date, *avatar, *name, *login, *password, *hint, *go, *spinner, *people, *entry_row, *session_button;
+	GtkWidget *background, *clock, *date, *avatar, *name, *login, *password, *hint, *go, *spinner, *people, *entry_row, *session_button;
 	GPtrArray *users;
 	User *current;       /* NULL: "another account", with the name typed */
 	GPtrArray *sessions; /* id, title, id, title... */
@@ -17,6 +17,7 @@ typedef struct {
 	char *last_user;
 	guint focus_idle, clock_timer;
 	GdkDevice *keyboard;
+	GCancellable *background_cancel;
 	gboolean busy, caps, retry, selected;
 } Greeter;
 
@@ -349,17 +350,83 @@ static gboolean key_pressed(GtkEventControllerKey *c, guint key, guint code, Gdk
 	return FALSE;
 }
 
-static GtkWidget *background(void)
+/* Decode the login background in a worker: a slow or network-backed picture
+ * must not hold up the window, and the dark background stays until it is ready. */
+typedef struct {
+	char *path;
+	GWeakRef picture;
+} BackgroundLoad;
+
+static void background_free(gpointer data)
+{
+	BackgroundLoad *load = data;
+	g_weak_ref_clear(&load->picture);
+	g_free(load->path);
+	g_free(load);
+}
+
+static void background_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+	BackgroundLoad *load = data;
+	if (g_task_return_error_if_cancelled(task))
+		return;
+	g_autoptr(GError) error = NULL;
+	GdkTexture *texture = gdk_texture_new_from_filename(load->path, &error);
+	if (texture)
+		g_task_return_pointer(task, texture, g_object_unref);
+	else
+		g_task_return_error(task, g_steal_pointer(&error));
+}
+
+static void background_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+	GTask *task = G_TASK(result);
+	BackgroundLoad *load = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GdkTexture) texture = g_task_propagate_pointer(task, &error);
+	g_autoptr(GtkWidget) picture = g_weak_ref_get(&load->picture);
+	if (texture && picture && GTK_IS_PICTURE(picture))
+		gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(texture));
+}
+
+static const char *background_path(void)
 {
 	const char *files[] = { g_getenv("ANDESITE_BACKGROUND"), "/usr/share/andesite/greeter/background.png",
 				"/usr/share/backgrounds/andesite/default-dark.png" };
 	for (guint i = 0; i < G_N_ELEMENTS(files); i++)
-		if (files[i] && g_file_test(files[i], G_FILE_TEST_EXISTS)) {
-			GtkWidget *p = gtk_picture_new_for_filename(files[i]);
-			gtk_picture_set_content_fit(GTK_PICTURE(p), GTK_CONTENT_FIT_COVER);
-			return p;
-		}
-	return gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+		if (files[i] && g_file_test(files[i], G_FILE_TEST_EXISTS))
+			return files[i];
+	return NULL;
+}
+
+static void background_start(Greeter *g, GtkWidget *picture)
+{
+	const char *path = background_path();
+	if (!path || !g->background_cancel)
+		return;
+	BackgroundLoad *load = g_new0(BackgroundLoad, 1);
+	load->path = g_strdup(path);
+	g_weak_ref_init(&load->picture, G_OBJECT(picture));
+	g_autoptr(GTask) task = g_task_new(NULL, g->background_cancel, background_loaded, NULL);
+	g_task_set_task_data(task, load, background_free);
+	g_task_run_in_thread(task, background_thread);
+}
+
+static GtkWidget *background(Greeter *g)
+{
+	GtkWidget *p = gtk_picture_new();
+	gtk_picture_set_content_fit(GTK_PICTURE(p), GTK_CONTENT_FIT_COVER);
+	g->background = p;
+	background_start(g, p);
+	return p;
+}
+
+static void background_stop(GtkWidget *w, Greeter *g)
+{
+	if (g->background_cancel) {
+		g_cancellable_cancel(g->background_cancel);
+		g_clear_object(&g->background_cancel);
+	}
 }
 
 static GtkWidget *label(const char *css, GtkWidget *box)
@@ -416,6 +483,10 @@ static void activate(GApplication *app, gpointer data)
 	Greeter *g = data;
 	GtkWidget *w = adw_application_window_new(GTK_APPLICATION(app));
 	g->window = GTK_WINDOW(w);
+	if (g->background_cancel)
+		g_cancellable_cancel(g->background_cancel);
+	g_clear_object(&g->background_cancel);
+	g->background_cancel = g_cancellable_new();
 	g->users = g_ptr_array_new_with_free_func(user_free);
 	load_sessions(g);
 	gtk_window_set_title(g->window, _("Log in"));
@@ -424,7 +495,7 @@ static void activate(GApplication *app, gpointer data)
 
 	GtkWidget *over = gtk_overlay_new(), *shade = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_add_css_class(shade, "shade");
-	gtk_overlay_set_child(GTK_OVERLAY(over), background());
+	gtk_overlay_set_child(GTK_OVERLAY(over), background(g));
 	gtk_overlay_add_overlay(GTK_OVERLAY(over), shade);
 
 	GtkWidget *top = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -488,6 +559,7 @@ static void activate(GApplication *app, gpointer data)
 	gtk_widget_add_controller(w, keys);
 	g_signal_connect(w, "map", G_CALLBACK(mapped), g);
 	g_signal_connect(w, "unmap", G_CALLBACK(unmapped), g);
+	g_signal_connect(w, "destroy", G_CALLBACK(background_stop), g);
 	adw_application_window_set_content(ADW_APPLICATION_WINDOW(w), over);
 	gtk_window_fullscreen(g->window);
 	gtk_window_present(g->window);
