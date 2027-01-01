@@ -22,7 +22,8 @@ STUBS = r"""
 
 #define GTK_INVALID_LIST_POSITION ((guint)-1)
 
-typedef struct Row Row;
+typedef struct _Row Row;
+typedef struct { GObjectClass parent_class; } RowClass;
 typedef Row GtkWidget;
 typedef Row AdwComboRow;
 typedef Row AdwPreferencesPage;
@@ -36,7 +37,8 @@ typedef Row AdwActionRow;
 #define ADW_PREFERENCES_GROUP(w) ((AdwPreferencesGroup *)(w))
 #define ADW_ACTION_ROW(w) ((AdwActionRow *)(w))
 
-struct Row {
+struct _Row {
+    GObject parent;
     const char *title;
     GListModel *model;
     guint selected;
@@ -44,16 +46,27 @@ struct Row {
     gpointer changed_data;
     gboolean sensitive;
 };
+G_DEFINE_TYPE(Row, row, G_TYPE_OBJECT)
+static void row_finalize(GObject *object)
+{
+    Row *row = (Row *)object;
+    g_clear_object(&row->model);
+    G_OBJECT_CLASS(row_parent_class)->finalize(object);
+}
+static void row_class_init(RowClass *klass) { G_OBJECT_CLASS(klass)->finalize = row_finalize; }
+static void row_init(Row *row) { row->sensitive = TRUE; }
 
-static Row rows[32];
+static Row *rows[64];
 static guint n_rows;
+static Row *last_group;
 
 static AdwPreferencesGroup *group_new(AdwPreferencesPage *page, const char *title, const char *description)
 {
     (void)page; (void)title; (void)description;
-    return (AdwPreferencesGroup *)calloc(1, sizeof(Row));
+    last_group = (Row *)g_object_new(row_get_type(), NULL);
+    return (AdwPreferencesGroup *)last_group;
 }
-static GtkWidget *adw_combo_row_new(void) { return (GtkWidget *)calloc(1, sizeof(Row)); }
+static GtkWidget *adw_combo_row_new(void) { return (GtkWidget *)g_object_new(row_get_type(), NULL); }
 static void adw_preferences_row_set_title(AdwPreferencesRow *row, const char *title) { row->title = title; }
 static void adw_combo_row_set_expression(AdwComboRow *row, gpointer expression) { (void)row; (void)expression; }
 static gpointer gtk_cclosure_expression_new(GType type, GClosure *marshal, guint n_params, gpointer *params,
@@ -82,7 +95,7 @@ static void adw_preferences_group_add(AdwPreferencesGroup *group, GtkWidget *row
 {
     (void)group;
     if (n_rows < G_N_ELEMENTS(rows))
-        rows[n_rows++] = *(Row *)row;
+        rows[n_rows++] = g_object_ref(row);
 }
 static void andesite_toast(GtkWidget *widget, const char *format, ...)
 {
@@ -109,8 +122,8 @@ MAIN = r"""
 static Row *find_row(const char *title)
 {
     for (guint i = 0; i < n_rows; i++)
-        if (g_str_equal(rows[i].title, title))
-            return &rows[i];
+        if (g_str_equal(rows[i]->title, title))
+            return rows[i];
     return NULL;
 }
 
@@ -125,6 +138,28 @@ static int find_item(Row *row, const char *id)
     return -1;
 }
 
+static gboolean wait_rows(guint want)
+{
+    gint64 end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+    while (n_rows < want && g_get_monotonic_time() < end) {
+        while (g_main_context_iteration(NULL, FALSE))
+            ;
+        g_usleep(1000);
+    }
+    return n_rows >= want;
+}
+
+static gboolean wait_ready(Row *row)
+{
+    gint64 end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+    while (!row->sensitive && g_get_monotonic_time() < end) {
+        while (g_main_context_iteration(NULL, FALSE))
+            ;
+        g_usleep(1000);
+    }
+    return row->sensitive;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && g_str_equal(argv[1], "query")) {
@@ -135,9 +170,27 @@ int main(int argc, char **argv)
         return 0;
     }
     add_defaults(NULL);
+    if (n_rows != 0) {
+        fprintf(stderr, "add_defaults installed rows synchronously\n");
+        return 1;
+    }
+    if (argc == 2 && g_str_equal(argv[1], "cancel")) {
+        g_object_unref(last_group);
+        gint64 end = g_get_monotonic_time() + 300 * 1000;
+        while (g_get_monotonic_time() < end) {
+            while (g_main_context_iteration(NULL, FALSE))
+                ;
+            g_usleep(1000);
+        }
+        return n_rows ? 1 : 0;
+    }
+    if (!wait_rows(G_N_ELEMENTS(kinds))) {
+        fprintf(stderr, "default apps rows did not arrive\n");
+        return 1;
+    }
     if (argc == 1 || g_str_equal(argv[1], "list")) {
         for (guint i = 0; i < n_rows; i++) {
-            Row *row = &rows[i];
+            Row *row = rows[i];
             g_autoptr(GAppInfo) selected = adw_combo_row_get_selected_item(row);
             printf("%s\t%s\t", row->title, selected ? g_app_info_get_id(selected) : "-");
             guint n = g_list_model_get_n_items(row->model);
@@ -162,6 +215,10 @@ int main(int argc, char **argv)
             return 1;
         }
         ((void (*)(AdwComboRow *, GParamSpec *, const Kind *))row->changed)((AdwComboRow *)row, NULL, row->changed_data);
+        if (!wait_ready(row)) {
+            fprintf(stderr, "default change did not finish\n");
+            return 1;
+        }
         return 0;
     }
     return 2;
@@ -239,6 +296,9 @@ class DefaultApps(unittest.TestCase):
         pictures = self.rows()["Pictures"]
         self.assertEqual(pictures[0], "png-only.desktop")
         self.assertEqual(set(pictures[1]), {"png-only.desktop", "jpeg-only.desktop"})
+
+    def test_closing_page_before_rows_arrive_cancels(self):
+        self.run_harness("cancel")
 
     def test_selecting_png_only_leaves_jpeg_default_alone(self):
         self.run_harness("select", "Pictures", "png-only.desktop")

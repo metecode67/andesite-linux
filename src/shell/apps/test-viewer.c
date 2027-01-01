@@ -272,6 +272,120 @@ static void test_broken_image(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void test_display_size(void)
+{
+  int w, h;
+  g_assert_false(display_size(3000, 3000, &w, &h));
+  g_assert_cmpint(w, ==, 3000);
+  g_assert_cmpint(h, ==, 3000);
+  g_assert_true(display_size(10000, 10000, &w, &h));
+  g_assert_cmpint(w, ==, 3162);
+  g_assert_cmpint(h, ==, 3162);
+  g_assert_cmpint((gint64)w * h, <=, MAX_DISPLAY_PIXELS);
+  g_assert_true(display_size(20000, 4000, &w, &h));
+  g_assert_cmpint((gint64)w * h, <=, MAX_DISPLAY_PIXELS);
+  g_assert_cmpint(ABS((gint64)w * 4000 - (gint64)h * 20000), <=, 20000); /* aspect ratio within rounding */
+  g_assert_cmpint(w, ==, 7071);
+  g_assert_cmpint(h, ==, 1414);
+}
+
+static void test_scale_for_display(void)
+{
+  GdkPixbuf *src = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 4, 4);
+  gdk_pixbuf_fill(src, 0x0a141eff); /* premultiplied doesn't matter: R=10 G=20 B=30 A=255 */
+  g_autoptr(GdkPixbuf) scaled = scale_for_display(src, 2, 2);
+  g_assert_nonnull(scaled);
+  g_assert_cmpint(gdk_pixbuf_get_width(scaled), ==, 2);
+  g_assert_cmpint(gdk_pixbuf_get_height(scaled), ==, 2);
+  const guint8 *p = gdk_pixbuf_read_pixels(scaled);
+  for (int i = 0; i < 4; i++) {
+    g_assert_cmpint(p[i * 4 + 0], ==, 10);
+    g_assert_cmpint(p[i * 4 + 1], ==, 20);
+    g_assert_cmpint(p[i * 4 + 2], ==, 30);
+    g_assert_cmpint(p[i * 4 + 3], ==, 255);
+  }
+  g_object_unref(src);
+
+  /* The second sample is beyond the range of a 16-bit column index. */
+  g_autoptr(GdkPixbuf) wide = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, 100000, 1);
+  g_assert_nonnull(wide);
+  gdk_pixbuf_fill(wide, 0);
+  memset(gdk_pixbuf_get_pixels(wide) + 3 * 65536, 255, 3 * (100000 - 65536));
+  g_autoptr(GdkPixbuf) pair = scale_for_display(wide, 2, 1);
+  g_assert_nonnull(pair);
+  g_assert_cmpint(gdk_pixbuf_read_pixels(pair)[0], ==, 0);
+  g_assert_cmpint(gdk_pixbuf_read_pixels(pair)[3], ==, 255);
+}
+
+static void test_oversized_header(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerBig", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-big-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "huge.png", NULL);
+  /* Only the header is needed: the viewer refuses by dimensions before decoding. */
+  static const guint8 png[] = {
+    0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+    0x00, 0x00, 0x4e, 0x20, /* 20000 */
+    0x00, 0x00, 0x4e, 0x20,
+    0x08, 0x02, 0x00, 0x00, 0x00,
+    0x6c, 0x12, 0xd1, 0x6e, /* CRC of IHDR */
+    0x00, 0x00, 0x00, 0x00, 'I', 'D', 'A', 'T', 0x35, 0xaf, 0x06, 0x1e, /* empty IDAT */
+    0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82
+  };
+  g_assert_true(g_file_set_contents(path, (const char *)png, sizeof png, NULL));
+  Viewer *v = viewer_new(GTK_APPLICATION(app));
+  gtk_window_present(GTK_WINDOW(v->window));
+  g_autoptr(GFile) f = g_file_new_for_path(path);
+  open_file(v, f);
+  wait_load(v);
+  g_assert_null(v->canvas->texture);
+  g_assert_cmpstr(gtk_stack_get_visible_child_name(GTK_STACK(v->stack)), ==, "status");
+  g_assert_cmpstr(adw_status_page_get_description(ADW_STATUS_PAGE(v->status)), ==, "This picture is too large (20000 × 20000)");
+  gtk_window_close(GTK_WINDOW(v->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+static void test_rapid_navigation(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerRapid", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-rapid-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *a = g_build_filename(dir, "a.png", NULL);
+  g_autofree char *b = g_build_filename(dir, "b.png", NULL);
+  g_autofree char *c = g_build_filename(dir, "c.png", NULL);
+  g_assert_true(make_png(a, 64, 32));
+  g_assert_true(make_png(b, 32, 64));
+  g_assert_true(make_png(c, 48, 48));
+  Viewer *v = viewer_new(GTK_APPLICATION(app));
+  gtk_window_present(GTK_WINDOW(v->window));
+  g_autoptr(GFile) fa = g_file_new_for_path(a);
+  open_file(v, fa);
+  wait_load(v);
+  /* Like pressing Right faster than pictures decode: only the last one must win. */
+  go(v, 1);
+  go(v, 1);
+  go(v, 1);
+  wait_load(v);
+  g_assert_cmpint(v->index, ==, 0);
+  g_assert_nonnull(v->canvas->texture);
+  g_assert_cmpint(gdk_texture_get_width(v->canvas->texture), ==, 64);
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "a.png");
+  gtk_window_close(GTK_WINDOW(v->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_cmpint(g_unlink(a), ==, 0);
+  g_assert_cmpint(g_unlink(b), ==, 0);
+  g_assert_cmpint(g_unlink(c), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
@@ -280,5 +394,9 @@ int main(int argc, char **argv)
   g_test_add_func("/viewer/navigation", test_navigation);
   g_test_add_func("/viewer/broken-image", test_broken_image);
   g_test_add_func("/viewer/wheel-before-motion", test_wheel_before_pointer_moves);
+  g_test_add_func("/viewer/oversized-header", test_oversized_header);
+  g_test_add_func("/viewer/rapid-navigation", test_rapid_navigation);
+  g_test_add_func("/viewer/display-size", test_display_size);
+  g_test_add_func("/viewer/scale", test_scale_for_display);
   return g_test_run();
 }

@@ -1,6 +1,8 @@
 # Working on Andesite
 
 Read `docs/ARCHITECTURE.md` first; it defines the recipe format and layout.
+`AGENTS.md` has the rules for coding agents, including the performance
+priority and how changes are reviewed.
 
 * Sources must come from upstream (or a plain mirror of the upstream tarball)
   and be pinned by sha256. Check the hash against one published by upstream
@@ -10,5 +12,11 @@ Read `docs/ARCHITECTURE.md` first; it defines the recipe format and layout.
 * Andesite's own code and scripts are MIT licensed; see `LICENSE`. Keep the
   `license` field of a recipe a valid SPDX expression, for example
   `GPL-2.0-or-later AND LGPL-2.1-or-later`.
+* When a package's recipe or its packaged source changes without a newer
+  upstream version, raise `release` in `packages/<name>/recipe.sh` above the
+  number in `main`. `tools/check-releases origin/main` checks this, and CI runs
+  it for pull requests.
 * Shell scripts pass `shellcheck -S warning` (recipes excepted).
+* Run the checks in [docs/building.md](docs/building.md) that apply to your
+  change, and add a test that fails without the fix where possible.
 * No generated output in git.

@@ -1,7 +1,13 @@
 /* Andesite Text Editor. */
 #include "andesite.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <gtksourceview/gtksource.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define WRAP_LIMIT 4096 /* lines longer than this are not wrapped */
 
 /* --- A document: one tab ------------------------------------------------- */
 
@@ -15,6 +21,7 @@ typedef struct {
   AdwTabPage *page;
   char *untitled;
   gboolean loading, saving, close_after, language_chosen;
+  gboolean reloading, long_lines;
   GFileMonitor *monitor;
 } Doc;
 
@@ -131,7 +138,9 @@ static void apply_prefs(Doc *d)
   GtkSourceView *v = GTK_SOURCE_VIEW(d->view);
   gtk_source_view_set_show_line_numbers(v, pref("line-numbers", TRUE));
   gtk_source_view_set_highlight_current_line(v, pref("current-line", TRUE));
-  gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(v), pref("wrap", TRUE) ? GTK_WRAP_WORD_CHAR : GTK_WRAP_NONE);
+  /* Wrapping a very long line takes seconds in Pango/GTK, so such documents stay
+   * unwrapped and scroll horizontally instead. */
+  gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(v), pref("wrap", TRUE) && !d->long_lines ? GTK_WRAP_WORD_CHAR : GTK_WRAP_NONE);
   gtk_source_view_set_insert_spaces_instead_of_tabs(v, pref("spaces", FALSE));
 }
 
@@ -210,29 +219,43 @@ static void watch(Doc *d)
 static void connect_buffer(Doc *d);
 static Doc *doc_new(Editor *e);
 
-/* A document can be closed while its file is read or written; the root widget keeps it alive. */
-static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
+typedef struct {
+  Doc *d;
+  GtkWidget *root;
+  GtkSourceBuffer *incoming;
+  GError *error;
+  char *path;
+  gboolean ok;
+} Loaded;
+
+static void finish_load(Loaded *l, gboolean long_lines)
 {
-  g_autoptr(GtkWidget) hold = root;
-  Doc *d = g_object_get_data(G_OBJECT(root), "doc");
-  g_autoptr(GError) e = NULL;
-  gboolean ok = gtk_source_file_loader_load_finish(GTK_SOURCE_FILE_LOADER(source), res, &e);
-  g_autoptr(GtkSourceBuffer) incoming = g_steal_pointer(&d->incoming);
+  Doc *d = l->d;
+  g_autoptr(GtkWidget) hold = g_steal_pointer(&l->root);
+  g_autoptr(GError) e = g_steal_pointer(&l->error);
+  g_autoptr(GtkSourceBuffer) incoming = g_steal_pointer(&l->incoming);
+  gboolean ok = l->ok, reloading = d->reloading;
+  g_free(l->path);
+  g_free(l);
+  d->reloading = FALSE;
   d->loading = FALSE;
   if (!d->page)
     return;
   adw_tab_page_set_loading(d->page, FALSE);
   GtkSourceLanguage *chosen = NULL;
+  /* Reload into a separate buffer. A failed or partial read must leave
+   * the text, undo history, selection and modified flag intact. */
+  if (reloading && !ok) {
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), TRUE);
+    show_error(d, "Cannot reload the file", e->message);
+    return;
+  }
   if (incoming) {
-    /* Reload into a separate buffer. A failed or partial read must leave
-     * the text, undo history, selection and modified flag intact. */
-    if (!ok) {
-      gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), TRUE);
-      show_error(d, "Cannot reload the file", e->message);
-      return;
-    }
     if (d->language_chosen && gtk_source_buffer_get_language(d->buffer))
       chosen = g_object_ref(gtk_source_buffer_get_language(d->buffer));
+    d->long_lines = long_lines;
+    /* Before swapping: a very long line must never be laid out wrapped. */
+    apply_prefs(d);
     g_signal_handlers_disconnect_by_data(d->buffer, d);
     g_signal_handlers_disconnect_by_data(d->search, d);
     g_clear_object(&d->search);
@@ -274,18 +297,85 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
   update_title(d);
 }
 
+/* A line that long would make GTK wrap and shape the whole line for every
+ * layout pass. Look for one on a worker thread, stopping at the first hit. */
+static void scan_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+  Loaded *l = data;
+  gboolean long_lines = FALSE;
+  int fd = open(l->path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  struct stat st;
+  if (fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+    gchar buf[65536];
+    gsize line = 0;
+    for (;;) {
+      ssize_t n = read(fd, buf, sizeof buf);
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0)
+        break;
+      for (ssize_t i = 0; i < n; i++) {
+        if (buf[i] == '\n')
+          line = 0;
+        else if (++line > WRAP_LIMIT) {
+          long_lines = TRUE;
+          break;
+        }
+      }
+      if (long_lines)
+        break;
+    }
+  }
+  if (fd >= 0)
+    close(fd);
+  g_task_return_boolean(task, long_lines);
+}
+
+static void scan_done(GObject *source, GAsyncResult *res, gpointer data)
+{
+  Loaded *l = data;
+  finish_load(l, g_task_propagate_boolean(G_TASK(res), NULL));
+}
+
+/* A document can be closed while its file is read or written; the root widget keeps it alive. */
+static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
+{
+  g_autoptr(GtkWidget) hold = root;
+  Doc *d = g_object_get_data(G_OBJECT(root), "doc");
+  Loaded *l = g_new0(Loaded, 1);
+  l->d = d;
+  l->root = g_steal_pointer(&hold);
+  l->incoming = g_steal_pointer(&d->incoming);
+  l->ok = gtk_source_file_loader_load_finish(GTK_SOURCE_FILE_LOADER(source), res, &l->error);
+  if (!d->page || !l->ok) {
+    finish_load(l, FALSE);
+    return;
+  }
+  GFile *loc = gtk_source_file_get_location(d->file);
+  l->path = loc ? g_file_get_path(loc) : NULL;
+  if (!l->path) {
+    finish_load(l, FALSE);
+    return;
+  }
+  GTask *task = g_task_new(NULL, NULL, scan_done, l);
+  g_task_set_task_data(task, l, NULL);
+  g_task_run_in_thread(task, scan_worker);
+  g_object_unref(task);
+}
+
 static void load(Doc *d, GFile *f)
 {
   if (d->loading || d->saving)
     return;
-  if (gtk_source_file_get_location(d->file))
-    d->incoming = gtk_source_buffer_new(NULL);
-  else
+  d->reloading = gtk_source_file_get_location(d->file) != NULL;
+  if (!d->reloading)
     gtk_source_file_set_location(d->file, f);
+  g_clear_object(&d->incoming);
+  d->incoming = gtk_source_buffer_new(NULL);
   d->loading = TRUE;
   gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), FALSE);
   adw_tab_page_set_loading(d->page, TRUE);
-  g_autoptr(GtkSourceFileLoader) l = gtk_source_file_loader_new(d->incoming ? d->incoming : d->buffer, d->file);
+  g_autoptr(GtkSourceFileLoader) l = gtk_source_file_loader_new(d->incoming, d->file);
   gtk_source_file_loader_load_async(l, G_PRIORITY_DEFAULT, NULL, NULL, NULL, NULL, on_loaded, g_object_ref(d->root));
   g_autofree char *uri = g_file_get_uri(f);
   gtk_recent_manager_add_item(gtk_recent_manager_get_default(), uri);

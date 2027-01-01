@@ -3,7 +3,7 @@
 
 struct _BrowserTab {
     GtkBox parent;
-    gboolean private, blocking, filtered, upgraded;
+    gboolean private, blocking, filtered, upgraded, pending;
     WebKitWebView *view;
     WebKitUserContentManager *content;
     char *uri;                       /* asked for; "" on the start page */
@@ -33,10 +33,10 @@ gboolean browser_tab_blocking(BrowserTab *self) { return self->blocking; }
 
 char *browser_tab_title(BrowserTab *self)
 {
-    const char *title = webkit_web_view_get_title(self->view);
     if (!*self->uri)
         return g_strdup(self->private ? "Private tab" : "New tab");
-    return title && *title && g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(self->stack)), "problem") ? g_strdup(title) : address_for_display(self->uri);
+    const char *title = self->view ? webkit_web_view_get_title(self->view) : NULL;
+    return title && *title && !browser_tab_has_problem(self) ? g_strdup(title) : address_for_display(self->uri);
 }
 
 /* --- Content blocking ----------------------------------------------------- */
@@ -58,7 +58,7 @@ void browser_tab_set_blocking(BrowserTab *self, gboolean on)
     g_autofree char *origin = origin_of(self->uri);
     store_set_site(origin, "block", on ? NULL : "off");
     apply_blocking(self);
-    webkit_web_view_reload(self->view);
+    if (self->view) webkit_web_view_reload(self->view);
     changed(self);
 }
 
@@ -110,6 +110,16 @@ static void fill_start(BrowserTab *self)
     gtk_widget_set_visible(self->start_grid, sites->len > 0);
 }
 
+static GtkWidget *start_page(BrowserTab *self);
+
+static void ensure_start(BrowserTab *self)
+{
+    if (!self->start) {
+        self->start = start_page(self);
+        gtk_stack_add_named(GTK_STACK(self->stack), self->start, "start");
+    }
+}
+
 static GtkWidget *start_page(BrowserTab *self)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 26), *clamp = adw_clamp_new(), *scroll = gtk_scrolled_window_new();
@@ -149,6 +159,13 @@ static void clear_problem(BrowserTab *self)
 
 static GtkWidget *problem(BrowserTab *self, const char *icon, const char *title, const char *text)
 {
+    if (!self->problem) {
+        self->problem = adw_status_page_new();
+        self->problem_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+        gtk_widget_set_halign(self->problem_buttons, GTK_ALIGN_CENTER);
+        adw_status_page_set_child(ADW_STATUS_PAGE(self->problem), self->problem_buttons);
+        gtk_stack_add_named(GTK_STACK(self->stack), self->problem, "problem");
+    }
     clear_problem(self);
     adw_status_page_set_icon_name(ADW_STATUS_PAGE(self->problem), icon);
     adw_status_page_set_title(ADW_STATUS_PAGE(self->problem), title);
@@ -271,8 +288,15 @@ static void ask_free(Ask *a)
     g_free(a);
 }
 
+static void ensure_ask(BrowserTab *self);
+
 static void show_ask(BrowserTab *self)
 {
+    if (!self->ask_bar) {
+        if (g_queue_is_empty(&self->asks))
+            return;
+        ensure_ask(self);
+    }
     Ask *a = g_queue_peek_head(&self->asks);
     if (a)
         gtk_label_set_text(GTK_LABEL(self->ask_label), a->text);
@@ -300,6 +324,27 @@ static void answer(BrowserTab *self, gboolean allow, gboolean remember)
 
 static void on_allow(GtkButton *b, BrowserTab *self) { answer(self, TRUE, TRUE); }
 static void on_block(GtkButton *b, BrowserTab *self) { answer(self, FALSE, TRUE); }
+
+static void ensure_ask(BrowserTab *self)
+{
+    if (self->ask_bar)
+        return;
+    /* Permission bar */
+    self->ask_bar = gtk_revealer_new();
+    GtkWidget *ask = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10), *block = gtk_button_new_with_label("Block"), *allow = gtk_button_new_with_label("Allow");
+    gtk_widget_add_css_class(ask, "ask");
+    self->ask_label = gtk_label_new(NULL);
+    gtk_label_set_xalign(GTK_LABEL(self->ask_label), 0);
+    gtk_label_set_wrap(GTK_LABEL(self->ask_label), TRUE);
+    gtk_widget_set_hexpand(self->ask_label, TRUE);
+    gtk_box_append(GTK_BOX(ask), self->ask_label);
+    gtk_box_append(GTK_BOX(ask), block);
+    gtk_box_append(GTK_BOX(ask), allow);
+    g_signal_connect(block, "clicked", G_CALLBACK(on_block), self);
+    g_signal_connect(allow, "clicked", G_CALLBACK(on_allow), self);
+    gtk_revealer_set_child(GTK_REVEALER(self->ask_bar), ask);
+    gtk_box_append(GTK_BOX(self), self->ask_bar);
+}
 
 static gboolean on_permission(WebKitWebView *v, WebKitPermissionRequest *request, BrowserTab *self)
 {
@@ -365,12 +410,36 @@ static void drop_asks(BrowserTab *self)
 
 /* --- Navigation ----------------------------------------------------------- */
 
+static void ensure_view(BrowserTab *self, WebKitWebView *related);
+
+static void load_now(BrowserTab *self)
+{
+    if (!self->view)
+        ensure_view(self, NULL);
+    apply_blocking(self);
+    gtk_stack_set_visible_child_name(GTK_STACK(self->stack), "web");
+    self->pending = FALSE;
+    if (*self->uri)
+        webkit_web_view_load_uri(self->view, self->uri);
+    changed(self);
+}
+
+/* A hidden or restored tab does not start WebKit until somebody looks at it. */
+static void on_map(GtkWidget *w, BrowserTab *self)
+{
+    if (self->pending || (!self->view && *self->uri))
+        load_now(self);
+}
+
 void browser_tab_open(BrowserTab *self, const char *uri)
 {
-    webkit_web_view_stop_loading(self->view);
+    if (self->view)
+        webkit_web_view_stop_loading(self->view);
     drop_asks(self);
     if (!uri || !*uri) {
         g_set_str(&self->uri, "");
+        self->pending = FALSE;
+        ensure_start(self);
         fill_start(self);
         gtk_stack_set_visible_child_name(GTK_STACK(self->stack), "start");
         changed(self);
@@ -378,10 +447,13 @@ void browser_tab_open(BrowserTab *self, const char *uri)
     }
     self->upgraded = g_str_has_prefix(uri, "https://");
     g_set_str(&self->uri, uri);
-    apply_blocking(self);
-    gtk_stack_set_visible_child_name(GTK_STACK(self->stack), "web");
-    webkit_web_view_load_uri(self->view, uri);
-    changed(self);
+    self->pending = TRUE;
+    if (gtk_widget_get_mapped(GTK_WIDGET(self)))
+        load_now(self);
+    else {
+        apply_blocking(self);
+        changed(self);
+    }
 }
 
 static void on_load(WebKitWebView *v, WebKitLoadEvent event, BrowserTab *self)
@@ -553,6 +625,8 @@ static void on_find(GtkEditable *e, BrowserTab *self)
 
 static void on_counted(WebKitFindController *f, guint n, BrowserTab *self)
 {
+    if (!self->find_count)
+        return;
     g_autofree char *text = n == 0 ? g_strdup("Not found") : n == 1 ? g_strdup("1 match") : n > 1000 ? g_strdup("Over 1000") : g_strdup_printf("%u matches", n);
     gtk_label_set_text(GTK_LABEL(self->find_count), text);
 }
@@ -568,10 +642,42 @@ static void on_find_mode(GtkSearchBar *bar, GParamSpec *spec, BrowserTab *self)
     }
 }
 
+static GtkWidget *flat(const char *icon, const char *tip, GCallback fn, gpointer data);
+
+static void ensure_find(BrowserTab *self)
+{
+    if (self->find_bar)
+        return;
+    /* Find bar */
+    self->find_bar = gtk_search_bar_new();
+    GtkWidget *find = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    self->find_entry = gtk_search_entry_new();
+    andesite_label(self->find_entry, "Find in page");
+    gtk_widget_set_size_request(self->find_entry, 300, -1);
+    self->find_count = gtk_label_new(NULL);
+    gtk_label_set_width_chars(GTK_LABEL(self->find_count), 11);
+    gtk_widget_add_css_class(self->find_count, "dim-label");
+    gtk_box_append(GTK_BOX(find), self->find_entry);
+    gtk_box_append(GTK_BOX(find), self->find_count);
+    gtk_box_append(GTK_BOX(find), flat("go-up-symbolic", "Previous match", G_CALLBACK(on_find_previous), self));
+    gtk_box_append(GTK_BOX(find), flat("go-down-symbolic", "Next match", G_CALLBACK(on_find_next), self));
+    gtk_search_bar_set_child(GTK_SEARCH_BAR(self->find_bar), find);
+    gtk_search_bar_connect_entry(GTK_SEARCH_BAR(self->find_bar), GTK_EDITABLE(self->find_entry));
+    gtk_search_bar_set_show_close_button(GTK_SEARCH_BAR(self->find_bar), TRUE);
+    g_signal_connect(self->find_entry, "search-changed", G_CALLBACK(on_find), self);
+    g_signal_connect(self->find_entry, "activate", G_CALLBACK(on_find_next), self);
+    g_signal_connect(self->find_entry, "next-match", G_CALLBACK(on_find_next), self);
+    g_signal_connect(self->find_entry, "previous-match", G_CALLBACK(on_find_previous), self);
+    g_signal_connect(self->find_bar, "notify::search-mode-enabled", G_CALLBACK(on_find_mode), self);
+    g_signal_connect(webkit_web_view_get_find_controller(self->view), "counted-matches", G_CALLBACK(on_counted), self);
+    gtk_box_append(GTK_BOX(self), self->find_bar);
+}
+
 void browser_tab_show_find(BrowserTab *self)
 {
-    if (browser_tab_is_start(self))
+    if (browser_tab_is_start(self) || !self->view)
         return;
+    ensure_find(self);
     gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(self->find_bar), TRUE);
     gtk_widget_grab_focus(self->find_entry);
     gtk_editable_select_region(GTK_EDITABLE(self->find_entry), 0, -1);
@@ -582,8 +688,8 @@ void browser_tab_show_find(BrowserTab *self)
 static void browser_tab_dispose(GObject *object)
 {
     BrowserTab *self = BROWSER_TAB(object);
+    drop_asks(self);
     if (self->view) {
-        drop_asks(self);
         g_signal_handlers_disconnect_by_data(self->view, self);
         g_signal_handlers_disconnect_by_data(webkit_web_view_get_find_controller(self->view), self);
         g_clear_object(&self->view);
@@ -611,6 +717,7 @@ static void browser_tab_init(BrowserTab *self)
 {
     self->uri = g_strdup("");
     gtk_orientable_set_orientation(GTK_ORIENTABLE(self), GTK_ORIENTATION_VERTICAL);
+    g_signal_connect(self, "map", G_CALLBACK(on_map), self);
 }
 
 static GtkWidget *flat(const char *icon, const char *tip, GCallback fn, gpointer data)
@@ -622,36 +729,15 @@ static GtkWidget *flat(const char *icon, const char *tip, GCallback fn, gpointer
     return b;
 }
 
-BrowserTab *browser_tab_new(gboolean private, WebKitWebView *related)
+static void ensure_view(BrowserTab *self, WebKitWebView *related)
 {
-    BrowserTab *self = g_object_new(BROWSER_TYPE_TAB, NULL);
-    self->private = private;
-    self->content = webkit_user_content_manager_new();
+    if (self->view)
+        return;
     self->view = related
         ? g_object_new(WEBKIT_TYPE_WEB_VIEW, "related-view", related, "settings", browser_settings(), "user-content-manager", self->content, NULL)
-        : g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", browser_context(), "network-session", browser_session(private),
+        : g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", browser_context(), "network-session", browser_session(self->private),
                        "settings", browser_settings(), "user-content-manager", self->content, NULL);
     g_object_ref_sink(self->view);
-
-    /* Permission bar */
-    self->ask_bar = gtk_revealer_new();
-    GtkWidget *ask = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10), *block = gtk_button_new_with_label("Block"), *allow = gtk_button_new_with_label("Allow");
-    gtk_widget_add_css_class(ask, "ask");
-    self->ask_label = gtk_label_new(NULL);
-    gtk_label_set_xalign(GTK_LABEL(self->ask_label), 0);
-    gtk_label_set_wrap(GTK_LABEL(self->ask_label), TRUE);
-    gtk_widget_set_hexpand(self->ask_label, TRUE);
-    gtk_box_append(GTK_BOX(ask), self->ask_label);
-    gtk_box_append(GTK_BOX(ask), block);
-    gtk_box_append(GTK_BOX(ask), allow);
-    g_signal_connect(block, "clicked", G_CALLBACK(on_block), self);
-    g_signal_connect(allow, "clicked", G_CALLBACK(on_allow), self);
-    gtk_revealer_set_child(GTK_REVEALER(self->ask_bar), ask);
-    gtk_box_append(GTK_BOX(self), self->ask_bar);
-
-    /* Page, start page, errors */
-    self->stack = gtk_stack_new();
-    gtk_widget_set_vexpand(self->stack, TRUE);
     GtkWidget *overlay = gtk_overlay_new();
     gtk_overlay_set_child(GTK_OVERLAY(overlay), GTK_WIDGET(self->view));
     self->load = gtk_progress_bar_new();
@@ -670,39 +756,7 @@ BrowserTab *browser_tab_new(gboolean private, WebKitWebView *related)
     gtk_widget_set_visible(self->hint, FALSE);
     gtk_overlay_add_overlay(GTK_OVERLAY(overlay), self->hint);
     gtk_widget_set_vexpand(GTK_WIDGET(self->view), TRUE);
-    self->start = start_page(self);
-    self->problem = adw_status_page_new();
-    self->problem_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    gtk_widget_set_halign(self->problem_buttons, GTK_ALIGN_CENTER);
-    adw_status_page_set_child(ADW_STATUS_PAGE(self->problem), self->problem_buttons);
-    gtk_stack_add_named(GTK_STACK(self->stack), self->start, "start");
     gtk_stack_add_named(GTK_STACK(self->stack), overlay, "web");
-    gtk_stack_add_named(GTK_STACK(self->stack), self->problem, "problem");
-    gtk_box_append(GTK_BOX(self), self->stack);
-
-    /* Find bar */
-    self->find_bar = gtk_search_bar_new();
-    GtkWidget *find = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    self->find_entry = gtk_search_entry_new();
-    andesite_label(self->find_entry, "Find in page");
-    gtk_widget_set_size_request(self->find_entry, 300, -1);
-    self->find_count = gtk_label_new(NULL);
-    gtk_label_set_width_chars(GTK_LABEL(self->find_count), 11);
-    gtk_widget_add_css_class(self->find_count, "dim-label");
-    gtk_box_append(GTK_BOX(find), self->find_entry);
-    gtk_box_append(GTK_BOX(find), self->find_count);
-    gtk_box_append(GTK_BOX(find), flat("go-up-symbolic", "Previous match", G_CALLBACK(on_find_previous), self));
-    gtk_box_append(GTK_BOX(find), flat("go-down-symbolic", "Next match", G_CALLBACK(on_find_next), self));
-    gtk_search_bar_set_child(GTK_SEARCH_BAR(self->find_bar), find);
-    gtk_search_bar_connect_entry(GTK_SEARCH_BAR(self->find_bar), GTK_EDITABLE(self->find_entry));
-    gtk_search_bar_set_show_close_button(GTK_SEARCH_BAR(self->find_bar), TRUE);
-    g_signal_connect(self->find_entry, "search-changed", G_CALLBACK(on_find), self);
-    g_signal_connect(self->find_entry, "activate", G_CALLBACK(on_find_next), self);
-    g_signal_connect(self->find_entry, "next-match", G_CALLBACK(on_find_next), self);
-    g_signal_connect(self->find_entry, "previous-match", G_CALLBACK(on_find_previous), self);
-    g_signal_connect(self->find_bar, "notify::search-mode-enabled", G_CALLBACK(on_find_mode), self);
-    g_signal_connect(webkit_web_view_get_find_controller(self->view), "counted-matches", G_CALLBACK(on_counted), self);
-    gtk_box_append(GTK_BOX(self), self->find_bar);
 
     g_signal_connect(self->view, "load-changed", G_CALLBACK(on_load), self);
     g_signal_connect(self->view, "load-failed", G_CALLBACK(on_failed), self);
@@ -723,9 +777,20 @@ BrowserTab *browser_tab_new(gboolean private, WebKitWebView *related)
     g_signal_connect_swapped(self->view, "notify::favicon", G_CALLBACK(changed), self);
     g_signal_connect_swapped(self->view, "notify::is-playing-audio", G_CALLBACK(changed), self);
     g_signal_connect_swapped(self->view, "notify::is-muted", G_CALLBACK(changed), self);
+}
+
+BrowserTab *browser_tab_new(gboolean private, WebKitWebView *related)
+{
+    BrowserTab *self = g_object_new(BROWSER_TYPE_TAB, NULL);
+    self->private = private;
+    self->content = webkit_user_content_manager_new();
+    self->stack = gtk_stack_new();
+    gtk_widget_set_vexpand(self->stack, TRUE);
+    gtk_box_append(GTK_BOX(self), self->stack);
+    if (related)
+        ensure_view(self, related);
     /* No webkit_web_view_set_background_color(): a colour set there also lies behind pages that choose none, and their text
      * is black or white by the page's own colour scheme, which WebKit follows by itself. */
     apply_blocking(self);
-    fill_start(self);
     return self;
 }
