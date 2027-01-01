@@ -2,7 +2,10 @@
 
 The package `desktop` installs the Andesite desktop: floating windows (the
 compositor labwc), one shell for everything around them, and apps that share its
-look, settings and permissions. It is Wayland only; there is no X server.
+look, settings and permissions. It runs on Wayland. The compositor supports
+Xwayland for X11 applications, but the X server is not part of the default
+installation; it comes separately with [optional programs from other
+distributions](foreign.md) that need it.
 How the parts work together is described in [shell.md](shell.md).
 
 The installer's *desktop* profile already includes the graphical login. If you
