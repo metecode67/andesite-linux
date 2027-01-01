@@ -81,7 +81,8 @@ class ReaderOutput(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="reader probe ") as tmp, patch.dict(g, {
             "SLOW": 1, "time": SimpleNamespace(monotonic=lambda: clock, time=lambda: clock, sleep=sleep),
-            "wait_desktop": Mock(), "clicker": Mock(return_value=Mock()), "install": Mock(),
+            "wait_desktop": Mock(), "first_start_page": Mock(),
+            "clicker": Mock(return_value=Mock()), "install": Mock(),
             "check_first_start_desktop": user_check, "power_off_seen": Mock(), "say": Mock(),
         }):
             ctx = SimpleNamespace(iso="desktop.iso", disk=lambda *_: "disk",

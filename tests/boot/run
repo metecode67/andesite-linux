@@ -778,6 +778,48 @@ def install_graphical(ctx, work):
         power_off_seen(vm)
 
 
+def first_start_page(vm, page, name, timeout):
+    """Wait for this first-start page before sending input to its fields."""
+    end = time.monotonic() + timeout * SLOW
+    previous = None
+    while time.monotonic() < end:
+        if vm.proc.poll() is not None:
+            raise Failure(f"{vm.name}: the machine ended waiting for {name}")
+        w, h, px = vm._screen("first-start-probe")
+
+        def pixel(x, y):
+            offset = (y * h // 800 * w + x * w // 1280) * 3
+            return px[offset:offset + 3]
+
+        # The seven footer dots are filled through the current page. Check
+        # their centres, and contrast with the gaps, on the same 1280x800
+        # reference frame as the click coordinates. A colourful splash,
+        # blank desktop or the previous page must not accept the next click.
+        for i, x in enumerate(range(598, 683, 14), 1):
+            color = pixel(x, 684)
+            r, g, b = color
+            accent = r > 190 and 80 < g < 150 and b < 70
+            if accent != (i <= page) or max(abs(a - b) for a, b in zip(color, pixel(x - 6, 684))) < 20:
+                previous = None
+                break
+        else:
+            # flow_go updates the footer while the GtkStack may still be
+            # sliding. Let the form settle across two probes; a blinking
+            # text caret may change one or two sample points.
+            body = [pixel(x, y) for y in range(272, 625, 16) for x in range(336, 945, 16)]
+            if previous is not None and sum(a != b for a, b in zip(previous, body)) <= 2:
+                path = vm.dir / f"{name}.ppm"
+                with path.open("wb") as image:
+                    image.write(f"P6\n{w} {h}\n255\n".encode("ascii"))
+                    image.write(px)
+                vm.log(f"{vm.name}: screenshot {path}")
+                return path
+            previous = body
+        time.sleep(1)
+    vm.screenshot(name + "-timeout")
+    raise Failure(f"{vm.name}: did not reach the {name} setup page")
+
+
 def check_first_start_desktop(vm):
     """Check the account, chosen style and active reader from the installed user session."""
     vm.key("meta_l", "ret")
@@ -805,16 +847,18 @@ def first_start(ctx, work):
     with ctx.vm(work, "install-first-start", iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
         install(ctx, vm, answers(PROFILE="desktop", USER_NAME="", USER_PASSWORD="", KERNEL_OPTIONS=""))
     with ctx.vm(work, "first-start", disks=[disk], memory=3072, log=say) as vm:
-        wait_desktop(vm, "1-language", 120)
+        first_start_page(vm, 1, "1-language", 120)
         shoot = clicker(vm)
-        for page in ("2-keyboard", "3-network", "4-time-zone", "5-account"):
-            shoot(973, 684, page)
+        for i, page in enumerate(("2-keyboard", "3-network", "4-time-zone", "5-account"), 2):
+            shoot(973, 684, wait=0)
+            first_start_page(vm, i, page, 30)
         vm.type("Grace Hopper")
         shoot(550, 395)
         vm.type(PASSWORD)
         shoot(550, 450)
         vm.type(PASSWORD)
-        shoot(973, 684, "6-look")
+        shoot(973, 684, wait=0)
+        first_start_page(vm, 6, "6-look", 30)
         shoot(724, 521, "6-look-dock")  # "Menu bar and dock"
         # Enable the reader after the account details. No recording during setup.
         vm.key("meta_l", "alt", "s")
