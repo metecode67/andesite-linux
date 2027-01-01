@@ -215,6 +215,19 @@ static void on_default(GtkButton *b, GtkWidget *row)
     g_task_run_in_thread(task, default_write_worker);
 }
 
+static void refresh_blocking(void)
+{
+    for (GList *l = gtk_application_get_windows(GTK_APPLICATION(browser_app())); l; l = l->next) {
+        if (!BROWSER_IS_WINDOW(l->data))
+            continue;
+        AdwTabView *tabs = browser_window_tabs(BROWSER_WINDOW(l->data));
+        for (int i = 0; i < adw_tab_view_get_n_pages(tabs); i++) {
+            AdwTabPage *page = adw_tab_view_get_nth_page(tabs, i);
+            browser_tab_refresh_filter(BROWSER_TAB(adw_tab_page_get_child(page)));
+        }
+    }
+}
+
 static void on_engine(AdwComboRow *row, GParamSpec *spec, gpointer data) { pref_set("search", search_engines[adw_combo_row_get_selected(row)].id); }
 
 static void on_switch(AdwSwitchRow *row, GParamSpec *spec, const char *key)
@@ -223,6 +236,8 @@ static void on_switch(AdwSwitchRow *row, GParamSpec *spec, const char *key)
     pref_set(key, on ? "true" : "false");
     if (on && g_str_equal(key, "restore"))
         session_changed();
+    else if (g_str_equal(key, "block"))
+        refresh_blocking();
 }
 
 static void on_clear_data(GtkButton *b, gpointer data)
