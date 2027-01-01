@@ -115,6 +115,53 @@ class BootScripts(unittest.TestCase):
         self.assertEqual((kernel / "demo").read_text(), "legacy\n")
         self.assertEqual((kernel / "order_demo").read_text(), "late\n")
 
+    def test_sysctl_writes_stay_in_the_shell_and_keep_error_scope(self):
+        config = self.root / "usr/lib/sysctl.d"
+        config.mkdir()
+        kernel = self.root / "proc/sys/kernel"
+        kernel.mkdir(parents=True)
+        for name in ("value", "with.dot", "after"):
+            (kernel / name).touch()
+        # Opening a directory for writing fails even for a privileged caller;
+        # no writes target the host /proc.
+        (kernel / "required").mkdir()
+        (kernel / "quiet").mkdir()
+        (config / "50-test.conf").write_text(
+            "kernel.value = fixture-first two words\n"
+            "kernel.required = fixture-required\n"
+            "-kernel.quiet = fixture-quiet\n"
+            "kernel.missing = fixture-missing\n"
+            "kernel/with.dot = fixture-slash\n"
+            "kernel.after = fixture-last\n")
+        script = self.root / "usr/lib/andesite/boot/sysctl"
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
+        for shell in (["sh"], ["bash", "--posix"]):
+            with self.subTest(shell=shell[0]):
+                if shell[0] == "bash":
+                    # Andesite uses Bash as /bin/sh. Instrument only the
+                    # fixture's echo builtin so the actual write path can
+                    # prove its PID; other boot-script subprocesses are fine.
+                    lib = self.root / "usr/lib/andesite/boot/lib"
+                    with lib.open("a") as f:
+                        f.write(f"""
+printf '%s\n' "$BASHPID" >'{self.root / 'parent-pid'}'
+echo() {{
+    case "$1" in fixture-*) printf '%s\n' "$BASHPID" >>'{self.log}' ;; esac
+    builtin echo "$@"
+}}
+""")
+                r = subprocess.run([*shell, script], text=True, capture_output=True,
+                                   env=env, timeout=20)
+                self.assertEqual((r.returncode, r.stdout, r.stderr),
+                                 (0, "", "cannot set kernel.required to fixture-required\n"))
+                self.assertEqual((kernel / "value").read_text(), "fixture-first two words\n")
+                self.assertEqual((kernel / "with.dot").read_text(), "fixture-slash\n")
+                self.assertEqual((kernel / "after").read_text(), "fixture-last\n")
+                self.assertFalse((kernel / "missing").exists())
+                if shell[0] == "bash":
+                    parent = (self.root / "parent-pid").read_text().strip()
+                    self.assertEqual(self.log.read_text().splitlines(), [parent] * 3)
+
     def test_tmpfiles_starts_few_processes(self):
         for name in ("cat", "chmod", "chown", "mkdir", "sed", "tr"):
             self.stub(name, f'echo {name} >>{self.log}; exec {shutil.which(name)} "$@"')
