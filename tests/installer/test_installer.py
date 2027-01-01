@@ -74,6 +74,36 @@ fail() { echo "$*" >&2; exit 1; }
 '''
 
 
+def keyboard_fixture(root):
+    """Write small keyboard catalogs and return the environment pointing at them."""
+    root = Path(root)
+    catalog = root / "keyboards"
+    catalog.write_text(
+        "# Keyboard layouts: name, XKB layout, XKB variant, keymap of the text console.\n"
+        "English (US)\tus\t\tus\n"
+        "English (US, Dvorak)\tus\tdvorak\tdvorak\n"
+        "English (US, Colemak)\tus\tcolemak\tcolemak/en-latin9\n"
+        "German\tde\t\tde-latin1\n"
+        "German (Neo 2)\tde\tneo\tneo\n"
+        "French\tfr\tbepo\tfr-bepo\n")
+    maps = root / "keymaps"
+    for path in ("i386/qwerty/us.map.gz", "i386/qwertz/de.map.gz", "i386/qwertz/de-latin1.map.gz",
+                 "i386/qwertz/neo.map.gz", "i386/qwerty/extra.map.gz",
+                 "i386/qwerty/colemak/en-latin9.map.gz", "i386/qwerty/include/hidden.map.gz"):
+        f = maps / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.touch()
+    rules = root / "evdev.lst"
+    rules.write_text(
+        "! model\n  pc105 Generic 105-key PC\n\n"
+        "! layout\n  us English (US)\n  de German\n  fr French\n  gb English (UK)\n\n"
+        "! variant\n  intl us: English (US, international)\n  dvorak us: English (US, Dvorak)\n"
+        "  colemak us: English (US, Colemak)\n  nodeadkeys de: German (no dead keys)\n"
+        "  neo de: German (Neo 2)\n  bepo fr: French (Bepo)\n")
+    return {"ANDESITE_KEYBOARDS": str(catalog), "ANDESITE_KBD_KEYMAPS": str(maps),
+            "ANDESITE_XKB_RULES": str(rules)}
+
+
 class Answers(unittest.TestCase):
     def parse(self, data, *, success=True):
         cmd = STUBS + r'''
@@ -121,9 +151,10 @@ DISK=/dev/data USER_PASSWORD=fixture-only
 errors=$(validate)
 [[ -z $errors ]] || { echo "$errors" >&2; exit 1; }
 '''
-        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB))
-        r = subprocess.run(["bash", "-c", cmd], env=env, text=True,
-                           capture_output=True, timeout=5)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), **keyboard_fixture(tmp))
+            r = subprocess.run(["bash", "-c", cmd], env=env, text=True,
+                               capture_output=True, timeout=5)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("DISK is empty", r.stdout)
         self.assertIn("needs a password", r.stdout)
@@ -1384,8 +1415,17 @@ awk() {
 }
 '''
 
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.kb_env = keyboard_fixture(cls._tmp.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
     def validate(self, extra=""):
-        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB))
+        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), **self.kb_env)
         r = subprocess.run(["bash", "-c", STUBS + self.BASE + extra + "\nvalidate"],
                            env=env, text=True, capture_output=True, timeout=5)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1425,6 +1465,35 @@ awk() {
         )
         for extra, expected in cases:
             with self.subTest(extra=extra):
+                self.assertIn(expected, self.validate(extra))
+
+    def test_keyboard_names_against_catalogs(self):
+        valid = (
+            "KEYMAP=us", "KEYMAP=de", "KEYMAP=neo", "KEYMAP=en-latin9", "KEYMAP=extra",
+            "KEYMAP=colemak/en-latin9",
+            "XKB_LAYOUT=us", "XKB_LAYOUT=de", "XKB_LAYOUT=us,de",
+            "XKB_LAYOUT=de\nXKB_VARIANT=neo",
+            "XKB_LAYOUT=us,de\nXKB_VARIANT=dvorak,neo",
+            "XKB_LAYOUT=de,us\nXKB_VARIANT=neo,",
+            "XKB_LAYOUT=us,de\nXKB_VARIANT=,neo",
+        )
+        for extra in valid:
+            with self.subTest(valid=extra):
+                self.assertEqual(self.validate(extra), "")
+
+        invalid = (
+            ("KEYMAP=not-a-keymap", "bad keymap name not-a-keymap"),
+            ("KEYMAP=hidden", "bad keymap name hidden"),
+            ("XKB_LAYOUT=zz", "bad keyboard layout zz"),
+            ("XKB_LAYOUT=us,zz", "bad keyboard layout us,zz"),
+            ("XKB_VARIANT=badvariant", "bad keyboard variant badvariant"),
+            ("XKB_LAYOUT=us\nXKB_VARIANT=badvariant", "bad keyboard variant badvariant"),
+            ("XKB_LAYOUT=us\nXKB_VARIANT=neo", "bad keyboard variant neo"),
+            ("XKB_LAYOUT=us,de\nXKB_VARIANT=dvorak,badvariant",
+             "bad keyboard variant dvorak,badvariant"),
+        )
+        for extra, expected in invalid:
+            with self.subTest(invalid=extra):
                 self.assertIn(expected, self.validate(extra))
 
 
