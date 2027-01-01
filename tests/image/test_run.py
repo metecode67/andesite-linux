@@ -11,7 +11,7 @@ import unittest
 TOP = Path(__file__).resolve().parents[2]
 LAUNCHER = TOP / "image/run"
 
-QEMU_STUB = """#!{python}
+QEMU_STUB = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 
@@ -39,11 +39,13 @@ capture = os.environ.get("RUN_CAPTURE")
 if capture:
     for arg in args:
         opts = dict(part.split("=", 1) for part in split_options(arg) if "=" in part)
-        if opts.get("if") == "pflash" and opts.get("readonly") != "on" and opts.get("file"):
-            Path(capture).write_bytes(Path(opts["file"]).read_bytes())
+        if opts.get("if") == "pflash" and opts.get("file"):
+            contents = Path(opts["file"]).read_bytes()  # both fixture paths must actually resolve
+            if opts.get("readonly") != "on":
+                Path(capture).write_bytes(contents)
 """
 
-IMG_STUB = """#!{python}
+IMG_STUB = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
@@ -55,25 +57,27 @@ if args and args[0] == "create" and "--" in args:
 """
 
 
-def unescape_qemu_path(value):
-    return value.replace(",,", ",")
+def disk_drive(path):
+    return f"file={str(path).replace(',', ',,')},if=virtio"
 
 
 class RunTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="andesite-image-run.")
+        tmp = tempfile.TemporaryDirectory(prefix="andesite image,CODE-run.")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.build = self.root / "build"
         (self.build / "images").mkdir(parents=True)
         self.bin = self.root / "bin"
         self.bin.mkdir()
+        # env resolves this symlink even when the active interpreter path has spaces.
+        (self.bin / "python3").symlink_to(sys.executable)
         self.qemu_log = self.root / "qemu.log"
         self.img_log = self.root / "qemu-img.log"
         self.capture = self.root / "captured-vars"
         for name, body in (("qemu-system-x86_64", QEMU_STUB), ("qemu-img", IMG_STUB)):
             path = self.bin / name
-            path.write_text(body.format(python=sys.executable))
+            path.write_text(body)
             path.chmod(0o755)
 
     def invoke(self, *args, env=None, script=LAUNCHER, status=0):
@@ -84,7 +88,9 @@ class RunTests(unittest.TestCase):
                        RUN_LOG=str(self.qemu_log), IMG_LOG=str(self.img_log), RUN_CAPTURE=str(self.capture))
         if env:
             run_env.update(env)
-        result = subprocess.run([str(script), *map(str, args)], env=run_env, capture_output=True, text=True, timeout=10)
+        cwd = self.root if script == LAUNCHER else script.parent
+        result = subprocess.run([str(script), *map(str, args)], env=run_env, cwd=cwd,
+                                capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         qemu = [json.loads(line) for line in self.qemu_log.read_text().splitlines()] if self.qemu_log.exists() else []
         image = [json.loads(line) for line in self.img_log.read_text().splitlines()] if self.img_log.exists() else []
@@ -142,14 +148,14 @@ class RunTests(unittest.TestCase):
         self.assertEqual(image, [["create", "-f", "qcow2", "--", str(disk), "12G"]])
         self.assertTrue(disk.is_file())
         args = runs[0]
-        self.assertIn(f"file={disk},if=virtio", args)
+        self.assertIn(disk_drive(disk), args)
         self.assertEqual(self.arg_after(args, "-cdrom"), str(iso))
 
         iso.unlink()
         _, runs, image = self.invoke("-d", disk)
         self.assertEqual(image, [])
         args = runs[0]
-        self.assertIn(f"file={disk},if=virtio", args)
+        self.assertIn(disk_drive(disk), args)
         self.assertNotIn("-cdrom", args)
         self.assertNotIn("-boot", args)
 
@@ -162,7 +168,7 @@ class RunTests(unittest.TestCase):
         args = runs[0]
         self.assertNotIn("-cdrom", args)
         self.assertNotIn("-boot", args)
-        self.assertIn(f"file={disk},if=virtio", args)
+        self.assertIn(disk_drive(disk), args)
 
         result, runs, image = self.invoke("-D", "-d", disk, iso, status=2)
         self.assertIn("-D needs an existing disk image (-d) and no ISO", result.stderr)
@@ -187,7 +193,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(image), 1)
         self.assertTrue(disk.is_file())
         args = runs[0]
-        self.assertIn(f"file={str(disk).replace(',', ',,')},if=virtio", args)
+        self.assertIn(disk_drive(disk), args)
         self.assertEqual(self.arg_after(args, "-cdrom"), str(iso))
         self.assertEqual(args[-3:], ["-snapshot", "-name", "my guest"])
 
@@ -200,7 +206,7 @@ class RunTests(unittest.TestCase):
 
         _, runs, _ = self.invoke("-D", "-d", disk)
         args = runs[0]
-        self.assertIn(f"file={str(disk).replace(',', ',,')},if=virtio", args)
+        self.assertIn(disk_drive(disk), args)
         self.assertNotIn("-cdrom", args)
 
     def test_wrong_disk_arguments(self):
@@ -231,10 +237,10 @@ class RunTests(unittest.TestCase):
 
     def patched_launcher(self, prefix):
         """image/run with /usr/share rooted in a temporary tree, to test OVMF without root."""
-        dir = self.root / "launcher"
-        dir.mkdir(exist_ok=True)
-        script = dir / "run"
-        text = LAUNCHER.read_text().replace("/usr/share/", f"{prefix}/usr/share/")
+        # Run with this fixture as cwd: an absolute temp path must not become
+        # shell source or a QEMU option. The real firmware candidates are fixed.
+        script = prefix / "run"
+        text = LAUNCHER.read_text().replace("/usr/share/", "./usr/share/")
         script.write_text(text)
         script.chmod(0o755)
         return script
@@ -255,7 +261,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(image, [])
         args = runs[0]
         self.assertEqual(self.arg_after(args, "-machine"), "q35")
-        code_drive = f"if=pflash,format=raw,readonly=on,file={ovmf / 'OVMF_CODE_4M.fd'}"
+        code_drive = "if=pflash,format=raw,readonly=on,file=./usr/share/OVMF/OVMF_CODE_4M.fd"
         self.assertIn(code_drive, args)
         pflash = [a for a in args if a.startswith("if=pflash,format=raw,file=")]
         self.assertEqual(len(pflash), 1)
@@ -263,7 +269,7 @@ class RunTests(unittest.TestCase):
         self.assertIn(str(tmp).replace(",", ",,"), escaped)
         self.assertEqual(self.capture.read_bytes(), b"VARS-4M")
         # The temporary VARS copy is removed when QEMU exits.
-        vars_path = Path(unescape_qemu_path(escaped))
+        vars_path = Path(escaped.replace(",,", ","))
         self.assertFalse(vars_path.exists())
         self.assertIn("-nographic", args)
 
@@ -272,7 +278,7 @@ class RunTests(unittest.TestCase):
         (ovmf / "OVMF_VARS_4M.fd").unlink()
         _, runs, _ = self.invoke("-u", "-s", iso, script=script)
         args = runs[0]
-        self.assertIn(f"if=pflash,format=raw,readonly=on,file={ovmf / 'OVMF_CODE.fd'}", args)
+        self.assertIn("if=pflash,format=raw,readonly=on,file=./usr/share/OVMF/OVMF_CODE.fd", args)
         self.assertEqual(self.capture.read_bytes(), b"VARS-2M")
 
     def test_missing_ovmf_is_an_error(self):
