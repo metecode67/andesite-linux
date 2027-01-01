@@ -30,7 +30,8 @@ boot-tool, boot-splash, sysuser, service and CA certificate tests, plus two
 builds of the Quarry suite, one plain and one with sanitizers. As root it also
 runs the daemon suite. An ISO in `build/images` enables the QEMU tests. For the
 desktop programs and the exact test dependencies used on Ubuntu, see
-[the checks workflow](../.github/workflows/check.yml).
+[the checks workflow](../.github/workflows/check.yml). For per-process idle CPU and memory
+measurements, see [the desktop sampler](../tests/perf/README.md).
 
 ## Build a local image
 
