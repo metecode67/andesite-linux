@@ -289,7 +289,7 @@ static void on_places_loaded(GObject *source, GAsyncResult *res, gpointer data)
   if (!places || !owner)
     return;
   FilesWindow *w = FILES_WINDOW(owner);
-  if (w->disposed || c->serial != w->places_serial)
+  if (w->disposed || !gtk_window_get_application(GTK_WINDOW(w)) || c->serial != w->places_serial)
     return;
   g_clear_pointer(&w->places, g_ptr_array_unref);
   w->places = g_steal_pointer(&places);
@@ -317,9 +317,9 @@ static void refresh_places(FilesWindow *w)
   g_object_unref(task);
 }
 
-static void refresh_places_all(void)
+static void refresh_places_all(GtkApplication *app)
 {
-  for (GList *l = gtk_application_get_windows(GTK_APPLICATION(g_application_get_default())); l; l = l->next)
+  for (GList *l = gtk_application_get_windows(app); l; l = l->next)
     if (FILES_IS_WINDOW(l->data))
       refresh_places(FILES_WINDOW(l->data));
 }
@@ -337,7 +337,7 @@ static void on_volumes(GObject *source, GAsyncResult *res, gpointer data)
   if (!owner)
     return;
   FilesWindow *w = FILES_WINDOW(owner);
-  if (w->disposed || serial != w->sidebar_serial || g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+  if (w->disposed || !gtk_window_get_application(GTK_WINDOW(w)) || serial != w->sidebar_serial || g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED))
     return;
   if (!v) {
     if (w->volumes) {
@@ -389,6 +389,12 @@ typedef struct {
   char *message;
 } BookmarkJob;
 
+/* All windows share gtk-3.0/bookmarks. Keep read/modify/write operations in
+ * input order, off the UI thread, and keep committed clicks alive on exit. */
+static GQueue bookmark_jobs = G_QUEUE_INIT; /* main context only, head is running */
+static gboolean bookmarks_changed;
+#define MAX_BOOKMARK_JOBS 64
+
 static void bookmark_job_free(gpointer data)
 {
   BookmarkJob *j = data;
@@ -405,9 +411,19 @@ static void bookmark_thread(GTask *task, gpointer source, gpointer data, GCancel
   (void)cancel;
   BookmarkJob *j = data;
   g_autofree char *file = bookmarks_file(), *text = NULL;
-  if (!g_file_get_contents(file, &text, NULL, NULL) && !j->add) {
-    g_task_return_boolean(task, TRUE);
-    return;
+  g_autoptr(GError) e = NULL;
+  if (!g_file_get_contents(file, &text, NULL, &e)) {
+    if (!g_error_matches(e, G_FILE_ERROR, G_FILE_ERROR_NOENT)) {
+      j->outcome = BOOKMARK_ERROR;
+      j->message = g_strdup(e->message);
+      g_task_return_boolean(task, TRUE);
+      return;
+    }
+    if (!j->add) {
+      g_task_return_boolean(task, TRUE);
+      return;
+    }
+    g_clear_error(&e);
   }
   g_auto(GStrv) lines = g_strsplit(text ? text : "", "\n", -1);
   if (j->add) {
@@ -421,12 +437,10 @@ static void bookmark_thread(GTask *task, gpointer source, gpointer data, GCancel
     g_autofree char *dir = g_path_get_dirname(file);
     g_autofree char *all = g_strconcat(text ? text : "", text && *text && !g_str_has_suffix(text, "\n") ? "\n" : "",
                                        j->uri, "\n", NULL);
-    GError *e = NULL;
     g_mkdir_with_parents(dir, 0700);
     if (!g_file_set_contents(file, all, -1, &e)) {
       j->outcome = BOOKMARK_ERROR;
       j->message = g_strdup(e ? e->message : "Cannot save the bookmark");
-      g_clear_error(&e);
     } else {
       j->outcome = BOOKMARK_WRITTEN;
     }
@@ -438,47 +452,62 @@ static void bookmark_thread(GTask *task, gpointer source, gpointer data, GCancel
       if (*lines[i] && g_strcmp0(p, j->path))
         g_string_append_printf(out, "%s\n", lines[i]);
     }
-    if (g_file_set_contents(file, out->str, out->len, NULL))
+    if (g_file_set_contents(file, out->str, out->len, &e)) {
       j->outcome = BOOKMARK_WRITTEN;
+    } else {
+      j->outcome = BOOKMARK_ERROR;
+      j->message = g_strdup(e->message);
+    }
   }
   g_task_return_boolean(task, TRUE);
 }
 
 static void on_bookmark_done(GObject *source, GAsyncResult *res, gpointer data)
 {
-  (void)source;
   (void)data;
   GTask *task = G_TASK(res);
   BookmarkJob *j = g_task_get_task_data(task);
-  g_autoptr(GError) e = NULL;
-  g_task_propagate_boolean(task, &e);
+  g_assert(g_queue_peek_head(&bookmark_jobs) == task);
   if (j->outcome == BOOKMARK_WRITTEN)
-    refresh_places_all();
-  g_autoptr(GObject) owner = g_weak_ref_get(&j->window);
-  if (!owner)
-    return;
-  FilesWindow *w = FILES_WINDOW(owner);
-  if (w->disposed)
-    return;
-  if (j->outcome == BOOKMARK_EXISTS)
-    andesite_toast(GTK_WIDGET(w), "This folder is bookmarked already");
-  else if (j->outcome == BOOKMARK_ERROR && j->message)
-    andesite_toast(GTK_WIDGET(w), "%s", j->message);
+    bookmarks_changed = TRUE;
+  g_autoptr(FilesWindow) w = g_weak_ref_get(&j->window);
+  if (w && !w->disposed && gtk_window_get_application(GTK_WINDOW(w))) {
+    if (j->outcome == BOOKMARK_EXISTS)
+      andesite_toast(GTK_WIDGET(w), "This folder is bookmarked already");
+    else if (j->outcome == BOOKMARK_ERROR && j->message)
+      andesite_toast(GTK_WIDGET(w), "%s", j->message);
+  }
+  g_object_unref(g_queue_pop_head(&bookmark_jobs));
+  GTask *next = g_queue_peek_head(&bookmark_jobs);
+  if (next) {
+    g_task_run_in_thread(next, bookmark_thread);
+  } else if (bookmarks_changed) {
+    bookmarks_changed = FALSE;
+    refresh_places_all(GTK_APPLICATION(source));
+  }
+  g_application_release(G_APPLICATION(source));
 }
 
 static void start_bookmark_job(FilesWindow *w, gboolean add, const char *path, const char *uri)
 {
-  if (w->disposed)
+  GtkApplication *app = gtk_window_get_application(GTK_WINDOW(w));
+  if (w->disposed || !app)
     return;
+  if (bookmark_jobs.length >= MAX_BOOKMARK_JOBS) {
+    andesite_toast(GTK_WIDGET(w), "Wait for the pending bookmark changes to finish");
+    return;
+  }
   BookmarkJob *j = g_new0(BookmarkJob, 1);
   g_weak_ref_init(&j->window, w);
   j->add = add;
   j->path = g_strdup(path);
   j->uri = g_strdup(uri);
-  GTask *task = g_task_new(NULL, NULL, on_bookmark_done, NULL);
+  GTask *task = g_task_new(app, NULL, on_bookmark_done, NULL);
   g_task_set_task_data(task, j, bookmark_job_free);
-  g_task_run_in_thread(task, bookmark_thread);
-  g_object_unref(task);
+  g_application_hold(G_APPLICATION(app));
+  g_queue_push_tail(&bookmark_jobs, task);
+  if (bookmark_jobs.length == 1)
+    g_task_run_in_thread(task, bookmark_thread);
 }
 
 static void on_unbookmark(GtkButton *b, gpointer data)
@@ -700,7 +729,7 @@ typedef enum { ENTRY_PATH_NONE, ENTRY_PATH_FILE, ENTRY_PATH_DIR } EntryPathKind;
 typedef struct {
   GWeakRef window, view;
   char *path;
-  guint serial;
+  guint serial, location_revision;
 } EntryCheck;
 
 static void entry_check_free(gpointer data)
@@ -741,7 +770,9 @@ static void on_entry_checked(GObject *source, GAsyncResult *res, gpointer data)
     return;
   FilesWindow *w = FILES_WINDOW(owner);
   FilesView *v = FILES_VIEW(view_owner);
-  if (w->disposed || c->serial != w->entry_serial)
+  if (w->disposed || !gtk_window_get_application(GTK_WINDOW(w)) || c->serial != w->entry_serial ||
+      current(w) != v || c->location_revision != files_view_location_revision(v) ||
+      gtk_stack_get_visible_child(GTK_STACK(w->path_stack)) != w->entry)
     return;
   if (kind == ENTRY_PATH_FILE) {
     g_autofree char *dir = g_path_get_dirname(c->path);
@@ -757,6 +788,11 @@ static void on_entry_checked(GObject *source, GAsyncResult *res, gpointer data)
   gtk_widget_remove_css_class(w->entry, "error");
   gtk_stack_set_visible_child_name(GTK_STACK(w->path_stack), "crumbs");
   files_view_focus(v);
+}
+
+static void invalidate_entry(FilesWindow *w)
+{
+  w->entry_serial++;
 }
 
 static void on_entry(GtkEntry *e, gpointer data)
@@ -780,6 +816,7 @@ static void on_entry(GtkEntry *e, gpointer data)
   g_weak_ref_init(&c->view, v);
   c->path = g_steal_pointer(&path);
   c->serial = ++w->entry_serial;
+  c->location_revision = files_view_location_revision(v);
   GTask *task = g_task_new(NULL, NULL, on_entry_checked, NULL);
   g_task_set_task_data(task, c, entry_check_free);
   g_task_run_in_thread(task, entry_check_thread);
@@ -1152,6 +1189,7 @@ static void files_window_init(FilesWindow *w)
   w->entry = gtk_entry_new();
   andesite_label(w->entry, "Address");
   gtk_widget_set_hexpand(w->entry, TRUE);
+  g_signal_connect_swapped(w->entry, "changed", G_CALLBACK(invalidate_entry), w);
   g_signal_connect(w->entry, "activate", G_CALLBACK(on_entry), w);
   GtkEventController *k = gtk_event_controller_key_new();
   gtk_event_controller_set_propagation_phase(k, GTK_PHASE_CAPTURE);
@@ -1160,6 +1198,7 @@ static void files_window_init(FilesWindow *w)
   w->path_stack = gtk_stack_new();
   gtk_stack_add_named(GTK_STACK(w->path_stack), w->crumb_scroll, "crumbs");
   gtk_stack_add_named(GTK_STACK(w->path_stack), w->entry, "entry");
+  g_signal_connect_swapped(w->path_stack, "notify::visible-child", G_CALLBACK(invalidate_entry), w);
   adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), w->path_stack);
   adw_header_bar_set_centering_policy(ADW_HEADER_BAR(header), ADW_CENTERING_POLICY_LOOSE);
   GtkWidget *menu = gtk_menu_button_new();

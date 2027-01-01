@@ -12,6 +12,7 @@ FilesView  *files_view_new(const char *location);
 void        files_view_go(FilesView *v, const char *location);
 void        files_view_select(FilesView *v, const char *path);   /* once it shows up */
 const char *files_view_get_location(FilesView *v);
+guint       files_view_location_revision(FilesView *v);
 char       *files_view_get_title(FilesView *v);
 char       *files_view_get_status(FilesView *v);
 gboolean    files_view_can_back(FilesView *v);

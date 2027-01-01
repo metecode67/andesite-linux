@@ -18,6 +18,7 @@
 struct _FilesView {
   AdwBin parent_instance;
   char *location, *search;
+  guint location_revision;
   GQueue back, forward;           /* of char* */
   char *want_selected;
   /* model chain */
@@ -734,6 +735,7 @@ static void set_location(FilesView *v, char *location /* taken */)
 {
   g_free(v->location);
   v->location = location;
+  v->location_revision++;
   g_clear_pointer(&v->search, g_free);
   load(v);
 }
@@ -792,6 +794,7 @@ void files_view_select(FilesView *v, const char *path)
   queue_changed(v);
 }
 
+guint files_view_location_revision(FilesView *v) { return v->location_revision; }
 const char *files_view_get_location(FilesView *v) { return v->location; }
 const char *files_view_get_search(FilesView *v) { return v->search; }
 
