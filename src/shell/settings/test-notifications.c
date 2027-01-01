@@ -178,8 +178,59 @@ static void test_close_while_loading(void)
     }
 }
 
+/* Run in a fresh process, before GIO has cached the desktop application list. */
+static int run_without_apps(void)
+{
+    g_autofree char *data = g_dir_make_tmp("andesite-notif-empty-data-XXXXXX", NULL);
+    g_autofree char *home = g_dir_make_tmp("andesite-notif-empty-home-XXXXXX", NULL);
+    g_assert_nonnull(data);
+    g_assert_nonnull(home);
+    g_setenv("XDG_DATA_DIRS", data, TRUE);
+    g_setenv("XDG_DATA_HOME", home, TRUE);
+    adw_init();
+
+    GtkWidget *window = gtk_window_new();
+    gtk_window_set_default_size(GTK_WINDOW(window), 800, 600);
+    GtkWidget *page = page_notifications_new();
+    gtk_window_set_child(GTK_WINDOW(window), page);
+    gtk_window_present(GTK_WINDOW(window));
+    gint64 end = g_get_monotonic_time() + 500 * G_TIME_SPAN_MILLISECOND;
+    while (g_get_monotonic_time() < end) {
+        while (g_main_context_iteration(NULL, FALSE))
+            ;
+        g_usleep(1000);
+    }
+
+    GtkWidget *group = find_apps_group(page);
+    g_assert_nonnull(group);
+    GtkWidget *list = find_listbox(group);
+    g_assert_nonnull(list);
+    g_assert_cmpuint(count_rows(list), ==, 0);
+    gtk_window_destroy(GTK_WINDOW(window));
+    while (g_main_context_iteration(NULL, FALSE))
+        ;
+    remove_tree(data);
+    remove_tree(home);
+    g_print("ok\n");
+    return 0;
+}
+
+static void test_without_apps(void)
+{
+    g_autofree char *self = g_file_read_link("/proc/self/exe", NULL);
+    g_assert_nonnull(self);
+    const char *argv[] = { self, "--without-apps", NULL };
+    g_autoptr(GError) error = NULL;
+    gint status = 0;
+    g_assert_true(g_spawn_sync(NULL, (char **)argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL, &status, &error));
+    g_assert_no_error(error);
+    g_assert_true(g_spawn_check_wait_status(status, &error));
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && g_str_equal(argv[1], "--without-apps"))
+        return run_without_apps();
     g_test_init(&argc, &argv, NULL);
 
     g_autofree char *data = g_dir_make_tmp("andesite-notif-data-XXXXXX", NULL);
@@ -191,6 +242,7 @@ int main(int argc, char **argv)
     g_setenv("XDG_DATA_HOME", home, TRUE);
     adw_init();
 
+    g_test_add_func("/notifications/no-apps", test_without_apps);
     g_test_add_func("/notifications/page-opens-before-apps", test_page_opens_before_apps);
     g_test_add_func("/notifications/close-while-loading", test_close_while_loading);
     int result = g_test_run();
