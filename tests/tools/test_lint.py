@@ -169,6 +169,15 @@ class Lint(unittest.TestCase):
         self.recipe("tree-dir", 'sources=("tree::src/fixture")\ndepends=(bash)\n' + package)
         self.lint("tree-dir")
 
+    def test_large_file_warning_ignores_dangling_symlinks(self):
+        self.recipe("app", files={"large.bin": "x" * (512 * 1024 + 1)})
+        out = self.lint("app")
+        self.assertIn("large.bin is large (512 KiB)", out)
+        (self.packages / "app" / "dangling").symlink_to("missing-target")
+        out = self.lint("app")
+        self.assertIn("large.bin is large (512 KiB)", out)
+        self.assertNotIn("dangling", out)
+
     def test_recipe_is_read_once_per_lint_run(self):
         # Command substitution forces the Bash recipe reader instead of the fast path.
         self.recipe("app", 'parses=$(cat "$RECIPE/parses" 2>/dev/null || echo 0)\n'

@@ -420,8 +420,12 @@ def lint(name, known, graph, closures, recipes):
     for p in r.dir.iterdir():
         if p.name in ("recipe.sh",) or p.name.startswith("install") or p.suffix == ".patch":
             continue
-        if p.stat().st_size > 512 * 1024:
-            wrn.append(f"{p.name} is large ({p.stat().st_size // 1024} KiB)")
+        try:
+            size = p.stat().st_size
+        except OSError:
+            continue  # dangling symlink or an entry that vanished
+        if size > 512 * 1024:
+            wrn.append(f"{p.name} is large ({size // 1024} KiB)")
     return err, wrn
 
 
