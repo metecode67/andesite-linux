@@ -248,7 +248,7 @@ static void app_entry_free(gpointer p)
   g_free(e);
 }
 
-typedef struct { GPtrArray *apps; guint suggested; } OpenApps;
+typedef struct { GPtrArray *apps; guint suggested; char *type, *description; } OpenApps;
 
 static void open_apps_free(gpointer p)
 {
@@ -256,11 +256,13 @@ static void open_apps_free(gpointer p)
   if (!result)
     return;
   g_clear_pointer(&result->apps, g_ptr_array_unref);
+  g_free(result->type);
+  g_free(result->description);
   g_free(result);
 }
 
 typedef struct {
-  GtkWidget *parent;
+  GWeakRef parent;
   AdwDialog *dialog;
   char *path, *type;
   GtkWidget *remember, *good, *other;
@@ -297,7 +299,7 @@ static void with_unref(gpointer p)
   g_clear_handle_id(&w->idle_id, g_source_remove);
   g_clear_pointer(&w->apps, g_ptr_array_unref);
   g_clear_object(&w->cancel);
-  g_object_unref(w->parent);
+  g_weak_ref_clear(&w->parent);
   g_free(w->path);
   g_free(w->type);
   g_free(w);
@@ -316,15 +318,28 @@ static AppEntry *app_entry_new(GAppInfo *app, gboolean suggested)
   return e;
 }
 
-/* Runs in a worker thread: listing and loading desktop entries can take a
- * second with a large applications menu, so the dialog is shown first. */
+/* The target MIME query can itself block on slow storage. Resolve it and
+ * the description, as well as the installed applications, in the worker. */
 static void open_with_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
-  const char *type = data;
-  if (g_cancellable_is_cancelled(cancel)) {
-    g_task_return_error_if_cancelled(task);
+  if (g_task_return_error_if_cancelled(task))
+    return;
+  g_autoptr(GFile) f = g_file_new_for_path(data);
+  g_autoptr(GError) error = NULL;
+  g_autoptr(GFileInfo) info = g_file_query_info(f, "standard::content-type",
+                                                G_FILE_QUERY_INFO_NONE, cancel, &error);
+  if (!info) {
+    g_task_return_error(task, g_steal_pointer(&error));
     return;
   }
+  if (g_task_return_error_if_cancelled(task))
+    return;
+  const char *type = g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE);
+  if (!type)
+    type = "application/octet-stream";
+  g_autofree char *description = g_content_type_get_description(type);
+  if (g_task_return_error_if_cancelled(task))
+    return;
   GList *typed = g_app_info_get_all_for_type(type);
   if (g_cancellable_is_cancelled(cancel)) {
     g_list_free_full(typed, g_object_unref);
@@ -384,23 +399,28 @@ static void open_with_thread(GTask *task, gpointer source, gpointer data, GCance
   OpenApps *result = g_new0(OpenApps, 1);
   result->apps = apps;
   result->suggested = suggested;
+  result->type = g_strdup(type);
+  result->description = g_steal_pointer(&description);
   g_task_return_pointer(task, result, open_apps_free);
 }
 
 static void on_app(AdwActionRow *row, gpointer data)
 {
   With *w = data;
-  if (!w->dialog || !w->remember)
+  if (!w->dialog || !w->remember || !w->type)
+    return;
+  g_autoptr(GtkWidget) parent = g_weak_ref_get(&w->parent);
+  if (!parent || !gtk_widget_get_root(parent))
     return;
   GAppInfo *app = g_object_get_data(G_OBJECT(row), "app");
   g_autoptr(GError) e = NULL;
   g_autoptr(GFile) f = g_file_new_for_path(w->path);
-  g_autoptr(GdkAppLaunchContext) ctx = gdk_display_get_app_launch_context(gtk_widget_get_display(w->parent));
+  g_autoptr(GdkAppLaunchContext) ctx = gdk_display_get_app_launch_context(gtk_widget_get_display(parent));
   GList one = { f, NULL, NULL };
   if (adw_switch_row_get_active(ADW_SWITCH_ROW(w->remember)))
     g_app_info_set_as_default_for_type(app, w->type, NULL);
   if (!g_app_info_launch(app, &one, G_APP_LAUNCH_CONTEXT(ctx), &e))
-    andesite_toast(w->parent, "%s", e->message);
+    andesite_toast(parent, "%s", e->message);
   AdwDialog *dialog = w->dialog;
   adw_dialog_close(dialog);
 }
@@ -450,6 +470,9 @@ static void on_apps_ready(GObject *source, GAsyncResult *result, gpointer data)
   g_autoptr(GError) error = NULL;
   OpenApps *apps = g_task_propagate_pointer(G_TASK(result), &error);
   if (apps && !w->closed && w->good && w->other) {
+    w->type = g_steal_pointer(&apps->type);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(w->remember), apps->description);
+    gtk_widget_set_sensitive(w->remember, TRUE);
     if (apps->suggested) {
       adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(w->good), NULL);
     } else {
@@ -459,8 +482,11 @@ static void on_apps_ready(GObject *source, GAsyncResult *result, gpointer data)
     w->apps = g_steal_pointer(&apps->apps);
     w->next = 0;
     w->idle_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, add_app_rows, with_ref(w), with_unref);
-  } else if (!w->closed && w->good && error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-    adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(w->good), "Could not list programs");
+  } else if (!w->closed && w->dialog && error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    g_autoptr(GtkWidget) parent = g_weak_ref_get(&w->parent);
+    adw_dialog_force_close(w->dialog);
+    if (parent && gtk_widget_get_root(parent))
+      andesite_toast(parent, "This item does not exist any more");
   }
   open_apps_free(apps);
   with_unref(w);
@@ -476,19 +502,21 @@ static void on_dialog_destroy(GtkWidget *dialog, With *w)
   with_stop(w);
 }
 
+static void on_parent_root(GtkWidget *parent, GParamSpec *spec, AdwDialog *dialog)
+{
+  With *w = g_object_get_data(G_OBJECT(dialog), "with");
+  if (w && !w->closed && !gtk_widget_get_root(parent))
+    adw_dialog_force_close(dialog);
+}
+
 void files_open_with(GtkWidget *parent, const char *path)
 {
-  g_autoptr(GFile) f = g_file_new_for_path(path);
-  g_autoptr(GFileInfo) info = g_file_query_info(f, "standard::content-type", 0, NULL, NULL);
-  if (!info) {
-    andesite_toast(parent, "This item does not exist any more");
-    return;
-  }
   With *w = g_new0(With, 1);
   w->refs = 1;
-  w->parent = g_object_ref(parent);
+  /* A worker must not retain the window (or a now detached Files tab).
+   * Window destruction must be able to close the dialog and cancel it. */
+  g_weak_ref_init(&w->parent, parent);
   w->path = g_strdup(path);
-  w->type = g_strdup(g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE));
   w->cancel = g_cancellable_new();
   w->dialog = adw_dialog_new();
   g_object_set_data_full(G_OBJECT(w->dialog), "with", w, with_unref);
@@ -499,7 +527,6 @@ void files_open_with(GtkWidget *parent, const char *path)
 
   AdwPreferencesPage *page = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
   GtkWidget *good = adw_preferences_group_new(), *other = adw_preferences_group_new(), *options = adw_preferences_group_new();
-  g_autofree char *desc = g_content_type_get_description(w->type);
   adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(good), "Suggested");
   adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(other), "Other Programs");
   adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(good), "Looking for programs…");
@@ -508,7 +535,7 @@ void files_open_with(GtkWidget *parent, const char *path)
   w->remember = adw_switch_row_new();
   adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(w->remember), FALSE);
   adw_preferences_row_set_title(ADW_PREFERENCES_ROW(w->remember), "Always use it for this kind of file");
-  adw_action_row_set_subtitle(ADW_ACTION_ROW(w->remember), desc);
+  gtk_widget_set_sensitive(w->remember, FALSE);
   adw_preferences_group_add(ADW_PREFERENCES_GROUP(options), w->remember);
   adw_preferences_page_add(page, ADW_PREFERENCES_GROUP(options));
   adw_preferences_page_add(page, ADW_PREFERENCES_GROUP(good));
@@ -520,9 +547,10 @@ void files_open_with(GtkWidget *parent, const char *path)
   adw_dialog_set_child(w->dialog, view);
   g_signal_connect(w->dialog, "closed", G_CALLBACK(on_dialog_closed), w);
   g_signal_connect(w->dialog, "destroy", G_CALLBACK(on_dialog_destroy), w);
+  g_signal_connect_object(parent, "notify::root", G_CALLBACK(on_parent_root), w->dialog, 0);
   adw_dialog_present(w->dialog, parent);
 
   g_autoptr(GTask) task = g_task_new(NULL, w->cancel, on_apps_ready, with_ref(w));
-  g_task_set_task_data(task, g_strdup(w->type), g_free);
+  g_task_set_task_data(task, g_strdup(path), g_free);
   g_task_run_in_thread(task, open_with_thread);
 }
