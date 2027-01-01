@@ -1,12 +1,12 @@
 name=curl
 version=8.24.0
-release=1
+release=2
 summary="Transfer data with URLs: tool and library"
 url="https://curl.se/"
 license="curl"
 sources=("https://curl.se/download/curl-$version.tar.xz")
 sha256=("fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174")
-depends=(musl openssl nghttp2 zlib zstd ca-certificates)
+depends=(musl openssl nghttp2 zlib zstd ca-certificates bash coreutils sed)
 makedepends=(pkgconf perl)
 
 build() {

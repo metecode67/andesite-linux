@@ -91,6 +91,19 @@ Cached archives must be regular files. Links to regular files work too. If a
 directory, pipe or device occupies an archive's name, `tools/fetch` stops and
 leaves it in place. Check the path before moving it or changing the recipe.
 
+For an existing pinned recipe, retry a failed source download with
+`tools/fetch PACKAGE` (replace `PACKAGE` with the recipe name). This verifies
+against the recipe's pins and reuses valid cached archives. A
+`<cache-name>.mismatch` file contains rejected source data kept for diagnosis,
+not an accepted cache entry; do not rename it back to the archive's cache name.
+`content:unreadable` means the normalized archive content hash could not be
+calculated. A timeout or checksum mismatch is not a reason to change the pin.
+
+Use `tools/fetch --hash PACKAGE` only to calculate a candidate checksum for a
+new recipe or a deliberate source update whose upstream source you have
+independently verified. It skips verification against the recipe's existing
+pins; do not use it to accept a failed verification.
+
 `*.patch` files beside the recipe are applied in order with `-p1`. Start each
 with a line on what it does and where it comes from.
 
