@@ -27,6 +27,32 @@ def satisfies(info, dep):
     return False
 
 
+def valid_path(path):
+    """Accept the same relative, non-traversing paths as quarry's manifest reader."""
+    if not path or path.startswith("/") or len(path.encode("utf-8", "surrogateescape")) >= 4096:
+        return False
+    for part in path.split("/"):
+        size = len(part.encode("utf-8", "surrogateescape"))
+        if not size or size > 255 or part in (".", ".."):
+            return False
+        if any(ord(c) < 0x20 or ord(c) == 0x7f for c in part):
+            return False
+    return True
+
+
+def manifest_entries(archive, name):
+    """Yield (type, path) from a package .FILES manifest, rejecting malformed entries."""
+    for line in andesite.read_meta(archive, ".FILES").splitlines():
+        f = line.split("\t")
+        if (len(f) < 5 or len(f[0]) != 1 or f[0] not in "fdl" or
+                (f[0] == "l" and (len(f) != 6 or not f[5])) or
+                (f[0] != "l" and len(f) != 5)):
+            raise andesite.Error(f"{name}: malformed file list in {archive.name}")
+        if not valid_path(f[4]):
+            raise andesite.Error(f"{name}: unsafe path {f[4]!r} in {archive.name}")
+        yield f[0], f[4]
+
+
 def file_conflicts(repo, index):
     """Report all pairs of incompatible path owners that can be co-installed."""
     file_owners, dir_owners, problems = {}, {}, []
@@ -38,19 +64,18 @@ def file_conflicts(repo, index):
                 any(satisfies(x, c) for c in y.get("conflict", [])))
 
     for n, i in sorted(index.pkgs.items()):
-        for line in andesite.read_meta(repo / i["file"][0], ".FILES").splitlines():
-            f = line.split("\t")
-            path = f[4]
+        archive = repo / i["file"][0]
+        for kind, path in manifest_entries(archive, n):
             # Shared directories are normal, and can have hundreds of owners.
             # Only compare owners if at least one claims a non-directory.
             for other in file_owners.get(path, ()):
                 if other == n or declared(other, n):
                     continue
-                if f[0] == "d":
+                if kind == "d":
                     problems.append(f"{n}: directory /{path} is a file in {other}")
                 else:
                     problems.append(f"{n}: /{path} is also in {other}")
-            if f[0] == "d":
+            if kind == "d":
                 dir_owners.setdefault(path, []).append(n)
             else:
                 for other in dir_owners.get(path, ()):
