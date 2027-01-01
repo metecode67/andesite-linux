@@ -53,7 +53,12 @@ du() {
 }
 sed() {
     [ "$#" = 3 ] && [ "$3" = /proc/meminfo ] || fail_test "sed $*"
-    case $CASE in low-memory) echo 400100 ;; no-meminfo) : ;; *) echo 600000 ;; esac
+    case $CASE in
+      low-memory) echo 400100 ;;
+      no-meminfo) : ;;
+      meminfo-read-fail) echo 600000; return 1 ;; # partial, apparently adequate estimate
+      *) echo 600000 ;;
+    esac
 }
 awk() {
     [ "$#" = 4 ] && [ "$1" = -v ] && [ "$4" = /proc/self/mountinfo ] ||
@@ -221,6 +226,11 @@ printf 'medium=%s ram=%s copies=%s mounts=%s binds=%s lazy=%s\n' "$medium" "$ram
         for case in ("low-memory", "no-meminfo", "du-fail", "bad-size", "ram-mount-fail"):
             with self.subTest(case=case):
                 self.assertIn("medium=original ram=no copies=0 mounts=1 binds=0", self.boot(case))
+
+    def test_failed_memory_probe_rejects_even_numeric_partial_output(self):
+        out = self.boot("meminfo-read-fail")
+        self.assertIn("WARN cannot measure available memory", out)
+        self.assertIn("medium=original ram=no copies=0 mounts=1 binds=0", out)
 
     def test_failed_copy_or_unmount_releases_the_copy(self):
         for case in ("copy-fail", "medium-unmount-fail", "busy-ram"):
