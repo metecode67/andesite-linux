@@ -19,4 +19,11 @@ priority and how changes are reviewed.
 * Shell scripts pass `shellcheck -S warning` (recipes excepted).
 * Run the checks in [docs/building.md](docs/building.md) that apply to your
   change, and add a test that fails without the fix where possible.
-* No generated output in git.
+* Do not commit build output or generated build artifacts: build trees, compiled
+  objects, downloaded sources, package archives, built images, logs, or private
+  keys. Some maintained sources are written by a generator and stay tracked: for
+  example, `src/shell/data/icons/generate.py` writes the application SVG icons,
+  `src/splash/make-assets.py` writes `src/splash/assets/`, and
+  `site/fonts/inter.woff2` is the website's committed font subset. Keep those
+  files in git, and when changing a generator or its inputs, regenerate and
+  commit its outputs in the same change.
