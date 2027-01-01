@@ -1,13 +1,13 @@
 name=pkgconf
 version=3.0.11
-release=1
+release=2
 summary="Compiler and linker flags for development libraries (pkg-config)"
 url="http://pkgconf.org/"
 license="ISC"
 sources=("https://distfiles.ariadne.space/pkgconf/pkgconf-$version.tar.xz")
 sha256=("d0cd841bc8e55b9da888106c00dc256d05b7d1d8e5a46f4be4eb4c5125bd2dc4")
 depends=(musl)
-provides=(pkg-config)
+provides=("pkg-config=$version")
 
 build() {
 	./configure --prefix=/usr --sysconfdir=/etc --libdir=/usr/lib --disable-static \
