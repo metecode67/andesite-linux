@@ -2,7 +2,10 @@
 
 typedef struct { GtkWidget *box, *sort, *holder; GVariant *packages; } Installed;
 
-static void on_row(GtkWidget *row, gpointer data) { show_details(g_object_get_data(G_OBJECT(row), "package")); }
+static void on_row(GtkWidget *row, gpointer data)
+{
+    show_app_details(g_object_get_data(G_OBJECT(row), "package"), g_object_get_data(G_OBJECT(row), "app-id"));
+}
 
 static void on_open(GtkButton *button, gpointer data)
 {
@@ -43,6 +46,7 @@ static GtkWidget *row_new(const Row *r)
     adw_action_row_add_suffix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name("go-next-symbolic"));
     gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
     g_object_set_data_full(G_OBJECT(row), "package", g_strdup(r->package), g_free);
+    g_object_set_data_full(G_OBJECT(row), "app-id", g_strdup(r->id), g_free);
     g_signal_connect(row, "activated", G_CALLBACK(on_row), NULL);
     return row;
 }
