@@ -158,6 +158,13 @@ the scratch disks are `build/test/boot/<name>.qcow2` and are recreated by
 the next run. Copy any results you want to retain before rerunning that
 test or using `make clean`.
 
+The `install_bios` test also serves packages from the host's `build/repo`,
+even when you pass an ISO path. Use a repository signed with a key the
+installed system trusts. It needs the index, its signature, the `linux` package
+and a package the guest does not already have (default `bc`). Use `--package`
+to select a different one. The runner checks for these files before starting
+the guests. Other tests can run with just the ISO.
+
 See [packaging](packaging.md) for recipe changes, [installation](installation.md)
 for the live medium and installer and [releasing](releasing.md) for the
 separate publishing workflow.
