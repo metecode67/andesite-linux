@@ -77,6 +77,10 @@ against other recipes as well as within `foo`, and reports conflicting pinned
 checksums. The same name and checksum may be shared deliberately. Recipe-local
 files and `tree::` sources are not part of this cache.
 
+Cached archives must be regular files. Links to regular files work too. If a
+directory, pipe or device occupies an archive's name, `tools/fetch` stops and
+leaves it in place. Check the path before moving it or changing the recipe.
+
 `*.patch` files beside the recipe are applied in order with `-p1`. Start each
 with a line on what it does and where it comes from.
 
