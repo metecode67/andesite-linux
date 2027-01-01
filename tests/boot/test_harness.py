@@ -87,6 +87,71 @@ class Harness(unittest.TestCase):
             self.assertEqual(run(*args).returncode, 2)
         self.assertIn("no such image", run(HERE / "missing.iso").stderr)
 
+    def test_parallel_cases_start_long_first_but_report_in_declaration_order(self):
+        # Exercise main with its real registry, selection and result handling.
+        # A deterministic executor records submission order and calls each
+        # submitted worker synchronously; no QEMU or host networking is needed.
+        names = list(boot["TESTS"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            iso = root / "test.iso"
+            iso.touch()
+            network_repo(root / "repo")
+            for desktop, prefix, workers, require_all in (
+                (True, "", 2, True), (False, "", 2, False),
+                (True, "install", 2, True), (True, "install", 1, True),
+                (False, "screen_reader", 2, True),
+            ):
+                with self.subTest(desktop=desktop, prefix=prefix, workers=workers, require_all=require_all):
+                    ran = []
+                    selected = [n for n in names if prefix in n]
+                    skipped = {n for n in selected if "desktop" in boot["TESTS"][n][1] and not desktop}
+                    def fixture(name):
+                        def case(ctx, work):
+                            ran.append(name)
+                            if name == "install_interactive":
+                                raise Failure("fixture failure")
+                        return case
+                    tests = {n: (fixture(n), boot["TESTS"][n][1]) for n in names}
+                    listing = "/iwd-1.qpk\n" + ("/andesite-shell-1.qpk\n" if desktop else "")
+                    args = [str(RUNNER), "-k", prefix, "-j", str(workers), "--expect-profile",
+                            "desktop" if desktop else "standard", str(iso)]
+                    if require_all:
+                        args.append("--require-all")
+                    with patch.object(sys, "argv", args), patch("shutil.which", return_value="/fixture"), \
+                         patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=listing)), \
+                         patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)), \
+                         patch("concurrent.futures.ThreadPoolExecutor") as executor, \
+                         patch.dict(boot["main"].__globals__, {"BUILD": root, "OUT": root / "out", "TESTS": tests}), \
+                         redirect_stdout(StringIO()) as log:
+                        pool = executor.return_value.__enter__.return_value
+                        pool.map.side_effect = lambda fn, order: list(map(fn, order))
+                        if require_all and skipped:
+                            with patch("sys.stderr", new_callable=StringIO):
+                                self.assertEqual(boot["main"](), 1)
+                            executor.assert_not_called()
+                            self.assertEqual(ran, [])
+                            continue
+                        self.assertEqual(boot["main"](), "install_interactive" in selected)
+                    executor.assert_called_once_with(workers)
+                    pool.map.assert_called_once()
+                    submitted = pool.map.call_args.args[1]
+                    self.assertCountEqual(submitted, selected)
+                    self.assertEqual(ran, [n for n in submitted if n not in skipped])
+                    if workers > 1:
+                        self.assertEqual(submitted[0], "first_start" if not prefix else "install_graphical")
+                        # Standard skips first_start and graphical install, but
+                        # its longest actual case must still run first.
+                        if not desktop:
+                            self.assertEqual(ran[0], "install_interactive")
+                    else:
+                        self.assertEqual(submitted, selected)
+                    summary = [line.rsplit("  ", 2)[:2] for line in log.getvalue().split("\n\n")[-1].splitlines()]
+                    self.assertEqual(summary, [
+                        ["skip (no desktop on the image)" if n in skipped else
+                         "FAIL" if n == "install_interactive" else "PASS", n] for n in selected
+                    ])
+
     def test_vm_size_reaches_qemu_and_preserves_case_defaults(self):
         # Run the actual CLI, ISO selection, case and VM constructor; stop
         # at exec. No host network, guest, display or KVM access is needed.

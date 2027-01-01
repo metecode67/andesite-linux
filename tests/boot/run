@@ -33,6 +33,15 @@ PASSWORD = "stone-7-columns"
 PHRASE = "several quiet words"
 CONSOLE = "console=tty0 console=ttyS0,115200"
 VM_SIZES = {"2cpu-4g": (2, 4096), "8cpu-16g": (8, 16384)}
+# Rough relative costs from desktop TCG test builds #15 and #16. They
+# are scheduling hints, not timeouts: new or unlisted cases still run.
+CASE_COST = {
+    "first_start": 970, "install_graphical": 935, "install_interactive": 608,
+    "live_desktop": 394, "install_uefi_encrypted": 380, "live_browser": 233,
+    "install_bios": 249, "live_bios": 180, "screen_reader": 129,
+    "live_desktop_std_vga": 117, "live_splash": 117,
+    "live_desktop_nomodeset": 110, "live_uefi_usb": 28,
+}
 TESTS = {}
 printing = threading.Lock()
 
@@ -933,9 +942,14 @@ def main():
             say(f"FAIL {name}: {type(e).__name__}: {e}")
             return name, False, time.time() - t
 
+    # Each case owns its guest and disks. Start the longer independent cases
+    # first so the final big install doesn't leave the other worker idle.
+    # Keep serial runs and the final summary in the original declaration order.
+    order = sorted(names, key=lambda n: CASE_COST.get(n, 0), reverse=True) if a.j > 1 else names
     try:
         with concurrent.futures.ThreadPoolExecutor(a.j) as pool:
-            results = list(pool.map(one, names))
+            completed = {result[0]: result for result in pool.map(one, order)}
+        results = [completed[name] for name in names]
     finally:
         server.shutdown()
         server.server_close()
