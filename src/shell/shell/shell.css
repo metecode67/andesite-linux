@@ -45,6 +45,12 @@ button.preview.active { background-color: alpha(@popover_fg_color, 0.08); }
 button.preview label { font-weight: 500; }
 button.preview picture { border-radius: 6px; }
 button.preview-close { min-width: 24px; min-height: 24px; padding: 0; margin: 5px; }
+.tray { margin: 0 2px; }
+window.taskbar .tray button, window.dock .tray button { min-width: 32px; min-height: 32px; padding: 0; margin: 4px 0; border-radius: 8px; background: none; box-shadow: none; }
+window.taskbar .tray button:hover, window.dock .tray button:hover { background-color: alpha(@window_fg_color, 0.09); }
+window.dock .tray button { min-width: 0; min-height: 0; padding: 5px; margin: 0; }
+window.dock .tray button:hover { background-color: alpha(@popover_fg_color, 0.10); }
+.tray button.attention { background-color: alpha(@accent_bg_color, 0.35); }
 
 /* --- Dock: the shelf is at the bottom of a window with room for growing icons --- */
 window.dock .shelf {

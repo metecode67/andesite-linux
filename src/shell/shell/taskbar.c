@@ -4,6 +4,10 @@
 
 typedef struct Bar Bar;
 
+/* tray.c: StatusNotifierItem icons from other programs. */
+void tray_init(void);
+GtkWidget *tray_new(int size);
+
 typedef struct {
     Bar *bar;
     char *key;                 /* desktop ID, or the app ID of a window without one */
@@ -757,6 +761,7 @@ static void taskbar_fill(Bar *bar)
     gtk_widget_add_css_class(corner, "corner");
     gtk_widget_set_tooltip_text(corner, "Show desktop");
     g_signal_connect(corner, "clicked", G_CALLBACK(on_corner), bar);
+    gtk_box_append(GTK_BOX(end), tray_new(18));
     gtk_box_append(GTK_BOX(end), status_new(bar->monitor, FALSE));
     gtk_box_append(GTK_BOX(end), corner);
     gtk_center_box_set_end_widget(GTK_CENTER_BOX(bar->box), end);
@@ -772,6 +777,7 @@ static void dock_fill(Bar *bar)
     bar->tasks = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_box_append(GTK_BOX(bar->box), bar->start);
     gtk_box_append(GTK_BOX(bar->box), bar->tasks);
+    gtk_box_append(GTK_BOX(bar->box), tray_new(dock_size()));
     gtk_box_append(GTK_BOX(bar->box), gtk_separator_new(GTK_ORIENTATION_VERTICAL));
     gtk_box_append(GTK_BOX(bar->box), side_button(bar, "user-trash", "Trash", G_CALLBACK(on_trash)));
     GtkEventController *motion = gtk_event_controller_motion_new();
@@ -847,6 +853,7 @@ static void on_size(GSettings *s, const char *key, gpointer data)
 void taskbar_init(void)
 {
     bars = g_ptr_array_new_with_free_func(g_free);
+    tray_init();
     g_signal_connect(g_app_info_monitor_get(), "changed", G_CALLBACK(clear_app_cache), NULL);
     monitors_each(bar_new);
     g_signal_connect(andesite_settings(), "changed::desktop-style", G_CALLBACK(on_style), NULL);
