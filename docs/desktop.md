@@ -124,6 +124,60 @@ from disk. If you have edits, the editor asks before replacing them. Cancel
 to keep working, or use Ctrl+Shift+S to save a separate copy. A failed reload
 leaves the open document and its undo history in place.
 
+### Comparing responsiveness
+
+Compare two Andesite builds on **each** computer, old or new, before comparing
+results across machines. Record the release/ISO or source commit, live or
+installed session, CPU, GPU, RAM, storage type, display resolution and refresh
+rate, desktop style, AC or battery power, and the Power mode in Settings (if
+shown). Keep these and the workload the same for both runs. Do not change
+renderer or CPU policy settings, disable security features or thermal limits,
+or compare a VM with a physical computer as if they were the same hardware.
+Power mode, when shown, requests a firmware or CPU energy preference; it does
+not specify a fixed clock speed.
+
+These are interactive tests, not GPU utilization or frame-latency measurements.
+System Monitor shows total CPU usage and per-thread bars: one busy thread can
+be a bottleneck without a high total. Low idle CPU usage is normal.
+
+Use a non-personal test file. This creates a new private temporary directory
+and a repeatable 100,000-line, 3.4 MB text file before timing anything:
+
+```sh
+bench=$(mktemp -d) &&
+    LC_ALL=C awk 'BEGIN {
+        for (i=1; i<=100000; i++) printf "Andesite desktop test line %06d\n", i
+    }' > "$bench/lines.txt" &&
+    printf '%s\n' "$bench/lines.txt"
+```
+
+1. After a fresh login and creating the fixture, close other apps and allow two
+   minutes to settle. Open System Monitor (Ctrl+Shift+Esc), select Resources
+   and observe Processor and Memory for one minute. Record typical and peak
+   values, plus swap use, CPU speed and temperature when shown. Keep Resources
+   visible during both sets of timed trials, or close it for both if there is
+   too little room on the screen (report only idle resource readings then).
+2. Open Text Editor and use Open to choose the printed path. Time from the Open
+   confirmation to the document being displayed and responsive. Keep the first
+   open after login separate; close the document and repeat five times for warm
+   runs. Report the median and slowest of those five, and any visible stalls.
+3. Repeat the five warm runs with a non-sensitive local video playing in the
+   native media player (mpv). Use a clip long enough to cover each trial and
+   restart it before the next one. Keep the same clip, window size and player
+   options. Switch between editor and player with Alt+Tab ten times after each
+   open; note visible pauses, playback interruptions, and resource readings
+   if the monitor is visible.
+   Compare the warm loaded results with the warm results without playback.
+   Skip this part if you have no comparable local clip.
+
+Use the same timing method (a stopwatch is enough for delays large enough to
+measure with it). Report the actual elapsed times, not estimated frame rates.
+Repeat after a fresh login to account for variation, and stop if there are
+overheating symptoms or hardware warnings. Report actual results,
+including failures, in a
+[hardware report](https://github.com/metecode67/andesite-linux/issues/new?template=hardware-report.md).
+Do not include personal files or unreviewed logs.
+
 ## Web browser
 
 Web Browser (`andesite-browser`) is built on WebKitGTK. Web pages run in
