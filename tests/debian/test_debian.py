@@ -463,6 +463,119 @@ class Programs(Archive):
             self.refresh()
 
 
+class LocalProviders(unittest.TestCase):
+    """Resolve explicit local .debs against a generated catalogue without downloads."""
+    def setUp(self):
+        import worker
+        self.worker = worker
+        self.temp = tempfile.TemporaryDirectory(prefix="quarry-local-provides.")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.catalogue = archive.Catalogue(self.root / "catalogue.db", readonly=False)
+        self.addCleanup(self.catalogue.db.close)
+
+    def add(self, name, version="1", **fields):
+        r = {"Package": name, "Version": version, "Architecture": "amd64",
+             "Filename": f"pool/{name}.deb", "Size": "1", "SHA256": "0" * 64} | fields
+        self.catalogue.add(io.StringIO("".join(f"{k}: {v}\n" for k, v in r.items()) + "\n"),
+                           "https://example.invalid", "test", "test")
+        self.catalogue.finish()
+
+    def local(self, name, version="1", **fields):
+        r = {"Package": name, "Version": version, "Architecture": "amd64"} | fields
+        return self.worker.local(deb(self.root / f"{name}.deb", r, {}))
+
+    def choose(self, *local):
+        files = {rec["name"]: rec for rec in local}
+        return resolve.resolve(self.worker.With(self.catalogue, files), files, "Test")
+
+    def test_explicit_local_provides(self):
+        self.add("archive-helper", Provides="virtual-plain, virtual-api (= 2:1.0)")
+        app = self.local("app", Depends="virtual-plain, virtual-api (>= 2:1.0~rc1)")
+        helper = self.local("local-helper", "1", Architecture="all",
+                            Provides="virtual-plain, virtual-api (= 2:1.0)")
+        chosen, needs, native = self.choose(app, helper)
+        self.assertEqual(set(chosen), {"app", "local-helper"})
+        self.assertEqual(needs["app"], ["local-helper"])
+        self.assertEqual(chosen["local-helper"]["origin"], "file")
+        self.assertEqual(chosen["local-helper"]["sha256"], helper["sha256"])
+        self.assertEqual(native, {})
+
+    def test_only_local_provider_satisfies(self):
+        app = self.local("app", **{"Pre-Depends": "virtual-api (= 2)"})
+        helper = self.local("local-helper", Provides="virtual-api (= 2)")
+        chosen, needs, _ = self.choose(app, helper)
+        self.assertEqual(set(chosen), {"app", "local-helper"})
+        self.assertEqual(needs["app"], ["local-helper"])
+
+    def test_work_makes_concrete_dependencies_without_downloading(self):
+        from unittest import mock
+        app = self.local("app", Depends="virtual-api (>= 2)")
+        helper = self.local("local-helper", "7", Provides="virtual-api (= 2)")
+        root, out = self.root / "system", self.root / "out"
+        root.mkdir()
+        out.mkdir()
+        work = self.worker.Work(root=root)
+        with mock.patch.multiple(self.worker, DEBS=self.root / "debs", OUT=out), \
+                mock.patch.object(self.worker, "download", side_effect=AssertionError("unexpected download")):
+            blocks = work.make(self.catalogue, [str(app["url"]), str(helper["url"])])
+            work.index(blocks)
+        self.assertEqual(set(blocks), {"app", "local-helper"})
+        app_info = self.worker.fields(blocks["app"])
+        helper_info = self.worker.fields(blocks["local-helper"])
+        self.assertEqual(app_info["depend"], ["debian-local-helper>=7-0"])
+        self.assertEqual(helper_info["origin"], ["file"])
+        self.assertEqual(helper_info["debsha256"], [helper["sha256"]])
+        self.assertNotIn("provide", helper_info)
+        self.assertEqual((out / "requested").read_text(), "debian-app\ndebian-local-helper\n")
+        for info in (app_info, helper_info):
+            self.assertEqual(hashlib.sha256((out / info["file"][0]).read_bytes()).hexdigest(), info["sha256"][0])
+
+    def test_unversioned_or_older_provision_does_not_satisfy_version(self):
+        app = self.local("app", Depends="virtual-api (>= 2)")
+        for provides in ("virtual-api", "virtual-api (= 1.9)"):
+            with self.subTest(provides=provides):
+                helper = self.local("local-helper", "99", Provides=provides)
+                with self.assertRaisesRegex(resolve.Unavailable, r"app needs virtual-api"):
+                    self.choose(app, helper)
+
+    def test_overridden_catalogue_provider_cannot_satisfy_dependency(self):
+        self.add("archive-helper", "8", Provides="virtual-api (= 3)")
+        app = self.local("app", Depends="virtual-api (>= 3)")
+        for fields in ({}, {"Provides": "virtual-api (= 1)"}):
+            with self.subTest(fields=fields):
+                replacement = self.local("archive-helper", "1", **fields)
+                with self.assertRaisesRegex(resolve.Unavailable, r"app needs virtual-api"):
+                    self.choose(app, replacement)
+
+    def test_overridden_catalogue_provider_falls_through_to_real_provider(self):
+        self.add("archive-helper", "8", Provides="virtual-api (= 3)")
+        self.add("other-helper", "2", Provides="virtual-api (= 3)")
+        app = self.local("app", Depends="virtual-api (>= 3)")
+        replacement = self.local("archive-helper", "1")
+        chosen, needs, _ = self.choose(app, replacement)
+        self.assertEqual(needs["app"], ["other-helper"])
+        self.assertEqual(chosen["archive-helper"]["origin"], "file")
+        self.assertEqual(chosen["other-helper"]["origin"], "test")
+
+    def test_invalid_local_provides_is_not_a_satisfaction_claim(self):
+        for field in ("virtual-api (>= 2)", "virtual-api | alt", "virtual-api:i386",
+                      "virtual-api [amd64]", "virtual-api (= 1:bad)", "virtual-api (= 1-)", "virtual-api,"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Provides"):
+                self.local("local-helper", Provides=field)
+
+    def test_catalogue_and_native_selection_unchanged(self):
+        self.add("archive-helper", "8", Provides="virtual-api (= 3)")
+        self.assertEqual(self.catalogue.provider("virtual-api", ">=", "3")["name"], "archive-helper")
+        self.assertIsNone(self.catalogue.provider("virtual-api", ">>", "3"))
+        app = self.local("app", Depends="virtual-api (>= 3), procps")
+        helper = self.local("local-helper", Provides="procps")
+        chosen, needs, native = self.choose(app, helper)
+        self.assertEqual(needs["app"], ["archive-helper"])
+        self.assertEqual(native, {"app": {"procps-ng"}})
+        self.assertEqual(set(chosen), {"app", "local-helper", "archive-helper"})
+
+
 class Choosing(Archive):
     def names(self, *wanted):
         self.publish_all()
