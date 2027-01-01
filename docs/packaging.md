@@ -36,13 +36,25 @@ defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with i
 4. `tools/mkpkg --check which` builds it (as root), running `check()` if the
    recipe defines one and does not set `options=(nocheck)`. The log is
    `build/logs/which.log`; heed the warnings.
-5. Look at the result: `tar -I zstd -tvf build/repo/which-*.qpk`, and try it:
+5. Inspect the package with `tar -I zstd -tvf build/repo/which-*.qpk`. To
+   try the installed executable, the signed local repository must also have
+   `andesite-base`, `bash` and their dependencies. Bash supplies `sh`;
+   `andesite-base` supplies the `/lib -> usr/lib` link that lets the kernel
+   find musl's loader. Use a fresh directory on a filesystem that allows
+   execution:
 
    ```sh
-   mkdir /tmp/r
-   build/host/bin/quarry --root /tmp/r --repo build/repo --key keys/andesite.pub install bash which
-   chroot /tmp/r which sh
+   testroot=$(mktemp -d) &&
+     build/host/bin/quarry --root "$testroot" --repo build/repo --key keys/andesite.pub \
+       --no-scripts install andesite-base bash which &&
+     unshare --user --map-root-user chroot "$testroot" /usr/bin/which sh
    ```
+
+   The last command prints the path to `sh` in the test root. If the host
+   does not allow unprivileged user namespaces, run the final `chroot` as
+   root on a disposable build VM instead. This tests only the installed
+   files: `--no-scripts` skips install scripts and triggers. Do not use the
+   temporary tree as an installed system.
 
 When you change a recipe without a new version, raise `release`; otherwise
 installed systems do not see an upgrade.
@@ -142,7 +154,9 @@ under `ANDESITE_BUILD`. The default uses the regular work directory.
 
 `tools/buildall` builds everything that is not up to date, in dependency order
 and several at once (two by default); `tools/buildall andesite-shell` builds
-that recipe and all it needs; `-n`/`--dry-run` only shows the plan. `-p N` builds
+that recipe and all it needs; `-n`/`--dry-run` only shows the plan. When several
+targets are named, earlier targets and their prerequisites have priority,
+including when named by a subpackage or a versioned virtual provide. `-p N` builds
 N packages at once, `-l LOAD` starts no further package above that load average,
 `--check` rebuilds all selected packages and runs `check()`, `--time-limit
 MINUTES` starts no further package after that time and exits with status 3 if

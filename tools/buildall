@@ -56,6 +56,7 @@ def load_graph(targets, *, strict=False):
             unknown.append(target)
     if unknown:
         raise andesite.Error("no recipe for: " + " ".join(unknown))
+    roots = todo.copy() if targets else []
     while todo:
         n = todo.pop()
         if n in graph or n in bad:
@@ -75,10 +76,10 @@ def load_graph(targets, *, strict=False):
         soft = resolve(r.depends + [x for s in r.subpackages for x in r.sub("depends", s) or []]) - hard
         graph[n] = (hard, soft)
         todo += hard | soft
-    return recipes, graph, bad
+    return recipes, graph, bad, roots
 
 
-def order(graph):
+def order(graph, roots):
     """Topological order; cycles are broken at run-time-only dependencies."""
     done, result, edges = set(), [], {n: (h | s) & graph.keys() for n, (h, s) in graph.items()}
 
@@ -106,27 +107,26 @@ def order(graph):
             ready = [pick]
         result += ready
         done.update(ready)
-    return result, edges
-
-
-def survey(targets, *, strict=False):
-    recipes, graph, bad = load_graph(targets, strict=strict)
-    seq, edges = order(graph)
-    index = andesite.Index()
-    return recipes, graph, bad, seq, edges, {n for n in seq if andesite.is_built(recipes[n], index)}
-
-
-def queue(targets, recipes, edges, seq, built):
-    """What is to be built. The needs of targets named first go first, so that a long build can start early."""
+    # Prioritize the needs of targets named first. Work from resolved owners
+    # and the remaining edges after breaking any run-time dependency cycles.
     rank = {}
-    for i, t in enumerate(targets):
-        todo = [n for n in edges if n == t or t in recipes[n].subpackages]
+    for i, root in enumerate(roots):
+        todo = [root]
         while todo:
             n = todo.pop()
             if n not in rank:
                 rank[n] = i
-                todo += edges[n]
-    return sorted((n for n in seq if n not in built), key=lambda n: rank.get(n, len(targets)))
+                todo.extend(edges[n])
+    if rank:
+        result.sort(key=lambda n: rank.get(n, len(roots)))
+    return result, edges
+
+
+def survey(targets, *, strict=False):
+    recipes, graph, bad, roots = load_graph(targets, strict=strict)
+    seq, edges = order(graph, roots)
+    index = andesite.Index()
+    return recipes, graph, bad, seq, edges, {n for n in seq if andesite.is_built(recipes[n], index)}
 
 
 def changed(name, old):
@@ -168,7 +168,7 @@ def main():
         for e in bad.values():
             print("bad  ", e)
         return bool(bad)
-    pending = queue(a.name, recipes, edges, seq, built | bad.keys())
+    pending = [n for n in seq if n not in built and n not in bad]
     andesite.say(f"{len(seq)} packages, {len(built)} up to date, {len(pending)} to build")
     failed, skipped, running = dict(bad), {}, {}
     done, ok = set(built), []
@@ -199,8 +199,7 @@ def main():
                     broken_recipe = {n: h for n, h in broken_recipe.items() if n in recipes and recipes[n].hash == h}
                     failed = {**bad, **{n: failed[n] for n in broken_recipe}}
                     skipped, done = {}, built - running.keys()
-                    pending = [n for n in queue(a.name, recipes, edges, seq, built)
-                               if n not in failed and n not in running]
+                    pending = [n for n in seq if n not in built and n not in failed and n not in running]
             for n in list(pending):
                 broken = sorted(d for d in edges[n] if d in failed or d in skipped)
                 if broken:

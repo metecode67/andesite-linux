@@ -1,6 +1,6 @@
 name=diffutils
 version=3.12
-release=1
+release=2
 summary="Compares files"
 url="https://www.gnu.org/software/diffutils/"
 license="GPL-3.0-or-later"
@@ -12,5 +12,8 @@ build() {
 	./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib --sbindir=/usr/bin --disable-nls
 	make
 }
-check() { make check; }
+check() {
+	make check
+	sh "$RECIPE/test-sdiff-output.sh" "$PWD/src"
+}
 package() { make DESTDIR="$PKG" install; }
