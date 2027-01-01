@@ -1220,6 +1220,17 @@ static GMenuModel *language_menu(void)
   return G_MENU_MODEL(m);
 }
 
+/* Language metadata and the popover are only needed if it is opened.
+ * In particular, starting an untitled plain-text document should not read
+ * all the language descriptions or create their menu widgets. */
+static void create_language_popup(GtkMenuButton *button, gpointer data)
+{
+  if (!gtk_menu_button_get_menu_model(button)) {
+    g_autoptr(GMenuModel) languages = language_menu();
+    gtk_menu_button_set_menu_model(button, languages);
+  }
+}
+
 static void on_switched(GObject *o, GParamSpec *p, gpointer data)
 {
   Editor *e = data;
@@ -1366,8 +1377,7 @@ static Editor *editor_new(GtkApplication *app)
   gtk_widget_add_css_class(e->status, "numeric");
   gtk_widget_set_margin_start(e->status, 12);
   e->language = gtk_menu_button_new();
-  g_autoptr(GMenuModel) languages = language_menu();
-  gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(e->language), languages);
+  gtk_menu_button_set_create_popup_func(GTK_MENU_BUTTON(e->language), create_language_popup, NULL, NULL);
   gtk_menu_button_set_direction(GTK_MENU_BUTTON(e->language), GTK_ARROW_UP);
   gtk_widget_add_css_class(e->language, "flat");
   gtk_widget_add_css_class(e->language, "caption");
