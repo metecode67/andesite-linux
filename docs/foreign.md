@@ -133,6 +133,19 @@ since then. The others:
   Racer found no sound. Warzone 2100 stopped in its start script (`bwrap: execvp /sys`).
 * GNU Radio opened a window once, then crashed; the reason is not known.
 
+The Warzone 2100 report has an explanation that does not require a graphics driver. Debian 13's
+4.5.5deb-1 launcher passes an unquoted `$XAUTHORITY` twice to `bwrap --ro-bind-try`. The survey
+does not set that variable. Running the packaged launcher with an argument recorder in place
+of bubblewrap on a Debian-based test host showed that the empty value makes the next option and
+its first operand look like the two arguments; the remaining `/sys` is then the command. With a
+dummy Xauthority filename the command was the intended game. This test did not run the game or
+open graphics devices.
+
+GNOME Disks also needs the UDisks system service, not just its client library. Andesite has no
+native UDisks package yet, and converting Debian packages does not install their system D-Bus
+activation files. Starting the desktop alone therefore does not establish that GNOME Disks can
+use its required service.
+
 These are observations from the survey, not from a normally started system with its services,
 sound and graphics. None of these entries establishes that the program works on that system.
 
