@@ -5,9 +5,24 @@ the right architecture. This module does not open files or consult the index.
 """
 import re
 
-_LIBRARY = re.compile(r"(lib[A-Za-z0-9+.-]+)\.so\.([0-9]+(?:\.[0-9]+)*)"
+_LIBRARY = re.compile(r"(lib[A-Za-z0-9+._-]+|ld-linux(?:-x86-64)?)\.so\.([0-9]+(?:\.[0-9]+)*)"
                       r"(?:\(([A-Za-z0-9._+-]*)\)(?:\(64bit\))?)?")
 _GLIBC = re.compile(r"GLIBC_([0-9]+(?:\.[0-9]+)+)")
+
+# Providers from Debian 13's amd64 library package file lists. Keep these
+# exact ABI names: a future ABI need not be in the same binary package.
+_GLIBC_LIBS = {
+    ("libc", "6"), ("libm", "6"), ("libmvec", "1"), ("libdl", "2"),
+    ("libpthread", "0"), ("librt", "1"), ("libresolv", "2"),
+    ("libanl", "1"), ("libutil", "1"),
+    ("ld-linux-x86-64", "2"), ("ld-linux", "2"),
+}
+_PROVIDERS = {
+    ("libz", "1"): ("zlib1g",),
+    ("libcrypto", "3"): ("libssl3", "libssl3t64"),
+    ("libxml2", "2"): ("libxml2",),
+    ("libjpeg", "62"): ("libjpeg62-turbo",),
+}
 
 
 def _library(requirement):
@@ -19,10 +34,16 @@ def candidates(requirement):
     m = _library(requirement)
     if not m:
         return ()
-    stem = m[1].lower()
+    stem, abi = m[1].lower(), m[2]
+    if (stem, abi) in _GLIBC_LIBS:
+        return ("libc6",)
+    if not stem.startswith("lib"):
+        return ()
+    known = _PROVIDERS.get((stem, abi), ())
+    stem = stem.replace("_", "-")  # libgcc_s -> libgcc-s; Debian names do not use underscores
     # Separate adjacent numbers, as in libgtk-3-0 and libx11-6.
     name = stem + ("-" if stem[-1].isdigit() else "") + m[2]
-    return name, name + "t64"
+    return tuple(dict.fromkeys((*known, name, name + "t64")))
 
 
 def minimum_glibc(requirements):
