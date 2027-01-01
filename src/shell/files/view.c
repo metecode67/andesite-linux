@@ -851,6 +851,123 @@ void files_view_focus(FilesView *v)
 
 /* --- Opening ------------------------------------------------------------- */
 
+/* The type/default-app lookup and app launch can wait on desktop files, D-Bus
+ * or a slow home directory. Keep them off the main loop and only deliver a
+ * toast or the launch when the view still exists. */
+typedef struct {
+  GWeakRef view;
+  GFile *file;
+  char *path;
+  char *type;
+  GAppInfo *app;
+} OpenRequest;
+
+typedef struct {
+  GWeakRef view;
+  GAppInfo *app;
+  GList *uris;
+  char *uri;
+  GdkAppLaunchContext *context;
+} OpenLaunch;
+
+static void open_request_free(OpenRequest *r)
+{
+  g_weak_ref_clear(&r->view);
+  g_clear_object(&r->file);
+  g_clear_object(&r->app);
+  g_free(r->path);
+  g_free(r->type);
+  g_free(r);
+}
+
+static void open_launch_free(OpenLaunch *l)
+{
+  g_weak_ref_clear(&l->view);
+  g_clear_object(&l->app);
+  g_clear_object(&l->context);
+  g_list_free_full(l->uris, g_free);
+  g_free(l->uri);
+  g_free(l);
+}
+
+static void open_query_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+  (void)source;
+  (void)cancel;
+  OpenRequest *r = data;
+  GError *error = NULL;
+  g_autoptr(GFileInfo) real = g_file_query_info(r->file, "standard::content-type", G_FILE_QUERY_INFO_NONE, NULL, &error);
+  if (!real) {
+    g_task_return_error(task, error ? error : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "cannot read the file type"));
+    return;
+  }
+  const char *type = g_file_info_get_attribute_string(real, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE);
+  r->type = g_strdup(type ? type : "application/octet-stream");
+  r->app = g_app_info_get_default_for_type(r->type, FALSE);
+  g_task_return_boolean(task, TRUE);
+}
+
+static void on_open_launched(GObject *source, GAsyncResult *result, gpointer data)
+{
+  OpenLaunch *l = data;
+  GError *error = NULL;
+  if (!g_app_info_launch_uris_finish(l->app, result, &error)) {
+    FilesView *v = g_weak_ref_get(&l->view);
+    if (v) {
+      andesite_toast(GTK_WIDGET(v), "%s", error ? error->message : "Cannot open the file");
+      g_object_unref(v);
+    }
+  } else {
+    GtkRecentManager *recent = gtk_recent_manager_get_default();
+    if (recent)
+      gtk_recent_manager_add_item(recent, l->uri);
+  }
+  g_clear_error(&error);
+  open_launch_free(l);
+}
+
+static void on_open_queried(GObject *source, GAsyncResult *result, gpointer data)
+{
+  (void)source;
+  (void)data;
+  GTask *task = G_TASK(result);
+  OpenRequest *r = g_task_get_task_data(task);
+  GError *error = NULL;
+  gboolean ok = g_task_propagate_boolean(task, &error);
+  FilesView *v = g_weak_ref_get(&r->view);
+  if (!v) {
+    g_clear_error(&error);
+    return;
+  }
+  if (!ok) {
+    andesite_toast(GTK_WIDGET(v), "The target of this link does not exist");
+    g_clear_error(&error);
+    g_object_unref(v);
+    return;
+  }
+  if (!r->app) {
+    files_open_with(GTK_WIDGET(v), r->path);
+    g_object_unref(v);
+    return;
+  }
+  g_autoptr(GFile) file = g_object_ref(r->file);
+  g_autofree char *uri = g_file_get_uri(file);
+  if (!uri) {
+    files_open_with(GTK_WIDGET(v), r->path);
+    g_object_unref(v);
+    return;
+  }
+  OpenLaunch *l = g_new0(OpenLaunch, 1);
+  g_weak_ref_init(&l->view, v);
+  l->app = g_steal_pointer(&r->app);
+  l->uri = g_strdup(uri);
+  l->uris = g_list_append(NULL, g_strdup(uri));
+  GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(v));
+  l->context = display ? gdk_display_get_app_launch_context(display) : NULL;
+  g_object_unref(v);
+  g_app_info_launch_uris_async(l->app, l->uris, G_APP_LAUNCH_CONTEXT(l->context), NULL, on_open_launched, l);
+}
+
 static void open_info(FilesView *v, GFileInfo *info)
 {
   g_autofree char *path = info_path(info);
@@ -863,28 +980,14 @@ static void open_info(FilesView *v, GFileInfo *info)
     files_view_go(v, path);
     return;
   }
-  g_autoptr(GFile) f = g_file_new_for_path(path);
-  /* the type of what a link points to */
-  g_autoptr(GFileInfo) real = g_file_query_info(f, "standard::content-type", 0, NULL, NULL);
-  if (!real) {
-    andesite_toast(GTK_WIDGET(v), "The target of this link does not exist");
-    return;
-  }
-  g_autoptr(GAppInfo) app = g_app_info_get_default_for_type(info_type(real), FALSE);
-  if (!app) {
-    files_open_with(GTK_WIDGET(v), path);
-    return;
-  }
-  g_autoptr(GError) e = NULL;
-  g_autoptr(GdkAppLaunchContext) ctx = gdk_display_get_app_launch_context(gtk_widget_get_display(GTK_WIDGET(v)));
-  GList one = { f, NULL, NULL };
-  if (!g_app_info_launch(app, &one, G_APP_LAUNCH_CONTEXT(ctx), &e))
-    andesite_toast(GTK_WIDGET(v), "%s", e->message);
-  else
-  {
-    g_autofree char *uri = g_file_get_uri(f);
-    gtk_recent_manager_add_item(gtk_recent_manager_get_default(), uri);
-  }
+  OpenRequest *r = g_new0(OpenRequest, 1);
+  g_weak_ref_init(&r->view, v);
+  r->path = g_strdup(path);
+  r->file = g_file_new_for_path(path);
+  GTask *task = g_task_new(NULL, NULL, on_open_queried, NULL);
+  g_task_set_task_data(task, r, (GDestroyNotify)open_request_free);
+  g_task_run_in_thread(task, open_query_thread);
+  g_object_unref(task);
 }
 
 static void on_activate(GtkWidget *w, guint pos, gpointer data)

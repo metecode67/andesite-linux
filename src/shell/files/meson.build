@@ -16,6 +16,11 @@ if desktop_tests
   test('properties counting', test_session, args: [properties_test], env: ['G_DEBUG=fatal-criticals'], timeout: 45)
   jobs_test = executable('test-jobs', 'test-jobs.c', 'jobs.c', 'ops.c', dependencies: [andesite_dep])
   test('empty trash', test_session, args: [jobs_test], env: ['G_DEBUG=fatal-criticals'], timeout: 45)
+  open_async_test = executable('test-open-async', 'test-open-async.c', 'jobs.c', 'ops.c', 'archive.c',
+    'thumbs.c', 'properties.c', 'prefs.c', 'name-sort.c', dependencies: [andesite_dep],
+    link_args: ['-Wl,--wrap=g_file_query_info', '-Wl,--wrap=g_app_info_get_default_for_type'])
+  test('files open async', test_session, args: [open_async_test],
+    env: ['G_DEBUG=fatal-criticals', 'GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'], timeout: 45)
 endif
 
 test('archive operations', executable('test-archive', 'test-archive.c', 'archive.c', 'ops.c', dependencies: gio),
