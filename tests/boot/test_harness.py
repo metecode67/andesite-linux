@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -285,6 +286,69 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
                     vm._connect(Path(tmp) / "monitor.sock")
             self.assertGreaterEqual(elapsed, 60)
             self.assertIn("display could not start", str(caught.exception))
+
+    def exited_vm(self, ending):
+        # A real child exit, stderr file and serial stream, without a guest image.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        vm = VM.__new__(VM)
+        vm.name, vm.dir, vm.buf = "fixture", Path(tmp.name), ""
+        vm.ser, peer = socket.socketpair()
+        self.addCleanup(vm.ser.close)
+        vm.serial_log = (vm.dir / "serial.log").open("ab")
+        self.addCleanup(vm.serial_log.close)
+        with peer, (vm.dir / "qemu.err").open("wb") as err:
+            vm.proc = subprocess.Popen(["sh", "-c", "echo 'last serial line'; echo 'fixture diagnostic' >&2; " + ending],
+                                       stdout=peer, stderr=err)
+            vm.proc.wait(timeout=5)
+        return vm
+
+    def test_poweroff_checks_qemu_exit_and_drains_serial(self):
+        for action in ("power_off", "power_off_seen"):
+            for ending, reason in (("exit 0", ""), ("exit 17", "status 17"), ("kill -TERM $$", "signal 15")):
+                with self.subTest(action=action, ending=ending):
+                    vm = self.exited_vm(ending)
+                    vm.send, vm.type = Mock(), Mock()
+                    vm.screenshot = Mock(side_effect=Failure("monitor closed"))
+                    report = Mock()
+                    with patch.dict(boot[action].__globals__, {"time": Mock(), "say": report}):
+                        if reason:
+                            with self.assertRaisesRegex(Failure, f"fixture: qemu.*{reason}.*fixture diagnostic"):
+                                boot[action](vm)
+                            report.assert_not_called()
+                        else:
+                            boot[action](vm)
+                            if action == "power_off":
+                                report.assert_called_once_with("fixture: turned off cleanly")
+                    self.assertEqual((vm.dir / "serial.log").read_text(), "last serial line\n")
+
+    def test_shutdown_timeout_does_not_turn_forced_cleanup_into_a_failure(self):
+        vm = VM.__new__(VM)
+        vm.name, vm.buf, vm._read, vm.screenshot = "running", "last line", Mock(return_value=False), Mock()
+        vm.proc = subprocess.Popen(["sleep", "60"])
+        try:
+            with patch("vm.time.time", side_effect=[0, 0, 1000]):
+                with self.assertRaisesRegex(Failure, "did not turn off"):
+                    vm.wait_off(1)
+            vm.screenshot.assert_called_once_with("not-off")
+        finally:
+            vm._stop()
+        self.assertIsNotNone(vm.proc.poll())
+
+    def test_installer_restarts_reject_a_failed_emulator(self):
+        ctx = SimpleNamespace(iso="fixture.iso", disk=lambda *_: "fixture.qcow2")
+        for action in ("install_interactive", "install_graphical"):
+            with self.subTest(action=action):
+                vm = self.exited_vm("exit 17")
+                for method in ("key", "type", "wait_picture", "screenshot", "close"):
+                    setattr(vm, method, Mock())
+                start = Mock(side_effect=[vm, AssertionError("continued to the disk-only boot")])
+                clock = SimpleNamespace(time=lambda: 0, sleep=lambda _: None)
+                with patch.dict(boot[action].__globals__, {"VM": start, "time": clock, "wait_desktop": Mock(),
+                                                          "clicker": Mock(return_value=Mock())}):
+                    with self.assertRaisesRegex(Failure, "fixture: qemu.*status 17.*fixture diagnostic"):
+                        boot[action](ctx, vm.dir)
+                start.assert_called_once()
 
     def test_failed_qemu_startup_releases_resources(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.Popen") as popen:

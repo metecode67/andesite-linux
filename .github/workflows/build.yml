@@ -190,12 +190,7 @@ jobs:
           restore-keys: ${{ env.KEY }}-
           fail-on-cache-miss: true
       - name: Check that every package is there, built without the seed
-        run: |
-          set -o pipefail  # tee must not hide a failed planner
-          tools/buildall --dry-run | tee plan
-          [ -s plan ] || { echo '::error::the package plan is empty'; exit 1; }
-          if grep -v '^ok ' plan; then echo '::error::not every package is built'; exit 1; fi
-          [ ! -s build/repo/.seed-built ] || { cat build/repo/.seed-built; exit 1; }
+        run: bash .github/scripts/package-slice-ready.sh --require-ready
       - name: Sign the packages and build the images
         id: build_images
         env:
