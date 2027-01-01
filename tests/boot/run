@@ -14,6 +14,7 @@ import http.server
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -363,10 +364,12 @@ def live_splash(ctx, work):
                 vm.screenshot("splash")
             time.sleep(1)
         check(seen >= 5, "the splash did not stay until the login")
-        vm.screenshot("console")
-        check(vm.colors("probe") > 3, "the text console did not come back")
-        vm.type("doas sh -c 'service list; echo shell-works' >/tmp/out; doas cp /tmp/out /dev/ttyS0\n")
-        vm.expect("shell-works", 30)
+        vm.wait_text_console("console", 30)
+        # A text-looking frame alone is not proof of a usable login. Send a
+        # unique marker through the actual keyboard and await its serial reply.
+        marker = "splash-shell-" + secrets.token_hex(8)
+        vm.type(f"doas sh -c 'service list; echo {marker}' >/tmp/out && doas cp /tmp/out /dev/ttyS0\n")
+        vm.expect(rf"^{marker}$", 30)
         power_off_seen(vm)
 
 
