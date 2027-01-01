@@ -2,6 +2,16 @@
 #include <audio.h>
 #include <math.h>
 
+#define VOLUME_COMMIT_MS 100
+#define VOLUME_STEP_EPSILON 0.004
+
+typedef struct {
+    guint id;
+    double pending, sent, observed;
+    guint timer;
+    gboolean pending_valid, have_observed, awaiting;
+} Volume;
+
 typedef struct {
     AdwPreferencesGroup *outputs, *inputs, *streams;
     GtkWidget *off;
@@ -17,10 +27,59 @@ static void sound_free(gpointer p)
     g_free(s);
 }
 
+static void volume_cancel(Volume *v)
+{
+    g_clear_handle_id(&v->timer, g_source_remove);
+}
+
+static void volume_send(Volume *v)
+{
+    if (!v->pending_valid)
+        return;
+    v->pending_valid = FALSE;
+    v->sent = v->pending;
+    /* A no-op need not produce a changed signal. */
+    v->awaiting = v->awaiting || !v->have_observed || fabs(v->observed - v->sent) > VOLUME_STEP_EPSILON;
+    andesite_audio_set_volume(andesite_audio_get(), v->id, v->pending);
+}
+
+static gboolean volume_commit(gpointer data)
+{
+    Volume *v = data;
+    v->timer = 0;
+    volume_send(v);
+    return G_SOURCE_REMOVE;
+}
+
+static void volume_flush(GtkWidget *widget, gpointer data)
+{
+    (void)widget;
+    Volume *v = data;
+    volume_cancel(v);
+    volume_send(v);
+}
+
+static void volume_free(gpointer data)
+{
+    Volume *v = data;
+    volume_cancel(v);
+    volume_send(v);
+    g_free(v);
+}
+
 static void on_volume(GtkRange *range, Sound *s)
 {
-    if (!s->updating)
-        andesite_audio_set_volume(andesite_audio_get(), GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(range), "id")), gtk_range_get_value(range));
+    if (s->updating)
+        return;
+    Volume *v = g_object_get_data(G_OBJECT(range), "volume");
+    if (!v)
+        return;
+    v->pending = gtk_range_get_value(range);
+    v->pending_valid = TRUE;
+    /* Flush on the first event's deadline, not the last, so a long drag
+     * changes the volume while the user is still choosing. */
+    if (!v->timer)
+        v->timer = g_timeout_add(VOLUME_COMMIT_MS, volume_commit, v);
 }
 
 static void on_mute(GtkToggleButton *button, Sound *s)
@@ -39,8 +98,27 @@ static void show_node(GtkWidget *row, const AndesiteAudioNode *n, AndesiteAudioK
 {
     GtkWidget *mute = g_object_get_data(G_OBJECT(row), "mute"), *check = g_object_get_data(G_OBJECT(row), "check");
     GtkRange *range = g_object_get_data(G_OBJECT(row), "range");
-    if (fabs(gtk_range_get_value(range) - n->volume) > 0.004)
+    Volume *v = g_object_get_data(G_OBJECT(range), "volume");
+    if (v) {
+        double value = n->volume;
+        gboolean changed = !v->have_observed || fabs(value - v->observed) > VOLUME_STEP_EPSILON;
+        gboolean feedback = v->awaiting;
+        v->observed = value;
+        v->have_observed = TRUE;
+        if (fabs(value - v->sent) <= VOLUME_STEP_EPSILON || (!v->pending_valid && changed))
+            v->awaiting = FALSE;
+        /* A delayed mixer update must not pull the slider back from under the
+         * pointer or erase a newer change waiting for its commit. */
+        if (!(gtk_widget_get_state_flags(GTK_WIDGET(range)) & GTK_STATE_FLAG_ACTIVE) &&
+            !(v->pending_valid && (feedback || !changed))) {
+            volume_cancel(v);
+            v->pending_valid = FALSE;
+            if (fabs(gtk_range_get_value(range) - value) > VOLUME_STEP_EPSILON)
+                gtk_range_set_value(range, value);
+        }
+    } else if (fabs(gtk_range_get_value(range) - n->volume) > VOLUME_STEP_EPSILON) {
         gtk_range_set_value(range, n->volume);
+    }
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(mute), n->muted);
     gtk_button_set_icon_name(GTK_BUTTON(mute), kind != ANDESITE_AUDIO_INPUT ? andesite_volume_icon(n->volume, n->muted) :
                              n->muted ? "microphone-disabled-symbolic" : "audio-input-microphone-symbolic");
@@ -73,6 +151,11 @@ static void add_node(Sound *s, AdwPreferencesGroup *group, const AndesiteAudioNo
     gtk_accessible_update_property(GTK_ACCESSIBLE(scale), GTK_ACCESSIBLE_PROPERTY_LABEL, "Volume", -1);
     g_object_set_data(G_OBJECT(mute), "id", GUINT_TO_POINTER(n->id));
     g_object_set_data(G_OBJECT(scale), "id", GUINT_TO_POINTER(n->id));
+    Volume *v = g_new0(Volume, 1);
+    v->id = n->id;
+    g_object_set_data_full(G_OBJECT(scale), "volume", v, volume_free);
+    g_signal_connect(scale, "unmap", G_CALLBACK(volume_flush), v);
+    g_signal_connect(scale, "destroy", G_CALLBACK(volume_flush), v);
     g_object_set_data(G_OBJECT(row), "mute", mute);
     g_object_set_data(G_OBJECT(row), "range", scale);
     g_object_set_data(G_OBJECT(row), "id", GUINT_TO_POINTER(n->id));
