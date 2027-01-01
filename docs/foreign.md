@@ -17,25 +17,57 @@ about 3 ms at the start of a session ([What it costs](#what-it-costs)).
 * **A `.deb` file** opens in Software, which shows what it is and what else it needs.
 * **An AppImage** opens in Software the first time, with a warning that nobody has checked it.
   *Add to Start* unpacks it. From then on a double click on the file starts it at once.
-* **Another downloaded program** runs when its libraries are here: `quarry install debian-runtime`
-  gets those that most need, and so does the first AppImage.
+* **Another downloaded x86-64 program** may run when its required libraries are available:
+  `doas quarry install debian-runtime` installs common ones. Software offers the runtime
+  when its runtime check reports it missing; it is not a guarantee that every program will work.
 
-On the command line:
+From a normal user's terminal, install and refresh the optional catalogue. Commands that
+change system packages use `doas quarry`; the catalogue search and info commands do not:
 
 ```sh
-quarry install quarry-debian && quarry sync
+doas quarry install quarry-debian && doas quarry sync
 quarry-debian search paint          # look through Debian's packages
 quarry-debian info debian-gimp      # what it is, and what else it needs
-quarry install debian-gimp ./downloaded.deb
-quarry upgrade                      # updates Debian's packages too
+doas quarry install debian-gimp
+```
+
+For a downloaded `.deb` file from a source you trust, inspect its information first.
+This does not authenticate the local file. Install it only if you want it:
+
+```sh
+quarry-debian info ./downloaded.deb
+doas quarry install ./downloaded.deb
+```
+
+To add a trusted AppImage from the command line, install its common runtime first.
+Unlike Software's guided installation, `andesite-appimage add` does not install that
+runtime for you. Run the add command as your normal user, not with `doas`:
+
+```sh
+doas quarry install debian-runtime
 andesite-appimage add Joplin.AppImage
 ```
 
 Updates are downloaded and prepared when they are found, by the daily check for updates or by
-`quarry sync`, and wait on the *Updates* page like all others.
+`doas quarry sync`, and wait on the *Updates* page like all others. `doas quarry upgrade`
+updates native and catalogue packages; an imported local `.deb` does not acquire a trusted
+vendor update source just by being imported.
 
-`/etc/quarry-debian.conf` chooses the distribution: `debian-13` or `ubuntu-26.04`. Both put their
-libraries in the same directory, so there is one at a time.
+The default source is Debian 13 (`debian-13`, main); Ubuntu 26.04 (`ubuntu-26.04`,
+main and universe) is another catalogue source in `/etc/quarry-debian.conf`. The current
+catalogue and local `.deb` importer accept `amd64` and architecture-independent `all`
+packages. Other architectures are not supported by this importer, and an accepted
+package may still need dependencies that are unavailable. The downloaded-program
+launcher also checks for x86-64 ELF. Prefer packages built for the configured
+distribution and release.
+
+Both distributions put their libraries in the same directory, so do not mix them.
+Before changing the configuration, use `quarry list` to identify all installed
+`debian-` packages. Remove them, including their runtime, using the package manager;
+review the removals (see [Quarry](quarry.md#everyday-use)). Do not remove library files
+by hand. Existing AppImages may need the runtime installed again. After the change,
+run `doas quarry sync` to obtain the new catalogue before installing or importing
+more programs.
 
 ## How it works
 
