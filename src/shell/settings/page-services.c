@@ -1,47 +1,90 @@
 #include "settings.h"
 
-static void reload(GVariant *params, gpointer group);
+typedef struct {
+    GCancellable *loads, *actions;
+    guint serial;
+} Services;
 
 typedef struct { GtkWidget *owner; char *name; } Ctx;
+typedef struct { GWeakRef group; } CallCtx;
+typedef struct { GWeakRef group; guint serial; } Load;
+
+static void services_free(gpointer p)
+{
+    Services *s = p;
+    g_cancellable_cancel(s->loads);
+    g_cancellable_cancel(s->actions);
+    g_clear_object(&s->loads);
+    g_clear_object(&s->actions);
+    g_free(s);
+}
+
+static Services *services_of(GtkWidget *group)
+{
+    return g_object_get_data(G_OBJECT(group), "services");
+}
+
+static void reload(GtkWidget *group);
+
 static void ctx_free(gpointer p, GClosure *c) { Ctx *x = p; g_free(x->name); g_free(x); }
 
-static void on_changed(GObject *source, GAsyncResult *result, gpointer group)
+static void on_changed(GObject *source, GAsyncResult *result, gpointer data)
 {
+    CallCtx *c = data;
+    g_autoptr(GtkWidget) group = g_weak_ref_get(&c->group);
+    g_weak_ref_clear(&c->group);
+    g_free(c);
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!group)
+        return;
     g_autofree char *text = andesite_error_text(error);
     if (text)
         andesite_toast(group, "%s", text);
     if (!reply)
-        reload(NULL, group);
-    g_object_unref(group);
+        reload(group);
 }
 
 static void on_enabled(AdwSwitchRow *row, GParamSpec *pspec, Ctx *x)
 {
+    Services *s = services_of(x->owner);
+    if (!s)
+        return;
     g_autofree char *reason = g_strdup_printf("Change whether %s starts with the system", x->name);
-    andesite_call("Services", "SetEnabled", g_variant_new("(sb)", x->name, adw_switch_row_get_active(row)), reason, NULL,
-                  on_changed, g_object_ref(x->owner));
+    CallCtx *c = g_new0(CallCtx, 1);
+    g_weak_ref_init(&c->group, G_OBJECT(x->owner));
+    andesite_call("Services", "SetEnabled", g_variant_new("(sb)", x->name, adw_switch_row_get_active(row)), reason, s->actions,
+                  on_changed, c);
 }
 
 static void on_start_stop(GtkButton *button, Ctx *x)
 {
+    Services *s = services_of(x->owner);
+    if (!s)
+        return;
     const char *method = g_object_get_data(G_OBJECT(button), "method");
     g_autofree char *reason = g_strdup_printf("%s the service %s", method, x->name);
-    andesite_call("Services", method, g_variant_new("(s)", x->name), reason, NULL, on_changed, g_object_ref(x->owner));
+    CallCtx *c = g_new0(CallCtx, 1);
+    g_weak_ref_init(&c->group, G_OBJECT(x->owner));
+    andesite_call("Services", method, g_variant_new("(s)", x->name), reason, s->actions, on_changed, c);
 }
 
 static void on_logs_ready(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GtkWidget) button = data;
+    CallCtx *c = data;
+    g_autoptr(GtkWidget) group = g_weak_ref_get(&c->group);
+    g_weak_ref_clear(&c->group);
+    g_free(c);
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
     g_autofree char *message = andesite_error_text(error);
     if (!reply) {
         if (message)
-            andesite_toast(button, "%s", message);
+            andesite_toast(group, "%s", message);
         return;
     }
+    if (!group || !gtk_widget_get_root(group))
+        return;
     const char *text;
     g_variant_get(reply, "(&s)", &text);
     AdwDialog *dialog = adw_dialog_new();
@@ -59,12 +102,17 @@ static void on_logs_ready(GObject *source, GAsyncResult *result, gpointer data)
     adw_dialog_set_content_width(dialog, 720);
     adw_dialog_set_content_height(dialog, 480);
     adw_dialog_set_child(dialog, view);
-    adw_dialog_present(dialog, button);
+    adw_dialog_present(dialog, group);
 }
 
 static void on_logs(GtkButton *button, Ctx *x)
 {
-    andesite_call("Services", "Logs", g_variant_new("(s)", x->name), "Read the log of a service", NULL, on_logs_ready, g_object_ref(button));
+    Services *s = services_of(x->owner);
+    if (!s)
+        return;
+    CallCtx *c = g_new0(CallCtx, 1);
+    g_weak_ref_init(&c->group, G_OBJECT(x->owner));
+    andesite_call("Services", "Logs", g_variant_new("(s)", x->name), "Read the log of a service", s->actions, on_logs_ready, c);
 }
 
 static gulong connect_ctx(gpointer object, const char *signal, GCallback cb, GtkWidget *owner, const char *name)
@@ -115,13 +163,58 @@ static void fill(GtkWidget *owner, GVariant *list)
     }
 }
 
-static void reload(GVariant *params, gpointer group) { load_list(group, "Services", "ListServices", fill); }
+static void on_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Load *load = data;
+    g_autoptr(GtkWidget) group = g_weak_ref_get(&load->group);
+    guint serial = load->serial;
+    g_weak_ref_clear(&load->group);
+    g_free(load);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!group)
+        return;
+    Services *s = services_of(group);
+    if (!s || serial != s->serial)
+        return;
+    if (reply) {
+        g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
+        fill(group, list);
+    } else {
+        g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_array(G_VARIANT_TYPE_VARDICT, NULL, 0));
+        g_autofree char *text = andesite_error_text(error);
+        if (text)
+            g_message("%s", text);
+        fill(group, none);
+    }
+}
+
+static void reload(GtkWidget *group)
+{
+    Services *s = services_of(group);
+    if (!s)
+        return;
+    s->serial++;
+    g_cancellable_cancel(s->loads);
+    g_clear_object(&s->loads);
+    s->loads = g_cancellable_new();
+    Load *load = g_new0(Load, 1);
+    g_weak_ref_init(&load->group, G_OBJECT(group));
+    load->serial = s->serial;
+    andesite_call("Services", "ListServices", NULL, NULL, s->loads, on_loaded, load);
+}
+
+static void on_changed_signal(GVariant *params, gpointer group) { reload(group); }
 
 GtkWidget *page_services_new(void)
 {
     AdwPreferencesPage *page = page_new();
     AdwPreferencesGroup *group = group_new(page, NULL, "Programs that run in the background for the whole system.");
-    andesite_on_signal("Services", "ServicesChanged", group, reload, group);
-    reload(NULL, group);
+    Services *s = g_new0(Services, 1);
+    s->loads = g_cancellable_new();
+    s->actions = g_cancellable_new();
+    g_object_set_data_full(G_OBJECT(group), "services", s, services_free);
+    andesite_on_signal("Services", "ServicesChanged", group, on_changed_signal, group);
+    reload(GTK_WIDGET(group));
     return GTK_WIDGET(page);
 }

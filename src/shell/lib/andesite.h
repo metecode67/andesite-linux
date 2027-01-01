@@ -100,6 +100,8 @@ gboolean andesite_launch(const char *desktop_id, const char *uri);
  * of a page has an icon. A match is every word of the text starting a word of the entry. */
 typedef struct { const char *page, *title, *keywords, *icon; } AndesiteSettingsEntry;
 const AndesiteSettingsEntry *andesite_settings_index(void);
+/* Match GLib-folded query tokens: 2 for title, 1 for title/keywords, 0 for no match. */
+int andesite_settings_match_score(const AndesiteSettingsEntry *entry, char *const *words);
 gboolean andesite_settings_matches(const AndesiteSettingsEntry *entry, const char *text);
 
 /* --- Widgets and text ----------------------------------------------------- */

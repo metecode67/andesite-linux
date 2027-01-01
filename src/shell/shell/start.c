@@ -5,6 +5,7 @@
 #include "start-query.h"
 
 static Panel *panel, *run_panel;
+static void all_reset(void), all_show(void), all_stop(void);
 static GtkWidget *entry, *stack, *pins, *recent, *recent_title, *all_list, *results, *all_button;
 static GtkWidget *person, *person_name;
 static GtkWidget *sections[RESULT_COMMAND + 1];
@@ -290,6 +291,10 @@ static void on_search(GtkEditable *e, gpointer data)
     if (!*text) {
         start_query_clear(&query);
         gtk_stack_set_visible_child_name(GTK_STACK(stack), form == LAUNCHER ? "all" : "home");
+        if (form == LAUNCHER)
+            all_show();
+        else
+            all_stop();
         gtk_widget_set_visible(all_button, TRUE);
         return;
     }
@@ -299,6 +304,7 @@ static void on_search(GtkEditable *e, gpointer data)
     if (!pending)
         return; /* Enter was faster than the delay of search-changed */
     gtk_stack_set_visible_child_name(GTK_STACK(stack), "results");
+    all_stop();
     gtk_widget_set_visible(all_button, FALSE);
     search_run(text, pending, on_results, GUINT_TO_POINTER(query.generation));
 }
@@ -324,6 +330,11 @@ static GtkWidget *app_tile(GDesktopAppInfo *app, int size)
     GtkWidget *label = gtk_label_new(g_app_info_get_display_name(G_APP_INFO(app)));
     apps_set_image(GTK_IMAGE(image), app);
     gtk_image_set_pixel_size(GTK_IMAGE(image), size);
+    gtk_widget_set_valign(box, GTK_ALIGN_START);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+    gtk_label_set_lines(GTK_LABEL(label), 2);
     gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
     gtk_label_set_max_width_chars(GTK_LABEL(label), size > 44 ? 14 : 11);
     gtk_box_append(GTK_BOX(box), image);
@@ -357,26 +368,82 @@ static void fill_pins(gpointer data)
         gtk_grid_attach(GTK_GRID(pins), gtk_label_new(NULL), c, 0, 1, 1);
 }
 
-static void fill_all(gpointer data)
+/* The all-programs grid is built only when it is shown, a few rows at a time, and dropped
+ * when the panel closes. With several hundred apps, building and realizing every tile up
+ * front delayed the shell start and every Start opening, even while the page was hidden. */
+static GtkWidget *all_grid;
+static guint all_next, all_idle;
+enum { ALL_CHUNK = 42, ALL_PAUSE_MS = 5 };
+
+static gboolean all_visible(void)
 {
-    GtkWidget *grid = gtk_grid_new();
-    gboolean large = andesite_is_dock_style();
-    int n = 0, columns = large ? 7 : 6;
-    gtk_grid_set_column_homogeneous(GTK_GRID(grid), TRUE);
-    if (large) {
-        gtk_widget_set_halign(grid, GTK_ALIGN_CENTER);
-        gtk_grid_set_column_spacing(GTK_GRID(grid), 22);
-        gtk_grid_set_row_spacing(GTK_GRID(grid), 18);
-    }
+    return start_is_open() && g_str_equal(gtk_stack_get_visible_child_name(GTK_STACK(stack)), "all");
+}
+
+static void all_stop(void)
+{
+    g_clear_handle_id(&all_idle, g_source_remove);
+}
+
+static void all_reset(void)
+{
+    all_stop();
+    all_grid = NULL;
+    all_next = 0;
     clear(all_list);
+}
+
+static void all_chunk(void)
+{
     GPtrArray *apps = apps_all();
-    for (guint i = 0; i < apps->len; i++, n++)
-        gtk_grid_attach(GTK_GRID(grid), app_tile(apps->pdata[i], large ? 72 : 44), n % columns, n / columns, 1, 1);
-    gtk_box_append(GTK_BOX(all_list), grid);
+    gboolean large = andesite_is_dock_style();
+    int columns = large ? 7 : 6;
+    if (!all_grid) {
+        all_grid = gtk_grid_new();
+        gtk_grid_set_column_homogeneous(GTK_GRID(all_grid), TRUE);
+        if (large) {
+            gtk_grid_set_column_spacing(GTK_GRID(all_grid), 4);
+            gtk_grid_set_row_spacing(GTK_GRID(all_grid), 12);
+        }
+        gtk_box_append(GTK_BOX(all_list), all_grid);
+    }
+    guint end = MIN(all_next + ALL_CHUNK, apps->len);
+    for (; all_next < end; all_next++)
+        gtk_grid_attach(GTK_GRID(all_grid), app_tile(apps->pdata[all_next], large ? 72 : 44),
+                        all_next % columns, all_next / columns, 1, 1);
+}
+
+static gboolean all_more(gpointer data)
+{
+    if (!all_visible()) {
+        all_idle = 0;
+        return G_SOURCE_REMOVE;
+    }
+    all_chunk();
+    if (all_next < apps_all()->len)
+        return G_SOURCE_CONTINUE;
+    all_idle = 0;
+    return G_SOURCE_REMOVE;
+}
+
+/* Show the page now: the first rows right away, the rest a frame apart. */
+static void all_show(void)
+{
+    if (!all_grid)
+        all_chunk();
+    if (all_next < apps_all()->len && !all_idle)
+        all_idle = g_timeout_add(ALL_PAUSE_MS, all_more, NULL);
+}
+
+static void on_apps(gpointer data)
+{
+    all_reset();
+    if (all_visible())
+        all_show();
 }
 
 static void on_pins(GSettings *s, const char *key, gpointer data) { fill_pins(NULL); }
-static void on_style(GSettings *s, const char *key, gpointer data) { panel_close(panel); fill_all(NULL); }
+static void on_style(GSettings *s, const char *key, gpointer data) { all_reset(); panel_close(panel); }
 
 static void on_recent(GtkButton *b, gpointer data) { open_path(g_object_get_data(G_OBJECT(b), "target")); }
 
@@ -414,6 +481,10 @@ static void on_all(GtkButton *b, gpointer data)
     gboolean all = !g_str_equal(gtk_stack_get_visible_child_name(GTK_STACK(stack)), "all");
     gtk_stack_set_visible_child_name(GTK_STACK(stack), all ? "all" : "home");
     gtk_button_set_label(b, all ? "Back" : "All apps");
+    if (all)
+        all_show();
+    else
+        all_stop();
 }
 
 /* --- Footer --------------------------------------------------------------- */
@@ -461,20 +532,45 @@ static GtkWidget *footer_button(const char *icon, const char *tip, GCallback fn)
 
 /* --- Building ------------------------------------------------------------- */
 
-static GtkWidget *scrolled(GtkWidget *child)
+static GtkWidget *scrolled(GtkWidget *child, int max_width)
 {
     GtkWidget *s = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(s), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    if (max_width) {
+        GtkWidget *clamp = adw_clamp_new();
+        adw_clamp_set_maximum_size(ADW_CLAMP(clamp), max_width);
+        adw_clamp_set_tightening_threshold(ADW_CLAMP(clamp), max_width);
+        adw_clamp_set_child(ADW_CLAMP(clamp), child);
+        child = clamp;
+    }
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(s), child);
     return s;
 }
 
+/* A size request would make these dimensions a minimum, pushing the footer
+ * off a short screen. Let GTK fit the card around the taskbar and its CSS
+ * margins, giving the remaining height to the scrolling part. */
+static void measure_start(GtkWidget *bin, GtkOrientation axis, int for_size, int *minimum, int *natural,
+                          int *min_baseline, int *nat_baseline)
+{
+    gtk_widget_measure(adw_bin_get_child(ADW_BIN(bin)), axis, for_size, minimum, natural, min_baseline, nat_baseline);
+    if (form == START)
+        *natural = MAX(*minimum, axis == GTK_ORIENTATION_HORIZONTAL ? 664 : 640);
+    else if (form == SEARCH && axis == GTK_ORIENTATION_HORIZONTAL)
+        *natural = MAX(*minimum, 620);
+}
+
+static void allocate_start(GtkWidget *bin, int width, int height, int baseline)
+{
+    gtk_widget_allocate(adw_bin_get_child(ADW_BIN(bin)), width, height, baseline, NULL);
+}
+
 static void shape(GtkWidget *window, GtkWidget *card)
 {
-    static const struct { const char *class; int width, height, entry_width; GtkAlign align, valign, entry; } forms[] = {
-        [START] = { NULL, 664, 640, -1, GTK_ALIGN_CENTER, GTK_ALIGN_END, GTK_ALIGN_FILL },
-        [LAUNCHER] = { "launcher", -1, -1, 320, GTK_ALIGN_FILL, GTK_ALIGN_FILL, GTK_ALIGN_CENTER },
-        [SEARCH] = { "spotlight", 620, -1, -1, GTK_ALIGN_CENTER, GTK_ALIGN_START, GTK_ALIGN_FILL } };
+    static const struct { const char *class; int entry_width; GtkAlign align, valign, entry; } forms[] = {
+        [START] = { NULL, -1, GTK_ALIGN_CENTER, GTK_ALIGN_END, GTK_ALIGN_FILL },
+        [LAUNCHER] = { "launcher", 320, GTK_ALIGN_FILL, GTK_ALIGN_FILL, GTK_ALIGN_CENTER },
+        [SEARCH] = { "spotlight", -1, GTK_ALIGN_CENTER, GTK_ALIGN_START, GTK_ALIGN_FILL } };
     if (forms[form].class)
         gtk_widget_add_css_class(window, forms[form].class);
     gtk_widget_remove_css_class(card, "from-top");
@@ -483,7 +579,6 @@ static void shape(GtkWidget *window, GtkWidget *card)
         gtk_widget_set_margin_top(card, MENUBAR_HEIGHT);
         gtk_widget_set_margin_bottom(card, dock_zone());
     }
-    gtk_widget_set_size_request(gtk_widget_get_parent(body), forms[form].width, forms[form].height);
     gtk_widget_set_halign(card, forms[form].align);
     gtk_widget_set_valign(card, forms[form].valign);
     gtk_widget_set_halign(entry, forms[form].entry);
@@ -494,12 +589,11 @@ static void shape(GtkWidget *window, GtkWidget *card)
     gtk_stack_set_vhomogeneous(GTK_STACK(stack), form != SEARCH);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(results_scroll), form == SEARCH);
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(results_scroll), form == SEARCH ? 420 : -1);
-    gtk_widget_set_halign(results, form == LAUNCHER ? GTK_ALIGN_CENTER : GTK_ALIGN_FILL);
-    gtk_widget_set_size_request(results, form == LAUNCHER ? 620 : -1, -1);
 }
 
 static void on_opened(gpointer p)
 {
+    all_reset();
     shape(GTK_WIDGET(panel_window(panel)), gtk_window_get_child(panel_window(panel)));
     gtk_editable_set_text(GTK_EDITABLE(entry), "");
     gtk_stack_set_visible_child_name(GTK_STACK(stack), form == LAUNCHER ? "all" : "home");
@@ -510,10 +604,13 @@ static void on_opened(gpointer p)
     g_autofree char *align = g_settings_get_string(andesite_settings(), "taskbar-align");
     if (form == START && g_str_equal(align, "left"))
         gtk_widget_set_halign(gtk_window_get_child(panel_window(panel)), GTK_ALIGN_START);
+    if (form == LAUNCHER)
+        all_show();
 }
 
 static void on_closed(gpointer p)
 {
+    all_reset();
     gtk_search_entry_set_key_capture_widget(GTK_SEARCH_ENTRY(entry), NULL);
     start_query_clear(&query);
 }
@@ -610,10 +707,10 @@ void start_init(void)
     gtk_grid_set_column_homogeneous(GTK_GRID(recent), TRUE);
     gtk_grid_set_column_spacing(GTK_GRID(recent), 6);
     gtk_box_append(GTK_BOX(home), recent);
-    gtk_stack_add_named(GTK_STACK(stack), scrolled(home), "home");
+    gtk_stack_add_named(GTK_STACK(stack), scrolled(home, 0), "home");
 
     all_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_stack_add_named(GTK_STACK(stack), scrolled(all_list), "all");
+    gtk_stack_add_named(GTK_STACK(stack), scrolled(all_list, 960), "all");
 
     results = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     static const ResultKind order[] = { RESULT_CALC, RESULT_APP, RESULT_SETTING, RESULT_FILE, RESULT_PACKAGE, RESULT_COMMAND };
@@ -622,7 +719,8 @@ void start_init(void)
         gtk_box_append(GTK_BOX(results), sections[order[i]]);
     }
     start_query_bind(&query, GTK_SEARCH_ENTRY(entry), results);
-    results_scroll = scrolled(results);
+    /* The hidden results page contributes to the launcher's minimum width. */
+    results_scroll = scrolled(results, 620);
     gtk_stack_add_named(GTK_STACK(stack), results_scroll, "results");
     gtk_box_append(GTK_BOX(body), stack);
     gtk_box_append(GTK_BOX(root), body);
@@ -632,6 +730,7 @@ void start_init(void)
     gtk_widget_add_css_class(footer, "footer");
     person = adw_avatar_new(28, g_get_user_name(), TRUE);
     person_name = gtk_label_new(g_get_user_name());
+    gtk_label_set_ellipsize(GTK_LABEL(person_name), PANGO_ELLIPSIZE_END);
     gtk_box_append(GTK_BOX(line), person);
     gtk_box_append(GTK_BOX(line), person_name);
     gtk_button_set_child(GTK_BUTTON(me), line);
@@ -650,9 +749,12 @@ void start_init(void)
     gtk_box_append(GTK_BOX(footer), footer_button("system-shutdown-symbolic", "Power", G_CALLBACK(on_power)));
     gtk_box_append(GTK_BOX(root), footer);
 
-    panel = panel_new("start", "Start", root, GTK_ALIGN_CENTER, GTK_ALIGN_END, on_opened, on_closed);
+    GtkWidget *bin = adw_bin_new();
+    adw_bin_set_child(ADW_BIN(bin), root);
+    gtk_widget_set_layout_manager(bin, gtk_custom_layout_new(NULL, measure_start, allocate_start));
+    panel = panel_new("start", "Start", bin, GTK_ALIGN_CENTER, GTK_ALIGN_END, on_opened, on_closed);
     apps_watch(NULL, fill_pins, NULL);
-    apps_watch(NULL, fill_all, NULL);
+    apps_watch(NULL, on_apps, NULL);
     g_signal_connect(andesite_settings(), "changed::start-pins", G_CALLBACK(on_pins), NULL);
     g_signal_connect(andesite_settings(), "changed::desktop-style", G_CALLBACK(on_style), NULL);
     load_person();

@@ -81,8 +81,97 @@ GtkWidget *row_choice(AdwPreferencesGroup *group, const char *title, const char 
     return row;
 }
 
-static gboolean int_get(GValue *value, GVariant *v, gpointer data) { g_value_set_double(value, g_variant_get_int32(v)); return TRUE; }
-static GVariant *int_set(const GValue *value, const GVariantType *t, gpointer data) { return g_variant_new_int32((int)lround(g_value_get_double(value))); }
+#define SLIDER_COMMIT_MS 100
+
+typedef struct {
+    GSettings *settings;
+    GtkAdjustment *adjustment;
+    char *key;
+    double pending;
+    guint timer;
+    gulong moved_handler;
+    gulong changed_handler;
+    gboolean pending_valid;
+    gboolean is_int;
+    gboolean syncing;
+} Slider;
+
+static void slider_write(Slider *s)
+{
+    if (!s->pending_valid)
+        return;
+    s->pending_valid = FALSE;
+    if (s->is_int) {
+        int value = (int)lround(s->pending);
+        if (g_settings_get_int(s->settings, s->key) != value) {
+            s->syncing = TRUE;
+            g_settings_set_int(s->settings, s->key, value);
+            s->syncing = FALSE;
+        }
+    } else {
+        double value = s->pending;
+        if (g_settings_get_double(s->settings, s->key) != value) {
+            s->syncing = TRUE;
+            g_settings_set_double(s->settings, s->key, value);
+            s->syncing = FALSE;
+        }
+    }
+}
+
+static gboolean slider_commit(gpointer data)
+{
+    Slider *s = data;
+    s->timer = 0;
+    slider_write(s);
+    return G_SOURCE_REMOVE;
+}
+
+static void slider_moved(GtkAdjustment *adjustment, Slider *s)
+{
+    if (s->syncing)
+        return;
+    s->pending = gtk_adjustment_get_value(adjustment);
+    s->pending_valid = TRUE;
+    if (s->timer)
+        g_source_remove(s->timer);
+    s->timer = g_timeout_add(SLIDER_COMMIT_MS, slider_commit, s);
+}
+
+static void slider_changed(GSettings *settings, const char *key, gpointer data)
+{
+    Slider *s = data;
+    (void)settings;
+    (void)key;
+    if (s->syncing)
+        return;
+    if (s->timer) {
+        g_source_remove(s->timer);
+        s->timer = 0;
+    }
+    s->pending_valid = FALSE;
+    double value = s->is_int ? g_settings_get_int(s->settings, s->key) : g_settings_get_double(s->settings, s->key);
+    s->syncing = TRUE;
+    gtk_adjustment_set_value(s->adjustment, value);
+    s->syncing = FALSE;
+}
+
+static void slider_free(gpointer data)
+{
+    Slider *s = data;
+    if (s->timer) {
+        g_source_remove(s->timer);
+        s->timer = 0;
+    }
+    if (s->changed_handler)
+        g_signal_handler_disconnect(s->settings, s->changed_handler);
+    if (s->moved_handler)
+        g_signal_handler_disconnect(s->adjustment, s->moved_handler);
+    slider_write(s);
+    g_clear_object(&s->settings);
+    g_clear_object(&s->adjustment);
+    g_free(s->key);
+    g_free(s);
+}
 
 GtkWidget *row_slider(AdwPreferencesGroup *group, const char *title, const char *subtitle, const char *key,
                       double min, double max, double step, const char *low_icon, const char *high_icon)
@@ -91,6 +180,8 @@ GtkWidget *row_slider(AdwPreferencesGroup *group, const char *title, const char 
     GtkAdjustment *adjustment = gtk_adjustment_new(min, min, max, step, step * 5, 0);
     GtkWidget *scale = gtk_scale_new(GTK_ORIENTATION_HORIZONTAL, adjustment);
     g_autoptr(GVariant) now = g_settings_get_value(andesite_settings(), key);
+    gboolean is_int = g_variant_is_of_type(now, G_VARIANT_TYPE_INT32);
+    double initial = is_int ? (double)g_variant_get_int32(now) : g_variant_get_double(now);
 
     row_text(row, title, subtitle);
     gtk_widget_set_size_request(scale, 240, -1);
@@ -101,10 +192,17 @@ GtkWidget *row_slider(AdwPreferencesGroup *group, const char *title, const char 
     adw_action_row_add_suffix(ADW_ACTION_ROW(row), scale);
     if (high_icon)
         adw_action_row_add_suffix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name(high_icon));
-    if (g_variant_is_of_type(now, G_VARIANT_TYPE_INT32))
-        g_settings_bind_with_mapping(andesite_settings(), key, adjustment, "value", G_SETTINGS_BIND_DEFAULT, int_get, int_set, NULL, NULL);
-    else
-        g_settings_bind(andesite_settings(), key, adjustment, "value", G_SETTINGS_BIND_DEFAULT);
+
+    gtk_adjustment_set_value(adjustment, initial);
+    Slider *s = g_new0(Slider, 1);
+    s->settings = g_object_ref(andesite_settings());
+    s->adjustment = g_object_ref(adjustment);
+    s->key = g_strdup(key);
+    s->is_int = is_int;
+    s->moved_handler = g_signal_connect(adjustment, "value-changed", G_CALLBACK(slider_moved), s);
+    g_autofree char *changed = g_strdup_printf("changed::%s", key);
+    s->changed_handler = g_signal_connect(s->settings, changed, G_CALLBACK(slider_changed), s);
+    g_object_set_data_full(G_OBJECT(row), "slider", s, slider_free);
     adw_preferences_group_add(group, row);
     return row;
 }

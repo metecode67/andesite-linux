@@ -249,7 +249,8 @@ class SettingsTaskbar(unittest.TestCase):
         page = PAGE.read_text().replace('#include "settings.h"\n', "", 1)
         rows = ROWS.read_text()
         start = rows.index("typedef struct { char *key; char **values; gboolean is_int; } Choice;")
-        end = rows.index("static gboolean int_get", start)
+        choice = rows.index("GtkWidget *row_choice(", start)
+        end = rows.index("\n}", choice) + 2
         harness = root / "taskbar.c"
         harness.write_text(STUBS + rows[start:end] + "\n" + page + "\n" + MAIN)
         cls.binary = root / "taskbar"
