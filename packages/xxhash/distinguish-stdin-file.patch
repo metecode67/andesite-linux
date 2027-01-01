@@ -1,0 +1,16 @@
+Distinguish a real file named stdin from the reserved standard-input name in checksum manifests.
+
+--- a/cli/xxhsum.c
++++ b/cli/xxhsum.c
+@@ -443,6 +443,11 @@ static LineStatus XSUM_hashFile(const ch
+         if (hashStatus != LineStatus_hashOk) return hashStatus;
+     }
+ 
++    /* In checksum lists, "stdin" is reserved for the input stream.
++     * Keep a regular file named "stdin" distinct from that sentinel. */
++    if (fileName != stdinFileName && strcmp(fileName, stdinFileName) == 0)
++        fileName = "./stdin";
++
+     /* display Hash value in selected format */
+     switch(hashType)
+     {
