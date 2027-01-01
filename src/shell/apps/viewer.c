@@ -634,6 +634,23 @@ static int by_name(gconstpointer a, gconstpointer b)
   return strcmp(x->key, y->key);
 }
 
+/* Only formats the installed GdkPixbuf loaders can actually decode. */
+static GHashTable *pixbuf_mime_types(void)
+{
+  GHashTable *types = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  GSList *formats = gdk_pixbuf_get_formats();
+  for (GSList *l = formats; l; l = l->next) {
+    GdkPixbufFormat *format = l->data;
+    if (gdk_pixbuf_format_is_disabled(format))
+      continue;
+    g_auto(GStrv) mimes = gdk_pixbuf_format_get_mime_types(format);
+    for (char **m = mimes; m && *m; m++)
+      g_hash_table_add(types, g_strdup(*m));
+  }
+  g_slist_free(formats);
+  return types;
+}
+
 /* Only the worker touches the list until it is sorted and the position of
  * the opened picture is known. Build each natural sort key just once. */
 static void folder_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -644,10 +661,11 @@ static void folder_thread(GTask *task, gpointer source, gpointer data, GCancella
     "standard::name,standard::is-hidden,standard::content-type", 0, cancel, NULL) : NULL;
   g_autoptr(GArray) pictures = g_array_new(FALSE, FALSE, sizeof(Picture));
   g_array_set_clear_func(pictures, clear_picture);
+  g_autoptr(GHashTable) supported = pixbuf_mime_types();
   GFileInfo *info;
   while (en && (info = g_file_enumerator_next_file(en, cancel, NULL))) {
     const char *type = g_file_info_get_content_type(info);
-    if (type && g_str_has_prefix(type, "image/") && !g_file_info_get_is_hidden(info)) {
+    if (type && g_hash_table_contains(supported, type) && !g_file_info_get_is_hidden(info)) {
       const char *name = g_file_info_get_name(info);
       g_autofree char *shown = g_filename_display_name(name);
       Picture p = { g_strdup(name), g_utf8_collate_key_for_filename(shown, -1) };
@@ -808,7 +826,7 @@ static void act_open(GSimpleAction *a, GVariant *p, gpointer data)
   Viewer *v = data;
   g_autoptr(GtkFileDialog) d = gtk_file_dialog_new();
   g_autoptr(GtkFileFilter) f = gtk_file_filter_new();
-  gtk_file_filter_add_mime_type(f, "image/*");
+  gtk_file_filter_add_pixbuf_formats(f);
   gtk_file_filter_set_name(f, "Pictures");
   gtk_file_dialog_set_default_filter(d, f);
   if (v->file) {

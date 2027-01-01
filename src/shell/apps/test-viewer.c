@@ -34,6 +34,59 @@ static gboolean make_png(const char *path, int width, int height)
   return ok;
 }
 
+static void test_folder_formats(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerFormats", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-formats-XXXXXX", NULL);
+  g_autofree char *png = g_build_filename(dir, "photo.png", NULL);
+  g_assert_true(make_png(png, 2, 3));
+  g_autoptr(GHashTable) supported = pixbuf_mime_types();
+  static const struct { const char *name, *data; } candidates[] = {
+    { "diagram.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"/>" },
+    { "photo.avif", "not decodable by this GdkPixbuf" },
+    { "photo.heic", "not decodable by this GdkPixbuf" },
+    { "photo.jxl", "not decodable by this GdkPixbuf" },
+  };
+  g_autofree char *unsupported = NULL;
+  for (guint i = 0; i < G_N_ELEMENTS(candidates); i++) {
+    g_autofree char *path = g_build_filename(dir, candidates[i].name, NULL);
+    g_assert_true(g_file_set_contents(path, candidates[i].data, -1, NULL));
+    g_autoptr(GFile) file = g_file_new_for_path(path);
+    g_autoptr(GFileInfo) info = g_file_query_info(file, "standard::content-type", G_FILE_QUERY_INFO_NONE, NULL, NULL);
+    const char *type = info ? g_file_info_get_content_type(info) : NULL;
+    if (type && g_str_has_prefix(type, "image/") && !g_hash_table_contains(supported, type)) {
+      unsupported = g_steal_pointer(&path);
+      break;
+    }
+    g_assert_cmpint(g_unlink(path), ==, 0);
+  }
+  if (!unsupported) {
+    g_assert_cmpint(g_unlink(png), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+    g_test_skip("no candidate image MIME type is unsupported by this host's GdkPixbuf");
+    return;
+  }
+
+  g_autoptr(GFile) first = g_file_new_for_path(png);
+  Viewer *v = viewer_new(GTK_APPLICATION(app));
+  open_file(v, first);
+  wait_load(v);
+  g_assert_cmpuint(v->files->len, ==, 1);
+  g_assert_cmpstr(v->files->pdata[0], ==, "photo.png");
+  g_assert_cmpint(v->index, ==, 0);
+  g_assert_nonnull(v->canvas->texture);
+  g_assert_false(gtk_widget_get_visible(v->previous));
+  g_assert_false(gtk_widget_get_visible(v->next));
+
+  gtk_window_destroy(GTK_WINDOW(v->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_cmpint(g_unlink(png), ==, 0);
+  g_assert_cmpint(g_unlink(unsupported), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void test_navigation(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewer", G_APPLICATION_NON_UNIQUE);
@@ -490,6 +543,7 @@ int main(int argc, char **argv)
   g_test_init(&argc, &argv, NULL);
   adw_init();
   g_test_add_func("/viewer/folder-scan", test_folder_scan);
+  g_test_add_func("/viewer/folder-formats", test_folder_formats);
   g_test_add_func("/viewer/navigation", test_navigation);
   g_test_add_func("/viewer/broken-image", test_broken_image);
   g_test_add_func("/viewer/wheel-before-motion", test_wheel_before_pointer_moves);
