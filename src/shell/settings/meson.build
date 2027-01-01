@@ -41,7 +41,12 @@ if desktop_tests
 endif
 
 if desktop_tests
+  display_fixture = static_library('page-display-fixture', 'page-display.c',
+    c_args: ['-Dandesite_get_bool=fixture_get_bool', '-Dandesite_get_double=fixture_get_double',
+             '-Dandesite_run=fixture_run', '-Dandesite_watch=fixture_watch'],
+    dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
   slider_ui_test = executable('test-slider-ui', 'test-slider-ui.c', 'rows.c',
+    link_with: display_fixture,
     dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
   test('settings slider keyfile', test_session, args: [slider_ui_test], timeout: 45,
        env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'])

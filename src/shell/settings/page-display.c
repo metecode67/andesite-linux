@@ -289,19 +289,108 @@ static void on_monitors(GListModel *monitors, guint pos, guint removed, guint ad
 
 /* --- Brightness and night light ------------------------------------------- */
 
-static void update_brightness(gpointer scale)
+#define BRIGHTNESS_COMMIT_MS 100
+#define BRIGHTNESS_ECHO_VALUES 8
+
+typedef struct {
+    GtkRange *scale;
+    guint timer;
+    double pending, seen;
+    gboolean pending_valid, seen_valid;
+    double sent[BRIGHTNESS_ECHO_VALUES];
+    guint sent_count, sent_next;
+} Brightness;
+
+static void brightness_cancel(Brightness *b)
 {
-    gtk_widget_set_visible(g_object_get_data(scale, "row"), andesite_get_bool("Backlight", "Available", FALSE));
-    g_object_set_data(scale, "updating", GINT_TO_POINTER(1));
-    if (!(gtk_widget_get_state_flags(scale) & GTK_STATE_FLAG_ACTIVE))
-        gtk_range_set_value(scale, andesite_get_double("Backlight", "Brightness", 1));
-    g_object_set_data(scale, "updating", NULL);
+    g_clear_handle_id(&b->timer, g_source_remove);
+}
+
+static gboolean brightness_is_echo(Brightness *b, double value)
+{
+    /* sysfs rounds to its resolution; a step of the scale covers that. */
+    for (guint i = 0; i < b->sent_count; i++)
+        if (fabs(b->sent[i] - value) <= 0.05)
+            return TRUE;
+    return FALSE;
+}
+
+static void brightness_send(Brightness *b)
+{
+    if (!b->pending_valid)
+        return;
+    double value = b->pending;
+    b->pending_valid = FALSE;
+    b->sent[b->sent_next] = value;
+    b->sent_next = (b->sent_next + 1) % G_N_ELEMENTS(b->sent);
+    if (b->sent_count < G_N_ELEMENTS(b->sent))
+        b->sent_count++;
+    andesite_run(GTK_WIDGET(b->scale), "Backlight", "SetBrightness", g_variant_new("(d)", value), NULL);
+}
+
+static gboolean brightness_commit(gpointer data)
+{
+    Brightness *b = data;
+    b->timer = 0;
+    brightness_send(b);
+    return G_SOURCE_REMOVE;
+}
+
+static void brightness_close(GtkWidget *widget, gpointer data)
+{
+    Brightness *b = data;
+    brightness_cancel(b);
+    brightness_send(b);
+}
+
+static void brightness_free(gpointer data)
+{
+    Brightness *b = data;
+    brightness_cancel(b);
+    g_free(b);
 }
 
 static void on_brightness(GtkRange *range, gpointer data)
 {
-    if (!g_object_get_data(G_OBJECT(range), "updating"))
-        andesite_run(GTK_WIDGET(range), "Backlight", "SetBrightness", g_variant_new("(d)", gtk_range_get_value(range)), NULL);
+    Brightness *b = g_object_get_data(G_OBJECT(range), "brightness");
+    if (!b || g_object_get_data(G_OBJECT(range), "updating"))
+        return;
+    b->pending = gtk_range_get_value(range);
+    b->pending_valid = TRUE;
+    /* A fixed window coalesces bursts and bounds updates during a long drag. */
+    if (!b->timer)
+        b->timer = g_timeout_add(BRIGHTNESS_COMMIT_MS, brightness_commit, b);
+}
+
+static void brightness_bind(GtkRange *scale)
+{
+    Brightness *b = g_new0(Brightness, 1);
+    b->scale = scale;
+    g_object_set_data_full(G_OBJECT(scale), "brightness", b, brightness_free);
+    g_signal_connect(scale, "unrealize", G_CALLBACK(brightness_close), b);
+    g_signal_connect(scale, "destroy", G_CALLBACK(brightness_close), b);
+    g_signal_connect(scale, "value-changed", G_CALLBACK(on_brightness), NULL);
+}
+
+static void update_brightness(gpointer data)
+{
+    GtkWidget *scale = data;
+    gtk_widget_set_visible(g_object_get_data(G_OBJECT(scale), "row"), andesite_get_bool("Backlight", "Available", FALSE));
+    Brightness *b = g_object_get_data(G_OBJECT(scale), "brightness");
+    if (!b)
+        return;
+    double value = andesite_get_double("Backlight", "Brightness", 1);
+    gboolean changed = !b->seen_valid || fabs(value - b->seen) > 0.0001;
+    b->seen = value;
+    b->seen_valid = TRUE;
+    if (!changed || brightness_is_echo(b, value))
+        return;
+    /* A value from elsewhere replaces a queued local edit. */
+    brightness_cancel(b);
+    b->pending_valid = FALSE;
+    g_object_set_data(G_OBJECT(scale), "updating", GINT_TO_POINTER(1));
+    gtk_range_set_value(GTK_RANGE(scale), value);
+    g_object_set_data(G_OBJECT(scale), "updating", NULL);
 }
 
 static void on_schedule(GSettings *s, const char *key, gpointer row) { gtk_widget_set_visible(row, g_settings_get_boolean(s, "night-light-schedule")); }
@@ -324,7 +413,7 @@ GtkWidget *page_display_new(void)
     adw_action_row_add_suffix(ADW_ACTION_ROW(row), scale);
     adw_preferences_group_add(light, row);
     g_object_set_data(G_OBJECT(scale), "row", row);
-    g_signal_connect(scale, "value-changed", G_CALLBACK(on_brightness), NULL);
+    brightness_bind(GTK_RANGE(scale));
     andesite_watch("Backlight", scale, update_brightness, scale);
 
     AdwPreferencesGroup *night = group_new(page, "Night light", "Warmer colors in the evening are easier on the eyes.");
