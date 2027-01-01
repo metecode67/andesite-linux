@@ -27,7 +27,7 @@ class Repository(unittest.TestCase):
         self.repo.mkdir()
 
     def pkg(self, name, version="1-1", conflicts=(), provides=(), kind="f",
-            depend=(), soname=(), needs=()):
+            depend=(), soname=(), needs=(), path=SHARED, extra_manifest=""):
         data = b"example\n" if kind == "f" else b""
         info = (f"name = {name}\nversion = {version}\narch = x86_64\n"
                 f"summary = test {name}\nsize = {len(data)}\n"
@@ -38,9 +38,10 @@ class Repository(unittest.TestCase):
                 + "".join(f"needs = {n}\n" for n in needs))
         manifest = "d\t0755\t0\t-\tusr\nd\t0755\t0\t-\tusr/bin\n"
         if kind == "f":
-            manifest += f"f\t0644\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\t{SHARED}\n"
+            manifest += f"f\t0644\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\t{path}\n"
         else:
-            manifest += f"d\t0755\t0\t-\t{SHARED}\n"
+            manifest += f"d\t0755\t0\t-\t{path}\n"
+        manifest += extra_manifest
         raw = io.BytesIO()
         with tarfile.open(fileobj=raw, mode="w") as tar:
             for path, contents in ((".PKGINFO", info.encode()), (".FILES", manifest.encode()),
@@ -237,6 +238,26 @@ with patch.object(Path, "stat", swapping_stat):
         self.pkg("a", conflicts=("implementation>=2",))
         self.pkg("b", provides=("implementation",))
         self.check_repo(False)
+
+    def test_malformed_manifest_is_reported_without_traceback(self):
+        for line in ("extra\n", "x\t0644\t0\t-\tusr/bin/other\n",
+                     "f\t0644\t0\tusr/bin/other\n", "f\t0644\t0\t-\tusr/bin/other\textra\n"):
+            with self.subTest(line=line):
+                self.pkg("a", extra_manifest=line)
+                run = self.run_mkrepo()
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn("a: malformed file list", run.stderr)
+                self.assertNotIn("Traceback", run.stderr)
+
+    def test_unsafe_manifest_paths_are_rejected_before_conflicts(self):
+        for path in ("/" + SHARED, "usr/../bin/shared", "usr//bin/shared", "usr/bin/shared/", ""):
+            with self.subTest(path=path):
+                self.pkg("a", path=path)
+                self.pkg("b")
+                run = self.run_mkrepo()
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn("a: unsafe path", run.stderr)
+                self.assertNotIn("Traceback", run.stderr)
 
     def test_absent_dependency_fails(self):
         self.pkg("a", kind="d", depend=("absent",))

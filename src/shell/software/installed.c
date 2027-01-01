@@ -47,8 +47,33 @@ static GtkWidget *row_new(const Row *r)
     return row;
 }
 
+typedef struct { GArray *rows; GPtrArray *dicts; } Rest;
+
+static void rest_free(gpointer data)
+{
+    Rest *r = data;
+    if (r->rows)
+        g_array_unref(r->rows);
+    if (r->dicts)
+        g_ptr_array_unref(r->dicts);
+    g_free(r);
+}
+
+static void on_rest_expanded(GObject *object, GParamSpec *pspec, gpointer data)
+{
+    AdwExpanderRow *exp = ADW_EXPANDER_ROW(object);
+    Rest *r = g_object_get_data(object, "rest");
+    if (!r || !r->rows || !adw_expander_row_get_expanded(exp))
+        return;
+    GArray *rows = g_steal_pointer(&r->rows);
+    for (guint i = 0; i < rows->len; i++)
+        adw_expander_row_add_row(exp, row_new(&g_array_index(rows, Row, i)));
+    g_clear_pointer(&r->dicts, g_ptr_array_unref);
+    g_array_unref(rows);
+}
+
 /* Everything that is not an app, in one row that opens. */
-static void add_rest(Installed *w, const char *title, GArray *rows)
+static void add_rest(Installed *w, const char *title, GArray *rows, GPtrArray *dicts)
 {
     guint64 total = 0;
     for (guint i = 0; i < rows->len; i++)
@@ -61,8 +86,12 @@ static void add_rest(Installed *w, const char *title, GArray *rows)
     adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(exp), text);
     andesite_label(exp, title);
     andesite_describe(exp, text);
-    for (guint i = 0; i < rows->len; i++)
-        adw_expander_row_add_row(ADW_EXPANDER_ROW(exp), row_new(&g_array_index(rows, Row, i)));
+    Rest *rest = g_new0(Rest, 1);
+    rest->rows = g_array_sized_new(FALSE, FALSE, sizeof(Row), rows->len);
+    g_array_append_vals(rest->rows, rows->data, rows->len);
+    rest->dicts = g_ptr_array_ref(dicts);
+    g_object_set_data_full(G_OBJECT(exp), "rest", rest, rest_free);
+    g_signal_connect(exp, "notify::expanded", G_CALLBACK(on_rest_expanded), NULL);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(more), exp);
     gtk_box_append(GTK_BOX(w->holder), more);
 }
@@ -106,8 +135,8 @@ static void fill(Installed *w)
     gtk_box_append(GTK_BOX(w->holder), group);
 
     g_autofree char *title = g_strdup_printf("Command Line and Libraries from %s", foreign_title());
-    add_rest(w, "System and Command Line", other);
-    add_rest(w, title, parts);
+    add_rest(w, "System and Command Line", other, keep);
+    add_rest(w, title, parts, keep);
 }
 
 static void on_packages(GObject *source, GAsyncResult *result, gpointer data)

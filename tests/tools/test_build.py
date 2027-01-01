@@ -308,6 +308,32 @@ class MkpkgEnvironment(unittest.TestCase):
                 self.assertIn(message, rejected.stderr)
                 self.assertNotIn("Traceback", rejected.stderr)
 
+    def test_impossible_jobs_values_are_usage_errors(self):
+        for jobs in ("0", "-1"):
+            with self.subTest(source="environment", value=jobs):
+                rejected = self.run_mkpkg("somepackage", ANDESITE_JOBS=jobs)
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("ANDESITE_JOBS must be a positive integer", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+            with self.subTest(source="command line", value=jobs):
+                rejected = self.run_mkpkg("--jobs", jobs, "somepackage")
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("--jobs must be a positive integer", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+
+    def test_impossible_load_values_are_usage_errors(self):
+        for load in ("nan", "inf", "-inf", "-1"):
+            with self.subTest(source="environment", value=load):
+                rejected = self.run_mkpkg("somepackage", ANDESITE_LOAD=load)
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("ANDESITE_LOAD must be a finite non-negative number", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+            with self.subTest(source="command line", value=load):
+                rejected = self.run_mkpkg(f"--load={load}", "somepackage")
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("--load must be a finite non-negative number", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+
 
 @unittest.skipUnless(os.geteuid() == 0 and (a.STAGE1 / "usr/bin/gcc").is_file(),
                      "native build test needs root and a stage1 seed")
