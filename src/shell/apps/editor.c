@@ -12,12 +12,20 @@
 /* --- A document: one tab ------------------------------------------------- */
 
 typedef struct _Editor Editor;
+typedef enum { FIND_NEXT, FIND_PREVIOUS, FIND_FROM_START } SearchActionKind;
+typedef struct {
+  SearchActionKind kind;
+  guint repeats;
+} SearchAction;
 typedef struct {
   Editor *editor;
   GtkWidget *root, *view, *banner;
   GtkSourceBuffer *buffer, *incoming;
   GtkSourceFile *file;
   GtkSourceSearchContext *search;
+  GQueue search_actions;
+  guint search_idle, search_steps;
+  gboolean executing_search, search_queue_full;
   AdwTabPage *page;
   char *untitled;
   gboolean loading, saving, close_after, language_chosen;
@@ -28,7 +36,7 @@ typedef struct {
 struct _Editor {
   GtkWidget *window, *tabs, *title, *status, *language, *search_bar, *search, *replace, *replace_row, *count, *overlay;
   GtkSourceSearchSettings *search_settings;
-  gboolean quitting;
+  gboolean quitting, query_pending;
 };
 
 static GKeyFile *prefs;
@@ -57,6 +65,49 @@ static void pref_set(const char *key, gboolean v)
 
 static Doc *page_doc(AdwTabPage *p) { return p ? g_object_get_data(G_OBJECT(adw_tab_page_get_child(p)), "doc") : NULL; }
 static Doc *current(Editor *e) { return page_doc(adw_tab_view_get_selected_page(ADW_TAB_VIEW(e->tabs))); }
+
+static void cancel_search_actions(Doc *d)
+{
+  g_clear_handle_id(&d->search_idle, g_source_remove);
+  g_queue_clear_full(&d->search_actions, g_free);
+  d->search_steps = 0;
+  d->search_queue_full = FALSE;
+}
+
+/* GtkSourceSearchContext listens to the shared query and scans the
+ * whole buffer even if highlighting is off. Destroy an inactive context,
+ * cancelling its idle scan and releasing its match tags. */
+static void clear_doc_search(Doc *d)
+{
+  cancel_search_actions(d);
+  if (d->search) {
+    g_signal_handlers_disconnect_by_data(d->search, d);
+    g_clear_object(&d->search);
+  }
+}
+
+static gboolean query_matches_entry(Editor *e)
+{
+  if (e->query_pending)
+    return FALSE;
+  if (!e->search)
+    return TRUE;
+  const char *text = gtk_editable_get_text(GTK_EDITABLE(e->search));
+  return !g_strcmp0(*text ? text : NULL, gtk_source_search_settings_get_search_text(e->search_settings));
+}
+
+/* GtkSearchEntry delays nonempty search-changed notifications. Invalidate
+ * superseded work immediately on the ordinary editable change signal. */
+static void note_search_entry(Editor *e, Doc *d, const char *text)
+{
+  e->query_pending = g_strcmp0(*text ? text : NULL,
+                              gtk_source_search_settings_get_search_text(e->search_settings)) != 0;
+  if (e->query_pending && d)
+    clear_doc_search(d);
+}
+
+static void update_count(Editor *e);
+static void sync_doc_search(Editor *e);
 
 static char *file_name(GFile *f)
 {
@@ -247,6 +298,10 @@ static void finish_load(Loaded *l, gboolean long_lines)
    * the text, undo history, selection and modified flag intact. */
   if (reloading && !ok) {
     gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), TRUE);
+    if (current(d->editor) == d) {
+      sync_doc_search(d->editor);
+      update_count(d->editor);
+    }
     show_error(d, "Cannot reload the file", e->message);
     return;
   }
@@ -257,8 +312,7 @@ static void finish_load(Loaded *l, gboolean long_lines)
     /* Before swapping: a very long line must never be laid out wrapped. */
     apply_prefs(d);
     g_signal_handlers_disconnect_by_data(d->buffer, d);
-    g_signal_handlers_disconnect_by_data(d->search, d);
-    g_clear_object(&d->search);
+    clear_doc_search(d);
     g_set_object(&d->buffer, incoming);
     gtk_text_view_set_buffer(GTK_TEXT_VIEW(d->view), GTK_TEXT_BUFFER(d->buffer));
     connect_buffer(d);
@@ -367,12 +421,15 @@ static void load(Doc *d, GFile *f)
 {
   if (d->loading || d->saving)
     return;
+  cancel_search_actions(d);
   d->reloading = gtk_source_file_get_location(d->file) != NULL;
   if (!d->reloading)
     gtk_source_file_set_location(d->file, f);
   g_clear_object(&d->incoming);
   d->incoming = gtk_source_buffer_new(NULL);
   d->loading = TRUE;
+  if (current(d->editor) == d)
+    update_count(d->editor);
   gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), FALSE);
   adw_tab_page_set_loading(d->page, TRUE);
   g_autoptr(GtkSourceFileLoader) l = gtk_source_file_loader_new(d->incoming, d->file);
@@ -394,6 +451,7 @@ static void on_reload(AdwBanner *b, gpointer data)
   Doc *d = data;
   if (!d->page || d->saving || d->loading || !gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
     return;
+  cancel_search_actions(d);
   if (!modified(d)) {
     load(d, gtk_source_file_get_location(d->file));
     return;
@@ -465,6 +523,7 @@ static void write_file(Doc *d, GFile *target, GtkSourceFileSaverFlags flags)
 {
   if (d->saving || d->loading || !gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
     return;
+  cancel_search_actions(d);
   d->saving = TRUE;
   /* GtkSourceFileSaver reads the live buffer in chunks, then marks it clean. */
   gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), FALSE);
@@ -493,6 +552,7 @@ static void save_as(Doc *d)
 {
   if (!gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
     return;
+  cancel_search_actions(d);
   g_autoptr(GtkFileDialog) dlg = gtk_file_dialog_new();
   GFile *f = gtk_source_file_get_location(d->file);
   if (f) {
@@ -542,8 +602,10 @@ static gboolean on_close_page(AdwTabView *t, AdwTabPage *p, gpointer data)
 {
   Editor *e = data;
   Doc *d = page_doc(p);
+  cancel_search_actions(d);
   if (!modified(d) && !d->saving) {
     d->page = NULL;
+    clear_doc_search(d);
     g_clear_object(&d->monitor);
     adw_tab_view_close_page_finish(t, p, TRUE);
     return GDK_EVENT_STOP;
@@ -571,9 +633,13 @@ static gboolean on_close_window(GtkWindow *w, gpointer data)
 {
   Editor *e = data;
   AdwTabView *t = ADW_TAB_VIEW(e->tabs);
+  Doc *selected = current(e);
+  if (selected)
+    cancel_search_actions(selected);
   for (int i = 0; i < adw_tab_view_get_n_pages(t); i++) {
     AdwTabPage *p = adw_tab_view_get_nth_page(t, i);
     Doc *d = page_doc(p);
+    cancel_search_actions(d);
     if (d->incoming)
       return TRUE;
     if (modified(d) || d->saving) {
@@ -588,6 +654,7 @@ static gboolean on_close_window(GtkWindow *w, gpointer data)
   for (int i = 0; i < adw_tab_view_get_n_pages(t); i++) {
     Doc *d = page_doc(adw_tab_view_get_nth_page(t, i));
     d->page = NULL;
+    clear_doc_search(d);
     g_clear_object(&d->monitor);
   }
   return FALSE;
@@ -599,8 +666,7 @@ static void doc_free(gpointer data)
 {
   Doc *d = data;
   g_clear_object(&d->monitor);
-  g_signal_handlers_disconnect_by_data(d->search, d);
-  g_clear_object(&d->search);
+  clear_doc_search(d);
   g_clear_object(&d->incoming);
   g_signal_handlers_disconnect_by_data(d->buffer, d);
   g_object_unref(d->file);
@@ -613,30 +679,78 @@ static void on_modified(GtkTextBuffer *b, gpointer d) { update_title(d); }
 static void on_cursor(GObject *b, GParamSpec *p, gpointer data)
 {
   Doc *d = data;
+  if (!d->executing_search)
+    cancel_search_actions(d); /* the user has moved; do not jump back later */
   if (d->page && current(d->editor) == d)
     update_position(d->editor);
+}
+
+static void on_buffer_changed(GtkTextBuffer *buffer, gpointer data)
+{
+  Doc *d = data;
+  if (!d->executing_search)
+    cancel_search_actions(d);
 }
 
 static void update_count(Editor *e)
 {
   Doc *d = current(e);
-  const char *text = gtk_source_search_settings_get_search_text(e->search_settings);
+  const char *text = gtk_editable_get_text(GTK_EDITABLE(e->search));
   int n = d && d->search ? gtk_source_search_context_get_occurrences_count(d->search) : 0;
-  g_autofree char *s = !text || !*text ? g_strdup("") : n < 0 ? g_strdup("…") : n == 0 ? g_strdup("Not found") : g_strdup_printf("%d found", n);
+  gboolean pending = !query_matches_entry(e) || (d && d->loading) || n < 0;
+  g_autofree char *s = !*text ? g_strdup("") : pending ? g_strdup("…") : n == 0 ? g_strdup("Not found") : g_strdup_printf("%d found", n);
   gtk_label_set_label(GTK_LABEL(e->count), s);
 }
+static void schedule_search_action(Doc *d);
+
 static void on_occurrences(GObject *o, GParamSpec *p, Doc *d)
 {
-  if (d->page)
+  if (d->page && current(d->editor) == d)
     update_count(d->editor);
+  schedule_search_action(d);
+}
+
+static gboolean start_doc_search(Doc *d, gboolean highlight)
+{
+  /* GtkSourceView schedules even the initial empty-query tag scan. With
+   * no search text, tab changes and buffer loads need no context at all. */
+  if (d->loading || !query_matches_entry(d->editor))
+    return FALSE;
+  if (!gtk_source_search_settings_get_search_text(d->editor->search_settings)) {
+    clear_doc_search(d);
+    return FALSE;
+  }
+  if (!d->search) {
+    d->search = gtk_source_search_context_new(d->buffer, d->editor->search_settings);
+    g_signal_connect(d->search, "notify::occurrences-count", G_CALLBACK(on_occurrences), d);
+  }
+  gtk_source_search_context_set_highlight(d->search, highlight);
+  return TRUE;
+}
+
+static void sync_doc_search(Editor *e)
+{
+  Doc *selected = current(e);
+  AdwTabView *tabs = ADW_TAB_VIEW(e->tabs);
+  /* Drop hidden contexts before creating the selected context, so there is
+   * never more than one listener to a new search query. */
+  for (int i = 0; i < adw_tab_view_get_n_pages(tabs); i++) {
+    Doc *d = page_doc(adw_tab_view_get_nth_page(tabs, i));
+    if (d != selected || !query_matches_entry(e))
+      clear_doc_search(d);
+  }
+  if (selected)
+    start_doc_search(selected, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
 }
 
 static void connect_buffer(Doc *d)
 {
   Editor *e = d->editor;
-  d->search = gtk_source_search_context_new(d->buffer, e->search_settings);
-  gtk_source_search_context_set_highlight(d->search, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
-  g_signal_connect(d->search, "notify::occurrences-count", G_CALLBACK(on_occurrences), d);
+  if (current(e) == d) {
+    start_doc_search(d, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
+    update_count(e);
+  }
+  g_signal_connect(d->buffer, "changed", G_CALLBACK(on_buffer_changed), d);
   g_signal_connect(d->buffer, "modified-changed", G_CALLBACK(on_modified), d);
   g_signal_connect(d->buffer, "notify::cursor-position", G_CALLBACK(on_cursor), d);
   g_signal_connect(d->buffer, "notify::has-selection", G_CALLBACK(on_cursor), d);
@@ -703,41 +817,202 @@ static void open_file(Editor *e, GFile *f)
 static void select_match(Doc *d, GtkTextIter *a, GtkTextIter *b)
 {
   gtk_text_buffer_select_range(GTK_TEXT_BUFFER(d->buffer), a, b);
-  gtk_text_view_scroll_to_mark(GTK_TEXT_VIEW(d->view), gtk_text_buffer_get_insert(GTK_TEXT_BUFFER(d->buffer)), 0.15, FALSE, 0, 0);
+  if (d->view)
+    gtk_text_view_scroll_to_mark(GTK_TEXT_VIEW(d->view), gtk_text_buffer_get_insert(GTK_TEXT_BUFFER(d->buffer)), 0.15, FALSE, 0, 0);
 }
 
-static void find(Editor *e, gboolean forward, gboolean from_start)
+static SearchAction *search_action_new(SearchActionKind kind)
 {
-  Doc *d = current(e);
+  SearchAction *action = g_new0(SearchAction, 1);
+  action->kind = kind;
+  action->repeats = 1;
+  return action;
+}
+
+/* A synchronous find on an unscanned buffer can search its entire contents
+ * on the GUI thread. Let GtkSourceView's existing idle scanner finish first.
+ * Once the count is ready, its iterator search is cheap. One queued action
+ * per idle turn preserves ordering without leaving a burst of key presses
+ * to starve the UI. */
+static gboolean search_ready(Doc *d)
+{
+  return d->search && !d->loading && query_matches_entry(d->editor) &&
+         gtk_source_search_context_get_occurrences_count(d->search) >= 0;
+}
+
+static void perform_find(Doc *d, SearchActionKind kind)
+{
   GtkTextIter a, b, ma, mb;
-  if (!d)
-    return;
   gtk_text_buffer_get_selection_bounds(GTK_TEXT_BUFFER(d->buffer), &a, &b);
-  gboolean ok = forward ? gtk_source_search_context_forward(d->search, from_start ? &a : &b, &ma, &mb, NULL)
-                        : gtk_source_search_context_backward(d->search, &a, &ma, &mb, NULL);
+  gboolean ok = kind == FIND_PREVIOUS
+    ? gtk_source_search_context_backward(d->search, &a, &ma, &mb, NULL)
+    : gtk_source_search_context_forward(d->search, kind == FIND_FROM_START ? &a : &b, &ma, &mb, NULL);
   if (ok)
     select_match(d, &ma, &mb);
+}
+
+static void process_search_action(Doc *d)
+{
+  if (d->loading || !query_matches_entry(d->editor)) {
+    cancel_search_actions(d);
+    return;
+  }
+  if (d->executing_search || !search_ready(d) || g_queue_is_empty(&d->search_actions))
+    return;
+  SearchAction *action = g_queue_pop_head(&d->search_actions);
+  d->executing_search = TRUE;
+  perform_find(d, action->kind);
+  d->executing_search = FALSE;
+  if (--action->repeats)
+    g_queue_push_head(&d->search_actions, action);
+  else
+    g_free(action);
+  if (!--d->search_steps)
+    d->search_queue_full = FALSE;
+  schedule_search_action(d);
+}
+
+static gboolean search_action_idle(gpointer data)
+{
+  Doc *d = data;
+  d->search_idle = 0;
+  process_search_action(d);
+  return G_SOURCE_REMOVE;
+}
+
+static void schedule_search_action(Doc *d)
+{
+  if (!d->executing_search && !d->search_idle && search_ready(d) && !g_queue_is_empty(&d->search_actions))
+    d->search_idle = g_idle_add(search_action_idle, d);
+}
+
+#define MAX_SEARCH_ACTIONS 128
+
+static void request_search_action(Doc *d, SearchActionKind kind)
+{
+  if (!d->search || d->loading || !query_matches_entry(d->editor))
+    return;
+  if (d->search_steps >= MAX_SEARCH_ACTIONS) {
+    if (!d->search_queue_full && d->editor->tabs)
+      andesite_toast(d->editor->tabs, "The search is still running; try again when the count is ready");
+    d->search_queue_full = TRUE;
+    return;
+  }
+  gboolean empty = g_queue_is_empty(&d->search_actions);
+  SearchAction *last = g_queue_peek_tail(&d->search_actions);
+  /* Compress auto-repeat, but bound the total accepted navigation steps
+   * too: an explicit replacement may finish these steps synchronously. */
+  if (last && last->kind == kind && kind != FIND_FROM_START)
+    last->repeats++;
+  else
+    g_queue_push_tail(&d->search_actions, search_action_new(kind));
+  d->search_steps++;
+  if (empty && !d->search_idle)
+    process_search_action(d); /* keep a warm, already scanned find immediate */
+  else
+    schedule_search_action(d);
+}
+
+/* Replace is an explicit text mutation. Preserve the old synchronous
+ * selection and edit-before-save behavior: finish preceding navigation
+ * first (possibly requiring a cold scan), then edit now, never in a timer. */
+static guint replace_matches(Doc *d, const char *replacement, gboolean all)
+{
+  if (!d->search || d->loading || !query_matches_entry(d->editor))
+    return 0;
+  g_clear_handle_id(&d->search_idle, g_source_remove);
+  d->executing_search = TRUE;
+  while (!g_queue_is_empty(&d->search_actions)) {
+    SearchAction *action = g_queue_pop_head(&d->search_actions);
+    for (guint i = 0; i < action->repeats; i++)
+      perform_find(d, action->kind);
+    g_free(action);
+  }
+  d->search_steps = 0;
+  d->search_queue_full = FALSE;
+  guint n;
+  if (all)
+    n = gtk_source_search_context_replace_all(d->search, replacement, -1, NULL);
+  else {
+    GtkTextIter a, b;
+    gtk_text_buffer_get_selection_bounds(GTK_TEXT_BUFFER(d->buffer), &a, &b);
+    n = gtk_source_search_context_replace(d->search, &a, &b, replacement, -1, NULL);
+  }
+  d->executing_search = FALSE;
+  if (!all)
+    request_search_action(d, FIND_NEXT);
+  return n;
+}
+
+static void set_search_query(Editor *e, Doc *d, const char *text)
+{
+  if (d && g_strcmp0(gtk_source_search_settings_get_search_text(e->search_settings), *text ? text : NULL))
+    clear_doc_search(d);
+  gtk_source_search_settings_set_search_text(e->search_settings, text);
+  e->query_pending = FALSE;
+}
+
+static void on_search_entry_changed(GtkEditable *entry, gpointer data)
+{
+  Editor *e = data;
+  note_search_entry(e, e->tabs ? current(e) : NULL, gtk_editable_get_text(entry));
+  if (e->tabs && e->count)
+    update_count(e);
+}
+
+/* An explicit Enter/F3/Replace during GtkSearchEntry's debounce applies the
+ * text the user sees first. Do not repeat that initial search when the
+ * later delayed notification arrives for the already applied query. */
+static void apply_entry_query(Editor *e, Doc *d)
+{
+  const char *text = gtk_editable_get_text(GTK_EDITABLE(e->search));
+  gboolean changed = !query_matches_entry(e);
+  if (changed)
+    set_search_query(e, d, text);
+  if (d && (changed || !d->search) &&
+      start_doc_search(d, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar))))
+    request_search_action(d, FIND_FROM_START);
+  update_count(e);
+}
+
+static gboolean prepare_search_action(Editor *e, Doc *d)
+{
+  apply_entry_query(e, d);
+  if (!d)
+    return FALSE;
+  if (d->loading) {
+    andesite_toast(e->tabs, "Wait until the file has finished opening");
+    return FALSE;
+  }
+  return start_doc_search(d, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
+}
+
+static void find(Editor *e, gboolean forward)
+{
+  Doc *d = current(e);
+  if (prepare_search_action(e, d))
+    request_search_action(d, forward ? FIND_NEXT : FIND_PREVIOUS);
 }
 
 static void on_search_text(GtkSearchEntry *s, gpointer data)
 {
   Editor *e = data;
-  gtk_source_search_settings_set_search_text(e->search_settings, gtk_editable_get_text(GTK_EDITABLE(s)));
-  update_count(e);
-  find(e, TRUE, TRUE);
+  apply_entry_query(e, current(e));
 }
 
 static void on_search_mode(GObject *o, GParamSpec *p, gpointer data)
 {
   Editor *e = data;
   gboolean on = gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar));
-  for (int i = 0; i < adw_tab_view_get_n_pages(ADW_TAB_VIEW(e->tabs)); i++)
-    gtk_source_search_context_set_highlight(page_doc(adw_tab_view_get_nth_page(ADW_TAB_VIEW(e->tabs), i))->search, on);
-  if (!on && current(e))
-    gtk_widget_grab_focus(current(e)->view);
+  Doc *d = current(e);
+  if (d) {
+    start_doc_search(d, on);
+    if (!on)
+      gtk_widget_grab_focus(d->view);
+  }
 }
 
-static void on_search_enter(GtkSearchEntry *s, gpointer e) { find(e, TRUE, FALSE); }
+static void on_search_enter(GtkSearchEntry *s, gpointer e) { find(e, TRUE); }
 
 static void open_search(Editor *e, gboolean replace)
 {
@@ -757,22 +1032,21 @@ static void act_replace_one(GSimpleAction *x, GVariant *p, gpointer data)
 {
   Editor *e = data;
   Doc *d = current(e);
-  GtkTextIter a, b;
-  if (!d || !gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
+  if (!d || !prepare_search_action(e, d) || !gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
     return;
-  gtk_text_buffer_get_selection_bounds(GTK_TEXT_BUFFER(d->buffer), &a, &b);
-  /* does nothing unless a match is selected, then goes to the next one */
-  gtk_source_search_context_replace(d->search, &a, &b, gtk_editable_get_text(GTK_EDITABLE(e->replace)), -1, NULL);
-  find(e, TRUE, FALSE);
+  replace_matches(d, gtk_editable_get_text(GTK_EDITABLE(e->replace)), FALSE);
 }
 
 static void act_replace_all(GSimpleAction *x, GVariant *p, gpointer data)
 {
   Editor *e = data;
   Doc *d = current(e);
-  if (!d || !gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
+  if (!d)
     return;
-  guint n = gtk_source_search_context_replace_all(d->search, gtk_editable_get_text(GTK_EDITABLE(e->replace)), -1, NULL);
+  gboolean ready = prepare_search_action(e, d);
+  if (!gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)))
+    return;
+  guint n = ready ? replace_matches(d, gtk_editable_get_text(GTK_EDITABLE(e->replace)), TRUE) : 0;
   andesite_toast(e->tabs, n == 1 ? "%u place replaced" : "%u places replaced", n);
 }
 
@@ -813,8 +1087,8 @@ static void act_close(GSimpleAction *a, GVariant *p, gpointer data)
 }
 static void act_find(GSimpleAction *a, GVariant *p, gpointer e) { open_search(e, FALSE); }
 static void act_replace(GSimpleAction *a, GVariant *p, gpointer e) { open_search(e, TRUE); }
-static void act_find_next(GSimpleAction *a, GVariant *p, gpointer e) { find(e, TRUE, FALSE); }
-static void act_find_previous(GSimpleAction *a, GVariant *p, gpointer e) { find(e, FALSE, FALSE); }
+static void act_find_next(GSimpleAction *a, GVariant *p, gpointer e) { find(e, TRUE); }
+static void act_find_previous(GSimpleAction *a, GVariant *p, gpointer e) { find(e, FALSE); }
 
 static void go_to(Doc *d, int line)
 {
@@ -899,10 +1173,10 @@ static void on_switched(GObject *o, GParamSpec *p, gpointer data)
 {
   Editor *e = data;
   Doc *d = current(e);
+  sync_doc_search(e);
   if (d) {
     update_title(d);
     update_count(e);
-    gtk_source_search_context_set_highlight(d->search, gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
   } else if (!e->quitting) {
     gtk_window_close(GTK_WINDOW(e->window));
   }
@@ -997,6 +1271,7 @@ static Editor *editor_new(GtkApplication *app)
   e->search = gtk_search_entry_new();
   andesite_label(e->search, "Find");
   gtk_widget_set_size_request(e->search, 300, -1);
+  g_signal_connect(e->search, "changed", G_CALLBACK(on_search_entry_changed), e);
   g_signal_connect(e->search, "search-changed", G_CALLBACK(on_search_text), e);
   g_signal_connect(e->search, "activate", G_CALLBACK(on_search_enter), e);
   e->count = gtk_label_new("");

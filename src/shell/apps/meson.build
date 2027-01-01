@@ -16,6 +16,9 @@ test('calculator', executable('test-calc', 'test-calc.c', 'calc.c', dependencies
 test('monitor', executable('test-monitor', 'test-monitor.c', dependencies: [andesite_dep, libm]), protocol: 'tap')
 test('procs', executable('test-procs', 'test-procs.c', 'procs.c', dependencies: gio), protocol: 'tap')
 
+test('editor search scope', executable('test-editor-search', 'test-editor-search.c',
+  dependencies: [andesite_dep, sourceview]), protocol: 'tap')
+
 # Use a private bus and display on development hosts. The distribution
 # itself is Wayland-only and does not need X11 to build the editor.
 if desktop_tests

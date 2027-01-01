@@ -146,6 +146,126 @@ unlock() { # spec DEV:NAME[:options]; UUID=... has no colon of its own
 	rescue "The disk could not be unlocked."
 }
 
+# Exceptional recovery only: a device name can now refer to another medium.
+# Compare both trees, streaming the regular files with cmp. Do not dereference
+# symlinks or special files: an unverifiable tree cannot replace a good copy.
+same_live_tree() {
+	local copy=$1 medium=$2 bad
+	bad=$(find "$copy" "$medium" -exec sh -c '
+		path=$1; copy=$2; medium=$3
+		case $path in
+			"$copy"|"$copy"/*) peer=$medium${path#"$copy"}; compare=yes ;;
+			"$medium"|"$medium"/*) peer=$copy${path#"$medium"}; compare=no ;;
+			*) exit 1 ;;
+		esac
+		[ ! -L "$path" ] && [ ! -L "$peer" ] || exit 1
+		if [ -d "$path" ]; then
+			[ -d "$peer" ] || exit 1
+		elif [ -f "$path" ]; then
+			[ -f "$peer" ] || exit 1
+			[ "$compare" = no ] || cmp -s "$path" "$peer" || exit 1
+		else
+			exit 1
+		fi
+		left=$(stat -c "%a:%u:%g" "$path") &&
+			right=$(stat -c "%a:%u:%g" "$peer") &&
+			[ "$left" = "$right" ]
+	' sh {} "$copy" "$medium" \; -o -print -quit) || return 1
+	[ -z "$bad" ]
+}
+
+# mountpoint's device/inode heuristic can miss bind mounts. The live mount
+# paths have no spaces; use the exact mountpoint field in kernel mountinfo.
+live_mount_state() {
+	local state
+	state=$(awk -v m="$1" '$5 == m { n++ }
+		END { if (n == 1) print "mounted"; else if (!n) print "absent" }' /proc/self/mountinfo) || return 1
+	printf '%s\n' "$state"
+}
+
+# Keep a working medium on every fallback. An abandoned copy in tmpfs
+# otherwise retains RAM for the whole live session.
+copy_live_to_ram() {
+	local base=$1 dev=$2 size free
+	if ! size=$(du -sk "$base/medium/andesite"); then
+		warn "cannot measure the live medium, going on without copytoram"
+		return 0
+	fi
+	size=${size%%[[:space:]]*}
+	free=$(sed -n 's/^MemAvailable: *\([0-9]*\).*/\1/p' /proc/meminfo)
+	case $size in ''|*[!0-9]*)
+		warn "cannot measure the live medium, going on without copytoram"; return 0 ;;
+	esac
+	case $free in ''|*[!0-9]*)
+		warn "cannot measure available memory, going on without copytoram"; return 0 ;;
+	esac
+	if [ $((size + 400000)) -ge "$free" ]; then
+		warn "not enough memory for copytoram, going on without it"
+		return 0
+	fi
+
+	echo ":: copying the system to memory ($((size / 1024)) MiB)"
+	splash message "Copying the system to memory"
+	if ! mkdir -p "$base/ram" ||
+	   ! mount -t tmpfs -o size=$((size + 20480))k,mode=0755 tmpfs "$base/ram"; then
+		warn "cannot allocate the memory copy, going on without copytoram"
+		splash message ""
+		return 0
+	fi
+
+	if cp -a "$base/medium/andesite" "$base/ram/" && umount "$base/medium"; then
+		if mount --bind "$base/ram" "$base/medium"; then
+			splash message ""
+			return 0
+		fi
+		while :; do
+			# A rescue shell may have moved mounts around. Never bind
+			# over a manually restored source, or detach our only copy.
+			if [ "$(live_mount_state "$base/ram")" != mounted ] ||
+			   [ ! -f "$base/ram/andesite/rootfs.sfs" ]; then
+				rescue "Restore the complete memory copy at $base/ram before retrying."
+				continue
+			fi
+			case $(live_mount_state "$base/medium") in
+				mounted)
+					if same_live_tree "$base/ram/andesite" "$base/medium/andesite"; then break; fi
+					if ! umount "$base/medium"; then
+						rescue "Cannot detach the unverified live medium."
+						continue
+					fi ;;
+				absent) ;;
+				*)
+					rescue "Cannot check the live medium mount."
+					continue ;;
+			esac
+
+			# Restore the original if it is still accessible and exactly
+			# matches the completed copy, including the package repository.
+			if mount -o ro "$dev" "$base/medium"; then
+				if same_live_tree "$base/ram/andesite" "$base/medium/andesite"; then break; fi
+				if ! umount "$base/medium"; then
+					rescue "Cannot detach the unverified live medium."
+					continue
+				fi
+			fi
+			if [ "$(live_mount_state "$base/medium")" = absent ] &&
+			   mount --bind "$base/ram" "$base/medium"; then
+				splash message ""
+				return 0
+			fi
+			rescue "Cannot restore the live medium or use its memory copy."
+		done
+	fi
+
+	# At this point the original medium is still (or again) mounted.
+	# Only detach the private temporary RAM mount, never the live source.
+	umount "$base/ram" || umount -l "$base/ram" ||
+		warn "cannot release the unused memory copy"
+	warn "copytoram failed, going on without it"
+	splash message ""
+	return 0
+}
+
 mount_live() {
 	modprobe -q -a loop squashfs overlay isofs vfat
 	base=/run/live
@@ -167,21 +287,7 @@ mount_live() {
 		rescue "$dev has no Andesite live system."
 	done
 	img=$base/medium/andesite/rootfs.sfs
-	if [ -n "$copytoram" ]; then
-		size=$(du -sk $base/medium/andesite | cut -f1)
-		free=$(sed -n 's/^MemAvailable: *\([0-9]*\).*/\1/p' /proc/meminfo)
-		if [ $((size + 400000)) -lt "$free" ]; then
-			echo ":: copying the system to memory ($((size / 1024)) MiB)"
-			splash message "Copying the system to memory"
-			mkdir -p $base/ram
-			mount -t tmpfs -o size=$((size + 20480))k,mode=0755 tmpfs $base/ram
-			cp -a $base/medium/andesite $base/ram/ && umount $base/medium &&
-				mount --bind $base/ram $base/medium && img=$base/medium/andesite/rootfs.sfs
-			splash message ""
-		else
-			warn "not enough memory for copytoram, going on without it"
-		fi
-	fi
+	[ -n "$copytoram" ] && copy_live_to_ram "$base" "$dev"
 	mount -t squashfs -o ro,loop "$img" $base/rootfs || { rescue "cannot mount $img"; }
 	mount -t tmpfs -o mode=0755,size=75% tmpfs $base/cow
 	mkdir -p $base/cow/upper $base/cow/work

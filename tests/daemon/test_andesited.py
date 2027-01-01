@@ -657,6 +657,58 @@ class PowerTest(Base):
         self.denied("InvalidArgument", self.ben, "Backlight.SetBrightness", "d", float("nan"))
 
 
+class CpuPowerTest(Base):
+    path = "sys/devices/system/cpu/cpufreq/"
+    epp = "/energy_performance_preference"
+    choices = "/energy_performance_available_preferences"
+
+    def prepare(self):
+        for policy in ("policy4", "policy8"):
+            self.put(self.path + policy + "/affected_cpus", policy[6:] + "\n")
+            self.put(self.path + policy + self.epp, "power\n")
+            self.put(self.path + policy + self.choices, "power balance_performance performance\n")
+        self.put(self.path + "policy9/affected_cpus", "\n")  # offline
+
+    def test_nonzero_policies(self):
+        self.assertEqual(self.ben.get("Power.Profile"), "power-saver")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["power-saver", "balanced", "performance"])
+        self.ben.call("Power.SetProfile", "s", "performance")
+        self.assertEqual(self.ben.get("Power.Profile"), "performance")
+        for policy in ("policy4", "policy8"):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "performance")
+
+    def test_unavailable_choice_rejected_before_writing(self):
+        self.put(self.path + "policy8" + self.choices, "power balance_performance\n")
+        self.denied("Unavailable", self.ben, "Power.SetProfile", "s", "performance")
+        self.assertEqual(self.ben.get("Power.Profile"), "power-saver")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["power-saver", "balanced"])
+        for policy in ("policy4", "policy8"):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "power")
+
+    def test_active_intel_performance_governor_rejects_nonzero_before_writing(self):
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.put(self.path + policy + self.epp, "performance\n")
+            self.put(self.path + policy + "/scaling_driver", "intel_pstate\n")
+            self.put(self.path + policy + "/scaling_governor", governor + "\n")
+        self.denied("Unavailable", self.ben, "Power.SetProfile", "s", "balanced")
+        self.assertEqual(self.ben.get("Power.Profile"), "performance")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["performance"])
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "performance")
+            self.assertEqual(self.read(self.path + policy + "/scaling_governor").strip(), governor)
+
+    def test_passive_intel_governor_remains_untouched(self):
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.put(self.path + policy + "/scaling_driver", "intel_cpufreq\n")
+            self.put(self.path + policy + "/scaling_governor", governor + "\n")
+        self.ben.call("Power.SetProfile", "s", "balanced")
+        self.assertEqual(self.ben.get("Power.Profile"), "balanced")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["power-saver", "balanced", "performance"])
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "balance_performance")
+            self.assertEqual(self.read(self.path + policy + "/scaling_governor").strip(), governor)
+
+
 class ServicesTest(Base):
     def prepare(self):
         d = "usr/lib/dinit.d/"
