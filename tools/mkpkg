@@ -26,6 +26,8 @@ def main():
     andesite.make_dirs()
     for name in a.name:
         recipe = andesite.Recipe(name.strip("/").removeprefix("packages/"))
+        if a.shell and recipe.is_meta:
+            raise andesite.Error(f"{recipe.name}: metapackage has no build root")
         with andesite.lock("build." + recipe.name, wait_msg=f"waiting: {recipe.name} is being built by another process"):
             if a.if_needed and andesite.is_built(recipe, andesite.Index()):
                 andesite.say(f"{recipe.name} {recipe.fullversion} is up to date")

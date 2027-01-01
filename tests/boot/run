@@ -822,6 +822,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("iso", nargs="?")
     ap.add_argument("-k", default="", help="only tests whose name contains this")
+    ap.add_argument("--expect-profile", choices=("standard", "desktop"),
+                    help="require the expected release image package set before running tests")
     ap.add_argument("--require-all", action="store_true", help="fail if the image cannot run every selected test")
     ap.add_argument("-j", type=int, default=2, help="machines at once (default 2)")
     # tree is part of base. Use a package that can be installed and removed.
@@ -855,6 +857,12 @@ def main():
     skipped = {n for n in names if "desktop" in TESTS[n][1] and not ctx.desktop}
     if a.require_all and skipped:
         print(f"{iso}: selected tests require a desktop image: {', '.join(sorted(skipped))}", file=sys.stderr)
+        return 1
+    # Both release profiles support a standard text install; only the
+    # desktop image may carry andesite-shell. Leave standalone runs flexible.
+    if a.expect_profile and (ctx.text != "standard" or ctx.desktop != (a.expect_profile == "desktop")):
+        contents = f"{ctx.text} text profile, desktop packages {'present' if ctx.desktop else 'absent'}"
+        print(f"{iso}: expected {a.expect_profile} release image ({contents})", file=sys.stderr)
         return 1
     OUT.mkdir(parents=True, exist_ok=True)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)

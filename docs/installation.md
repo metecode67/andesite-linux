@@ -49,10 +49,20 @@ dd if=andesite-1.0-x86_64.iso of=/dev/sdX bs=4M conv=fsync,nocreat status=progre
 
 Wait for `dd` to finish before removing the stick. Start the computer from it.
 The desktop image offers both desktop and text sessions. The menu also offers
-a copy to memory (if there is enough free memory, the stick can be removed
-afterwards), safe graphics for screens that stay black, and a serial console.
+safe graphics for screens that stay black, a serial console and **Copy to memory**.
 The user of the live system is `live`, without a password; `doas` runs a command
 as root.
+
+If you chose **Copy to memory**, leave the stick connected until the live session
+starts. Before unplugging it, run:
+
+```sh
+findmnt -n -o FSTYPE --mountpoint /run/live/medium
+```
+
+If it prints `tmpfs`, the live system and its installer packages are in memory.
+If it prints anything else or nothing, leave the stick connected. A failed copy
+or too little memory can leave the live system running from the stick.
 
 The live system finds a wired network by itself. Wireless networks are in the
 quick settings of the desktop; in text mode:
