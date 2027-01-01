@@ -32,6 +32,7 @@ OUT = BUILD / "test/boot"
 PASSWORD = "stone-7-columns"
 PHRASE = "several quiet words"
 CONSOLE = "console=tty0 console=ttyS0,115200"
+VM_SIZES = {"2cpu-4g": (2, 4096), "8cpu-16g": (8, 16384)}
 TESTS = {}
 printing = threading.Lock()
 
@@ -54,8 +55,9 @@ def check(ok, text):
 
 
 class Context:
-    def __init__(self, iso):
+    def __init__(self, iso, vm_size=None):
         self.iso = iso
+        self.vm_size = vm_size
         result = subprocess.run(["xorriso", "-indev", iso, "-find", "/andesite/repo", "-name", "*.qpk"],
                                 capture_output=True, text=True)
         if result.returncode or ".qpk" not in result.stdout:
@@ -64,6 +66,12 @@ class Context:
         self.desktop = "andesite-shell" in listing
         # What a text-mode installation takes from this image.
         self.text = "standard" if "/iwd-" in listing else "minimal"
+
+    def vm(self, work, name, **options):
+        if self.vm_size is not None:
+            # Override each case's usual RAM, including its disk-only reboots.
+            options["cpus"], options["memory"] = VM_SIZES[self.vm_size]
+        return VM(work, name, **options)
 
     def disk(self, name, size="16G"):
         path = OUT / f"{name}.qcow2"
@@ -83,7 +91,9 @@ def live_shell(vm):
         vm.send("s")  # the hotkey of the serial entry
         vm._read(1)
     vm.expect(r"live@andesite-live", 240)
+    prompt_time = time.monotonic()
     vm.prepare_shell()
+    return prompt_time
 
 
 def check_services(vm):
@@ -316,9 +326,11 @@ def check_package(ctx, vm):
 
 @test()
 def live_bios(ctx, work):
-    with VM(work, "live-bios", iso=ctx.iso, vga="std", log=say) as vm:
+    with ctx.vm(work, "live-bios", iso=ctx.iso, vga="std", log=say) as vm:
         vm.wait_picture("grub", 60)
-        live_shell(vm)
+        prompt_time = live_shell(vm)
+        if ctx.vm_size:
+            say(f"live_bios: QEMU launch to live serial prompt: {prompt_time - vm.launch_time:.3f} s")
         check("squashfs" in vm.run("cat /proc/mounts"), "the root is not the live system")
         check_services(vm)
         check_network(vm, ctx.port)
@@ -332,7 +344,7 @@ def live_bios(ctx, work):
 @test()
 def live_splash(ctx, work):
     """The splash until the text login, and at shutdown."""
-    with VM(work, "live-splash", iso=ctx.iso, log=say) as vm:
+    with ctx.vm(work, "live-splash", iso=ctx.iso, log=say) as vm:
         vm.wait_picture("grub", 60)
         vm.key("t")  # text mode, the first entry of an image without the desktop
         seen = 0
@@ -351,7 +363,7 @@ def live_splash(ctx, work):
 
 @test()
 def live_uefi_usb(ctx, work):
-    with VM(work, "live-uefi-usb", uefi=True, usb=ctx.iso, log=say) as vm:
+    with ctx.vm(work, "live-uefi-usb", uefi=True, usb=ctx.iso, log=say) as vm:
         vm.wait_picture("grub", 90)
         live_shell(vm)
         vm.run("test -d /sys/firmware/efi/efivars")
@@ -363,11 +375,11 @@ def live_uefi_usb(ctx, work):
 @test()
 def install_bios(ctx, work):
     disk = ctx.disk("install-bios")
-    with VM(work, "install-bios", iso=ctx.iso, disks=[disk], log=say) as vm:
+    with ctx.vm(work, "install-bios", iso=ctx.iso, disks=[disk], log=say) as vm:
         install(ctx, vm, answers(PROFILE=ctx.text))
     # The disk of a BIOS computer must also start under UEFI, and the reverse.
     for uefi in (False, True):
-        with VM(work, f"installed-by-bios-{'uefi' if uefi else 'bios'}", uefi=uefi, disks=[disk], log=say) as vm:
+        with ctx.vm(work, f"installed-by-bios-{'uefi' if uefi else 'bios'}", uefi=uefi, disks=[disk], log=say) as vm:
             log_in(vm, "tess", PASSWORD)
             check_installed(ctx, vm)
             if uefi:
@@ -386,11 +398,11 @@ def install_bios(ctx, work):
 @test()
 def install_uefi_encrypted(ctx, work):
     disk = ctx.disk("install-luks")
-    with VM(work, "install-uefi", uefi=True, iso=ctx.iso, disks=[disk], log=say) as vm:
+    with ctx.vm(work, "install-uefi", uefi=True, iso=ctx.iso, disks=[disk], log=say) as vm:
         install(ctx, vm, answers(ENCRYPT="yes", PASSPHRASE=PHRASE, PROFILE="minimal",
                                  KERNEL_OPTIONS="console=ttyS0,115200 console=tty0"))
     for uefi in (True, False):
-        with VM(work, f"encrypted-{'uefi' if uefi else 'bios'}", uefi=uefi, disks=[disk], log=say) as vm:
+        with ctx.vm(work, f"encrypted-{'uefi' if uefi else 'bios'}", uefi=uefi, disks=[disk], log=say) as vm:
             time.sleep(20 * SLOW if uefi else 12 * SLOW)
             # The splash asks on the screen. With GRUB on a serial line, a BIOS
             # stays in VGA text mode, and so does the question.
@@ -422,7 +434,7 @@ def install_interactive(ctx, work):
         if name:
             vm.screenshot(name)
 
-    with VM(work, "dialogs", uefi=True, iso=ctx.iso, disks=[disk], log=say) as vm:
+    with ctx.vm(work, "dialogs", uefi=True, iso=ctx.iso, disks=[disk], log=say) as vm:
         vm.wait_picture("grub", 90)
         vm.key("t")
         time.sleep(5 * SLOW)
@@ -453,7 +465,7 @@ def install_interactive(ctx, work):
         while vm.proc.poll() is None and time.time() < end:  # "Restart now" is the default; keys are ignored before
             step("\n", None, 5)
         check(vm.shutdown_complete(), "the installer did not restart the computer")
-    with VM(work, "columns", uefi=True, disks=[disk], log=say) as vm:
+    with ctx.vm(work, "columns", uefi=True, disks=[disk], log=say) as vm:
         vm.wait_picture("grub", 60)
         time.sleep(30 * SLOW)
         vm.screenshot("login")
@@ -470,7 +482,7 @@ def install_interactive(ctx, work):
 
 @test("desktop")
 def live_desktop(ctx, work):
-    with VM(work, "live-desktop", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
+    with ctx.vm(work, "live-desktop", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
         vm.wait_picture("grub", 90)
         vm.key("ret")
         wait_desktop(vm, "welcome", 90)
@@ -524,7 +536,7 @@ def live_desktop(ctx, work):
 @test("desktop")
 def live_desktop_std_vga(ctx, work):
     """bochs-drm, the card without any acceleration, on a BIOS."""
-    with VM(work, "live-std-vga", iso=ctx.iso, memory=3072, vga="std", log=say) as vm:
+    with ctx.vm(work, "live-std-vga", iso=ctx.iso, memory=3072, vga="std", log=say) as vm:
         vm.wait_picture("grub", 60)
         vm.key("ret")
         wait_desktop(vm, "welcome", 90)
@@ -610,7 +622,7 @@ def check_reader_output(vm, wav, start, prompt, *, discard=False):
 @test("desktop")
 def screen_reader(ctx, work):
     """The keys that start speech in the live system, and whether the sound card gets to play it."""
-    with VM(work, "screen-reader", iso=ctx.iso, memory=3072, log=say, extra=READER_CARD) as vm:
+    with ctx.vm(work, "screen-reader", iso=ctx.iso, memory=3072, log=say, extra=READER_CARD) as vm:
         vm.wait_picture("grub", 60)
         vm.key("ret")
         wait_desktop(vm, "welcome", 90)
@@ -648,7 +660,7 @@ def live_browser(ctx, work):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        with VM(work, "live-browser", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
+        with ctx.vm(work, "live-browser", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
             vm.wait_picture("grub", 90)
             vm.key("ret")
             wait_desktop(vm, "welcome", 90)
@@ -671,7 +683,7 @@ def live_browser(ctx, work):
 @test("desktop")
 def live_desktop_nomodeset(ctx, work):
     """The safe entry of the menu: the picture memory of the firmware, through simpledrm."""
-    with VM(work, "live-nomodeset", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
+    with ctx.vm(work, "live-nomodeset", uefi=True, iso=ctx.iso, memory=3072, log=say) as vm:
         vm.wait_picture("grub", 90)
         vm.key("g")
         wait_desktop(vm, "welcome", 90)
@@ -691,7 +703,7 @@ def power_off_from_terminal(vm):
 def install_graphical(ctx, work):
     """The graphical installer with the mouse, then the installed system."""
     disk = ctx.disk("install-graphical", "24G")
-    with VM(work, "installer", uefi=True, iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
+    with ctx.vm(work, "installer", uefi=True, iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
         vm.wait_picture("grub", 90)
         vm.key("ret")
         wait_desktop(vm, "welcome", 90)
@@ -716,7 +728,7 @@ def install_graphical(ctx, work):
                 vm.screenshot("10-done")
                 shoot(640, 451, None, 10)
         check(vm.shutdown_complete(), "the installer did not restart the computer")
-    with VM(work, "installed", uefi=True, disks=[disk], memory=3072, log=say) as vm:
+    with ctx.vm(work, "installed", uefi=True, disks=[disk], memory=3072, log=say) as vm:
         wait_desktop(vm, "login-screen", 120)
         vm.type("wrong\n")
         time.sleep(3 * SLOW)
@@ -775,9 +787,9 @@ def check_first_start_desktop(vm):
 @test("desktop")
 def first_start(ctx, work):
     disk = ctx.disk("first-start", "24G")
-    with VM(work, "install-first-start", iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
+    with ctx.vm(work, "install-first-start", iso=ctx.iso, disks=[disk], memory=3072, log=say) as vm:
         install(ctx, vm, answers(PROFILE="desktop", USER_NAME="", USER_PASSWORD="", KERNEL_OPTIONS=""))
-    with VM(work, "first-start", disks=[disk], memory=3072, log=say) as vm:
+    with ctx.vm(work, "first-start", disks=[disk], memory=3072, log=say) as vm:
         wait_desktop(vm, "1-language", 120)
         shoot = clicker(vm)
         for page in ("2-keyboard", "3-network", "4-time-zone", "5-account"):
@@ -796,7 +808,7 @@ def first_start(ctx, work):
         check_first_start_desktop(vm)
         power_off_seen(vm)
     # The chosen look and screen reader must still be active after a disk-only boot.
-    with VM(work, "first-start-reboot", disks=[disk], memory=3072, log=say, extra=READER_CARD) as vm:
+    with ctx.vm(work, "first-start-reboot", disks=[disk], memory=3072, log=say, extra=READER_CARD) as vm:
         wait_desktop(vm, "login-screen", 120)
         vm.type(PASSWORD + "\n")
         time.sleep(20 * SLOW)
@@ -850,7 +862,8 @@ def main():
     ap.add_argument("--expect-profile", choices=("standard", "desktop"),
                     help="require the expected release image package set before running tests")
     ap.add_argument("--require-all", action="store_true", help="fail if the image cannot run every selected test")
-    ap.add_argument("-j", type=int, default=2, help="machines at once (default 2)")
+    ap.add_argument("--vm-size", choices=VM_SIZES, help="fixed vCPU/RAM size for every guest (default: per case)")
+    ap.add_argument("-j", type=int, help="machines at once (default: 2, or 1 with --vm-size)")
     # tree is part of base. Use a package that can be installed and removed.
     ap.add_argument("--package", default="bc", help="uninstalled package to test over the network (default: bc)")
     ap.add_argument("--list", action="store_true")
@@ -858,6 +871,8 @@ def main():
     names = [n for n in TESTS if a.k in n]
     if not names:
         ap.error(f"no tests match {a.k!r}")
+    if a.j is None:
+        a.j = 1 if a.vm_size else 2
     if a.j < 1:
         ap.error("-j must be positive")
     if not re.fullmatch(r"[a-z0-9][a-z0-9+._-]*", a.package):
@@ -875,7 +890,7 @@ def main():
             print(f"{t} is not installed", file=sys.stderr)
             return 1
     try:
-        ctx = Context(str(iso))
+        ctx = Context(str(iso), a.vm_size)
     except Failure as e:
         print(e, file=sys.stderr)
         return 1
@@ -899,6 +914,9 @@ def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     ctx.port, ctx.package = server.server_port, a.package
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    if a.vm_size:
+        cpus, memory = VM_SIZES[a.vm_size]
+        say(f"guest size: {cpus} vCPUs, {memory} MiB; at most {a.j} concurrent")
     say(f"testing {iso}")
 
     def one(name):

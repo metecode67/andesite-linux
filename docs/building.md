@@ -194,6 +194,41 @@ with the results. If a failed trial only saved `unverified-images-ATTEMPT`,
 it is not a matching image/repository pair: do not substitute a repository
 from another attempt for `install_bios`.
 
+### Compare guest resource sizes
+
+Pass `--vm-size 2cpu-4g` (2 vCPUs, 4096 MiB per guest) or
+`--vm-size 8cpu-16g` (8 vCPUs, 16384 MiB) to compare resource budgets.
+Without it, each case still gets 2 vCPUs and its usual 2048 or 3072 MiB.
+A fixed size defaults to one VM at a time; ordinary tests still default to
+two. Only use the larger size on a host with enough CPU and spare RAM;
+swapping or overcommitting the host invalidates a comparison.
+
+Set `ISO` to the absolute path of the image under test. For one sample:
+
+```sh
+trial=$(mktemp -d) &&
+  sha256sum "$ISO" >"$trial/iso.sha256" &&
+  ANDESITE_BUILD="$trial" tests/boot/run "$ISO" -k live_bios -j 1 \
+    --vm-size 2cpu-4g >"$trial/run.log" &&
+  grep 'QEMU launch to live serial prompt' "$trial/run.log"
+```
+
+The host's monotonic clock measures QEMU startup, firmware, boot loader
+and live system startup through the first serial prompt. It excludes
+later package checks and shutdown. This is neither kernel-only boot time
+nor time to a usable graphical desktop. Each guest's `command` file records
+the CPU model, acceleration mode, vCPU count and RAM. For each size,
+alternate baseline and candidate ISOs on the same host at least five times
+each, using a fresh trial directory each time. Keep power mode and concurrent
+load fixed; report median and range of passing runs with host, QEMU version,
+ISO hashes and any failures. Do not compare KVM directly with TCG.
+
+These guest allocations don't emulate the speed, CPU features or GPU of
+particular laptops. Check frame pacing, input latency and loaded graphics
+throughput on real hardware, recording renderer, refresh rate and power
+mode. A `live_browser` pass does not prove GPU acceleration: that case
+accepts a responding page even without a WebGL context.
+
 See [packaging](packaging.md) for recipe changes, [installation](installation.md)
 for the live medium and installer and [releasing](releasing.md) for the
 separate publishing workflow.
