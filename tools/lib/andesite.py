@@ -1444,12 +1444,17 @@ def build_app_icons():
                 if len(f) != 5 or not f[4] or "/" in f[0]:
                     continue
                 best = None
+                icon_path = f[4][1:] if f[4].startswith("/") else None
                 for q in [info] + [i for i in index.pkgs.values() if i.get("base") == info.get("base") and i is not info]:
                     for line in read_meta(REPO / q["file"][0], ".FILES").splitlines():
                         c = line.split("\t")
                         p = c[4]
-                        if c[0] != "f" or os.path.splitext(os.path.basename(p))[0] != f[4] or not p.endswith((".svg", ".png")) or \
+                        if c[0] != "f" or not p.endswith((".svg", ".png")) or \
                                 not p.startswith(("usr/share/icons/hicolor/", "usr/share/pixmaps/")):
+                            continue
+                        # Desktop entries may name an absolute icon file. Match
+                        # that member exactly, never a similarly named theme icon.
+                        if (p != icon_path if icon_path is not None else os.path.splitext(os.path.basename(p))[0] != f[4]):
                             continue
                         m = re.search(r"/(\d+)x\d+/", p)
                         rank = 1000 if "/scalable/" in p else int(m[1]) if m and int(m[1]) <= 256 else 1
