@@ -167,9 +167,24 @@ to select a different one. The runner checks for these files before starting
 the guests. Other tests can run with just the ISO.
 
 To rerun the tests from a CI trial, use a checkout of that run's commit.
-Take the `images` and `repo` artifacts from the same successful `image`
-job attempt, not just the same run number: reruns can replace artifacts.
-Check both artifact upload steps in that attempt's job log.
+Use the verified `images` and `repo` artifacts as a matching pair, not
+just two files from the same run number: reruns can replace artifacts.
+
+- For the default serial trial, take both from the same successful
+  `image` job attempt. Check both artifact upload steps in its job log.
+- For an [opt-in parallel trial](releasing.md#if-a-run-fails), find the
+  successful `trial_verified` job attempt and its
+  `verified-trial-ATTEMPT` artifact. Read `complete.json` for the exact
+  `images` and `repo` artifact IDs and their SHA-256 archive digests.
+  Use only that pair and check the artifact IDs and digests; a missing
+  or replaced artifact is not interchangeable. The extracted
+  `verification.json` in each archive must be identical, and its
+  SHA-256 must match the completion record. It identifies the commit,
+  run, producer attempt, original artifacts and both successful boot
+  receipts; the boot and verification attempts may differ from the
+  producer's when failed jobs were rerun. Do not choose by artifact
+  name or the latest attempt number alone.
+
 A nonpublishing trial generates its own signing key and builds Quarry with its
 public key, so an image may not trust another trial's repository.
 
@@ -189,10 +204,14 @@ tests/boot/run --expect-profile desktop --require-all \
 
 For the text image, use `--expect-profile standard`, omit `--require-all` and
 supply its standard ISO filename. Retain the first test's results before
-running another; record the commit, run and attempt, and the ISO's checksum
-with the results. If a failed trial only saved `unverified-images-ATTEMPT`,
-it is not a matching image/repository pair: do not substitute a repository
-from another attempt for `install_bios`.
+running another; verify the ISO against its included checksum, and record
+the commit, run, attempt and ISO checksum with the results. For a parallel
+trial, also keep the completion record and the verification file.
+If a serial trial only saved `unverified-images-ATTEMPT`, it is not a
+matching image/repository pair: do not substitute a repository from another
+attempt for `install_bios`. The parallel trial's intermediate
+`unverified-trial-*` artifacts are likewise for debugging, not a verified
+pair. See [the release guide](releasing.md#if-a-run-fails).
 
 ### Compare guest resource sizes
 
