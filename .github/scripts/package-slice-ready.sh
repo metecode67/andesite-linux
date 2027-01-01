@@ -30,7 +30,7 @@ elif tools/buildall --dry-run | awk -v show="$require" '
            exit (!base || need)
        }
    '; then
-    echo 'Package cache ready: verified seed-free plan' >&2
+    echo 'Package cache ready: verified seed-free plan' >&2 || :
     echo 'ready=true'
     exit 0
 else
@@ -44,7 +44,7 @@ else
     fi
 fi
 
-printf 'Package cache not ready: %s\n' "$reason" >&2
+printf 'Package cache not ready: %s\n' "$reason" >&2 || :
 echo 'ready=false'
 if (( require )); then
     echo '::error::image requires a regular package index, an empty regular .seed-built marker, and a current plan including base-devel' >&2

@@ -306,6 +306,25 @@ class PackageSlice(unittest.TestCase):
         self.assertNotIn("fixture-row-not-for-log", p.stderr)
         self.assertLess(len(p.stderr), 300)
 
+    def test_closed_stderr_keeps_ready_protocol(self):
+        def closed_stderr(expected):
+            for required in (False, True):
+                args = [str(PROBE)] + (["--require-ready"] if required else [])
+                p = subprocess.run(["bash", "-c", 'exec 2>&-; exec bash "$@"', "probe", *args],
+                                   cwd=TOP, env=self.env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(p.returncode, int(required and not expected))
+                output = "ready=" + ("true" if expected else "false") + "\n"
+                if required:
+                    self.assertTrue(p.stdout.endswith(output), p.stdout)
+                else:
+                    self.assertEqual(p.stdout, output)
+        closed_stderr(False)  # missing index
+        self.build_cache()
+        closed_stderr(True)
+        with self.recipe.open("a") as f:
+            f.write("# stale cache\n")
+        closed_stderr(False)  # invalid plan also emits an AWK diagnostic
+
 
 if __name__ == "__main__":
     unittest.main()
