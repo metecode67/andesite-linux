@@ -112,13 +112,24 @@ Install QEMU for x86, qemu-img and xorriso (on Debian or Ubuntu:
 `qemu-system-x86`, `qemu-utils` and `xorriso`). UEFI tests also need OVMF
 (`ovmf`).
 
-To try an installation on a disposable virtual disk, run the first command,
-install Andesite in the guest, then shut it down. The second command boots
-only the installed disk, even while the ISO is still in `build/images`.
+For an installation test, give the guest a fresh disk. If the path passed to
+`-d` already exists, QEMU attaches that disk writable: installing again can
+erase the previous VM. Create a new private directory and keep the path printed
+below:
 
 ```sh
-image/run -u -d ./test.qcow2
-image/run -u -D -d ./test.qcow2
+vm=$(mktemp -d "$HOME/andesite-vm.XXXXXXXX") &&
+  disk=$vm/test.qcow2 &&
+  printf 'VM disk: %s\n' "$disk" &&
+  image/run -u -d "$disk"
+```
+
+Install Andesite in the guest and shut it down. In the same shell, boot the
+installed disk without the ISO. In a new shell, first set `disk` to the path
+printed above.
+
+```sh
+image/run -u -D -d "$disk"
 ```
 
 Omit `-u` for BIOS. Without `-D` the launcher picks the newest ISO unless
