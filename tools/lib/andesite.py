@@ -1761,7 +1761,7 @@ class Builder:
                     d.unlink()
                 elif d.is_dir():
                     self.log(f"moving /{link} to /{real}")
-                    merge_tree(d, t / real)
+                    merge_tree(d, t / real, t)
         for p in t.iterdir():
             if p.name not in TOPLEVEL:
                 raise Error(f"{name}: installs to /{p.name}")
@@ -2014,17 +2014,43 @@ exit 0
 '''
 
 
-def merge_tree(src, dst):
+def _merge_root(src, dst):
+    """The staging root that contains the two directories being merged."""
+    sp, dp = src.parts, dst.parts
+    for link, real in MERGED:
+        lp, rp = Path(link).parts, Path(real).parts
+        for k in range(min(len(sp), len(dp)) + 1):
+            stail = sp[len(sp) - k:] if k else ()
+            dtail = dp[len(dp) - k:] if k else ()
+            if stail != dtail:
+                continue
+            s, d = sp[:len(sp) - k], dp[:len(dp) - k]
+            if len(s) < len(lp) or len(d) < len(rp) or s[-len(lp):] != lp or d[-len(rp):] != rp:
+                continue
+            sroot, droot = s[:-len(lp)], d[:-len(rp)]
+            if sroot == droot:
+                return Path(*sroot) if sroot else Path(".")
+    return Path(os.path.commonpath([str(src), str(dst)]))
+
+
+def merge_tree(src, dst, root=None):
+    src, dst = Path(src), Path(dst)
+    root = Path(root) if root is not None else _merge_root(src, dst)
     dst.mkdir(parents=True, exist_ok=True)
     for p in list(src.iterdir()):
         q = dst / p.name
         if p.is_dir() and not p.is_symlink() and q.is_dir():
-            merge_tree(p, q)
+            merge_tree(p, q, root)
             continue
         if p.is_symlink():
-            # /usr/sbin/x -> ../bin/x would point at itself after the move.
-            tgt = os.path.normpath(os.path.join(os.path.dirname(q), os.readlink(p)))
-            if os.path.exists(q) and (tgt == str(q) or os.path.basename(tgt) == p.name):
+            # A link that resolves to its own new place is a self-link after the
+            # move and is dropped. Links to other places are kept.
+            target = os.readlink(p)
+            if os.path.isabs(target):
+                resolved = os.path.normpath(os.path.join(str(root), target.lstrip("/")))
+            else:
+                resolved = os.path.normpath(os.path.join(os.path.dirname(str(q)), target))
+            if Path(resolved) == q:
                 p.unlink()
                 continue
         os.rename(p, q)
