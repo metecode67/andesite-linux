@@ -327,6 +327,12 @@ def convert(text):
         log_type = "none"
 
     env = _environment(values)
+    if env_file and env:
+        # systemd lets later EnvironmentFile assignments override Environment
+        # defaults. Our env command runs after dinit has loaded env-file, so
+        # the order would be reversed. A pure text converter cannot inspect
+        # the file (which may be generated or changed at service start).
+        raise ValueError("EnvironmentFile= can override Environment= in systemd; cannot represent both")
 
     depends, after, before = ["sysinit"], [], []
     for key in _UNIT_DEPS:

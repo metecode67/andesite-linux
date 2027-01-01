@@ -165,7 +165,6 @@ User=example
 ExecStart=/usr/bin/example --config '/etc/example.conf' --name "two words"
 WorkingDirectory=/var/lib/example
 Environment="EXAMPLE_A=1" "EXAMPLE_B=two words"
-EnvironmentFile=/etc/example.env
 Restart=on-failure
 RestartSec=2s
 TimeoutStartSec=1min
@@ -185,7 +184,6 @@ type = process
 command = /usr/bin/env EXAMPLE_A=1 "EXAMPLE_B=two words" /usr/bin/example --config /etc/example.conf --name "two words"
 working-dir = /var/lib/example
 run-as = example
-env-file = /etc/example.env
 depends-on: sysinit
 after: network
 log-type = buffer
@@ -195,6 +193,23 @@ start-timeout = 60
 stop-timeout = 30
 smooth-recovery = no
 """)
+
+    def test_mixed_environment_sources_are_refused(self):
+        service = "[Service]\nUser=example\nExecStart=/usr/bin/true\n"
+        defaults = 'Environment="LABEL=default value"\n'
+        filename = "EnvironmentFile=/etc/example.env\n"
+        # The file is read later; its assignments override Environment=.
+        # A text-only converter cannot know whether any of the names overlap.
+        for settings in (defaults + filename, filename + defaults):
+            with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, "override"):
+                units.convert(service + settings)
+        self.assertIn('command = /usr/bin/env "LABEL=default value" /usr/bin/true\n',
+                      units.convert(service + defaults))
+        self.assertIn("env-file = /etc/example.env\n", units.convert(service + filename))
+        self.assertIn("env-file = /etc/example.env\n",
+                      units.convert(service + defaults + "Environment=\n" + filename))
+        self.assertIn('command = /usr/bin/env "LABEL=default value" /usr/bin/true\n',
+                      units.convert(service + filename + "EnvironmentFile=\n" + defaults))
 
     def test_redis_without_hardening(self):
         text = """\
