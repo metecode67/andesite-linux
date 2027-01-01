@@ -52,10 +52,11 @@ test-image:
 
 test: test-image test-tools test-sysuser test-service test-splash test-debian
 
-# Needs gpg, gpgv, curl, and zstd. With QUARRY=PATH it installs what it made, too.
+# Needs gpg, gpgv, curl, zstd and squashfs-tools. With QUARRY=PATH it installs what it made, too.
 .PHONY: test-debian
 test-debian:
 	python3 -B tests/debian/test_debian.py
+	python3 -B tests/debian/test_appimage.py
 
 .PHONY: test-tools
 test-tools:
