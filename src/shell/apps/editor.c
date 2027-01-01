@@ -652,7 +652,9 @@ static gboolean on_close_page(AdwTabView *t, AdwTabPage *p, gpointer data)
   Editor *e = data;
   Doc *d = page_doc(p);
   cancel_search_actions(d);
-  if (!modified(d) && !d->saving) {
+  /* An unmodified load, or a confirmed reload of a modified document whose
+   * edits are already discarded, can be cancelled and closed at once. */
+  if ((!modified(d) || d->loading) && !d->saving) {
     detach_doc(d);
     adw_tab_view_close_page_finish(t, p, TRUE);
     return GDK_EVENT_STOP;
@@ -687,10 +689,11 @@ static gboolean on_close_window(GtkWindow *w, gpointer data)
     AdwTabPage *p = adw_tab_view_get_nth_page(t, i);
     Doc *d = page_doc(p);
     cancel_search_actions(d);
-    /* A modified reload must keep its old buffer until the read finishes.
-     * A window containing only unmodified reads can close immediately. */
+    /* A modified reload was already confirmed for replacement; closing the
+     * window cancels its read and discards the old buffer with the others.
+     * A window containing only unmodified reads can close immediately too. */
     if (d->loading && modified(d))
-      return TRUE;
+      continue;
     if (modified(d) || d->saving) {
       e->quitting = TRUE; /* continues after the answer */
       if (!d->saving)
