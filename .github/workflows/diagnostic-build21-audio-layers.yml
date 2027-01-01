@@ -1,0 +1,139 @@
+# LOCAL REVIEW TEMPLATE ONLY. Do not push/open a PR before reviewer approval.
+# Diagnostic layer evidence, not a release or reader-acceptance workflow.
+name: Diagnostic - exact build 19 versus 21 audio layers
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths: [.github/workflows/diagnostic-build21-audio-layers.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare-audio:
+    if: >
+      github.event.pull_request.draft == true &&
+      github.head_ref == 'codex/diagnostic-build21-audio-layers' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Check out original build 21 harness
+        uses: actions/checkout@v6
+        with:
+          ref: 45e9b972ffda8c655db21bcb6851741f8530a75e
+          path: harness
+          persist-credentials: false
+      - name: Check out only exact diagnostic source from draft PR
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: diagnostic-input
+          persist-credentials: false
+          sparse-checkout: .github/diagnostics
+      - name: Verify completed run attempts and both original artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIAGNOSTIC_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C harness rev-parse HEAD)" = 45e9b972ffda8c655db21bcb6851741f8530a75e
+          test "$(git -C diagnostic-input rev-parse HEAD)" = "$DIAGNOSTIC_HEAD"
+          verify() {
+            local run="$1" src="$2" artifact="$3" digest="$4" size="$5"
+            gh api "repos/metecode67/andesite-linux/actions/runs/$run/attempts/1" |
+              jq -e --argjson run "$run" --arg src "$src" '.id == $run and .run_attempt == 1 and .head_sha == $src and .status == "completed" and .conclusion == "failure"' >/dev/null
+            gh api "repos/metecode67/andesite-linux/actions/runs/$run/artifacts" |
+              jq -e --argjson run "$run" --arg src "$src" --argjson artifact "$artifact" --arg digest "$digest" --argjson size "$size" '[.artifacts[] | select(.id == $artifact and .name == "unverified-images-1" and .expired == false and .size_in_bytes == $size and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $src)] | length == 1' >/dev/null
+          }
+          verify 53110431187 e7b97743f84362de1711e499f1c044b9a8f2e577 18403665525 sha256:6d507966673095a4e14ab0ddd3ebf3d269a652dc74f7c1a894a556f4e80c0402 2352173372
+          verify 53147248247 45e9b972ffda8c655db21bcb6851741f8530a75e 18417485399 sha256:96aff739a27e580ef56e8ae4b194868ae8159a1e44d0966d6fa3e94f57340d10 2354534716
+          root="$RUNNER_TEMP/andesite-audio-layer"
+          mkdir -p "$root/results/build19" "$root/results/build21"
+          printf '%s\n' 'Diagnostic only; no reader acceptance result.' \
+            'Build19 source e7b97743f84362de1711e499f1c044b9a8f2e577 run 53110431187 attempt 1 artifact 18403665525 sha256:6d507966673095a4e14ab0ddd3ebf3d269a652dc74f7c1a894a556f4e80c0402' \
+            'Build21 source 45e9b972ffda8c655db21bcb6851741f8530a75e run 53147248247 attempt 1 artifact 18417485399 sha256:96aff739a27e580ef56e8ae4b194868ae8159a1e44d0966d6fa3e94f57340d10' \
+            "diagnostic head: $DIAGNOSTIC_HEAD" > "$root/results/provenance.txt"
+      - name: Verify exact reviewed diagnostic source files
+        run: |
+          set -euo pipefail
+          d="$GITHUB_WORKSPACE/diagnostic-input/.github/diagnostics"
+          printf '%s  %s\n' '29014c5b93cb2a006907cd54d1b1903039fbdabf635eed9d6c7472164d588600' "$d/diagnostic_audio_layers.py" \
+            'a5bdc05387b6ada930533cf26b9c965ba2f3fa6b84360b85baecf3a2f7e82b2f' "$d/guest_audio_layers.sh" | sha256sum --check --strict
+          printf '%s\n' 'host diagnostic sha256: 29014c5b93cb2a006907cd54d1b1903039fbdabf635eed9d6c7472164d588600' 'guest fixture sha256: a5bdc05387b6ada930533cf26b9c965ba2f3fa6b84360b85baecf3a2f7e82b2f' \
+            >> "$RUNNER_TEMP/andesite-audio-layer/results/provenance.txt"
+          python3 -B "$d/diagnostic_audio_layers.py" --help >/dev/null
+          sh -n "$d/guest_audio_layers.sh"
+      - name: Download exact original build 19 artifact
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: '18403665525'
+          run-id: '53110431187'
+          repository: metecode67/andesite-linux
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/andesite-audio-layer/build19
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Download exact original build 21 artifact
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: '18417485399'
+          run-id: '53147248247'
+          repository: metecode67/andesite-linux
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/andesite-audio-layer/build21
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Install QEMU and ISO reader
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86 qemu-utils xorriso
+      - name: Verify both original known ISO file hashes and record host
+        id: inputs
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/andesite-audio-layer"
+          cd "$root"
+          for profile in build19 build21; do
+            for name in andesite-1.0-x86_64.iso andesite-1.0-standard-x86_64.iso; do
+              [[ -f "$profile/$name" && ! -L "$profile/$name" && -s "$profile/$name" ]]
+            done
+            test "$(find "$profile" -type f -name '*.iso' | wc -l)" -eq 2
+          done
+          printf '%s\n' \
+            '62f9c69b8b001a4202a4dffa76a5dd7ff9c070e7f8134b80c17055df49dd8d2c  build19/andesite-1.0-x86_64.iso' \
+            '7f1559298cefc7ae4c1a5a36df41fb021a34c3b7a29dcdb046ae3b7d49689c5c  build19/andesite-1.0-standard-x86_64.iso' \
+            'e90412e23023f7ee297071665870f9b60e166905ab0a632817e7bb4c70ee29a3  build21/andesite-1.0-x86_64.iso' \
+            '437f92fabd6f66175c214fa0b26e80beb5b0d90e8d735f9d2b40598498f28a0b  build21/andesite-1.0-standard-x86_64.iso' |
+            tee "$root/results/iso-sha256sums.txt" | sha256sum --check --strict
+          { qemu-system-x86_64 --version; uname -m; nproc; df -h "$root"; } | tee "$root/results/host.txt"
+      - name: Collect synthetic layer evidence on build 19 positive-control image
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/andesite-audio-layer"
+          ANDESITE_NO_KVM=1 python3 -B diagnostic-input/.github/diagnostics/diagnostic_audio_layers.py \
+            --repo harness --iso "$root/build19/andesite-1.0-x86_64.iso" \
+            --output "$root/results/build19/evidence.json" 2>&1 | tee "$root/results/build19/runner.log"
+      - name: Collect same synthetic layer evidence on build 21 image
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/andesite-audio-layer"
+          ANDESITE_NO_KVM=1 python3 -B diagnostic-input/.github/diagnostics/diagnostic_audio_layers.py \
+            --repo harness --iso "$root/build21/andesite-1.0-x86_64.iso" \
+            --output "$root/results/build21/evidence.json" 2>&1 | tee "$root/results/build21/runner.log"
+      - name: Upload only structured diagnostics and numeric/text evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build19-build21-audio-layer-evidence
+          path: |
+            ${{ runner.temp }}/andesite-audio-layer/results/*.txt
+            ${{ runner.temp }}/andesite-audio-layer/results/build19/evidence.json
+            ${{ runner.temp }}/andesite-audio-layer/results/build19/runner.log
+            ${{ runner.temp }}/andesite-audio-layer/results/build21/evidence.json
+            ${{ runner.temp }}/andesite-audio-layer/results/build21/runner.log
+          retention-days: 3
+          if-no-files-found: warn
