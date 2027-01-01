@@ -386,6 +386,105 @@ static void test_rapid_navigation(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+/* Two looping frames, each a second long. Use source IDs rather than sleeps
+ * so a slow test host cannot change the expected animation timer counts. */
+static void test_animation_visibility(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerAnimation", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-animation-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *gif = g_build_filename(dir, "loop.gif", NULL);
+  g_autofree char *png = g_build_filename(dir, "still.png", NULL);
+  gsize size;
+  g_autofree guchar *bytes = g_base64_decode(
+    "R0lGODlhAgADAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAZAAAACwAAAAAAgADAAAIBgABCBwYEAAh+QQBZAABACwAAAAAAgADAIEAAP8AAAAAAAAAAAAIBgABCBwYEAA7", &size);
+  g_assert_true(g_file_set_contents(gif, (const char *)bytes, size, NULL));
+  g_assert_true(make_png(png, 4, 5));
+  g_autoptr(GFile) loop = g_file_new_for_path(gif);
+  g_autoptr(GFile) still = g_file_new_for_path(png);
+  Viewer *v = viewer_new(GTK_APPLICATION(app));
+  open_file(v, loop); /* loading completes before the window has been mapped */
+  wait_load(v);
+  g_assert_nonnull(v->animation);
+  g_assert_nonnull(v->canvas->texture);
+  g_assert_cmpuint(v->frame, ==, 0);
+
+  gtk_window_present(GTK_WINDOW(v->window));
+  wait_load(v);
+  g_assert_true(gtk_widget_get_mapped(GTK_WIDGET(v->canvas)));
+  g_assert_cmpuint(v->frame, !=, 0);
+  guint previous = v->frame;
+  GSource *source = g_main_context_find_source_by_id(NULL, previous);
+  g_assert_nonnull(source);
+  /* Repeated visibility reports do not add another timer. */
+  set_animation_visible(v, TRUE);
+  g_assert_cmpuint(v->frame, ==, previous);
+  /* Dispatch one visible frame opportunity and prove the one-shot re-arms. */
+  g_source_set_ready_time(source, 0);
+  wait_load(v);
+  g_assert_cmpuint(v->frame, !=, 0);
+  g_assert_cmpuint(v->frame, !=, previous);
+  g_assert_null(g_main_context_find_source_by_id(NULL, previous));
+
+  act_right(NULL, NULL, v);
+  act_in(NULL, NULL, v);
+  double zoom = v->canvas->zoom;
+  previous = v->frame;
+  gtk_widget_set_visible(v->window, FALSE);
+  g_assert_false(gtk_widget_get_mapped(GTK_WIDGET(v->canvas)));
+  g_assert_cmpuint(v->frame, ==, 0);
+  g_assert_null(g_main_context_find_source_by_id(NULL, previous));
+  g_assert_nonnull(v->animation);
+  gtk_window_present(GTK_WINDOW(v->window));
+  wait_load(v);
+  g_assert_cmpuint(v->frame, !=, 0);
+  g_assert_cmpint(v->canvas->turns, ==, 1);
+  g_assert_cmpfloat(v->canvas->zoom, ==, zoom);
+
+  /* The canvas can also disappear while the toplevel stays mapped. */
+  previous = v->frame;
+  gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "status");
+  g_assert_cmpuint(v->frame, ==, 0);
+  g_assert_null(g_main_context_find_source_by_id(NULL, previous));
+  gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "picture");
+  g_assert_cmpuint(v->frame, !=, 0);
+
+  /* The suspension handler shares exactly the same timer transition.
+   * A compositor-specific minimize/occlusion test needs a Wayland session. */
+  previous = v->frame;
+  set_animation_visible(v, FALSE);
+  g_assert_cmpuint(v->frame, ==, 0);
+  g_assert_null(g_main_context_find_source_by_id(NULL, previous));
+  on_suspended(G_OBJECT(v->window), NULL, v);
+  g_assert_cmpuint(v->frame, !=, 0);
+
+  gtk_widget_set_visible(v->window, FALSE);
+  open_file(v, still);
+  wait_load(v);
+  g_assert_null(v->animation);
+  g_assert_cmpuint(v->frame, ==, 0);
+  gtk_window_present(GTK_WINDOW(v->window));
+  wait_load(v);
+  g_assert_cmpuint(v->frame, ==, 0);
+  gtk_widget_set_visible(v->window, FALSE);
+  open_file(v, loop);
+  wait_load(v);
+  g_assert_nonnull(v->animation);
+  g_assert_cmpuint(v->frame, ==, 0);
+  gtk_window_present(GTK_WINDOW(v->window));
+  wait_load(v);
+  previous = v->frame;
+  g_assert_cmpuint(previous, !=, 0);
+  gtk_window_close(GTK_WINDOW(v->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_null(g_main_context_find_source_by_id(NULL, previous));
+  g_assert_cmpint(g_unlink(gif), ==, 0);
+  g_assert_cmpint(g_unlink(png), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
@@ -396,6 +495,7 @@ int main(int argc, char **argv)
   g_test_add_func("/viewer/wheel-before-motion", test_wheel_before_pointer_moves);
   g_test_add_func("/viewer/oversized-header", test_oversized_header);
   g_test_add_func("/viewer/rapid-navigation", test_rapid_navigation);
+  g_test_add_func("/viewer/animation-visibility", test_animation_visibility);
   g_test_add_func("/viewer/display-size", test_display_size);
   g_test_add_func("/viewer/scale", test_scale_for_display);
   return g_test_run();
