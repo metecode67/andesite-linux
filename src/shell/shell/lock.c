@@ -9,7 +9,7 @@ static GSList *faces;            /* one for each monitor */
 static gboolean wanted, checking;
 static guint clock_id;
 
-typedef struct { GtkWidget *time, *date, *entry, *message, *spinner, *summary, *status; } Face;
+typedef struct { GtkWidget *time, *date, *entry, *message, *spinner, *summary, *status, *sleep; } Face;
 
 gboolean lock_is_locked(void) { return wanted; }
 
@@ -115,6 +115,7 @@ static void update_battery(gpointer data)
     gboolean present = andesite_get_bool("Power", "BatteryPresent", FALSE);
     g_autofree char *text = g_strdup_printf("%.0f%%", andesite_get_double("Power", "BatteryPercent", 0));
     gtk_label_set_text(GTK_LABEL(f->status), present ? text : "");
+    gtk_widget_set_visible(f->sleep, andesite_get_bool("Power", "CanSuspend", FALSE));
 }
 
 static void on_face_gone(gpointer data, GObject *window)
@@ -203,7 +204,7 @@ static void on_monitor(GtkSessionLockInstance *instance, GdkMonitor *monitor, gp
     GtkWidget *sleep = gtk_button_new_from_icon_name("weather-clear-night-symbolic"), *off = gtk_button_new_from_icon_name("system-shutdown-symbolic");
     gtk_widget_set_tooltip_text(sleep, "Sleep");
     gtk_widget_set_tooltip_text(off, "Power off");
-    gtk_widget_set_visible(sleep, andesite_get_bool("Power", "CanSuspend", FALSE));
+    f->sleep = sleep;
     gtk_widget_add_css_class(sleep, "circular");
     gtk_widget_add_css_class(off, "circular");
     g_signal_connect(sleep, "clicked", G_CALLBACK(on_sleep), NULL);

@@ -3,11 +3,14 @@
 
 static IdleTimer *lock_timer, *off_timer, *sleep_timer;
 static guint night_id;
+static gboolean live, can_suspend;
+
+static void update_live(gpointer data) { live = andesite_get_bool("Host", "Live", FALSE); }
 
 static void on_lock_idle(gboolean idle, gpointer data)
 {
     /* The live session has no password to come back with. */
-    if (idle && !andesite_get_bool("Host", "Live", FALSE))
+    if (idle && !live)
         lock_screen();
 }
 
@@ -15,12 +18,13 @@ static void on_off_idle(gboolean idle, gpointer data) { wl_screens_power(!idle);
 
 static void on_sleep_idle(gboolean idle, gpointer data)
 {
-    if (idle && andesite_get_bool("Power", "CanSuspend", FALSE))
+    if (idle && can_suspend)
         andesite_call("Power", "Suspend", NULL, NULL, NULL, NULL, NULL);
 }
 
 static void update_timers(gpointer data)
 {
+    can_suspend = andesite_get_bool("Power", "CanSuspend", FALSE);
     GSettings *s = andesite_settings();
     static int last[3] = { -1, -1, -1 };
     gboolean battery = andesite_get_bool("Power", "OnBattery", FALSE);
@@ -73,7 +77,7 @@ static void on_setting(GSettings *s, const char *key, gpointer data)
 
 static void on_about_to_sleep(GVariant *params, gpointer data)
 {
-    if (!andesite_get_bool("Host", "Live", FALSE))
+    if (!live)
         lock_screen();
 }
 
@@ -87,6 +91,7 @@ static void on_resumed(GVariant *params, gpointer data)
 void idle_init(void)
 {
     g_signal_connect(andesite_settings(), "changed", G_CALLBACK(on_setting), NULL);
+    andesite_watch("Host", shell_app(), update_live, NULL);
     andesite_watch("Power", shell_app(), update_timers, NULL);
     andesite_on_signal("Power", "AboutToSleep", shell_app(), on_about_to_sleep, NULL);
     andesite_on_signal("Power", "Resumed", shell_app(), on_resumed, NULL);

@@ -155,14 +155,11 @@ static void on_started(GObject *source, GAsyncResult *result, gpointer data)
     update(u);
 }
 
-static void on_button(GtkButton *button, Up *u)
+static void start_update(gpointer data)
 {
+    Up *u = data;
     if (u->starting)
         return;
-    if (u->job && !andesite_job_is_finished(u->job)) {
-        andesite_job_cancel(u->job);
-        return;
-    }
     u->refresh_only = andesite_get_int("Packages", "Updates", 0) == 0;
     u->starting = TRUE;
     update(u);
@@ -172,6 +169,17 @@ static void on_button(GtkButton *button, Up *u)
         andesite_call("Packages", "Refresh", NULL, NULL, u->start_cancel, on_started, weak);
     else
         andesite_call("Packages", "Upgrade", g_variant_new("(as)", NULL), "Install updates", u->start_cancel, on_started, weak);
+}
+
+static void on_button(GtkButton *button, Up *u)
+{
+    if (u->starting)
+        return;
+    if (u->job && !andesite_job_is_finished(u->job)) {
+        andesite_job_cancel(u->job);
+        return;
+    }
+    andesite_when_ready("Packages", u->page, start_update, u, NULL);
 }
 
 static void on_restart(GtkButton *button, gpointer data) { andesite_shell_call("ShowPowerMenu", NULL); }

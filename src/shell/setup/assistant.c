@@ -139,10 +139,16 @@ static GtkWidget *page_network(Flow *f)
 	return box;
 }
 
-static void network_enter(Flow *f)
+static void scan_wifi_now(gpointer data)
 {
+	Flow *f = data;
 	if (andesite_get_bool("Network", "HasWifi", FALSE))
 		andesite_call("Network", "ScanWifi", NULL, "", f->cancel, NULL, NULL);
+}
+
+static void network_enter(Flow *f)
+{
+	andesite_when_ready("Network", f->window, scan_wifi_now, f, NULL);
 }
 
 /* --- the end ------------------------------------------------------------------------ */

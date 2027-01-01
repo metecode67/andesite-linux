@@ -76,10 +76,18 @@ typedef struct {
 } PendingWatch;
 
 typedef struct {
+    AndesiteFunc fn;
+    gpointer data;
+    GDestroyNotify destroy;
+    GWeakRef lifetime;
+} Ready;
+
+typedef struct {
     char *iface;
     GDBusProxy *proxy;
     gboolean creating;
     GPtrArray *watches; /* PendingWatch* */
+    GPtrArray *ready;   /* Ready* */
     GPtrArray *calls;   /* GTask* */
 } Iface;
 
@@ -93,9 +101,42 @@ static void pending_watch_free(gpointer p)
     g_free(w);
 }
 
+static void ready_free(gpointer p)
+{
+    Ready *r = p;
+    g_weak_ref_clear(&r->lifetime);
+    if (r->destroy)
+        r->destroy(r->data);
+    g_free(r);
+}
+
 static void drop_watches(Iface *st)
 {
     g_clear_pointer(&st->watches, g_ptr_array_unref);
+}
+
+/* Deliver every one-shot ready callback once, with the current (or fallback) state. */
+static void drain_ready(Iface *st)
+{
+    GPtrArray *ready = st->ready;
+    st->ready = NULL;
+    if (!ready)
+        return;
+    for (guint i = 0; i < ready->len; i++) {
+        Ready *r = g_ptr_array_index(ready, i);
+        g_autoptr(GObject) lifetime = g_weak_ref_get(&r->lifetime);
+        if (!lifetime)
+            continue;
+        AndesiteFunc fn = r->fn;
+        gpointer data = r->data;
+        GDestroyNotify destroy = r->destroy;
+        r->data = NULL;
+        r->destroy = NULL;
+        fn(data);
+        if (destroy)
+            destroy(data);
+    }
+    g_ptr_array_unref(ready);
 }
 
 static void fail_calls(Iface *st)
@@ -116,6 +157,7 @@ static void iface_free(gpointer p)
 {
     Iface *st = p;
     drop_watches(st);
+    g_clear_pointer(&st->ready, g_ptr_array_unref);
     g_clear_pointer(&st->calls, g_ptr_array_unref);
     g_clear_object(&st->proxy);
     g_free(st->iface);
@@ -304,6 +346,27 @@ void andesite_watch(const char *iface, gpointer lifetime, AndesiteFunc fn, gpoin
     fn(user_data);
 }
 
+void andesite_when_ready(const char *iface, gpointer lifetime, AndesiteFunc fn,
+                         gpointer user_data, GDestroyNotify destroy)
+{
+    Iface *st = iface_state(iface);
+    if (st->proxy) {
+        fn(user_data);
+        if (destroy)
+            destroy(user_data);
+        return;
+    }
+    Ready *r = g_new0(Ready, 1);
+    r->fn = fn;
+    r->data = user_data;
+    r->destroy = destroy;
+    g_weak_ref_init(&r->lifetime, G_OBJECT(lifetime));
+    if (!st->ready)
+        st->ready = g_ptr_array_new_with_free_func(ready_free);
+    g_ptr_array_add(st->ready, r);
+    start_proxy(st);
+}
+
 void andesite_on_signal(const char *iface, const char *signal, gpointer lifetime, AndesiteSignalFunc fn, gpointer user_data)
 {
     Iface *st = iface_state(iface);
@@ -442,11 +505,13 @@ static void on_proxy(GObject *source, GAsyncResult *result, gpointer data)
         g_warning("%s: %s", full, error->message);
         drop_watches(st);
         fail_calls(st);
+        drain_ready(st);
         return;
     }
     g_dbus_proxy_set_default_timeout(proxy, 60 * 1000);
     st->proxy = proxy;
     attach_pending_watches(st);
+    drain_ready(st);
     dispatch_pending_calls(st);
 }
 
@@ -457,6 +522,7 @@ static void on_system_bus(GDBusConnection *bus, gpointer data)
         st->creating = FALSE;
         drop_watches(st);
         fail_calls(st);
+        drain_ready(st);
         return;
     }
     g_autofree char *full = g_strconcat(SYSTEM_NAME ".", st->iface, NULL);

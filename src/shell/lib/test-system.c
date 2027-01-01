@@ -88,16 +88,40 @@ static int run_service(const char *address, int delay_ms)
 
 /* --- Non-blocking proxy creation and queued calls -------------------------- */
 
+typedef struct {
+    gboolean live;
+    char *hostname;
+    int *destroyed;
+} ReadyResult;
+
 static gboolean saw_live, call_ok;
 static char *call_error;
 static gint64 last_tick, max_gap;
 static GMainLoop *proxy_loop;
+static int watch_calls, ready_calls, ready_destroyed;
 
 static void watched(gpointer data)
 {
+    watch_calls++;
     g_autofree char *hostname = andesite_get_string("Host", "Hostname", "");
     if (andesite_get_bool("Host", "Live", FALSE) && g_str_equal(hostname, "slow-host"))
         saw_live = TRUE;
+}
+
+static void ready_now(gpointer data)
+{
+    ReadyResult *r = data;
+    ready_calls++;
+    r->live = andesite_get_bool("Host", "Live", FALSE);
+    r->hostname = andesite_get_string("Host", "Hostname", "");
+}
+
+static void ready_freed(gpointer data)
+{
+    ReadyResult *r = data;
+    (*r->destroyed)++;
+    g_free(r->hostname);
+    g_free(r);
 }
 
 static void called(GObject *source, GAsyncResult *result, gpointer data)
@@ -115,7 +139,7 @@ static gboolean proxy_tick(gpointer data)
     if (now - last_tick > max_gap)
         max_gap = now - last_tick;
     last_tick = now;
-    if (saw_live && call_ok)
+    if (saw_live && call_ok && ready_calls > 0)
         g_main_loop_quit(proxy_loop);
     return G_SOURCE_CONTINUE;
 }
@@ -166,6 +190,9 @@ static void nonblocking_proxy(gconstpointer data)
     last_tick = now;
     max_gap = 0;
     andesite_watch("Host", lifetime, watched, NULL);
+    ReadyResult *ready = g_new0(ReadyResult, 1);
+    ready->destroyed = &ready_destroyed;
+    andesite_when_ready("Host", lifetime, ready_now, ready, ready_freed);
     andesite_call("Host", "SetHostname", g_variant_new("(s)", "new-name"), "test", NULL, called, NULL);
     guint tick_id = g_timeout_add(10, proxy_tick, NULL);
     guint timeout_id = g_timeout_add_seconds(5, timeout, proxy_loop);
@@ -182,9 +209,20 @@ static void nonblocking_proxy(gconstpointer data)
     g_assert_false(first_live);
     g_assert_cmpint(elapsed, <, 250 * 1000);
     g_assert_true(saw_live);
+    g_assert_cmpint(watch_calls, ==, 2);
+    g_assert_cmpint(ready_calls, ==, 1);
+    g_assert_cmpint(ready_destroyed, ==, 1);
     g_assert_true(call_ok);
     g_assert_null(call_error);
     g_assert_cmpint(max_gap, <, 300 * 1000);
+
+    /* Once the proxy is ready the callback runs at once and is freed at once. */
+    int destroyed = 0;
+    ReadyResult *r = g_new0(ReadyResult, 1);
+    r->destroyed = &destroyed;
+    andesite_when_ready("Host", lifetime, ready_now, r, ready_freed);
+    g_assert_cmpint(ready_calls, ==, 2);
+    g_assert_cmpint(destroyed, ==, 1);
 }
 
 /* --- Jobs finish even without a system bus --------------------------------- */
@@ -225,6 +263,11 @@ static void job_without_bus(gconstpointer data)
     JobWait first = { .loop = loop, .done = &done }, second = { .loop = loop, .done = &done };
     g_autoptr(AndesiteJob) a = andesite_job_new("/org/andesite/System1/job/1");
     g_autoptr(AndesiteJob) b = andesite_job_new("not an object path");
+    g_autoptr(GObject) lifetime = g_object_new(G_TYPE_OBJECT, NULL);
+    int ready_destroyed_no_bus = 0;
+    ReadyResult *r = g_new0(ReadyResult, 1);
+    r->destroyed = &ready_destroyed_no_bus;
+    andesite_when_ready("Host", lifetime, ready_now, r, ready_freed);
     g_signal_connect(a, "finished", G_CALLBACK(job_finished), &first);
     g_signal_connect(b, "finished", G_CALLBACK(job_finished), &second);
     guint timeout_id = g_timeout_add_seconds(2, timeout, loop);
@@ -239,6 +282,8 @@ static void job_without_bus(gconstpointer data)
     g_assert_nonnull(second.message);
     g_assert_false(first.ok);
     g_assert_false(second.ok);
+    g_assert_cmpint(ready_calls, ==, 1);
+    g_assert_cmpint(ready_destroyed_no_bus, ==, 1);
     g_free(first.message);
     g_free(second.message);
     g_rmdir(dir);

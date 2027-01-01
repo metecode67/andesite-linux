@@ -26,6 +26,8 @@ static void on_map_clock(GtkWidget *label, gpointer data)
     g_object_set_data(G_OBJECT(label), "timer", GUINT_TO_POINTER(g_timeout_add_seconds(1, tick, label)));
 }
 
+static void time_changed(gpointer label) { tick(label); }
+
 static void update_ntp(gpointer row)
 {
     adw_action_row_set_subtitle(row, !andesite_get_bool("Time", "Ntp", FALSE) ? "Off" :
@@ -258,8 +260,9 @@ static void on_zone_closed(AdwDialog *dialog, gpointer data)
         g_cancellable_cancel(cancel);
 }
 
-static void on_zone(GtkWidget *row, gpointer data)
+static void open_zone_dialog(gpointer data)
 {
+    GtkWidget *row = data;
     if (!g_file_test("/usr/share/zoneinfo/tzdata.zi", G_FILE_TEST_EXISTS) &&
         !g_file_test("/usr/share/zoneinfo/zone1970.tab", G_FILE_TEST_EXISTS)) {
         andesite_toast(row, "The list of time zones is missing");
@@ -315,12 +318,18 @@ static void on_zone(GtkWidget *row, gpointer data)
     g_object_unref(task);
 }
 
+static void on_zone(GtkWidget *row, gpointer data)
+{
+    andesite_when_ready("Time", row, open_zone_dialog, row, NULL);
+}
+
 /* --- By hand -------------------------------------------------------------- */
 
-static void on_set_time(GtkButton *ok, gpointer data)
+static void set_time_now(gpointer data)
 {
+    GtkButton *ok = data;
     AdwDialog *dialog = g_object_get_data(G_OBJECT(ok), "dialog");
-    GtkWidget *from = data;
+    GtkWidget *from = g_object_get_data(G_OBJECT(dialog), "from");
     g_autoptr(GDateTime) day = gtk_calendar_get_date(g_object_get_data(G_OBJECT(dialog), "calendar"));
     g_autofree char *zone = andesite_get_string("Time", "Timezone", "UTC");
     g_autoptr(GTimeZone) tz = g_time_zone_new_identifier(zone);
@@ -332,6 +341,11 @@ static void on_set_time(GtkButton *ok, gpointer data)
     }
     andesite_run(from, "Time", "SetTime", g_variant_new("(x)", g_date_time_to_unix(time)), "Set the clock");
     adw_dialog_close(dialog);
+}
+
+static void on_set_time(GtkButton *ok, gpointer data)
+{
+    andesite_when_ready("Time", ok, set_time_now, ok, NULL);
 }
 
 static void on_manual(GtkWidget *row, gpointer data)
@@ -348,6 +362,7 @@ static void on_manual(GtkWidget *row, gpointer data)
     adw_preferences_group_add(group, hour);
     adw_preferences_group_add(group, minute);
     AdwDialog *dialog = form_dialog("Date and time", "Set", GTK_WIDGET(page), G_CALLBACK(on_set_time), row);
+    g_object_set_data(G_OBJECT(dialog), "from", row);
     g_object_set_data(G_OBJECT(dialog), "calendar", calendar);
     g_object_set_data(G_OBJECT(dialog), "hour", hour);
     g_object_set_data(G_OBJECT(dialog), "minute", minute);
@@ -366,6 +381,7 @@ GtkWidget *page_time_new(void)
     g_object_set_data(G_OBJECT(clock), "date", date);
     g_signal_connect(clock, "map", G_CALLBACK(on_map_clock), NULL);
     g_signal_connect(clock, "unmap", G_CALLBACK(on_unmap_clock), NULL);
+    andesite_watch("Time", clock, time_changed, clock);
     adw_preferences_group_add(group_new(page, NULL, NULL), box);
 
     AdwPreferencesGroup *group = group_new(page, NULL, NULL);

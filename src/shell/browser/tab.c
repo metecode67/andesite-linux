@@ -8,6 +8,8 @@ struct _BrowserTab {
     WebKitUserContentManager *content;
     char *uri;                       /* asked for; "" on the start page */
     char *visited;                   /* last address put into the history */
+    char *failed_host, *failed_message;
+    gboolean failed_network;
     GtkWidget *stack, *start, *start_grid, *start_recent, *problem, *problem_buttons, *load, *hint;
     GtkWidget *find_bar, *find_entry, *find_count;
     GtkWidget *ask_bar, *ask_label;
@@ -160,6 +162,7 @@ static void clear_problem(BrowserTab *self)
 
 static GtkWidget *problem(BrowserTab *self, const char *icon, const char *title, const char *text)
 {
+    self->failed_network = FALSE;
     if (!self->problem) {
         self->problem = adw_status_page_new();
         self->problem_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
@@ -216,6 +219,20 @@ static void on_risk(GtkButton *b, BrowserTab *self)
     on_retry(b, self);
 }
 
+static void update_network_error(gpointer data)
+{
+    BrowserTab *self = data;
+    if (!self->failed_network || !browser_tab_has_problem(self))
+        return;
+    g_autofree char *net = andesite_get_string("Network", "State", "online");
+    gboolean offline = g_str_equal(net, "offline") && andesite_system_available();
+    g_autofree char *title = offline ? g_strdup("You are not connected") : g_strdup_printf("%s cannot be reached", self->failed_host);
+    g_autofree char *text = offline ? g_strdup("Connect to a network, then try again.") : g_strdup(self->failed_message);
+    g_autofree char *safe = g_markup_escape_text(text, -1);
+    adw_status_page_set_title(ADW_STATUS_PAGE(self->problem), title);
+    adw_status_page_set_description(ADW_STATUS_PAGE(self->problem), safe);
+}
+
 static gboolean on_failed(WebKitWebView *v, WebKitLoadEvent event, const char *uri, GError *error, BrowserTab *self)
 {
     if (g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED) ||
@@ -225,6 +242,8 @@ static gboolean on_failed(WebKitWebView *v, WebKitLoadEvent event, const char *u
     const char *host = u && g_uri_get_host(u) ? g_uri_get_host(u) : "this address";
     g_autofree char *net = andesite_get_string("Network", "State", "online"), *title = NULL, *text = NULL;
     g_set_str(&self->uri, uri);
+    g_set_str(&self->failed_host, host);
+    g_set_str(&self->failed_message, error->message);
     if (g_str_equal(net, "offline") && andesite_system_available()) {
         title = g_strdup("You are not connected");
         text = g_strdup("Connect to a network, then try again.");
@@ -239,6 +258,8 @@ static gboolean on_failed(WebKitWebView *v, WebKitLoadEvent event, const char *u
     add_button(self, "Try again", "suggested-action", G_CALLBACK(on_retry));
     if (self->upgraded && g_str_has_prefix(uri, "https://"))
         add_button(self, "Try without encryption", NULL, G_CALLBACK(on_plain));
+    self->failed_network = TRUE;
+    andesite_when_ready("Network", self, update_network_error, self, NULL);
     return TRUE;
 }
 
@@ -434,6 +455,7 @@ static void on_map(GtkWidget *w, BrowserTab *self)
 
 void browser_tab_open(BrowserTab *self, const char *uri)
 {
+    self->failed_network = FALSE;
     if (self->view)
         webkit_web_view_stop_loading(self->view);
     drop_asks(self);
@@ -768,6 +790,8 @@ static void browser_tab_dispose(GObject *object)
     g_clear_object(&self->bad_certificate);
     g_clear_pointer(&self->uri, g_free);
     g_clear_pointer(&self->visited, g_free);
+    g_clear_pointer(&self->failed_host, g_free);
+    g_clear_pointer(&self->failed_message, g_free);
     g_clear_pointer(&self->bad_host, g_free);
     G_OBJECT_CLASS(browser_tab_parent_class)->dispose(object);
 }

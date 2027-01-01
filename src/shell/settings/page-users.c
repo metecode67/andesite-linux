@@ -6,6 +6,12 @@
 
 static gboolean live(void) { return andesite_get_bool("Host", "Live", FALSE); }
 
+static void update_live(gpointer data)
+{
+    adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(data),
+        live() ? "Accounts made here are gone after a restart; the installer creates lasting ones." : NULL);
+}
+
 static void on_done(GObject *source, GAsyncResult *result, gpointer data)
 {
     g_autoptr(GtkWidget) widget = data;
@@ -703,7 +709,8 @@ static void reload(GVariant *params, gpointer page) { load_list(page, "Users", "
 GtkWidget *page_users_new(void)
 {
     AdwPreferencesPage *page = page_new();
-    AdwPreferencesGroup *group = group_new(page, NULL, live() ? "Accounts made here are gone after a restart; the installer creates lasting ones." : NULL);
+    AdwPreferencesGroup *group = group_new(page, NULL, NULL);
+    andesite_watch("Host", group, update_live, group);
     GtkWidget *add = gtk_button_new();
     gtk_button_set_child(GTK_BUTTON(add), adw_button_content_new());
     adw_button_content_set_icon_name(ADW_BUTTON_CONTENT(gtk_button_get_child(GTK_BUTTON(add))), "list-add-symbolic");

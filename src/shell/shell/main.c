@@ -96,14 +96,22 @@ static gboolean on_adjust_volume(AshShell1 *s, GDBusMethodInvocation *call, doub
     return TRUE;
 }
 
-static gboolean on_adjust_brightness(AshShell1 *s, GDBusMethodInvocation *call, double delta, gpointer data)
+static void adjust_brightness(gpointer data)
 {
+    double delta = *(double *)data;
     if (andesite_get_bool("Backlight", "Available", FALSE)) {
         double v = CLAMP(andesite_get_double("Backlight", "Brightness", 1) + delta, 0.05, 1);
         andesite_call("Backlight", "SetBrightness", g_variant_new("(d)", v), NULL, NULL, NULL, NULL);
         osd_show("brightness", v, NULL);
     }
+}
+
+static gboolean on_adjust_brightness(AshShell1 *s, GDBusMethodInvocation *call, double amount, gpointer data)
+{
+    double *delta = g_new(double, 1);
+    *delta = amount;
     ash_shell1_complete_adjust_brightness(s, call);
+    andesite_when_ready("Backlight", shell_app(), adjust_brightness, delta, g_free);
     return TRUE;
 }
 

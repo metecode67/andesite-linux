@@ -130,6 +130,8 @@ static void on_dnd(GtkToggleButton *b, gpointer data)
 
 static void update_power(gpointer data);
 
+static char *power_profile;
+
 /* A two-way switch is meaningful only for a known current mode and when
  * both of its choices are available. Mixed/default modes stay in Settings. */
 static gboolean saver_available(const char *profile)
@@ -163,7 +165,7 @@ static void on_saver(GtkToggleButton *b, gpointer data)
 {
     if (updating)
         return;
-    g_autofree char *profile = andesite_get_string("Power", "Profile", "");
+    const char *profile = power_profile ? power_profile : "";
     const char *target = gtk_toggle_button_get_active(b) ? "power-saver" : "balanced";
     if (!saver_available(profile)) {
         update_power(NULL);
@@ -220,6 +222,7 @@ static void update_power(gpointer data)
 {
     gboolean battery = andesite_get_bool("Power", "BatteryPresent", FALSE);
     g_autofree char *profile = andesite_get_string("Power", "Profile", "");
+    g_set_str(&power_profile, profile);
     gtk_widget_set_visible(saver_tile, saver_available(profile));
     tile_set(saver_tile, g_str_equal(profile, "power-saver"), NULL, NULL);
     gtk_widget_set_visible(battery_icon, battery);

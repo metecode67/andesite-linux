@@ -161,6 +161,8 @@ static void fill_layouts(GSettings *s, const char *key, gpointer group)
     }
 }
 
+static void locale_changed(gpointer data) { fill_layouts(NULL, NULL, data); }
+
 typedef struct {
     GListStore *store;
     GtkFilter *filter;
@@ -337,7 +339,7 @@ GtkWidget *page_input_new(void)
     g_signal_connect(add, "clicked", G_CALLBACK(on_add), NULL);
     adw_preferences_group_set_header_suffix(layouts, add);
     g_signal_connect_object(andesite_settings(), "changed::keyboard-layouts", G_CALLBACK(fill_layouts), layouts, 0);
-    fill_layouts(NULL, NULL, layouts);
+    andesite_watch("Locale", layouts, locale_changed, layouts);
 
     AdwPreferencesGroup *typing = group_new(page, "Typing", NULL);
     row_slider(typing, "Delay before a held key repeats", NULL, "keyboard-repeat-delay", 150, 1000, 50, NULL, NULL);
