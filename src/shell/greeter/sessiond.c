@@ -24,6 +24,7 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -405,6 +406,15 @@ static void set_locale_env(const struct passwd *p)
 		setenv("XKB_DEFAULT_VARIANT", v, 1);
 }
 
+/* PipeWire asks for these so that sound does not stutter while the computer is busy. 20 is
+ * below the threads of the kernel's interrupts (50); 31 allows a nice level down to -11. */
+static void allow_realtime(void)
+{
+	const struct rlimit rt = { 20, 20 }, nice = { 31, 31 };
+	if (setrlimit(RLIMIT_RTPRIO, &rt) || setrlimit(RLIMIT_NICE, &nice))
+		perror("cannot allow real-time priority"); /* sound still works */
+}
+
 /* In the child: become the user on our terminal and start the command. */
 static _Noreturn void become(const struct passwd *p, char *const argv[], const char *desktop, bool greeter, int logfd)
 {
@@ -427,6 +437,7 @@ static _Noreturn void become(const struct passwd *p, char *const argv[], const c
 	}
 	dup2(logfd, 1);
 	dup2(logfd, 2);
+	allow_realtime();
 	if (initgroups(p->pw_name, p->pw_gid) || setgid(p->pw_gid) || setuid(p->pw_uid)) {
 		perror("cannot become the user");
 		_exit(126);
