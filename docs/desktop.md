@@ -137,8 +137,9 @@ Power mode, when shown, requests a firmware or CPU energy preference; it does
 not specify a fixed clock speed.
 
 These are interactive tests, not GPU utilization or frame-latency measurements.
-System Monitor shows total CPU usage and per-thread bars: one busy thread can
-be a bottleneck without a high total. Low idle CPU usage is normal.
+System Monitor shows total CPU usage and bars for logical CPUs (processor
+hardware threads), not individual application threads. One busy logical CPU
+can be a bottleneck without a high total. Low idle CPU usage is normal.
 
 Use a non-personal test file. This creates a new private temporary directory
 and a repeatable 100,000-line, 3.4 MB text file before timing anything:
@@ -153,10 +154,12 @@ bench=$(mktemp -d) &&
 
 1. After a fresh login and creating the fixture, close other apps and allow two
    minutes to settle. Open System Monitor (Ctrl+Shift+Esc), select Resources
-   and observe Processor and Memory for one minute. Record typical and peak
-   values, plus swap use, CPU speed and temperature when shown. Keep Resources
-   visible during both sets of timed trials, or close it for both if there is
-   too little room on the screen (report only idle resource readings then).
+   and observe Processor and Memory for one minute. Record typical values
+   and the highest samples you see (not continuous peak measurements), plus
+   swap use, CPU speed and temperature when shown. Keep Resources visible
+   during both sets of timed trials, or close it for both to avoid its own
+   sampling work or if screen space is limited (report only idle resource
+   readings then).
 2. Open Text Editor and use Open to choose the printed path. Time from the Open
    confirmation to the document being displayed and responsive. Keep the first
    open after login separate; close the document and repeat five times for warm
