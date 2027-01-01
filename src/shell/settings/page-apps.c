@@ -30,24 +30,13 @@ static const Kind kinds[] = {
     { "Documents", { "application/pdf", NULL } },
 };
 
-static gboolean supports_type(GAppInfo *info, const char *type)
-{
-    const char **supported = g_app_info_get_supported_types(info);
-    if (supported)
-        return g_strv_contains(supported, type);
-    GList *all = g_app_info_get_all_for_type(type);
-    gboolean found = FALSE;
-    for (GList *l = all; l && !found; l = l->next)
-        found = g_app_info_equal(info, l->data);
-    g_list_free_full(all, g_object_unref);
-    return found;
-}
+G_STATIC_ASSERT(G_N_ELEMENTS(kinds[0].types) <= 32);
 
 static void on_default(AdwComboRow *row, GParamSpec *pspec, const Kind *kind);
 
 static char *app_name(GAppInfo *info, gpointer data) { return g_strdup(g_app_info_get_display_name(info)); }
 
-typedef struct { GPtrArray *apps; guint selected; } DefaultRow;
+typedef struct { GPtrArray *apps; GArray *masks; guint selected; } DefaultRow;
 typedef struct { DefaultRow rows[G_N_ELEMENTS(kinds)]; } DefaultsData;
 typedef struct { GWeakRef group; } DefaultsJob;
 
@@ -56,8 +45,10 @@ static void defaults_data_free(gpointer p)
     DefaultsData *data = p;
     if (!data)
         return;
-    for (guint i = 0; i < G_N_ELEMENTS(data->rows); i++)
+    for (guint i = 0; i < G_N_ELEMENTS(data->rows); i++) {
         g_clear_pointer(&data->rows[i].apps, g_ptr_array_unref);
+        g_clear_pointer(&data->rows[i].masks, g_array_unref);
+    }
     g_free(data);
 }
 
@@ -73,6 +64,9 @@ static DefaultsData *collect_defaults(GCancellable *cancel)
         for (int t = 0; kinds[i].types[t] && !now; t++)
             now = g_app_info_get_default_for_type(kinds[i].types[t], FALSE);
         GPtrArray *apps = g_ptr_array_new_with_free_func(g_object_unref);
+        /* Record the types for which GIO offered each app, including inherited
+         * and user-added associations not in its desktop file. */
+        g_autoptr(GArray) masks = g_array_new(FALSE, FALSE, sizeof(guint32));
         GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
         guint selected = GTK_INVALID_LIST_POSITION;
         for (int t = 0; kinds[i].types[t]; t++) {
@@ -84,11 +78,15 @@ static DefaultsData *collect_defaults(GCancellable *cancel)
                 const char *id = g_app_info_get_id(info);
                 char *key = id ? g_strdup(id)
                                : g_strdup_printf("%s\037%s", g_app_info_get_display_name(info), g_app_info_get_executable(info));
-                if (g_hash_table_contains(seen, key)) {
+                guint32 bit = 1u << t;
+                gpointer index;
+                if (g_hash_table_lookup_extended(seen, key, NULL, &index)) {
+                    g_array_index(masks, guint32, GPOINTER_TO_UINT(index)) |= bit;
                     g_free(key);
                     continue;
                 }
-                g_hash_table_add(seen, key);
+                g_hash_table_insert(seen, key, GUINT_TO_POINTER(apps->len));
+                g_array_append_val(masks, bit);
                 if (now && g_app_info_equal(now, info))
                     selected = apps->len;
                 g_ptr_array_add(apps, g_object_ref(info));
@@ -102,6 +100,7 @@ static DefaultsData *collect_defaults(GCancellable *cancel)
             return NULL;
         }
         data->rows[i].apps = apps;
+        data->rows[i].masks = g_steal_pointer(&masks);
         data->rows[i].selected = selected;
     }
     return data;
@@ -128,6 +127,8 @@ static void install_defaults(AdwPreferencesGroup *group, DefaultsData *data)
 {
     for (guint i = 0; i < G_N_ELEMENTS(kinds); i++) {
         g_autoptr(GListStore) store = g_list_store_new(G_TYPE_APP_INFO);
+        g_object_set_data_full(G_OBJECT(store), "andesite-type-masks", g_steal_pointer(&data->rows[i].masks),
+                               (GDestroyNotify)g_array_unref);
         if (data->rows[i].apps->len)
             g_list_store_splice(store, 0, 0, data->rows[i].apps->pdata, data->rows[i].apps->len);
         GtkWidget *row = adw_combo_row_new();
@@ -172,7 +173,7 @@ static void add_defaults(AdwPreferencesPage *page)
     g_task_run_in_thread(task, defaults_thread);
 }
 
-typedef struct { GWeakRef row; GAppInfo *info; const Kind *kind; } DefaultChange;
+typedef struct { GWeakRef row; GAppInfo *info; const Kind *kind; guint32 mask; } DefaultChange;
 
 static void default_change_free(gpointer p)
 {
@@ -191,7 +192,7 @@ static void change_default_thread(GTask *task, gpointer source, gpointer data, G
     for (int i = 0; change->kind->types[i]; i++) {
         if (g_cancellable_is_cancelled(cancel))
             break;
-        if (!supports_type(change->info, change->kind->types[i]))
+        if (!(change->mask & (1u << i)))
             continue;
         if (!g_app_info_set_as_default_for_type(change->info, change->kind->types[i], &error)) {
             g_mutex_unlock(&lock);
@@ -235,6 +236,8 @@ static void on_default(AdwComboRow *row, GParamSpec *pspec, const Kind *kind)
     g_weak_ref_init(&change->row, G_OBJECT(row));
     change->info = g_object_ref(info);
     change->kind = kind;
+    GArray *masks = g_object_get_data(G_OBJECT(adw_combo_row_get_model(row)), "andesite-type-masks");
+    change->mask = g_array_index(masks, guint32, adw_combo_row_get_selected(row));
     GApplication *app = g_application_get_default();
     if (app)
         g_application_hold(app);
