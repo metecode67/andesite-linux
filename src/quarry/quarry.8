@@ -112,6 +112,12 @@ Do not run install scripts.
 With
 .Cm upgrade ,
 use the indexes already present.
+If there is no cached index, the command fails and suggests running
+.Cm quarry sync .
+This option cannot be combined with
+.Fl -repo
+for an upgrade because a one-off repository has no cached index.
+Package archives may still be downloaded.
 .It Fl -no-sync
 Do not force data to disk.
 For building images; unsafe on a running system.
@@ -206,8 +212,15 @@ Downloaded packages.
 .Sh EXIT STATUS
 0 on success, 1 on failure or if a query finds nothing, 2 on wrong usage.
 .Sh EXAMPLES
-Install a complete system into a mounted partition:
-.Dl quarry --root /mnt install base linux
+On a running Andesite system, use its configured repositories to populate
+an empty target file system already mounted at
+.Pa /mnt .
+Run as root, and check that the mount is the intended target:
+.Dl quarry --root /mnt --repo-dir /etc/quarry.d install base linux
+This installs the base packages and kernel, not a complete bootable
+installation.
+The installer also configures file systems and user accounts and installs
+a boot loader.
 .Pp
 Find out what an upgrade would do, from a local build:
-.Dl quarry --repo ~/andesite/build/repo --key keys/andesite.pub upgrade
+.Dl quarry --dry-run --repo ~/andesite/build/repo --key keys/andesite.pub upgrade

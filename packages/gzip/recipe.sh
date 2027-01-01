@@ -1,6 +1,6 @@
 name=gzip
 version=1.15
-release=1
+release=2
 summary="File compressor"
 url="https://www.gnu.org/software/gzip/"
 license="GPL-3.0-or-later"
@@ -14,5 +14,8 @@ build() {
 	./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib --sbindir=/usr/bin
 	make
 }
-check() { make check; }
+check() {
+	make check
+	sh "$RECIPE/test-zforce.sh"
+}
 package() { make DESTDIR="$PKG" install; }

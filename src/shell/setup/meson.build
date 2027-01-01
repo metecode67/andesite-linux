@@ -1,8 +1,12 @@
 setup_res = gnome.compile_resources('setup-resources', 'setup.gresource.xml', c_name: 'setup')
-setup_common = static_library('setup-common', 'flow.c', 'choice.c', 'pages.c', setup_res, dependencies: [andesite_dep])
+setup_common = static_library('setup-common', 'flow.c', 'choice.c', 'pages.c', 'account-names.c', setup_res, dependencies: [andesite_dep])
+
+name_test = executable('test-account-names', 'test-account-names.c', 'account-names.c')
+test('setup account names', name_test)
 
 if desktop_tests
-  page_test = executable('test-setup-pages', 'test-setup-pages.c', link_with: setup_common, dependencies: [andesite_dep])
+  page_test = executable('test-setup-pages', 'test-setup-pages.c', link_with: setup_common,
+    dependencies: [andesite_dep], link_args: ['-Wl,--wrap=account_names_read'])
   test('setup pages', test_session, args: [page_test], env: ['G_DEBUG=fatal-criticals'], timeout: 60)
 endif
 

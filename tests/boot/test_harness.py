@@ -10,6 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import vm as vm_module
 from vm import Failure, VM
 
 HERE = Path(__file__).resolve().parent
@@ -19,6 +20,50 @@ boot = runpy.run_path(str(RUNNER))
 
 
 class Harness(unittest.TestCase):
+    def probe(self, data):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        vm = VM.__new__(VM)
+        vm.name, vm.dir = "display", Path(tmp.name)
+        vm.command = lambda cmd, filename: Path(filename).write_bytes(data)
+        return vm
+
+    def test_probe_pixel_boundaries(self):
+        # The first colour starts with whitespace. It is part of the image.
+        data = bytearray(b"\n\x20\x40" * 98)
+        data[-3:] = b"\n\x20\x41"
+        vm = self.probe(b"P6\n98 1\n255\n" + data)
+        self.assertEqual(vm.colors("probe"), 2)
+        self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_scaled_screen_probes(self):
+        w, h = 640, 480
+        data = bytearray(w * h * 3)
+        for y in (105, 451 + 14):
+            offset = ((h * y // 800) * w + w // 2) * 3
+            data[offset:offset + 3] = bytes([244, 128, 45])
+        vm = self.probe(b"P6\n640 480\n255\n" + data)
+        self.assertTrue(vm.is_splash())
+        self.assertTrue(vm.accent_at(640, 451))
+        self.assertFalse(vm.accent_at(650, 451))
+        self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_bad_screendump(self):
+        for data in (b"", b"P6\n0 0\n255\n", b"P6\n800 600\n255\nabc"):
+            vm = self.probe(data)
+            with self.subTest(data=data), self.assertRaisesRegex(Failure, "display.*screendump"):
+                vm.is_splash()
+            self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_console_wait_times_out_on_a_stuck_splash(self):
+        vm = self.probe(b"")
+        vm.proc = SimpleNamespace(poll=lambda: None)
+        vm.colors, vm.is_splash, vm.screenshot = Mock(return_value=250), Mock(return_value=True), Mock()
+        with patch("vm.time.monotonic", side_effect=[0, 1, 1000]), patch("vm.time.sleep"):
+            with self.assertRaisesRegex(Failure, "console"):
+                vm.wait_picture("console", 90, at_least=3, skip_splash=True)
+        vm.screenshot.assert_called_once_with("console-timeout")
+
     def test_selection(self):
         def run(*args):
             return subprocess.run([sys.executable, RUNNER, *args], capture_output=True, text=True)
@@ -27,10 +72,147 @@ class Harness(unittest.TestCase):
             self.assertEqual(run(*args).returncode, 2)
         self.assertIn("no such image", run(HERE / "missing.iso").stderr)
 
+    def test_required_cases_must_run_on_the_selected_profile(self):
+        # The release wrapper names the image and chooses strictness; keep the
+        # real selection, skip, summary and exit paths, but never boot a VM.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = root / "build/images"
+            images.mkdir(parents=True)
+            (root / "distro.conf").write_text("DISTRO_VERSION=test\n")
+            desktop = images / "andesite-test-x86_64.iso"
+            standard = images / "andesite-test-standard-x86_64.iso"
+            listing = "'/andesite/repo/iwd-3.12-1.x86_64.qpk'\n"
+            for iso in (desktop, standard):
+                iso.write_text(listing)
+            # Stand-in for xorriso's listing; the image profiles and actual
+            # registered tests are otherwise interpreted by the normal runner.
+            (root / "xorriso").write_text('#!/bin/sh\ncat "$2"\n')
+            (root / "xorriso").chmod(0o755)
+            for name in ("qemu-img", "qemu-system-x86_64"):
+                (root / name).symlink_to("/bin/false")
+            runner = root / "tests/boot/run"
+            runner.parent.mkdir(parents=True)
+            runner.write_text(f"""#!{sys.executable}
+import runpy, sys
+from unittest.mock import Mock, patch
+boot = runpy.run_path({str(RUNNER)!r})
+for name, (_, needs) in boot["TESTS"].items():
+    boot["TESTS"][name] = (lambda ctx, work: None, needs)
+with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
+    sys.exit(boot["main"]())
+""")
+            runner.chmod(0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                       ANDESITE_BUILD=str(root / "build"))
+            wrapper = HERE.parents[1] / ".github/scripts/boot-image.sh"
+
+            def run(*args):
+                return subprocess.run(args, cwd=root, env=env, text=True, capture_output=True, timeout=10)
+
+            result = run(wrapper, "desktop")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("require a desktop image", result.stderr)
+            self.assertIn("screen_reader", result.stderr)
+            self.assertNotIn("PASS", result.stdout)
+            result = run(wrapper, "standard")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("PASS  live_bios ", result.stdout)
+            self.assertIn("skip (no desktop on the image)  screen_reader ", result.stdout)
+            result = run(runner, "--require-all", "-k", "screen_reader", standard)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("screen_reader", result.stderr)
+            result = run(runner, "--require-all", "-k", "live_bios", standard)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("PASS  live_bios ", result.stdout)
+            desktop.write_text(listing + "'/andesite/repo/andesite-shell-1.0-82.x86_64.qpk'\n")
+            result = run(wrapper, "desktop")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("PASS  screen_reader ", result.stdout)
+            self.assertIn("PASS  first_start ", result.stdout)
+            self.assertNotIn("skip (", result.stdout)
+
     def test_unreadable_repository(self):
         with patch("subprocess.run", return_value=SimpleNamespace(returncode=1, stderr="bad image")):
             with self.assertRaisesRegex(Failure, "bad image"):
-                boot["Context"]("broken.iso", 1234)
+                boot["Context"]("broken.iso")
+
+    @patch("time.sleep")
+    def test_only_a_temporary_chrony_client_can_delay_the_port_check(self, sleep):
+        vm = Mock()
+        vm.name = "installed"
+        normal = ("udp UNCONN 0 0 127.0.0.1:323 0.0.0.0:*\n"
+                  "udp UNCONN 0 0 [::1]:323 [::]:*\n"
+                  "udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:*\n"
+                  "udp UNCONN 0 0 *:546 *:*\n")
+        client = 'udp UNCONN 0 0 0.0.0.0:58148 0.0.0.0:* users:(("chronyd",pid=341,fd=9))'
+        vm.run.side_effect = [normal]
+        boot["check_ports"](vm)
+        sleep.assert_not_called()
+        for transient in (client, client.replace("0.0.0.0", "[::]")):
+            with self.subTest(transient=transient):
+                sleep.reset_mock()
+                vm.run.side_effect = [normal + transient, normal]
+                boot["check_ports"](vm)
+                sleep.assert_called_once_with(2)
+        sleep.reset_mock()
+        vm.run.side_effect = [client] * 4
+        with self.assertRaisesRegex(Failure, "58148"):
+            boot["check_ports"](vm)
+        self.assertEqual(sleep.call_count, 3)
+        for line in (client.replace("58148", "123"), client.replace("chronyd", "other"),
+                     client.replace("fd=9))", 'fd=9),("other",pid=342,fd=3))'),
+                     client.replace("0.0.0.0:*", "192.0.2.10:123"),
+                     client.replace("58148", "99999"),
+                     client.split(" users:")[0],
+                     "tcp LISTEN 0 5 0.0.0.0:68 0.0.0.0:*",
+                     "tcp LISTEN 0 5 [::]:546 [::]:*"):
+            sleep.reset_mock()
+            vm.run.side_effect = [normal + client + "\n" + line]
+            with self.subTest(line=line), self.assertRaisesRegex(Failure, "open port"):
+                boot["check_ports"](vm)
+            sleep.assert_not_called()
+
+    def test_boot_defaults_require_a_successful_package_check(self):
+        vm = Mock()
+        vm.name = "live"
+        modes = "\n".join(f"{mode} root file" for mode in ("600", "600", "600", "750", "640", "640"))
+        summary = ":: 101 packages checked, 0 problems"
+        failed_command = None
+
+        def run(cmd, *args, check=True, **kwargs):
+            if cmd == failed_command and check:
+                raise Failure("guest command failed")
+            if cmd.startswith("doas stat"):
+                return modes
+            if cmd == "man -k reboot":
+                return "reboot(8)"
+            if cmd.startswith("doas quarry verify"):
+                return summary
+            return ""
+
+        vm.run.side_effect = run
+        for summary in (":: 101 packages checked, 10 problems", ":: 0 packages checked, 0 problems", "",
+                        "not a verification summary: :: 101 packages checked, 0 problems",
+                        ":: -1 packages checked, 0 problems"):
+            with self.subTest(summary=summary), self.assertRaises(Failure):
+                boot["check_defaults"](vm)
+        summary = "base: /etc/hosts: contents differ (configuration file)\n:: 101 packages checked, 0 problems"
+        vm.run.reset_mock(side_effect=False)
+        boot["check_defaults"](vm)
+        commands = [call.args[0] for call in vm.run.call_args_list]
+        self.assertIn("&& doas find /usr /etc", commands[0])
+        self.assertTrue(any("set -o pipefail; man 1 ls" in cmd for cmd in commands))
+        self.assertTrue(any("set -o pipefail; bash -lic 'alias ls'" in cmd for cmd in commands))
+        self.assertIn('command -v "$EDITOR"', commands)
+        self.assertIn("doas quarry verify", commands)
+        # All checks, including an apparently good Quarry summary paired with a
+        # failed exit status, must reject the failed command immediately.
+        for failed_command in commands:
+            with self.subTest(command=failed_command):
+                subprocess.run(["bash", "-n", "-c", failed_command], check=True)
+                with self.assertRaisesRegex(Failure, "guest command failed"):
+                    boot["check_defaults"](vm)
 
     def test_network_package(self):
         ctx = SimpleNamespace(package="bc", port=1234)
@@ -74,6 +256,35 @@ class Harness(unittest.TestCase):
                               ("screen-reader=true", "screen-reader=false"), ("screen-reader=true", "")):
             with self.subTest(before=before), self.assertRaises(Failure):
                 check_session(output.replace(before, after))
+
+    def test_connect_waits_without_kvm_and_reports_qemu_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vm = VM.__new__(VM)
+            vm.name = "slow"
+            vm.dir = Path(tmp)
+            (vm.dir / "qemu.err").write_text("qemu: display could not start\n")
+            vm.proc = SimpleNamespace(poll=lambda: None)
+            elapsed = 0.0
+
+            class RefusingSocket:
+                def connect(self, path):
+                    raise OSError("not ready")
+
+                def close(self):
+                    pass
+
+            def sleep(seconds):
+                nonlocal elapsed
+                elapsed += seconds
+
+            with patch.object(vm_module, "SLOW", 6), \
+                    patch.object(vm_module.socket, "socket", return_value=RefusingSocket()), \
+                    patch.object(vm_module.time, "sleep", side_effect=sleep), \
+                    patch.object(vm_module.time, "time", side_effect=lambda: elapsed):
+                with self.assertRaisesRegex(Failure, "no connection to qemu") as caught:
+                    vm._connect(Path(tmp) / "monitor.sock")
+            self.assertGreaterEqual(elapsed, 60)
+            self.assertIn("display could not start", str(caught.exception))
 
     def test_failed_qemu_startup_releases_resources(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.Popen") as popen:

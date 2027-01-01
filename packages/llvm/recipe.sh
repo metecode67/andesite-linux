@@ -1,6 +1,6 @@
 name=llvm
 version=23.1.8
-release=1
+release=2
 summary="LLVM compiler infrastructure: tools and headers"
 url="https://llvm.org/"
 license="Apache-2.0 WITH LLVM-exception"
@@ -16,12 +16,14 @@ depends_clang=(llvm-libs llvm gcc musl)   # llvm has the linker plugin for -flto
 
 tools="llvm-ar llvm-ranlib llvm-nm llvm-objcopy llvm-strip llvm-objdump llvm-readobj llvm-readelf llvm-size llvm-strings
 	llvm-symbolizer llvm-addr2line llvm-cxxfilt llvm-dwarfdump llvm-profdata llvm-cov llvm-as llvm-dis llvm-link llvm-mc
-	llvm-tblgen opt llc lli"
+	opt llc lli"
 
 build() {
 	# Only what is named here is built and installed, so that the CMake files do not ask for the static archives.
+	# Mesa needs the clang library and its headers; no package or profile uses
+	# clang-format, clang-scan-deps, the libclang C API or llvm-tblgen.
 	local parts="LLVM LTO LLVMgold llvm-config llvm-headers cmake-exports $tools
-		clang clang-cpp clang-format clang-scan-deps clang-headers clang-resource-headers clang-cmake-exports libclang libclang-headers"
+		clang clang-cpp clang-headers clang-resource-headers clang-cmake-exports"
 	CFLAGS+=" -g0" CXXFLAGS+=" -g0"
 	export CFLAGS CXXFLAGS
 	cmake -G Ninja -S llvm -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-DNDEBUG" \

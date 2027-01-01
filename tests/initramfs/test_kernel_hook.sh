@@ -12,7 +12,7 @@ below_tmp() { # script
 }
 below_tmp kernel-hook
 stub() { printf '#!/bin/sh\n%s\n' "$2" >"$TMP/bin/$1"; chmod 755 "$TMP/bin/$1"; }
-stub sync "echo sync \"\$(ls '$TMP/boot' | tr '\\n' ' ')\" >>'$TMP/log'"
+stub sync "echo sync \"\$(ls '$TMP/boot' | tr '\\n' ' ')\" >>'$TMP/log'; [ ! -e '$TMP/fail-sync' ]"
 # Like the real one, an entry for each kernel.
 stub grub-mkconfig "cd '$TMP/boot' && ls vmlinuz-* >\"\$2\""
 PATH=$TMP/bin:$PATH
@@ -31,7 +31,22 @@ stub mkinitramfs "echo new >'$TMP/boot/initramfs-'\"\$2.img\""
 : >"$TMP/boot/grub/grub.cfg"
 kernel 1; sh "$TMP/bin/kernel-hook"
 is grub initramfs-1.img vmlinuz-1
-kernel 2; sh "$TMP/bin/kernel-hook"
+# Do not remove the previous kernel pair or change its menu when flushing the
+# new files to disk fails. A later successful run must still finish the upgrade.
+cp "$TMP/boot/vmlinuz-1" "$TMP/old-kernel"
+cp "$TMP/boot/initramfs-1.img" "$TMP/old-initramfs"
+cp "$TMP/boot/grub/grub.cfg" "$TMP/old-menu"
+kernel 2
+: >"$TMP/fail-sync"
+if sh "$TMP/bin/kernel-hook" 2>"$TMP/err"; then
+	echo "boot filesystem sync failure went unnoticed" >&2
+	exit 1
+fi
+cmp "$TMP/old-kernel" "$TMP/boot/vmlinuz-1"
+cmp "$TMP/old-initramfs" "$TMP/boot/initramfs-1.img"
+cmp "$TMP/old-menu" "$TMP/boot/grub/grub.cfg"
+rm "$TMP/fail-sync"
+sh "$TMP/bin/kernel-hook"
 is grub initramfs-2.img vmlinuz-2
 [ "$(cat "$TMP/boot/grub/grub.cfg")" = vmlinuz-2 ]
 # The new files are on the disk before the old ones go.
@@ -51,6 +66,9 @@ rm "$TMP/bin/cp"
 
 # mkinitramfs itself: a part of an archive does not stay to fill the disk.
 below_tmp mkinitramfs
+chmod +x "$TMP/bin/mkinitramfs"
+mkdir "$TMP/work"
+export TMPDIR=$TMP/work
 : >"$TMP/usr/lib/modules/3/modules.dep"
 mkdir -p "$TMP/usr/lib/andesite/initramfs"
 : >"$TMP/usr/lib/andesite/initramfs/init"
@@ -59,9 +77,49 @@ stub modprobe :
 stub depmod :
 stub cpio 'cat >/dev/null; echo archive'
 stub zstd cat
-sh "$TMP/bin/mkinitramfs" -k 3 >/dev/null
+"$TMP/bin/mkinitramfs" -k 3 >/dev/null
 is grub initramfs-2.img initramfs-3.img vmlinuz-2
 stub cat "case \$* in *main.zst) echo part; exit 1 ;; esac; exec $(command -v cat) \"\$@\""
-if sh "$TMP/bin/mkinitramfs" -k 3 2>/dev/null; then echo "a failure went unnoticed"; exit 1; fi
+if "$TMP/bin/mkinitramfs" -k 3 2>/dev/null; then echo "a failure went unnoticed"; exit 1; fi
 is grub initramfs-2.img initramfs-3.img vmlinuz-2
+rm "$TMP/bin/cat"
+archive=$TMP/boot/initramfs-3.img
+cp "$archive" "$TMP/complete.img"
+
+# The compressor can exit successfully after receiving an incomplete archive.
+# Test the direct entry point with an existing image and successful zstd.
+archive_failure() {
+	if "$TMP/bin/mkinitramfs" -k 3 2>"$TMP/err"; then
+		echo "$1 failure went unnoticed" >&2
+		exit 1
+	fi
+	cmp "$TMP/complete.img" "$archive"
+	is grub initramfs-2.img initramfs-3.img vmlinuz-2
+	[ -z "$(ls -A "$TMPDIR")" ]
+	grep -Fq "cannot create ${2:-the initramfs archive}" "$TMP/err"
+}
+stub cpio 'cat >/dev/null; echo partial; exit 1'
+archive_failure cpio
+stub cpio 'cat >/dev/null; echo archive'
+
+real_find=$(command -v find)
+stub find "if [ \"\$1\" = . ]; then echo .; exit 1; fi; exec '$real_find' \"\$@\""
+archive_failure find
+rm "$TMP/bin/find"
+real_sort=$(command -v sort)
+stub sort "case \$PWD in */root) cat >/dev/null; echo .; exit 1 ;; esac; exec '$real_sort' \"\$@\""
+archive_failure sort
+rm "$TMP/bin/sort"
+stub zstd 'cat >/dev/null; echo partial; exit 1'
+archive_failure zstd
+stub zstd cat
+
+# The early uncompressed microcode archive must also catch upstream failure.
+mkdir -p "$TMP/usr/lib/firmware/intel-ucode"
+echo microcode >"$TMP/usr/lib/firmware/intel-ucode/test.bin"
+stub find "case \$PWD:\$1 in */early:.) echo .; exit 1 ;; esac; exec '$real_find' \"\$@\""
+archive_failure "microcode find" "the microcode archive"
+rm "$TMP/bin/find"
+"$TMP/bin/mkinitramfs" -k 3 >/dev/null
+[ "$(cat "$archive")" = "$(printf 'archive\narchive')" ]
 echo "kernel hook: ok"

@@ -468,6 +468,77 @@ class Basics(Base):
         self.assertEqual(self.installed(), {"ssl": "3.0-1", "app": "1.0-2"})
         self.assertFalse((self.root / "usr/lib/libssl.so.1").exists())
 
+    def test_targeted_upgrade_pulls_library_and_other_consumers(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        for name in ("app", "other"):
+            self.pkg(name, depend="ssl", needs="libssl.so.1")
+        self.install("app", "other")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        for name in ("app", "other"):
+            self.pkg(name, "1.0-2", depend="ssl", needs="libssl.so.3")
+        self.index()
+        self.assertEqual(self.r("--dry-run", "--porcelain", "upgrade", "app").splitlines(),
+                         ["upgrade\tssl\t1.0-1\t3.0-1", "upgrade\tapp\t1.0-1\t1.0-2", "upgrade\tother\t1.0-1\t1.0-2"])
+        self.assertEqual(self.installed()["ssl"], "1.0-1")
+        self.r("upgrade", "app")
+        self.assertEqual(self.installed(), {"ssl": "3.0-1", "app": "1.0-2", "other": "1.0-2"})
+        self.assertNotIn("ssl", self.q("list", "-e"))
+        self.assert_clean()
+
+    def test_install_pulls_library_through_dependency(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.install("ssl")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("helper", depend="ssl")
+        self.pkg("app", depend="helper", needs="libssl.so.3")
+        self.install("app")
+        self.assertEqual(self.installed()["ssl"], "3.0-1")
+        self.assertIn("ssl", self.q("list", "-e"))
+        self.assert_clean()
+
+    def test_library_upgrade_respects_requested_version(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.install("ssl")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("app", depend="ssl", needs="libssl.so.3")
+        self.index()
+        for args in (("ssl<2", "app"), ("app", "ssl<2")):
+            self.assertIn("ssl<2", self.r("install", *args, ok=False))
+        self.assertEqual(self.installed(), {"ssl": "1.0-1"})
+        self.assert_clean()
+
+    def test_missing_library_does_not_upgrade_unrelated_package(self):
+        self.pkg("extra")
+        self.install("extra")
+        self.pkg("extra", "2.0-1", soname="libssl.so.3")
+        self.pkg("app", needs="libssl.so.3")
+        self.assertIn("libssl.so.3", self.install("app", ok=False))
+        self.assertEqual(self.installed(), {"extra": "1.0-1"})
+        self.r("install", "app", "extra")
+        self.assert_clean()
+
+    def test_new_version_still_needs_old_library(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.pkg("app", depend="ssl", needs="libssl.so.1")
+        self.install("app")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("app", "1.0-2", depend="ssl", needs="libssl.so.1")
+        self.index()
+        self.assertIn("app 1.0-2 needs libssl.so.1", self.r("upgrade", ok=False))
+        self.assertEqual(self.installed(), {"ssl": "1.0-1", "app": "1.0-1"})
+        self.assert_clean()
+
+    def test_library_change_does_not_downgrade_consumer(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.pkg("app", "2.0-1", depend="ssl", needs="libssl.so.1")
+        self.install("app")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("app", "1.0-1", depend="ssl", needs="libssl.so.3")
+        self.index()
+        self.assertIn("libssl.so.1", self.r("upgrade", "ssl", ok=False))
+        self.assertEqual(self.installed(), {"ssl": "1.0-1", "app": "2.0-1"})
+        self.assert_clean()
+
     def test_local_file(self):
         self.pkg("lib")
         p = make_qpk(self.t / "l.qpk", "loc", "1-1", {"usr/bin/loc": F("x")}, depend="lib")
@@ -1079,6 +1150,31 @@ class FileConflicts(Base):
 
 
 class Trust(Base):
+    def test_failed_refresh_without_an_index_is_not_an_empty_upgrade(self):
+        self.pkg("app")
+        self.install("app")
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "main.repo").write_text(f"url = {self.repo}\n")
+        (self.repo / "andesite.db").unlink()
+        for flags in ([], ["--dry-run"], ["--porcelain"]):
+            with self.subTest(flags=flags):
+                out = self.q(*flags, "upgrade", ok=False)
+                self.assertIn("cannot fetch", out)
+                self.assertNotIn("nothing to do", out)
+        self.assertEqual(self.installed(), {"app": "1.0-1"})
+
+    def test_failed_one_off_queries_do_not_report_local_results(self):
+        self.pkg("app")
+        self.install("app")
+        (self.repo / "andesite.db").unlink()
+        for query in (["list", "-r"], ["--porcelain", "list"], ["info", "app"]):
+            with self.subTest(query=query):
+                out = self.r(*query, ok=False)
+                self.assertIn("cannot fetch", out)
+                self.assertNotIn("1.0-1", out)
+        self.assertIn("1.0-1", self.q("info", "app"))
+
     def test_one_off_repo_queries_use_that_repository(self):
         r1, r2 = self.t / "r1", self.t / "r2"
         r1.mkdir()
@@ -1719,6 +1815,54 @@ class Http(Base):
 
     def h(self, *args, **kw):
         return self.q("--repo", self.url, "--key", self.t / "k.pub", *args, **kw)
+
+    def configure_repo(self):
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "main.repo").write_text(f"url = {self.url}\n")
+
+    def test_no_refresh_never_fetches_a_missing_index(self):
+        self.pkg("app")
+        self.install("app")
+        self.pkg("app", "2.0-1")
+        self.index()
+        self.configure_repo()
+        for flags in (["--dry-run"], []):
+            with self.subTest(flags=flags):
+                out = self.q("--key", self.t / "k.pub", "--no-refresh", *flags, "upgrade", ok=False)
+                self.assertIn("quarry sync", out)
+        self.assertEqual(self.hits, [])
+        self.assertEqual(self.installed(), {"app": "1.0-1"})
+        self.assertFalse((self.root / "var/lib/quarry/repos/main.db").exists())
+
+    def test_no_refresh_cannot_use_a_one_off_repository(self):
+        self.index()
+        self.assertIn("--no-refresh", self.h("--no-refresh", "upgrade", ok=False))
+        self.assertEqual(self.hits, [])
+
+    def test_no_refresh_accepts_a_cached_empty_repository(self):
+        self.index()
+        self.configure_repo()
+        self.q("--key", self.t / "k.pub", "sync")
+        self.hits.clear()
+        self.assertIn("nothing to do", self.q("--no-refresh", "upgrade"))
+        self.assertEqual(self.hits, [])
+
+    def test_no_refresh_uses_the_version_already_shown(self):
+        self.pkg("app")
+        self.install("app")
+        self.configure_repo()
+        archive = self.pkg("app", "2.0-1")
+        data = archive.read_bytes()
+        self.index()
+        self.q("--key", self.t / "k.pub", "sync")
+        self.hits.clear()
+        self.pkg("app", "3.0-1")
+        self.index()
+        archive.write_bytes(data)  # The mirror still serves the previously indexed package.
+        self.assertIn("1.0-1 -> 2.0-1", self.q("--no-refresh", "upgrade"))
+        self.assertEqual(self.hits, ["/app-2.0-1.x86_64.qpk"])
+        self.assertEqual(self.installed(), {"app": "2.0-1"})
 
     def test_preview_fetches_only_the_index(self):
         self.pkg("a")

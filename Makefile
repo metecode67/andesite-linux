@@ -85,7 +85,12 @@ test-installer-repo: $(QUARRY)
 
 lint:
 	tools/lint
-	git ls-files -z | xargs -0 grep -lZE '^#!/bin/(ba)?sh|^#!/usr/bin/env (ba)?sh' | xargs -0r shellcheck -S warning -e SC1090
+	# A failed file listing or unreadable file must fail lint, not silently skip scripts.
+	# Prefix names so "-" is a filename; grep status 1 just means no matches.
+	set -o pipefail; git ls-files -z | \
+	  xargs -0r bash -c 'files=(); for f; do files+=("./$$f"); done; \
+	    grep -lZE "^#!/bin/(ba)?sh|^#!/usr/bin/env (ba)?sh" -- "$${files[@]}" || [ "$$?" -eq 1 ]' _ | \
+	  xargs -0r shellcheck -S warning -e SC1090 --
 	shellcheck -S warning packages/andesite-initramfs/init
 
 .PHONY: test-installer test-boot-tools test-initramfs
@@ -94,6 +99,7 @@ test-installer:
 
 test-boot-tools:
 	python3 -B tests/boot/test_harness.py
+	python3 -B tests/boot/test_reader_output.py
 	python3 -B tests/boot/test_serial_getty.py
 	python3 -B tests/boot/test_boot_scripts.py
 
@@ -114,8 +120,11 @@ test: test-ca-certificates
 test-ca-certificates:
 	tests/ca-certificates/run.sh
 
+# Keep the selected directory in the environment, not in the shell source.
+clean distclean: override export ANDESITE_CLEAN_DIR := $(B)
 clean:
-	rm -rf $(B)/work $(B)/images $(B)/test $(B)/host
+	rm -rf -- "$${ANDESITE_CLEAN_DIR:?}/work" "$$ANDESITE_CLEAN_DIR/images" \
+		"$$ANDESITE_CLEAN_DIR/test" "$$ANDESITE_CLEAN_DIR/host"
 
 distclean:
-	rm -rf $(B)
+	rm -rf -- "$${ANDESITE_CLEAN_DIR:?}"

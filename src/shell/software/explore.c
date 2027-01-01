@@ -1,6 +1,39 @@
 /* Explore, category and search pages. */
 #include "software.h"
 
+/* Big catalogues have thousands of apps. Create the first screenful of cards
+ * now and let the user ask for the rest, instead of freezing the window while
+ * every card is built. */
+#define GRID_INITIAL 30
+
+static void show_all_apps(GtkButton *button, gpointer data)
+{
+    GtkWidget *box = data;
+    GPtrArray *rest = g_object_steal_data(G_OBJECT(button), "rest");
+    gtk_box_remove(GTK_BOX(box), GTK_WIDGET(button));
+    gtk_box_append(GTK_BOX(box), app_grid(rest));
+}
+
+static GtkWidget *app_grid_initial(GPtrArray *apps)
+{
+    if (apps->len <= GRID_INITIAL)
+        return app_grid(apps);
+    GPtrArray *shown = g_ptr_array_new(), *rest = g_ptr_array_new();
+    for (guint i = 0; i < apps->len; i++)
+        g_ptr_array_add(i < GRID_INITIAL ? shown : rest, g_ptr_array_index(apps, i));
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_box_append(GTK_BOX(box), app_grid(shown));
+    g_autofree char *label = g_strdup_printf("Show all %u apps", apps->len);
+    GtkWidget *more = gtk_button_new_with_label(label);
+    gtk_widget_add_css_class(more, "pill");
+    gtk_widget_set_halign(more, GTK_ALIGN_CENTER);
+    g_object_set_data_full(G_OBJECT(more), "rest", rest, (GDestroyNotify)g_ptr_array_unref);
+    g_signal_connect(more, "clicked", G_CALLBACK(show_all_apps), box);
+    gtk_box_append(GTK_BOX(box), more);
+    g_ptr_array_unref(apps);
+    return box;
+}
+
 /* --- explore --- */
 
 static void on_category(GtkButton *button, gpointer data) { push_page(category_page_new(data)); }
@@ -87,11 +120,11 @@ static void explore_fill(gpointer data)
     }
     if (fresh->len) {
         gtk_box_append(GTK_BOX(box), page_heading("Discover"));
-        gtk_box_append(GTK_BOX(box), app_grid(g_steal_pointer(&fresh)));
+        gtk_box_append(GTK_BOX(box), app_grid_initial(g_steal_pointer(&fresh)));
     }
     if (here->len) {
         gtk_box_append(GTK_BOX(box), page_heading("Already Installed"));
-        gtk_box_append(GTK_BOX(box), app_grid(g_steal_pointer(&here)));
+        gtk_box_append(GTK_BOX(box), app_grid_initial(g_steal_pointer(&here)));
     }
     if (fresh)
         g_ptr_array_unref(fresh);
@@ -117,7 +150,7 @@ static void category_fill(gpointer data)
         if (app_in_category(g_ptr_array_index(apps, i), c))
             g_ptr_array_add(list, g_ptr_array_index(apps, i));
     widget_clear(box);
-    gtk_box_append(GTK_BOX(box), app_grid(list));
+    gtk_box_append(GTK_BOX(box), app_grid_initial(list));
 }
 
 static AdwNavigationPage *simple_page(const char *title, GtkWidget *content)
@@ -219,7 +252,7 @@ static void search_fill(gpointer data)
             g_ptr_array_add(list, g_ptr_array_index(apps, i));
     if (list->len) {
         gtk_box_append(GTK_BOX(s->box), page_heading("Apps"));
-        gtk_box_append(GTK_BOX(s->box), app_grid(list));
+        gtk_box_append(GTK_BOX(s->box), app_grid_initial(list));
     } else
         g_ptr_array_unref(list);
     s->cancel = g_cancellable_new();

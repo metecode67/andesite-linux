@@ -1,6 +1,6 @@
 name=flex
 version=2.7.26
-release=1
+release=2
 summary="Fast lexical analyser generator"
 url="https://github.com/westes/flex"
 license="BSD-3-Clause-flex"
@@ -17,6 +17,8 @@ build() {
 check() { make check; }
 package() {
 	make DESTDIR="$PKG" install
+	# Programs built with the lex alias also expect the -ll linker name.
+	ln -s libfl.so "$PKG/usr/lib/libl.so"
 	ln -s flex "$PKG/usr/bin/lex"
 	ln -s flex.1 "$PKG/usr/share/man/man1/lex.1"
 }

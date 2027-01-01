@@ -1,0 +1,75 @@
+diff --git a/data/wl-clipboard.1 b/data/wl-clipboard.1
+--- a/data/wl-clipboard.1
++++ b/data/wl-clipboard.1
+@@ -21,7 +21,8 @@
+ Although \fBwl-copy\fR and \fBwl-paste\fR are particularly optimized for plain
+ text and other textual content formats, they fully support content of arbitrary
+ MIME types. \fBwl-copy\fR automatically infers the type of the copied content by
+-running \fBxdg-mime\fR(1) on it. \fBwl-paste\fR tries its best to pick a type to
++running \fBxdg-mime\fR(1) on it, or \fBfile\fR(1) if \fBxdg-mime\fR
++is absent or cannot identify the type. \fBwl-paste\fR tries its best to pick a type to
+ paste based on the list of offered MIME types and the extension of the file it's
+ pasting into. If you're not satisfied with the type they pick or don't want to
+ rely on this implicit type inference, you can explicitly specify the type to use
+diff --git a/src/util/files.c b/src/util/files.c
+--- a/src/util/files.c
++++ b/src/util/files.c
+@@ -141,8 +141,8 @@
+     return realpath(fdpath, NULL);
+ }
+
+-char *infer_mime_type_from_contents(const char *file_path) {
+-    /* Spawn xdg-mime query filetype */
++static char *query_mime_type(const char *file_path, int file_only) {
++    /* Spawn the chosen MIME type detector. */
+     int pipefd[2];
+     int rc = pipe(pipefd);
+     if (rc < 0) {
+@@ -171,7 +171,16 @@
+         }
+         signal(SIGHUP, SIG_DFL);
+         signal(SIGPIPE, SIG_DFL);
+-        execlp("xdg-mime", "xdg-mime", "query", "filetype", file_path, NULL);
++        if (!file_only) {
++            execlp("xdg-mime", "xdg-mime", "query", "filetype", file_path, NULL);
++            if (errno != ENOENT) {
++                exit(1);
++            }
++        }
++        /* Andesite ships file(1), but not xdg-utils. When xdg-mime is
++         * absent, use the same child instead of forking twice. */
++        execlp("file", "file", "-E", "--brief", "--mime-type", "--",
++               file_path, NULL);
+         exit(1);
+     }
+
+@@ -193,16 +202,26 @@
+         free(res);
+         return NULL;
+     }
+-    /* Trim the newline */
+-    len--;
++    /* Trim the newline, if there is one; reject a truncated result. */
++    if (res[len - 1] == '\n') {
++        len--;
++    } else if (len == 256) {
++        free(res);
++        return NULL;
++    }
+     res[len] = 0;
+
+-    if (str_has_prefix(res, "inode/")) {
++    if (!len || str_has_prefix(res, "inode/")) {
+         free(res);
+         return NULL;
+     }
+
+     return res;
++}
++
++char *infer_mime_type_from_contents(const char *file_path) {
++    char *type = query_mime_type(file_path, 0);
++    return type ? type : query_mime_type(file_path, 1);
+ }
+
+ static char *search_mime_dot_types_for_ext(const char *ext) {

@@ -3,6 +3,7 @@
 
 While it runs, a package that failed is tried again as soon as its recipe is changed."""
 import argparse
+import math
 import os
 import subprocess
 import sys
@@ -14,22 +15,44 @@ import andesite  # noqa: E402
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 
-def load_graph(targets):
+def load_graph(targets, *, strict=False):
     """recipes, and for each the recipes it needs: {name: (hard, soft)}"""
-    recipes, names, bad = {}, andesite.PackageNames(), {}
+    recipes, names, unreadable = {}, andesite.PackageNames(), {}
     for n in andesite.all_recipes():
         try:
             recipes[n] = andesite.Recipe(n)
         except andesite.Error as e:
-            bad[n] = str(e)
+            unreadable[n] = str(e)
             continue
         names.add_recipe(recipes[n])
+    # A recipe's directory is its expected primary output name. A split
+    # package with that name is not unambiguously owned even if the other
+    # recipe cannot be read; keep the global namespace check strict.
+    for n, why in unreadable.items():
+        if n in names.packages:
+            raise andesite.Error(f"{why}\n{names.packages[n][1]}: package output {n} conflicts with unreadable recipe")
+    # A named build needs its dependency closure, not a successful read of
+    # every recipe under development. Still validate the global output/provider
+    # map above, and keep all read errors for whole-tree or self-hosted builds.
+    bad = dict(unreadable) if strict or not targets else {}
+
+    def find_with_read_errors(dep):
+        m = andesite.DEP_RE.fullmatch(dep)
+        if m and m[1] in unreadable:
+            # Do not silently substitute a virtual provider for an unreadable
+            # recipe of the explicitly requested name.
+            bad[m[1]] = unreadable[m[1]]
+            return None
+        return names.find(dep)
+
+    # The usual healthy tree needs no additional matching per dependency.
+    find = find_with_read_errors if unreadable else names.find
     graph, todo, unknown = {}, [], []
     for target in targets or recipes:
-        owner = names.find(target)
+        owner = find(target)
         if owner:
             todo.append(owner)
-        elif target not in bad:
+        elif andesite.DEP_RE.fullmatch(target)[1] not in bad:
             unknown.append(target)
     if unknown:
         raise andesite.Error("no recipe for: " + " ".join(unknown))
@@ -42,7 +65,7 @@ def load_graph(targets):
         def resolve(deps):
             out = set()
             for d in deps:
-                owner = names.find(d)
+                owner = find(d)
                 if owner is None:
                     bad.setdefault(n, f"{n}: no recipe satisfies dependency {d}")
                 elif owner != n:
@@ -86,8 +109,8 @@ def order(graph):
     return result, edges
 
 
-def survey(targets):
-    recipes, graph, bad = load_graph(targets)
+def survey(targets, *, strict=False):
+    recipes, graph, bad = load_graph(targets, strict=strict)
     seq, edges = order(graph)
     index = andesite.Index()
     return recipes, graph, bad, seq, edges, {n for n in seq if andesite.is_built(recipes[n], index)}
@@ -128,11 +151,13 @@ def main():
     a = ap.parse_args()
     if a.parallel < 1:
         ap.error("--parallel must be at least 1")
+    if a.time_limit is not None and (a.time_limit < 0 or not math.isfinite(a.time_limit * 60)):
+        ap.error("--time-limit must be a finite non-negative number of minutes")
     # Checking recipe hashes and cached archives uses the same budget as building.
     start = time.monotonic()
-    deadline = start + a.time_limit * 60 if a.time_limit else None
+    deadline = start + a.time_limit * 60 if a.time_limit is not None else None
     andesite.make_dirs()
-    recipes, graph, bad, seq, edges, built = survey(a.name)
+    recipes, graph, bad, seq, edges, built = survey(a.name, strict=a.self_host)
     if a.check:
         # check() runs inside the build root, so an up-to-date package must be
         # built again to run it.
@@ -166,7 +191,7 @@ def main():
             if broken_recipe and time.monotonic() - looked > 5:
                 looked = time.monotonic()
                 if any(changed(n, h) for n, h in broken_recipe.items()):
-                    recipes, graph, bad, seq, edges, built = survey(a.name)
+                    recipes, graph, bad, seq, edges, built = survey(a.name, strict=a.self_host)
                     if a.check:
                         # Retain only packages checked in this invocation that
                         # still match the current recipe and repository.
@@ -196,13 +221,19 @@ def main():
                 hashes[n] = recipes[n].hash
                 if deadline is not None and time.monotonic() >= deadline:
                     break
-                pending.remove(n)
                 andesite.say(f"[{len(done) + len(failed) + len(skipped) + len(running) + 1}/{len(seq)}] building {n}")
                 cmd = [sys.executable, os.path.join(HERE, "mkpkg"), "--ignore-missing"]
                 if not a.check:
                     cmd.append("--if-needed")
                 cmd.append(n)
-                running[n] = subprocess.Popen(cmd + (["--check"] if a.check else []))
+                if a.check:
+                    cmd.append("--check")
+                # Logging can block; do not dequeue a package until its launch is permitted.
+                if deadline is not None and time.monotonic() >= deadline:
+                    andesite.say(f"not started {n}: launch deadline reached")
+                    break
+                running[n] = subprocess.Popen(cmd)
+                pending.remove(n)
             if running:
                 if throttled or broken_recipe:
                     # Load can fall or a failed recipe can change while a build runs.
@@ -236,6 +267,9 @@ def rebuild_seeded(deadline, recipes, check=False):
             return 3
         andesite.say(f"[{i}/{len(names)}] building {n} again, without the seed")
         cmd = [sys.executable, os.path.join(HERE, "mkpkg"), n] + (["--check"] if check else [])
+        if deadline is not None and time.monotonic() >= deadline:
+            andesite.say(f"not started {n}: launch deadline reached")
+            return 3
         if subprocess.run(cmd).returncode:
             print(f"FAILED  {n}: see build/logs/{n}.log")
             return 1

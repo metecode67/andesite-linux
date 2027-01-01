@@ -11,11 +11,13 @@ import argparse
 import array
 import concurrent.futures
 import http.server
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -51,8 +53,8 @@ def check(ok, text):
 
 
 class Context:
-    def __init__(self, iso, port):
-        self.iso, self.port = iso, port
+    def __init__(self, iso):
+        self.iso = iso
         result = subprocess.run(["xorriso", "-indev", iso, "-find", "/andesite/repo", "-name", "*.qpk"],
                                 capture_output=True, text=True)
         if result.returncode or ".qpk" not in result.stdout:
@@ -108,21 +110,50 @@ def check_network(vm, port):
     say(f"{vm.name}: network works")
 
 
+def check_ports(vm):
+    # While resolving its pool, chronyd can briefly have an unconnected UDP
+    # socket. Give just that client time to finish, and require it to close.
+    for attempt in range(4):
+        pending = []
+        for line in vm.run("doas ss -Htulnp").splitlines():
+            fields = line.split()
+            check(len(fields) >= 6, f"{vm.name}: unexpected ss output: {line}")
+            host, _, port = fields[4].rpartition(":")
+            if host in ("127.0.0.1", "[::1]") or (fields[0] == "udp" and port in ("68", "546")):
+                continue
+            if (fields[:2] == ["udp", "UNCONN"] and host in ("0.0.0.0", "[::]", "*")
+                    and port.isdigit() and 32768 <= int(port) <= 65535
+                    and fields[5] in ("0.0.0.0:*", "[::]:*", "*:*") and len(fields) == 7
+                    and re.fullmatch(r'users:\(\("chronyd",pid=\d+,fd=\d+\)\)', fields[6])):
+                pending.append(line)
+            else:
+                raise Failure(f"{vm.name}: open port: {line}")
+        if not pending:
+            return
+        check(attempt < 3, f"{vm.name}: open ports: {pending}")
+        time.sleep(2)
+
+
 def check_defaults(vm):
     """What somebody who knows Linux looks at first."""
-    out = vm.run("doas find / -xdev -perm -2 ! -type l ! -type s ! -type c ! -perm -1000; doas find /usr /etc -xdev ! -user root", 120)
+    out = vm.run("doas find / -xdev -perm -2 ! -type l ! -type s ! -type c ! -perm -1000 && doas find /usr /etc -xdev ! -user root", 120)
     check(not out, f"{vm.name}: world-writable files or files with a strange owner:\n{out}")
     modes = vm.run("doas stat -c '%a %U %n' /etc/shadow /etc/gshadow /etc/doas.conf /root /var/log/messages /var/log/auth.log")
     check([m.split()[0] for m in modes.splitlines()] == ["600", "600", "600", "750", "640", "640"], f"{vm.name}: wrong modes:\n{modes}")
-    out = vm.run("doas ss -Htuln")
-    ports = [x.split()[4] for x in out.splitlines() if not re.search(r"(127\.0\.0\.1|\[::1\]):|:(68|546)$", x.split()[4])]
-    check(not ports, f"{vm.name}: open ports: {ports}")
+    check_ports(vm)
     check("reboot(8)" in vm.run("man -k reboot"), f"{vm.name}: no manual pages")
-    vm.run("man 1 ls | grep -q 'list directory contents'; test $(sysctl -n kernel.kptr_restrict) = 2")
-    vm.run("bash -lic 'complete -p doas >/dev/null; alias ls' 2>/dev/null | grep -q color; command -v $EDITOR")
-    vm.run(". /etc/os-release; test $ID = andesite; . /usr/lib/os-release; test -n \"$PRETTY_NAME\"")
-    out = vm.run("doas quarry verify | grep -v 'configuration file'", check=False)
-    check("0 problems" in out, f"{vm.name}: {out}")
+    # Read the whole page. With grep -q, mandoc could report a broken pipe.
+    vm.run("(set -o pipefail; man 1 ls | grep -F 'list directory contents' >/dev/null)")
+    vm.run('test "$(sysctl -n kernel.kptr_restrict)" = 2')
+    # bash-completion loads the doas function on the first completion.
+    vm.run("bash -lic 'complete -p doas 2>/dev/null || { _comp_load doas && complete -p doas; }'")
+    vm.run("(set -o pipefail; bash -lic 'alias ls' | grep -F -- --color >/dev/null)")
+    vm.run('command -v "$EDITOR"')
+    vm.run('(. /etc/os-release && test "$ID" = andesite && unset PRETTY_NAME && '
+           '. /usr/lib/os-release && test -n "$PRETTY_NAME")')
+    # Quarry already excludes local configuration changes from its exit status.
+    out = vm.run("doas quarry verify", 180)
+    check(re.search(r"(?:^|\n):: [1-9][0-9]* packages checked, 0 problems\Z", out), f"{vm.name}: {out}")
     say(f"{vm.name}: permissions, ports, manual pages and package files are in order")
 
 
@@ -370,8 +401,7 @@ def install_interactive(ctx, work):
         vm.wait_picture("grub", 90)
         vm.key("t")
         time.sleep(5 * SLOW)
-        while vm.is_splash() or vm.colors("probe") < 3:
-            time.sleep(1)
+        vm.wait_picture("console", 120, at_least=3, skip_splash=True)
         time.sleep(5 * SLOW)
         step("andesite-install\n", "1-welcome", 1.5)
         step("\n", None, 1.5)
@@ -395,10 +425,8 @@ def install_interactive(ctx, work):
         step("\n")
         step("erase\n", "10-progress", 10)
         end = time.time() + 900 * SLOW
-        while not vm.proc.poll() and time.time() < end:  # "Restart now" is the default; keys are ignored before
+        while vm.proc.poll() is None and time.time() < end:  # "Restart now" is the default; keys are ignored before
             step("\n", None, 5)
-            if vm.proc.poll() is not None:
-                break
         check(vm.proc.poll() is not None, "the installer did not restart the computer")
     with VM(work, "columns", uefi=True, disks=[disk], log=say) as vm:
         vm.wait_picture("grub", 60)
@@ -479,35 +507,96 @@ def live_desktop_std_vga(ctx, work):
         power_off_from_terminal(vm)
 
 
-def loudest(wav):
-    """The highest of the 16-bit samples in a WAV file that QEMU wrote; 0 is silence."""
-    data = wav.read_bytes()[44:] if wav.is_file() else b""
-    samples = array.array("h", data[:len(data) & ~1])
-    if sys.byteorder == "big":
-        samples.byteswap()
-    return max(map(abs, samples), default=0)
+# Keep an emulated output on the guest, but don't record it at boot or login.
+# Only a reader action below starts a short capture of that VM's playback.
+READER_CARD = ("-audiodev", "none,id=reader", "-device", "intel-hda", "-device", "hda-output,audiodev=reader")
+
+
+def audio_peak(stream):
+    """Peak of newly written QEMU signed 16-bit little-endian samples, in bounded reads."""
+    peak = 0
+    start = stream.tell()
+    end = stream.seek(0, os.SEEK_END)
+    stream.seek(start)
+    left = (end - start) & ~1  # leave any half-written sample for the next poll
+    while left > 0:
+        data = stream.read(min(left, 64 * 1024))
+        if not data:
+            break
+        samples = array.array("h", data)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        peak = max(peak, max(map(abs, samples)))
+        left -= len(data)
+    return peak
+
+
+def check_reader_output(vm, wav, start, prompt, *, discard=False):
+    """Look for sound only during the reader action, not a boot chime or login."""
+    def monitor(command):
+        reply = vm.command("human-monitor-command", **{"command-line": command})
+        check(not reply.strip(), f"{vm.name}: audio monitor: {reply.strip()}")
+
+    # wavcapture truncates the file and attaches to the selected audio backend.
+    # The 8.2 QEMU in the build uses a 44-byte PCM header, finalized on stop.
+    monitor(f"wavcapture {json.dumps(str(wav), ensure_ascii=False)} reader 44100 16 2")
+    probe_failed = False
+    try:
+        with wav.open("rb") as stream:
+            if discard:
+                wav.unlink()  # Only our and QEMU's open descriptors can access it.
+            stream.seek(44)
+            quiet = time.monotonic()
+            baseline_end = quiet + 60 * SLOW
+            # Ignore queued output already in the audio pipeline. A peak in
+            # this baseline can never satisfy the cue below.
+            while True:
+                time.sleep(0.5)
+                now = time.monotonic()
+                if audio_peak(stream) > 1000:
+                    quiet = now
+                check(now < baseline_end, f"{vm.name}: audio did not settle before the reader action")
+                if now - quiet >= 2 * SLOW:
+                    break
+            start()
+            # A slow-to-settle baseline must not consume the response window.
+            response_end = time.monotonic() + 60 * SLOW
+            while True:
+                peak = audio_peak(stream)
+                if peak > 1000:
+                    say(f"{vm.name}: sound after reader action (PCM peak {peak})")
+                    return
+                check(time.monotonic() < response_end, f"{vm.name}: no sound after the reader action")
+                time.sleep(2)
+                prompt()
+    except BaseException:
+        probe_failed = True
+        raise
+    finally:
+        try:
+            monitor("stopcapture 0")  # the only capture in this test VM
+        except Exception as e:
+            if not probe_failed:
+                raise
+            # Preserve the failure that actually caused the probe to stop.
+            say(f"{vm.name}: stopping reader capture also failed: {e}")
 
 
 @test("desktop")
 def screen_reader(ctx, work):
     """The keys that start speech in the live system, and whether the sound card gets to play it."""
-    speech = Path(work) / "speech.wav"
-    with VM(work, "screen-reader", iso=ctx.iso, memory=3072, log=say,
-            extra=["-audiodev", f"wav,id=sound,path={speech}", "-device", "intel-hda", "-device", "hda-output,audiodev=sound"]) as vm:
+    with VM(work, "screen-reader", iso=ctx.iso, memory=3072, log=say, extra=READER_CARD) as vm:
         vm.wait_picture("grub", 60)
         vm.key("ret")
         wait_desktop(vm, "welcome", 90)
-        vm.key("meta_l", "alt", "s")
-        end = time.time() + 60 * SLOW
-        while time.time() < end and loudest(speech) < 1000:
-            time.sleep(2)
-            vm.key("tab")
+        check_reader_output(vm, Path(work) / "speech.wav",
+                            lambda: vm.key("meta_l", "alt", "s"), lambda: vm.key("tab"))
         vm.screenshot("spoken-to")
         vm.key("meta_l", "ret")
         time.sleep(4 * SLOW)
-        vm.type("(pgrep -f /usr/bin/orca && echo reader-runs) >/tmp/o; doas cp /tmp/o /dev/ttyS0\n")
-        vm.expect("reader-runs", 30)
-        check(loudest(speech) > 1000, "the screen reader runs, but nothing was to be heard")
+        vm.type("(echo; pgrep -u $(id -u) -f '/usr/bin/[o]rca([[:space:]]|$)' >/dev/null && echo reader-runs) "
+                ">/tmp/o; doas cp /tmp/o /dev/ttyS0\n")
+        vm.expect(r"(?m)^reader-runs$", 30)
         power_off_seen(vm)
 
 
@@ -675,21 +764,26 @@ def first_start(ctx, work):
         vm.type(PASSWORD)
         shoot(973, 684, "6-look")
         shoot(724, 521, "6-look-dock")  # "Menu bar and dock"
-        # Ask for the reader after entering the account details. Neither of the
-        # installed VMs has an audio recording or playback device: this checks
-        # the native process and settings, not intelligible speech or passwords.
+        # Enable the reader after the account details. No recording during setup.
         vm.key("meta_l", "alt", "s")
         time.sleep(2 * SLOW)
         shoot(973, 684, "desktop", 12)
         check_first_start_desktop(vm)
         power_off_seen(vm)
     # The chosen look and screen reader must still be active after a disk-only boot.
-    with VM(work, "first-start-reboot", disks=[disk], memory=3072, log=say) as vm:
+    with VM(work, "first-start-reboot", disks=[disk], memory=3072, log=say, extra=READER_CARD) as vm:
         wait_desktop(vm, "login-screen", 120)
         vm.type(PASSWORD + "\n")
         time.sleep(20 * SLOW)
         vm.screenshot("desktop")
         check_first_start_desktop(vm)
+        # Both login and doas are over; don't retain even a buffered utterance.
+        # A quiet baseline and new sound test output, not the words spoken.
+        def tell_time():
+            vm.key("insert", "t")
+        with tempfile.TemporaryDirectory(prefix="andesite-reader-") as tmp:
+            check_reader_output(vm, Path(tmp) / "probe.wav", tell_time, tell_time, discard=True)
+        vm.key("ctrl", "u")  # clear terminal input if a key reached it
         power_off_seen(vm)
 
 
@@ -728,6 +822,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("iso", nargs="?")
     ap.add_argument("-k", default="", help="only tests whose name contains this")
+    ap.add_argument("--require-all", action="store_true", help="fail if the image cannot run every selected test")
     ap.add_argument("-j", type=int, default=2, help="machines at once (default 2)")
     # tree is part of base. Use a package that can be installed and removed.
     ap.add_argument("--package", default="bc", help="uninstalled package to test over the network (default: bc)")
@@ -752,21 +847,24 @@ def main():
         if not shutil.which(t):
             print(f"{t} is not installed", file=sys.stderr)
             return 1
-    OUT.mkdir(parents=True, exist_ok=True)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     try:
-        ctx = Context(str(iso), server.server_port)
+        ctx = Context(str(iso))
     except Failure as e:
-        server.server_close()
         print(e, file=sys.stderr)
         return 1
+    skipped = {n for n in names if "desktop" in TESTS[n][1] and not ctx.desktop}
+    if a.require_all and skipped:
+        print(f"{iso}: selected tests require a desktop image: {', '.join(sorted(skipped))}", file=sys.stderr)
+        return 1
+    OUT.mkdir(parents=True, exist_ok=True)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    ctx.port, ctx.package = server.server_port, a.package
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    ctx.package = a.package
     say(f"testing {iso}")
 
     def one(name):
-        fn, needs = TESTS[name]
-        if "desktop" in needs and not ctx.desktop:
+        fn, _ = TESTS[name]
+        if name in skipped:
             return name, None, 0
         shutil.rmtree(OUT / name, ignore_errors=True)
         t = time.time()

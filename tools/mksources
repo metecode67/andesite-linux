@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Pack the source archives of every package for a release: tar files below GitHub's 2 GiB limit and a list."""
 import argparse
+import hashlib
 import os
+import re
 import sys
 import tarfile
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 sys.dont_write_bytecode = True
@@ -11,6 +14,53 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "li
 import andesite  # noqa: E402
 
 LIMIT = 1500 << 20
+
+
+class DigestReader:
+    """Hash the same bytes tarfile copies, without a second cache read."""
+    def __init__(self, source):
+        self.source = source
+        self.digest = hashlib.sha256()
+
+    def read(self, size):
+        data = self.source.read(size)
+        self.digest.update(data)
+        return data
+
+
+def pack_part(out, names, files, pins):
+    digests, content = {}, []
+    with tarfile.open(out, "w", copybufsize=256 << 10) as t:
+        for n in names:
+            with files[n].open("rb") as f:
+                # Pack the opened archive, not the path of a cache symlink.
+                info = t.gettarinfo(arcname=f"sources/{n}", fileobj=f)
+                info.uid = info.gid = 0
+                info.uname = info.gname = "root"
+                if info.islnk():  # tarfile refers to an earlier member of this part.
+                    t.addfile(info)
+                    digests[n] = digests[info.linkname.removeprefix("sources/")]
+                elif info.isfile():
+                    reader = DigestReader(f)
+                    t.addfile(info, reader)
+                    digests[n] = reader.digest.hexdigest()
+                else:
+                    raise andesite.Error(f"{n}: expected a regular source archive")
+            if pins[n].startswith(andesite.CONTENT):
+                content.append(n)
+            elif digests[n] != pins[n]:
+                raise andesite.Error(f"{n}: packed source does not match its recipe pin")
+
+    # For generated archives the recipe pins the unpacked contents, not the
+    # representation. Check these few members in the finished private part.
+    if content:
+        with tarfile.open(out, "r:") as t:
+            for n in content:
+                with t.extractfile(f"sources/{n}") as f:
+                    got = andesite.content_hash(fileobj=f)
+                if got is None or andesite.CONTENT + got != pins[n]:
+                    raise andesite.Error(f"{n}: packed source does not match its recipe pin")
+    return out, digests
 
 
 def main():
@@ -24,12 +74,19 @@ def main():
         return r, andesite.fetch(r)
     with ThreadPoolExecutor(4) as pool:
         found = list(pool.map(sources, andesite.all_recipes()))
-    files, lines = {}, []
+    pack_sources(a.dir, found)
+
+
+def pack_sources(directory, found):
+    files, pins, owners = {}, {}, []
     for r, got in found:
         for path, sha in got:
             if sha:  # the others are files of the recipe itself
-                files[path.name] = path
-                lines.append(f"{andesite.sha256_file(path)}  {path.name}  {r.name} {r.version}\n")
+                name = path.name
+                if name in pins and pins[name] != sha:
+                    raise andesite.Error(f"{name}: different recipe pins for one source name")
+                files[name], pins[name] = path, sha
+                owners.append((r.name, r.version, name))
     prefix = f"andesite-{andesite.distro_conf()['DISTRO_VERSION']}"
     parts, size = [[]], 0
     for n in sorted(files):
@@ -39,22 +96,34 @@ def main():
             size = files[n].stat().st_size
         parts[-1].append(n)
 
-    def pack(i):
-        out = a.dir / f"{prefix}-sources-{i + 1}.tar"
-        with tarfile.open(out, "w") as t:
-            for n in parts[i]:
-                info = t.gettarinfo(files[n], f"sources/{n}")
-                info.uid = info.gid = 0
-                info.uname = info.gname = "root"
-                with open(files[n], "rb") as f:
-                    t.addfile(info, f)
-        return f"{out.name}: {len(parts[i])} archives, {out.stat().st_size >> 20} MiB"
-    with ThreadPoolExecutor(2) as pool:
-        for text in pool.map(pack, range(len(parts))):
-            andesite.say(text)
-    (a.dir / f"{prefix}-sources.txt").write_text(
-        "# SHA-256, file, and the package it is for. The recipes and patches are in packages/ of the\n"
-        "# Andesite repository, at the tag of this release.\n" + "".join(sorted(lines, key=lambda x: x.split()[2])))
+    # Build complete archives beside the old ones. Publishing replaces them only
+    # after every part is packed, so an interrupted run leaves the old release intact.
+    with tempfile.TemporaryDirectory(dir=directory, prefix=".mksources.") as work:
+        work = Path(work)
+
+        def pack(i):
+            out = work / f"{prefix}-sources-{i + 1}.tar"
+            return pack_part(out, parts[i], files, pins)
+        with ThreadPoolExecutor(2) as pool:
+            built = list(pool.map(pack, range(len(parts))))
+        digests = {n: sha for _, part in built for n, sha in part.items()}
+        lines = (f"{digests[n]}  {n}  {pkg} {ver}\n"
+                 for pkg, ver, n in sorted(owners, key=lambda owner: owner[0]))
+        listing = work / f"{prefix}-sources.txt"
+        listing.write_text(
+            "# SHA-256, file, and the package it is for. The recipes and patches are in packages/ of the\n"
+            "# Andesite repository, at the tag of this release.\n" + "".join(lines))
+        keep = set()
+        for i, (tmp, _) in enumerate(built):
+            final = directory / f"{prefix}-sources-{i + 1}.tar"
+            os.replace(tmp, final)
+            keep.add(final.name)
+            andesite.say(f"{final.name}: {len(parts[i])} archives, {final.stat().st_size >> 20} MiB")
+        for old in directory.glob(f"{prefix}-sources-*.tar"):
+            if old.name not in keep and re.fullmatch(re.escape(prefix) + r"-sources-\d+\.tar", old.name):
+                old.unlink()
+        os.replace(listing, directory / f"{prefix}-sources.txt")
 
 
-andesite.main(main)
+if __name__ == "__main__":
+    andesite.main(main)

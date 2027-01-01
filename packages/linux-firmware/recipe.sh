@@ -1,6 +1,6 @@
 name=linux-firmware
 version=20261224
-release=1
+release=5
 summary="Firmware for wireless, Bluetooth, network, sound and storage devices"
 url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
 license="custom: redistributable, see WHENCE"
@@ -23,6 +23,11 @@ class() {
 	nvidia/*) echo nvidia ;;
 	mellanox/*|liquidio/*|cxgb*|qed/*|bnx2x/*|bnx2x-*|netronome/*|ql2*|phanfw.bin|ct*fw-*|cbfw-*|myri10ge*|\
 	intel/ice/*|intel/qat/*|qat_*|vxge/*|hfi1*|slicoss/*|sxg/*|acenic/*|tehuti/*|qlogic/*|cavium/*|airoha/*) echo server ;;
+	# Audio amplifier firmware used by x86 laptops; the other ti/ files are
+	# for ARM boards.
+	ti/audio/*) echo main ;;
+	# Targets of the Intel sensor hub aliases in intel/ish/ on x86 laptops.
+	LENOVO/ish/*|dell/ish/*) echo main ;;
 	mrvl/prestera/*|mrvl/cpt*|qcom/*|dpaa2/*|ti/*|ti-keystone/*|amlogic/*|arm/*|nxp/*|imx/*|cnm/*|s5p-*|r8a77*|\
 	rcar*|meson/*|rockchip/*|powervr/*|ueagle*|inside-secure/*|mediatek/mt8*|mediatek/sof*|mediatek/mt79[0-9]*soc*|\
 	mediatek/mt798*|mediatek/mt7996/*|mediatek/mt7988*|mediatek/mt7622*|ath10k/WCN3990/*|ath10k/QCA4019/*|ath11k/IPQ*|ath12k/IPQ*|ath11k/QCN*|\
@@ -38,7 +43,9 @@ package() {
 	: >"$work"
 	# WHENCE describes every file: "File: name", "RawFile: name" and
 	# "Link: name -> target".
-	sed -n 's/^\(File\|RawFile\|Link\): */\1\t/p' WHENCE | tr -d '"' | sed 's/\\ / /g' | sort -u |
+	# Upstream permits extra separator whitespace (not part of either filename).
+	sed -n 's/^\(File\|RawFile\|Link\): */\1\t/p' WHENCE | tr -d '"' |
+	sed -e 's/\\ / /g' -e '/^Link\t/s/[[:blank:]]\+->[[:blank:]]\+/ -> /' | sort -u |
 	while IFS=$'\t' read -r kind path; do
 		if [ "$kind" = Link ]; then target=${path#* -> } path=${path%% -> *}; fi
 		c=$(class "$path")
@@ -55,7 +62,7 @@ package() {
 		esac
 	done
 	# The kernel reads zstd-compressed firmware.
-	xargs -0 -P "$JOBS" -n 20 sh -c 'fw=$1; shift; for f; do zstd -q -19 "$f" -o "$fw/$f.zst"; done' sh "$fw" <"$work"
+	xargs -0 -P "$JOBS" -n 20 sh -ec 'fw=$1; shift; for f; do zstd -q -19 "$f" -o "$fw/$f.zst"; done' sh "$fw" <"$work"
 	# Drop links to files that were left out.
 	find "$fw" -xtype l -delete
 	find "$fw" -xtype l -delete

@@ -89,8 +89,19 @@ class VM:
             self.command("qmp_capabilities")
             self.resources = resources.pop_all()
 
+    def _qemu_err(self):
+        try:
+            text = (self.dir / "qemu.err").read_text(errors="replace").strip()
+        except OSError:
+            text = ""
+        return text[-500:] or "no output"
+
     def _connect(self, path):
-        for _ in range(100):
+        # Without KVM startup is many times slower; a fixed ten seconds is not
+        # enough when the machine is busy or UEFI initializes slowly.
+        timeout = 10 * SLOW
+        end = time.time() + timeout
+        while time.time() < end:
             s = socket.socket(socket.AF_UNIX)
             try:
                 s.connect(str(path))
@@ -98,9 +109,9 @@ class VM:
             except OSError:
                 s.close()
                 if self.proc.poll() is not None:
-                    raise Failure(f"{self.name}: qemu ended: {(self.dir / 'qemu.err').read_text()[-500:]}") from None
+                    raise Failure(f"{self.name}: qemu ended: {self._qemu_err()}") from None
                 time.sleep(0.1)
-        raise Failure(f"{self.name}: no connection to qemu")
+        raise Failure(f"{self.name}: no connection to qemu after {timeout} s: {self._qemu_err()}")
 
     def __enter__(self):
         return self
@@ -176,45 +187,53 @@ class VM:
         self.log(f"{self.name}: screenshot {path}")
         return path
 
+    def _screen(self, name):
+        """Read QEMU's binary PPM. The header length depends on the current video mode."""
+        path = self.dir / f"{name}.ppm"
+        try:
+            self.command("screendump", filename=str(path))
+            with path.open("rb") as f:
+                if f.readline(16) != b"P6\n":
+                    raise Failure(f"{self.name}: invalid screendump format")
+                size = re.fullmatch(rb"([0-9]+) ([0-9]+)\n", f.readline(64))
+                if not size or f.readline(16) != b"255\n":
+                    raise Failure(f"{self.name}: invalid screendump header")
+                w, h = map(int, size.groups())
+                pixels = f.read()
+                if not w or not h or len(pixels) != w * h * 3:
+                    raise Failure(f"{self.name}: incomplete screendump for {w}x{h}")
+                return w, h, pixels
+        finally:
+            path.unlink(missing_ok=True)
+
     def colors(self, name):
         """Number of different colours on the screen: a text console has few."""
-        path = self.dir / f"{name}.ppm"
-        self.command("screendump", filename=str(path))
-        time.sleep(0.3)
-        data = path.read_bytes()
-        path.unlink()
-        px = data[15:]
-        return len({px[i:i + 3] for i in range(0, len(px) - 3, 3 * 97)})
+        _, _, px = self._screen(name)
+        return len({px[i:i + 3] for i in range(0, len(px), 3 * 97)})
 
     def is_splash(self):
         """The logo of the boot menu or the splash: orange, in the middle, at a known height."""
-        path = self.dir / "splash-probe.ppm"
-        self.command("screendump", filename=str(path))
-        data = path.read_bytes()
-        path.unlink()
-        w, h = map(int, data.split(None, 3)[1:3])
-        px = data[len(data) - w * h * 3:]
+        w, h, px = self._screen("splash-probe")
         for y in (h * 105 // 800, h * 268 // 800):
-            r, g, b = px[(y * w + w // 2) * 3:][:3]
+            offset = (y * w + w // 2) * 3
+            r, g, b = px[offset:offset + 3]
             if r > 200 and 100 < g < 170 and b < 100:
                 return True
         return False
 
     def accent_at(self, x, y):
         """Is there something in the accent colour of the desktop at this place of the 1280x800 screen?"""
-        path = self.dir / "accent-probe.ppm"
-        self.command("screendump", filename=str(path))
-        data = path.read_bytes()
-        path.unlink()
-        r, g, b = data[len(data) - 1280 * 800 * 3:][((y + 14) * 1280 + x) * 3:][:3]
+        w, h, px = self._screen("accent-probe")
+        offset = ((y + 14) * h // 800 * w + x * w // 1280) * 3
+        r, g, b = px[offset:offset + 3]
         return r > 190 and 80 < g < 150 and b < 70
 
-    def wait_picture(self, name, timeout, at_least=200):
-        end = time.time() + timeout * SLOW
-        while time.time() < end:
+    def wait_picture(self, name, timeout, at_least=200, skip_splash=False):
+        end = time.monotonic() + timeout * SLOW
+        while time.monotonic() < end:
             if self.proc.poll() is not None:
                 raise Failure(f"{self.name}: the machine ended while waiting for {name}")
-            if self.colors("probe") >= at_least:
+            if self.colors("probe") >= at_least and not (skip_splash and self.is_splash()):
                 return self.screenshot(name)
             time.sleep(1)
         self.screenshot(name + "-timeout")

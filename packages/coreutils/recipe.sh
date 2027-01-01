@@ -1,12 +1,12 @@
 name=coreutils
 version=9.13
-release=1
+release=2
 summary="Basic file, text and shell utilities"
 url="https://www.gnu.org/software/coreutils/"
 license="GPL-3.0-or-later"
 sources=("https://mirrors.kernel.org/gnu/coreutils/coreutils-$version.tar.xz")
 sha256=("10eecd69e248a3c78c8103acbedb28eaa40e8d411f0f2bc779ba1c016daa78f9")
-depends=(musl)
+depends=(musl gmp)
 
 build() {
 	# kill comes from util-linux, uptime from procps-ng

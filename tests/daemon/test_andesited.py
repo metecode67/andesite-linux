@@ -5,6 +5,7 @@ usage: test_andesited.py [unittest arguments]     (as root)
 ANDESITED  the daemon, QUARRY  the package manager
 """
 import crypt_compat
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -71,6 +72,10 @@ class Client:
         iface, _, m = method.rpartition(".")
         r = self._do("call", path, iface, m, f"({sig})" if sig else "", args)
         return r[0] if len(r) == 1 else r
+
+    def batch(self, method, sig, *rows):
+        iface, _, m = method.rpartition(".")
+        return self._do("batch", iface, m, f"({sig})", rows)
 
     def get(self, prop, path=None):
         iface, _, p = prop.rpartition(".")
@@ -296,11 +301,17 @@ class Permissions(Base):
         self.denied("AuthFailed", self.anna, "Auth.UnlockFor", "sss", self.anna.name, "anna", "secret" * 200)
 
     def test_guessing_is_slow(self):
-        start = time.time()
-        for _ in range(3):
+        start = time.monotonic()
+        for _ in range(2):
             self.denied("AuthFailed", self.ben, "Auth.UnlockFor", "sss", self.ben.name, "anna", "guess")
-        self.assertGreater(time.time() - start, 2.9)
-        self.assertIn("Too many", self.denied("Busy", self.ben, "Auth.UnlockFor", "sss", self.ben.name, "anna", "secret"))
+        # A failed reply is deliberately delayed. Queue the final pair in order
+        # rather than requiring this client to wake up before the cooldown expires.
+        failed, busy = self.ben.batch("Auth.UnlockFor", "sss", (self.ben.name, "anna", "guess"),
+                                     (self.ben.name, "anna", "secret"))
+        self.assertEqual(failed[:2], ["error", "AuthFailed"], failed)
+        self.assertEqual(busy[:2], ["error", "Busy"], busy)
+        self.assertIn("Too many", busy[2])
+        self.assertGreater(time.monotonic() - start, 2.9)
         self.unlock(self.anna)  # Ben cannot lock Anna out
         log = (self.t / "log").read_text()
         self.assertNotIn("guess", log)
@@ -308,34 +319,15 @@ class Permissions(Base):
 
     def test_guessing_at_once(self):
         """Guesses that arrive together are counted one after the other."""
-        r = self.many(BEN, 20, "Auth", "CheckPassword", "guess")
-        self.assertEqual((r.count("False"), sum("Busy" in x for x in r)), (3, 17))
+        r = self.ben.batch("Auth.CheckPassword", "s", *[("guess",)] * 20)
+        self.assertEqual((r.count(["ok", [False]]), sum(x[:2] == ["error", "Busy"] for x in r)), (3, 17))
         self.assertTrue(self.anna.call("Auth.CheckPassword", "s", "secret"))
-
-    def many(self, uid, n, iface, method, arg):
-        """Send the same call n times without waiting: the answers."""
-        r = subprocess.run(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-Ic", """
-import sys, gi
-from gi.repository import Gio, GLib
-address, n, iface, method, arg = sys.argv[1:]
-b = Gio.DBusConnection.new_for_address_sync(address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
-loop, left = GLib.MainLoop(), [int(n)]
-def done(c, r):
-    try: print(*c.call_finish(r).unpack())
-    except GLib.Error as e: print(e.message)
-    left[0] -= 1
-    left[0] or loop.quit()
-for i in range(int(n)):
-    b.call("org.andesite.System1", "/org/andesite/System1", "org.andesite.System1." + iface, method, GLib.Variant("(s)", (arg,)), None, 0, 30000, None, done)
-loop.run()
-""", self.address, str(n), iface, method, arg], capture_output=True, text=True, check=True)
-        return r.stdout.splitlines()
 
     def test_flood(self):
         """One user cannot start programs without end, and does not get in the way of another."""
         self.fake("quarry", "sleep 2")
-        r = self.many(BEN, 120, "Packages", "OwnerOf", "/x")
-        self.assertEqual(sum("Error.Busy" in x for x in r), 120 - 64)
+        r = self.ben.batch("Packages.OwnerOf", "s", *[("/x",)] * 120)
+        self.assertEqual(sum(x[:2] == ["error", "Busy"] for x in r), 120 - 64)
         self.anna.call("Users.ListUsers")
         self.ben.call("Users.ListUsers")
 
@@ -451,9 +443,59 @@ class Users(Base):
         self.assertEqual((a["full_name"], a["uid"], a["admin"], a["has_password"], a["autologin"]), ("Anna Berg", 1000, True, True, False))
         self.assertFalse(self.user("nopw")["has_password"])
 
+    def test_create_rejects_group_only_name(self):
+        self.unlock(self.anna)
+        name = "andesiteqa"
+        self.put("etc/group", self.read("etc/group") + f"{name}:x:2000:\n")
+        self.put("etc/gshadow", self.read("etc/gshadow") + f"{name}:!::\n", 0o600)
+        dbs = [self.root / "etc" / db for db in ("passwd", "shadow", "group", "gshadow")]
+        before = [db.read_bytes() for db in dbs]
+        defs = self.read("etc/login.defs")
+        for policy in ("yes", "no"):
+            with self.subTest(USERGROUPS_ENAB=policy):
+                self.put("etc/login.defs", defs.replace("USERGROUPS_ENAB yes", f"USERGROUPS_ENAB {policy}"))
+                self.denied("InvalidArgument", self.anna, "Users.CreateUser", "ssbs", name, "", False, "x")
+                self.assertEqual([db.read_bytes() for db in dbs], before)
+                self.assertFalse((self.root / "home" / name).exists())
+
+    def test_create_reserves_pending_name(self):
+        self.unlock(self.anna)
+        other = self.client(ANNA)
+        self.unlock(other)
+        (self.bin / "useradd").unlink()
+        waiting, release = self.t / "child-started", self.t / "release-child"
+        os.mkfifo(release)
+        self.fake("useradd", f"if mkdir '{waiting}' 2>/dev/null; then read -r go < '{release}'; fi\nexit 1")
+        call = ("Users.CreateUser", "ssbs", "carl", "", False, "x")
+        with release.open("r+b", buffering=0) as gate, ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.denied, "Failed", self.anna, *call)
+            try:
+                self.wait(waiting.is_dir)
+                self.denied("Busy", other, *call)
+            finally:
+                gate.write(b"go\n")
+            pending.result()
+        # The failed child releases the reservation; a retry may reach the helper.
+        self.denied("Failed", other, *call)
+        self.assertEqual(sum(cmd.startswith("useradd ") for cmd in self.ran()), 2)
+
+    def test_create_needs_readable_group_database(self):
+        self.unlock(self.anna)
+        (self.root / "etc/group").unlink()
+        (self.bin / "useradd").unlink()
+        self.fake("useradd", "exit 1")
+        before = self.read("etc/passwd")
+        self.denied("Failed", self.anna, "Users.CreateUser", "ssbs", "carl", "", False, "x")
+        self.assertEqual(self.read("etc/passwd"), before)
+        self.assertFalse((self.root / "home/carl").exists())
+        self.assertFalse(any(cmd.startswith("useradd ") for cmd in self.ran()))
+
     def test_create_and_delete(self):
         self.unlock(self.anna)
         self.anna.call("Users.CreateUser", "ssbs", "carl", "Carl Größe", True, "p:a ss$'\"\\")
+        gid = next(row.split(":")[3] for row in self.read("etc/passwd").splitlines() if row.startswith("carl:"))
+        private_group = next(row for row in self.read("etc/group").splitlines() if row.startswith("carl:"))
+        self.assertEqual(gid, private_group.split(":")[2])
         c = self.user("carl")
         self.assertEqual((c["full_name"], c["admin"], c["has_password"]), ("Carl Größe", True, True))
         self.assertTrue((self.root / "home/carl").is_dir())
@@ -641,6 +683,23 @@ class ServicesTest(Base):
         self.denied("NotAllowed", self.anna, "Services.SetEnabled", "sb", "dbus", False)
         for bad in ("../../etc/passwd", "--help", "nothing", "", "getty", "a/b"):
             self.denied("InvalidArgument", self.anna, "Services.Start", "s", bad)
+
+    def test_explicitly_started_services(self):
+        self.put("usr/lib/dinit.d/serial-getty-port", "description = Serial login on $1\ntype = process\n")
+        self.fake("dinitctl", """cat <<'LIST'
+[[+]     ] sshd (pid: 12)
+[[+]     ] getty@tty1 (pid: 341)
+[[+]     ] serial-getty-port@ttyS0-115200 (pid: 382)
+[[+]     ] missing@tty2 (pid: 383)
+[[+]     ] getty@bad/name
+[     {X}] dbus (exit status: 1)
+LIST""")
+        rows = self.ben.call("Services.ListServices")
+        self.assertEqual([r["name"] for r in rows], ["dbus", "getty@tty1", "serial-getty-port@ttyS0-115200", "sshd"])
+        self.assertEqual([r["state"] for r in rows], ["failed", "running", "running", "running"])
+        self.assertTrue(rows[1]["enabled"])
+        self.assertFalse(rows[2]["enabled"])
+        self.assertEqual(rows[2]["description"], "Serial login on ttyS0-115200")
 
     def watched(self):
         return [set(x.split("%n ")[1].split()) for x in (self.t / "ran").read_text().splitlines() if x.startswith("dinit-monitor")]

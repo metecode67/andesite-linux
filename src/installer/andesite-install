@@ -55,6 +55,8 @@ U
 }
 log() { echo "[$(date +%T)] $*" >>"$LOG"; }
 fail() { # message: end the installation
+	# Once failure cleanup begins, another interruption must not cut it short.
+	trap '' INT TERM
 	log "FAILED: $*"
 	cleanup
 	local shown=0
@@ -104,8 +106,11 @@ read_answers() { # KEY=value lines from stdin, never executed. $1 is the source 
 
 # --- checks -------------------------------------------------------------------
 valid_hostname() { [[ $1 =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$ && ${#1} -le 64 ]]; }
-valid_user() { # a name that no system account has
-	[[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] && ! awk -F: -v u="$1" '$1 == u && ($3 < 1000 || $3 >= 65534) {f = 1} END {exit !f}' /etc/passwd
+valid_user() { # a name that no system account or group has
+	[[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || return 1
+	# A lookup error must also reject the name, rather than being mistaken for no match.
+	awk -F: -v u="$1" '$1 == u && ($3 < 1000 || $3 >= 65534) {f = 1} END {if (f) exit 1}' /etc/passwd || return 1
+	awk -F: -v u="$1" '$1 == u {f = 1} END {if (f) exit 1}' /etc/group
 }
 disk_bytes() { blockdev --getsize64 "$1" 2>/dev/null || echo 0; }
 live_disk() { # the disk the live system runs from
@@ -134,7 +139,13 @@ check_profile() { # Print why this profile cannot be installed. "verify" also ch
 	done
 	return 0
 }
-min_mib() { case $PROFILE in minimal) echo 2048 ;; standard) echo 3072 ;; *) echo 8192 ;; esac; }
+min_mib() {
+	local mib
+	case $PROFILE in minimal) mib=2048 ;; standard) mib=3072 ;; *) mib=8192 ;; esac
+	# The encrypted disk layout in partition_disk has a separate 1 GiB /boot.
+	[[ $ENCRYPT != yes ]] || mib=$((mib + 1024))
+	echo "$mib"
+}
 
 device_info() {
 	[[ -b $1 ]] && lsblk -dnrpo NAME,RO,TYPE -- "$1" 2>/dev/null
@@ -234,7 +245,7 @@ validate_layout() { # Check the whole plan before formatting any device.
 	disk)
 		if [[ -z $DISK ]]; then echo "DISK is empty"
 		elif check_device "$DISK" disk "$live" && (($(disk_bytes "$DISK") < $(min_mib) * 1048576)); then
-			echo "$DISK is too small: the $PROFILE profile needs $(($(min_mib) / 1024)) GiB"
+			echo "$DISK is too small: the $PROFILE profile$([[ $ENCRYPT == yes ]] && echo " with encryption") needs $(($(min_mib) / 1024)) GiB"
 		fi ;;
 	manual)
 		read -ra entries <<<"$MOUNTS"
@@ -338,8 +349,22 @@ part() { # disk number
 	case $1 in *[0-9]) echo "$1p$2" ;; *) echo "$1$2" ;; esac
 }
 uefi() { [[ -d /sys/firmware/efi ]]; }
+stop_packages() { # end the background quarry job before its file systems go away
+	local pid=${PACKAGES_PID-} i
+	PACKAGES_PID=
+	[[ -n $pid ]] || return 0
+	kill -TERM -- -"$pid" 2>>"$LOG" || kill -TERM "$pid" 2>>"$LOG" || return 0
+	for i in {1..10}; do
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 0.1
+	done
+	kill -KILL -- -"$pid" 2>>"$LOG" || kill -KILL "$pid" 2>>"$LOG" || true
+	wait "$pid" 2>/dev/null || true
+	return 0
+}
 cleanup() {
 	local m
+	stop_packages
 	cd /
 	if [[ ${MOUNTED-} ]]; then
 		while read -r m; do
@@ -520,10 +545,27 @@ prepare_packages() {
 	esac
 }
 install_packages() {
+	local -a quarry_cmd=(quarry --yes --root "$T" "${REPO_ARGS[@]}" -- install "${INSTALL_LIST[@]}")
 	# The kernel hook runs once, when the configuration is complete.
 	mkdir -p "$T/etc/andesite" || return 1
 	: >"$T/etc/andesite/no-kernel-hook" || return 1
-	run quarry --yes --root "$T" "${REPO_ARGS[@]}" -- install "${INSTALL_LIST[@]}"
+	if [[ ${1-} == bg ]]; then
+		# In a session of its own so an interruption can stop quarry and the
+		# commands it runs before the target is unmounted. Prepare the target
+		# synchronously; there must be no target writes before setsid takes over.
+		log "+ ${quarry_cmd[*]}"
+		# Defer cancellation only while starting and recording the worker.
+		# Do not ignore TERM here, or the child could inherit that disposition.
+		local interrupted=0
+		set +m # setsid must not fork away from the PID we record
+		trap 'interrupted=1' INT TERM
+		setsid "${quarry_cmd[@]}" >>"$LOG" 2>&1 </dev/null &
+		PACKAGES_PID=$!
+		trap 'fail "Interrupted."' INT TERM
+		((interrupted == 0)) || fail "Interrupted."
+		return 0
+	fi
+	run "${quarry_cmd[@]}"
 }
 mount_kernel() {
 	mkdir -p "$T"/{dev,proc,sys,run}
@@ -686,7 +728,7 @@ do_install() {
 	: >"$LOG" || { echo "cannot write $LOG" >&2; exit 1; }
 	chmod 600 "$LOG"
 	trap 'fail "Interrupted."' INT TERM
-	OPENED= MOUNTED= CRYPT_DEV= ROOT_DEV=
+	OPENED= MOUNTED= CRYPT_DEV= ROOT_DEV= PACKAGES_PID=
 	((UI_ON)) && ui_progress_start "Installing $NAME" "${STEPS[@]}"
 	progress 0 0
 	prepare_packages >>"$LOG" 2>&1 || fail "Package verification failed. The disk has not been changed. See $LOG."
@@ -703,8 +745,8 @@ do_install() {
 	make_swap
 	progress 2 8
 	mount_kernel
-	install_packages &
-	local pid=$! n total
+	install_packages bg || fail "Cannot start package installation."
+	local pid=$PACKAGES_PID n total status
 	# Follow the size of /usr while quarry works.
 	while kill -0 $pid 2>/dev/null; do
 		sleep 1
@@ -715,7 +757,9 @@ do_install() {
 			if ((UI_ON)); then ui_progress 2 $((8 + n)); else echo "PROGRESS $((8 + n)) ${STEPS[2]}"; fi
 		fi
 	done
-	wait $pid || fail "The packages could not be installed: the disk may be full or the network may be down."
+	wait "$pid"; status=$?
+	PACKAGES_PID=
+	((status == 0)) || fail "The packages could not be installed: the disk may be full or the network may be down."
 	progress 3 75
 	configure_system
 	progress 4 80
@@ -864,7 +908,7 @@ ask_users() {
 	while :; do
 		ui_input "Your account" "A short name to log in with:" "$guess" || return 1
 		valid_user "$REPLY" && { USER_NAME=$REPLY; break; }
-		ui_msg "Your account" "Use small letters, digits, - and _, starting with a letter. Names of system accounts are taken."
+		ui_msg "Your account" "Use small letters, digits, - and _, starting with a letter. Names of system accounts and groups are taken."
 	done
 	ui_password "Your account" "Password for $USER_NAME:" || return 1
 	USER_PASSWORD=$REPLY USER_ADMIN=yes
