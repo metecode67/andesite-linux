@@ -1,6 +1,6 @@
 name=dbus
 version=1.16.6
-release=2
+release=3
 summary="Message bus for desktop and system services"
 url="https://www.freedesktop.org/wiki/Software/dbus/"
 license="AFL-2.1 OR GPL-2.0-or-later"

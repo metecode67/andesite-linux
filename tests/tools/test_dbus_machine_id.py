@@ -36,7 +36,10 @@ class DbusMachineId(unittest.TestCase):
         self.assertIn("sysinit", unit.get("depends-on", []))
 
         bus = settings("dbus")
-        self.assertIn("dbus-machine-id", bus.get("depends-on", []))
+        # The bus runs without an id, and the desktop does not run without the bus. So it waits for
+        # the id, but an empty or damaged /etc/machine-id, which dbus-uuidgen refuses, must not stop it.
+        self.assertIn("dbus-machine-id", bus.get("waits-for", []))
+        self.assertNotIn("dbus-machine-id", bus.get("depends-on", []))
 
         recipe = (DBUS / "recipe.sh").read_text()
         self.assertIn('"$RECIPE/dbus-machine-id"', recipe)
