@@ -1,12 +1,12 @@
 name=kbd
 version=2.10.0
-release=2
+release=3
 summary="Keyboard maps and fonts for the text console"
 url="https://kbd-project.org/"
 license="GPL-2.0-or-later"
 sources=("https://cdn.kernel.org/pub/linux/utils/kbd/kbd-$version.tar.xz")
 sha256=("6e5ca4f8d76ee9e3a8db700b667f13e12aac9933828a64e1aaad93d26be9b479")
-depends=(musl gzip)
+depends=(musl gzip bash coreutils)
 makedepends=(bison flex pkgconf)
 
 build() {
