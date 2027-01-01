@@ -1,6 +1,6 @@
 name=mandoc
 version=1.14.6
-release=3
+release=4
 summary="Manual page tools: man, apropos, mandoc"
 url="https://mandoc.bsd.lv/"
 license="ISC"
@@ -9,7 +9,7 @@ sources=(
 	"man.conf"
 )
 sha256=("8bf0d570f01e70a6e124884088870cbed7537f36328d512909eb10cd53179d9c")
-depends=(musl zlib less)
+depends=(musl zlib less bash coreutils)
 provides=(man)
 conffiles=(/etc/man.conf)
 
