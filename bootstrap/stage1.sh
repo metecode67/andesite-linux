@@ -212,7 +212,7 @@ stop_stage1() {
 	# Catch jobs launched just before a signal arrived, before their PID was
 	# assigned to small or big.
 	while IFS= read -r p; do
-		if [ -n "$p" ]; then
+		if [ -n "$p" ] && [ "$p" != "${small:-}" ] && [ "$p" != "${big:-}" ]; then
 			pids+=("$p")
 		fi
 	done < <(jobs -p 2>/dev/null || true)
@@ -226,8 +226,8 @@ stop_stage1() {
 small='' big=''
 trap stop_stage1 INT TERM HUP
 set -m
-( STAGE_GROUP=1; small_tools ) & small=$!
-( STAGE_GROUP=1; compiler ) & big=$!
+( set +m; STAGE_GROUP=1; small_tools ) & small=$!
+( set +m; STAGE_GROUP=1; compiler ) & big=$!
 set +m
 rc=0
 wait "$small" || rc=1

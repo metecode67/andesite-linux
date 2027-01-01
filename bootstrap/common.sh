@@ -42,6 +42,7 @@ fetch() (
 	# fetches must not see or remove each other's partial downloads.
 	part=$(mktemp "$SOURCES/.$file.part.XXXXXX")
 	trap 'rm -f -- "$part"' EXIT
+	trap 'exit 130' INT TERM HUP
 	curl -fSL --retry 5 --retry-delay 5 -o "$part" "$url" || die "could not fetch $file"
 	printf '%s  %s\n' "$sum" "$part" | sha256sum --check --status ||
 		die "$file does not match its pinned sha256"
@@ -159,7 +160,7 @@ step() {
 	if [ -z "${STAGE_GROUP:-}" ]; then
 		set -m
 	fi
-	(set -e; cd "$WORK"; "$@") >"$log" 2>&1 </dev/null &
+	(set +m; set -e; cd "$WORK"; "$@") >"$log" 2>&1 </dev/null &
 	step_child=$!
 	if [ -z "${STAGE_GROUP:-}" ]; then
 		set +m
