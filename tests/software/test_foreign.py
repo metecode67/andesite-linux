@@ -19,7 +19,11 @@ TOP = HERE.parents[1]
 DEBIAN = r"""#!/bin/sh
 shift # --porcelain
 case "$1" in
-apps) printf 'source\tDebian 13\n'
+apps) if [ ! -e "$STATE/apps-failed" ]; then
+	: > "$STATE/apps-failed"
+	exit 1
+fi
+	printf 'source\tDebian 13\n'
 	printf 'app\tdebian-harbor\tharbor.desktop\tHarbor Paint\tDraw harbours\tGraphics;\tharbor\n'
 	printf 'app\tdebian-broken\tbroken.desktop\tBroken Paint\tDraw nothing\tGraphics;\tbroken\n' ;;
 search) printf 'package\tdebian-libharbor1\t1.0\t\tlibs\tharbor library\n' ;;
@@ -78,6 +82,10 @@ def driver(result):
         subprocess.Popen(["andesite-software", *args])
 
     try:
+        # The first fetch fails; a second command must call foreign_load()
+        # again because CATALOGUE has not changed.
+        see("Programs from Debian", "The list of programs is not here yet")
+        software()
         see("Programs from Debian 13", "2 programs are in the categories")
         software("--search", "harbor")
         see("Apps from Debian 13", "Harbor Paint", "Other Software from Debian 13", "debian-libharbor1")
@@ -97,8 +105,18 @@ def driver(result):
         assert (state / "runtime").exists()  # set by successful mock runtime installation
         assert (state / "added").exists()
         assert (state / "adds").read_text() == "x\n"  # once, although the page was read again in between
-        software("--installed")
+        software("andesite-software:installed")
         see("Sail")
+        # When quarry-debian goes away, foreign_load() clears its programs; the
+        # merged list and its watchers must be updated before a search runs.
+        (state / "quarry-debian").unlink()
+        software("--search", "harbor")
+        see("Nothing Found")
+        assert pid() is not None, "Software exited after quarry-debian was removed"
+        tree = bus.tree(pid(), seconds=3)
+        shown = [n.name for n in tree.walk() if n.has(atspi.SHOWING)]
+        assert not any("Harbor Paint" in name for name in shown), \
+            f"the removed Debian program is still in search: {shown}"
         outcome = "ok"
     except (AssertionError, StopIteration) as e:
         outcome = f"{type(e).__name__}: {e}; after {steps}"
@@ -121,7 +139,7 @@ def main():
         (temp / "Sail.AppImage").write_bytes(b"test fixture\n")
         result = temp / "result"
         env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", STATE=str(temp), MOCK_LIVE="1", NO_AT_BRIDGE="0",
-                   MOCK_APPIMAGE_RUNTIME_MARKER=str(temp / "runtime"),
+                   MOCK_APPIMAGE_RUNTIME_MARKER=str(temp / "runtime"), MALLOC_PERTURB_="165",
                    SHELL_CMD=f"{sys.executable} -B {Path(__file__).resolve()} --driver {result}")
         run = subprocess.run([str(TOP / "tests/mock/run"), str(build), str(build / "software/andesite-software")],
                              cwd=TOP, env=env, text=True, capture_output=True, timeout=120)

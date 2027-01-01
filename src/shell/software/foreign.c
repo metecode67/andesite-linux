@@ -9,6 +9,7 @@
 static GPtrArray *programs, *images; /* NULL until there is a list */
 static char *title;
 static gint64 read_at = -1; /* the catalogue's time when it was last read */
+static gint64 reading_at = -1; /* the time the current request is for */
 static gboolean reading;
 
 gboolean foreign_package(const char *package) { return g_str_has_prefix(package, "debian-"); }
@@ -105,8 +106,12 @@ static void on_list(GObject *source, GAsyncResult *result, gpointer is_images)
         reading = FALSE;
     if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &out, NULL, NULL) || !g_subprocess_get_successful(G_SUBPROCESS(source)))
         return;
+    if (!foreign_on())
+        return; /* the helper went away while it was running */
     GPtrArray *old = *list;
     *list = parse_apps(out, is_images != NULL);
+    if (!is_images)
+        read_at = reading_at;
     store_merge();
     if (old)
         g_ptr_array_unref(old);
@@ -127,15 +132,20 @@ void foreign_load(void)
     gint64 now = g_stat(CATALOGUE, &st) ? 0 : st.st_mtime;
     if (!foreign_on()) {
         read_at = -1;
+        gboolean had = programs || images;
         g_clear_pointer(&programs, g_ptr_array_unref);
         g_clear_pointer(&images, g_ptr_array_unref);
+        if (had && store_apps())
+            store_merge();
         return;
     }
     if (!images)
         foreign_images_changed();
     if (now != read_at && !reading) {
-        read_at = now;
-        reading = foreign_run(PACKAGE, "apps", NULL, NULL, on_list, NULL, NULL);
+        if (foreign_run(PACKAGE, "apps", NULL, NULL, on_list, NULL, NULL)) {
+            reading = TRUE;
+            reading_at = now;
+        }
     }
 }
 
