@@ -9,21 +9,53 @@ dir=$1; shift
 make "$@" x86_64_defconfig >/dev/null
 KCONFIG_CONFIG=.config scripts/kconfig/merge_config.sh -m .config "$dir"/config/*.config >/dev/null
 make "$@" olddefconfig >/dev/null
-bad=0
-for f in "$dir"/config/*.config; do
-	while IFS= read -r line; do
-		case $line in
-		'# CONFIG_'*' is not set') opt=${line#\# }; opt=${opt%% *}; want=n ;;
-		CONFIG_*=*) opt=${line%%=*}; want=${line#*=} ;;
-		*) continue ;;
-		esac
-		got=$(sed -n "s/^$opt=//p" .config); got=${got:-n}
-		[ "$got" = "$want" ] && continue
-		# built in where a module was asked for is fine
-		[ "$want$got" = my ] && continue
-		grep -qx "$opt" "$dir/config/ignored" 2>/dev/null && continue
-		echo "kernel config: $opt wanted $want, got $got (${f##*/})" >&2
-		bad=1
-	done <"$f"
-done
-exit $bad
+# Read the resolved configuration only once, rather than starting a sed for
+# every requested option. Keep fragment order, and the old reader's treatment
+# of duplicate and empty resolved assignments.
+config_dir=$dir/config
+case $config_dir in /*|./*) ;; *) config_dir=./$config_dir ;; esac
+ignored=$config_dir/ignored
+[ -f "$ignored" ] && [ -r "$ignored" ] || ignored=/dev/null
+awk '
+FILENAME == ARGV[1] {
+	if ($0 ~ /^CONFIG_.*=/) {
+		eq = index($0, "=")
+		opt = substr($0, 1, eq - 1)
+		val = substr($0, eq + 1)
+		if (opt in resolved)
+			resolved[opt] = resolved[opt] "\n" val
+		else
+			resolved[opt] = val
+	}
+	next
+}
+FILENAME == ARGV[2] {
+	ignored[$0] = 1
+	next
+}
+{
+	if ($0 ~ /^# CONFIG_.* is not set$/) {
+		opt = substr($0, 3)
+		sub(/ .*/, "", opt)
+		want = "n"
+	} else if ($0 ~ /^CONFIG_.*=/) {
+		eq = index($0, "=")
+		opt = substr($0, 1, eq - 1)
+		want = substr($0, eq + 1)
+	} else
+		next
+	got = resolved[opt]
+	# Shell command substitution used to strip trailing newlines.
+	sub(/\n+$/, "", got)
+	if (got == "")
+		got = "n"
+	# Prefix strings so numeric-looking settings are not coerced by awk.
+	if (("x" got) == ("x" want) || (want == "m" && got == "y") || opt in ignored)
+		next
+	file = FILENAME
+	sub(/^.*\//, "", file)
+	print "kernel config: " opt " wanted " want ", got " got " (" file ")"
+	bad = 1
+}
+END { if (bad) exit 1 }
+' .config "$ignored" "$config_dir"/*.config >&2

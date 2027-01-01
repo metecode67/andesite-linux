@@ -1,27 +1,58 @@
 #include "settings.h"
 
-static void reload(GVariant *params, gpointer page);
+typedef struct {
+    GPtrArray *groups;
+    GCancellable *loads, *actions;
+    guint serial;
+} Storage;
+
+typedef struct { GWeakRef page; guint serial; } Load;
+typedef struct { GWeakRef page, button; } Action;
+
+static void storage_free(gpointer p)
+{
+    Storage *s = p;
+    g_cancellable_cancel(s->loads);
+    g_cancellable_cancel(s->actions);
+    g_clear_object(&s->loads);
+    g_clear_object(&s->actions);
+    g_ptr_array_unref(s->groups);
+    g_free(s);
+}
+
+static void reload(GtkWidget *page);
 
 static void on_done(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GtkWidget) widget = data;
+    Action *a = data;
+    g_autoptr(GtkWidget) page = g_weak_ref_get(&a->page);
+    g_autoptr(GtkWidget) button = g_weak_ref_get(&a->button);
+    g_weak_ref_clear(&a->page);
+    g_weak_ref_clear(&a->button);
+    g_free(a);
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
     g_autofree char *text = andesite_error_text(error);
+    if (button)
+        gtk_widget_set_sensitive(button, TRUE);
     if (text)
-        andesite_toast(widget, "%s", text);
-    gtk_widget_set_sensitive(widget, TRUE);
-    /* Mount and eject change the volume without a VolumeAdded/Removed signal. */
-    GtkWidget *page = gtk_widget_get_ancestor(widget, ADW_TYPE_PREFERENCES_PAGE);
-    if (page)
-        reload(NULL, page);
+        andesite_toast(page, "%s", text);
+    if (page) /* Mount and eject change the volume without a VolumeAdded/Removed signal. */
+        reload(page);
 }
 
 static void on_action(GtkButton *button, gpointer data)
 {
+    GtkWidget *page = gtk_widget_get_ancestor(GTK_WIDGET(button), ADW_TYPE_PREFERENCES_PAGE);
+    Storage *s = page ? g_object_get_data(G_OBJECT(page), "storage") : NULL;
+    if (!s)
+        return;
     gtk_widget_set_sensitive(GTK_WIDGET(button), FALSE);
+    Action *a = g_new0(Action, 1);
+    g_weak_ref_init(&a->page, G_OBJECT(page));
+    g_weak_ref_init(&a->button, G_OBJECT(button));
     andesite_call("Storage", g_object_get_data(G_OBJECT(button), "method"),
-                  g_variant_new("(s)", g_object_get_data(G_OBJECT(button), "device")), NULL, NULL, on_done, g_object_ref(button));
+                  g_variant_new("(s)", g_object_get_data(G_OBJECT(button), "device")), NULL, s->actions, on_done, a);
 }
 
 static void on_open(GtkButton *button, gpointer data)
@@ -34,10 +65,10 @@ static void on_open(GtkButton *button, gpointer data)
 static void fill(GtkWidget *owner, GVariant *list)
 {
     AdwPreferencesPage *page = ADW_PREFERENCES_PAGE(owner);
-    GPtrArray *groups = g_object_get_data(G_OBJECT(page), "groups");
-    for (guint i = 0; i < groups->len; i++)
-        adw_preferences_page_remove(page, groups->pdata[i]);
-    g_ptr_array_set_size(groups, 0);
+    Storage *s = g_object_get_data(G_OBJECT(page), "storage");
+    for (guint i = 0; i < s->groups->len; i++)
+        adw_preferences_page_remove(page, s->groups->pdata[i]);
+    g_ptr_array_set_size(s->groups, 0);
 
     g_autoptr(GHashTable) by_drive = g_hash_table_new(g_str_hash, g_str_equal);
     for (gsize i = 0; i < g_variant_n_children(list); i++) {
@@ -51,7 +82,7 @@ static void fill(GtkWidget *owner, GVariant *list)
         if (!group) {
             group = group_new(page, *drive ? drive : "Drive", NULL);
             g_hash_table_insert(by_drive, (gpointer)drive, group); /* borrowed from `list`, which outlives this */
-            g_ptr_array_add(groups, group);
+            g_ptr_array_add(s->groups, group);
         }
         GtkWidget *row = adw_action_row_new(), *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
         g_autofree char *size_text = format_size(size), *used_text = format_size(used);
@@ -90,18 +121,65 @@ static void fill(GtkWidget *owner, GVariant *list)
         }
         adw_preferences_group_add(group, row);
     }
-    if (!groups->len)
-        g_ptr_array_add(groups, group_new(page, NULL, "No drives were found."));
+    if (!s->groups->len)
+        g_ptr_array_add(s->groups, group_new(page, NULL, "No drives were found."));
 }
 
-static void reload(GVariant *params, gpointer page) { load_list(page, "Storage", "ListVolumes", fill); }
+/* Only the newest ListVolumes answer may draw the page; a slow older answer
+ * could show a drive that has just been removed. */
+static void on_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Load *load = data;
+    g_autoptr(GtkWidget) page = g_weak_ref_get(&load->page);
+    guint serial = load->serial;
+    g_weak_ref_clear(&load->page);
+    g_free(load);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!page)
+        return;
+    Storage *s = g_object_get_data(G_OBJECT(page), "storage");
+    if (!s || serial != s->serial)
+        return;
+    if (reply) {
+        g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
+        fill(page, list);
+    } else {
+        g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_array(G_VARIANT_TYPE_VARDICT, NULL, 0));
+        g_autofree char *text = andesite_error_text(error);
+        if (text)
+            g_message("%s", text);
+        fill(page, none);
+    }
+}
+
+static void reload(GtkWidget *page)
+{
+    Storage *s = g_object_get_data(G_OBJECT(page), "storage");
+    if (!s)
+        return;
+    s->serial++;
+    g_cancellable_cancel(s->loads);
+    g_clear_object(&s->loads);
+    s->loads = g_cancellable_new();
+    Load *load = g_new0(Load, 1);
+    g_weak_ref_init(&load->page, G_OBJECT(page));
+    load->serial = s->serial;
+    andesite_call("Storage", "ListVolumes", NULL, NULL, s->loads, on_loaded, load);
+}
+
+static void on_volume(GVariant *params, gpointer page) { reload(page); }
 
 GtkWidget *page_storage_new(void)
 {
     AdwPreferencesPage *page = page_new();
-    g_object_set_data_full(G_OBJECT(page), "groups", g_ptr_array_new(), (GDestroyNotify)g_ptr_array_unref);
-    andesite_on_signal("Storage", "VolumeAdded", page, reload, page);
-    andesite_on_signal("Storage", "VolumeRemoved", page, reload, page);
-    reload(NULL, page);
+    Storage *s = g_new0(Storage, 1);
+    s->groups = g_ptr_array_new();
+    s->loads = g_cancellable_new();
+    s->actions = g_cancellable_new();
+    g_object_set_data_full(G_OBJECT(page), "storage", s, storage_free);
+    andesite_on_signal("Storage", "VolumeAdded", page, on_volume, page);
+    andesite_on_signal("Storage", "VolumeRemoved", page, on_volume, page);
+    reload(GTK_WIDGET(page));
     return GTK_WIDGET(page);
 }

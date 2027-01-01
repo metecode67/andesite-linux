@@ -96,6 +96,18 @@ static int progress = -1, asker = -1; /* asker: the client that waits for a pass
 static bool wrong_answer;
 static stbtt_fontinfo font;
 
+enum {
+	KEY_NONE,
+	KEY_ESC, /* an ESC at the end of a read; it may start a sequence */
+	KEY_CSI_START, /* ESC [ */
+	KEY_CSI, /* ESC [ ... */
+	KEY_LINUX_FN, /* Linux console F1-F5: ESC [[ A through E */
+	KEY_SS3, /* ESC O ... */
+};
+static int key_state;
+static double key_esc_at;
+#define KEY_ESC_DELAY 0.03 /* max gap between bytes of a terminal sequence */
+
 static double now(void)
 {
 	struct timespec t;
@@ -849,21 +861,87 @@ static void answer(bool ok)
 	redraw();
 }
 
+/* Returns true when c belongs to the escape sequence and must not be treated
+ * as typed input. A lone ESC toggles the view when the next byte arrives, or
+ * when keys_timeout() sees that no sequence followed it. */
+static bool consume_escape(unsigned char c)
+{
+	key_esc_at = now();
+	if (key_state == KEY_CSI_START) {
+		if (c == '[') {
+			key_state = KEY_LINUX_FN;
+			return true;
+		}
+		key_state = KEY_CSI;
+	}
+	switch (key_state) {
+	case KEY_CSI:
+		if (c == 27) {
+			key_state = KEY_ESC;
+			return true;
+		}
+		if (c >= 0x40 && c <= 0x7e) {
+			key_state = KEY_NONE;
+			return true;
+		}
+		if (c >= 0x20 && c <= 0x3f)
+			return true;
+		key_state = KEY_NONE; /* malformed sequence: keep the byte */
+		return false;
+	case KEY_LINUX_FN:
+		key_state = KEY_NONE;
+		return c >= 'A' && c <= 'E';
+	case KEY_SS3:
+		if (c == 27) {
+			key_state = KEY_ESC;
+			return true;
+		}
+		key_state = KEY_NONE;
+		return c >= 0x40 && c <= 0x7e;
+	case KEY_ESC:
+		if (c == '[') {
+			key_state = KEY_CSI_START;
+			return true;
+		}
+		if (c == 'O') {
+			key_state = KEY_SS3;
+			return true;
+		}
+		key_state = KEY_NONE;
+		show(hidden);
+		return false;
+	default:
+		return false;
+	}
+}
+
+static void keys_timeout(void)
+{
+	bool lone_escape = key_state == KEY_ESC;
+	key_state = KEY_NONE;
+	if (lone_escape)
+		show(hidden);
+}
+
 static void keys(void)
 {
 	char b[128];
 	ssize_t n = read(tty, b, sizeof b);
 	if (n <= 0)
 		return;
-	if (b[0] == 27) { /* Escape by itself; the arrows and the like send more */
-		if (n == 1)
-			show(hidden);
-		return;
-	}
-	if (asker < 0)
-		return;
-	for (ssize_t i = 0; i < n && asker >= 0; i++) {
+	bool handled = false;
+	for (ssize_t i = 0; i < n; i++) {
 		unsigned char c = b[i];
+		if (key_state != KEY_NONE && consume_escape(c))
+			continue;
+		if (c == 27) {
+			key_state = KEY_ESC;
+			key_esc_at = now();
+			continue;
+		}
+		if (asker < 0)
+			continue;
+		handled = true;
 		if (c == '\r' || c == '\n') {
 			answer(true);
 			return;
@@ -877,8 +955,10 @@ static void keys(void)
 		else if (c >= 32 && secret_len < sizeof secret - 2)
 			secret[secret_len++] = c;
 	}
-	wrong_answer = false;
-	redraw();
+	if (handled) {
+		wrong_answer = false;
+		redraw();
+	}
 }
 
 /* --- daemon -------------------------------------------------------------------- */
@@ -1007,6 +1087,8 @@ static int daemon_main(void)
 		 * passphrase field only blinks, so wake at each change, not 14 times a second. */
 		bool animate = !hidden && nouts && asker < 0 && progress < 0;
 		bool blink = !hidden && nouts && asker >= 0 && secret_len == 0;
+		if (key_state != KEY_NONE && now() - key_esc_at >= KEY_ESC_DELAY)
+			keys_timeout();
 		int timeout = 300;
 		if (animate)
 			timeout = 70;
@@ -1019,6 +1101,13 @@ static int daemon_main(void)
 				ms = 300;
 			timeout = ms;
 		}
+		if (key_state != KEY_NONE) {
+			int ms = (int)ceil((KEY_ESC_DELAY - (now() - key_esc_at)) * 1000);
+			if (ms < 0)
+				ms = 0;
+			if (ms < timeout)
+				timeout = ms;
+		}
 		int r = poll(f, 3, timeout);
 		if (r > 0 && f[0].revents & POLLIN) {
 			int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
@@ -1029,6 +1118,8 @@ static int daemon_main(void)
 			keys();
 		if (r > 0 && f[2].fd >= 0 && f[2].fd == asker && f[2].revents & (POLLHUP | POLLERR))
 			answer(false);
+		if (r == 0 && key_state != KEY_NONE && now() - key_esc_at >= KEY_ESC_DELAY)
+			keys_timeout();
 		if (now() - checked > .4) {
 			checked = now();
 			tty_check();

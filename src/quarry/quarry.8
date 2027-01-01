@@ -175,6 +175,15 @@ address.
 .Ql required
 (default) or
 .Ql optional .
+.It Li foreign , helper
+For a directory that a program fills with packages made from another
+distribution's.
+.Li foreign
+is the word that the names of all its packages begin with, and
+.Li helper
+the full path of the program.
+Such packages cannot have install scripts, setuid files, or files in the
+places that the system starts something from.
 .El
 .Pp
 Files are read in alphabetical order and the first repository that has a
@@ -212,8 +221,15 @@ Downloaded packages.
 .Sh EXIT STATUS
 0 on success, 1 on failure or if a query finds nothing, 2 on wrong usage.
 .Sh EXAMPLES
-Install a complete system into a mounted partition:
-.Dl quarry --root /mnt install base linux
+On a running Andesite system, use its configured repositories to populate
+an empty target file system already mounted at
+.Pa /mnt .
+Run as root, and check that the mount is the intended target:
+.Dl quarry --root /mnt --repo-dir /etc/quarry.d install base linux
+This installs the base packages and kernel, not a complete bootable
+installation.
+The installer also configures file systems and user accounts and installs
+a boot loader.
 .Pp
 Find out what an upgrade would do, from a local build:
-.Dl quarry --repo ~/andesite/build/repo --key keys/andesite.pub upgrade
+.Dl quarry --dry-run --repo ~/andesite/build/repo --key keys/andesite.pub upgrade

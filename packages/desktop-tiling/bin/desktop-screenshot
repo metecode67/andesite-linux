@@ -1,5 +1,5 @@
 #!/bin/sh
-# desktop-screenshot screen|region|window: saves to ~/Pictures and copies to the clipboard.
+# desktop-screenshot screen|region|window: saves to ~/Pictures/Screenshots and copies to the clipboard.
 fail() { notify-send -u critical "Screenshot failed"; exit 1; }
 case ${1-screen} in
 screen)
@@ -15,7 +15,7 @@ window)
 esac
 
 # Reserve a different file even when multiple captures start in the same second.
-dir=${XDG_PICTURES_DIR:-$HOME/Pictures}
+dir=${XDG_PICTURES_DIR:-$HOME/Pictures}/Screenshots
 mkdir -p -- "$dir" || fail
 file=$(mktemp --suffix=.png -- "$dir/$(date +'Screenshot %Y-%m-%d %H-%M-%S')-XXXXXX") || fail
 if ! grim "$@" "$file"; then

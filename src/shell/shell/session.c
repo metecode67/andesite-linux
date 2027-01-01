@@ -11,6 +11,7 @@
  *   andesite-session greeter PROGRAM [ARG...]   the login screen's session; ends with the program
  */
 #include "session.h"
+#include "portal.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <gio/gdesktopappinfo.h>
@@ -27,7 +28,10 @@
 
 static GMainLoop *loop;
 static GSettings *gnome, *gnome_windows, *applications;
-static guint reconfigure_id;
+static guint reconfigure_id, scheme_timer_id;
+static int configured_dark = -1;
+/* All of one synchronous config refresh uses the same resolved scheme. */
+static int refreshing_dark = -1;
 
 GSettings *session_settings(void)
 {
@@ -49,6 +53,8 @@ const char *session_dir(void)
 
 gboolean session_is_dark(void)
 {
+    if (refreshing_dark != -1)
+        return refreshing_dark;
     g_autofree char *scheme = g_settings_get_string(session_settings(), "color-scheme");
     if (!g_str_equal(scheme, "auto"))
         return g_str_equal(scheme, "dark");
@@ -242,6 +248,7 @@ static void mirror(void)
     g_autoptr(GSettingsSchema) schema = NULL;
     g_object_get(gnome, "settings-schema", &schema, NULL);
     g_settings_set_string(gnome, "color-scheme", session_is_dark() ? "prefer-dark" : "prefer-light");
+    portal_write_gtk3(session_is_dark());
     g_settings_set_double(gnome, "text-scaling-factor", g_settings_get_double(s, "text-scale"));
     g_settings_set_boolean(gnome, "enable-animations", g_settings_get_boolean(s, "animations"));
     g_settings_set_string(gnome, "cursor-theme", "Andesite");
@@ -275,18 +282,38 @@ static void tell_terminals(void)
 
 static gboolean reconfigure(gpointer data)
 {
-    static int dark = -1;
     reconfigure_id = 0;
+    gboolean dark = session_is_dark();
+    refreshing_dark = dark;
     config_write_labwc();
     config_write_foot();
     mirror();
-    if (dark != -1 && dark != session_is_dark())
+    if (configured_dark != -1 && configured_dark != dark)
         tell_terminals();
-    if (dark != -1) {
+    if (configured_dark != -1) {
         g_autoptr(GSubprocess) p = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, NULL, "labwc", "--reconfigure", NULL);
     }
-    dark = session_is_dark();
+    configured_dark = dark;
+    refreshing_dark = -1;
     return G_SOURCE_REMOVE;
+}
+
+/* Only the automatic scheme is time-dependent. Keep the minute check in
+ * automatic mode so local clock changes and resume are reflected as before. */
+static gboolean on_scheme_tick(gpointer data)
+{
+    /* A queued settings refresh also applies the current automatic scheme. */
+    if (!reconfigure_id && configured_dark != session_is_dark())
+        reconfigure(NULL);
+    return G_SOURCE_CONTINUE;
+}
+
+static void update_scheme_timer(void)
+{
+    g_clear_handle_id(&scheme_timer_id, g_source_remove);
+    g_autofree char *scheme = g_settings_get_string(session_settings(), "color-scheme");
+    if (g_str_equal(scheme, "auto"))
+        scheme_timer_id = g_timeout_add_seconds(60, on_scheme_tick, NULL);
 }
 
 static void on_setting(GSettings *s, const char *key, gpointer data)
@@ -299,18 +326,11 @@ static void on_setting(GSettings *s, const char *key, gpointer data)
     }
     if (g_str_equal(key, "screen-reader"))
         on_reader();
+    if (g_str_equal(key, "color-scheme"))
+        update_scheme_timer();
     for (gsize i = 0; i < G_N_ELEMENTS(relevant); i++)
         if (g_str_has_prefix(key, relevant[i]) && !reconfigure_id)
             reconfigure_id = g_timeout_add(120, reconfigure, NULL); /* a slider sends many */
-}
-
-static gboolean on_quarter(gpointer data)
-{
-    static int dark = -1;
-    if (dark != -1 && dark != session_is_dark())
-        reconfigure(NULL); /* "auto" switched */
-    dark = session_is_dark();
-    return G_SOURCE_CONTINUE;
 }
 
 static gboolean on_term(gpointer data)
@@ -356,9 +376,11 @@ static int inside(void)
     gnome = settings_if_installed("org.gnome.desktop.interface");
     gnome_windows = settings_if_installed("org.gnome.desktop.wm.preferences");
     reconfigure(NULL);
+    if (gnome)
+        portal_start(session_bus, gnome);
     config_apply_displays();
     g_signal_connect(session_settings(), "changed", G_CALLBACK(on_setting), NULL);
-    g_timeout_add_seconds(60, on_quarter, NULL);
+    update_scheme_timer();
 
     static Service services[] = { { "pipewire", pipewire }, { "wireplumber", wireplumber, pipewire_answers },
         { "pipewire-pulse", pulse, pipewire_answers }, { "andesite-shell", shell } };
@@ -370,6 +392,8 @@ static int inside(void)
     g_unix_signal_add(SIGTERM, on_term, NULL);
     g_unix_signal_add(SIGINT, on_term, NULL);
     g_main_loop_run(loop);
+    g_clear_handle_id(&scheme_timer_id, g_source_remove);
+    g_clear_handle_id(&reconfigure_id, g_source_remove);
     return 0;
 }
 
@@ -467,9 +491,17 @@ static int outer(char **argv)
         g_setenv("XDG_SESSION_TYPE", "wayland", TRUE);
         g_setenv("XDG_CURRENT_DESKTOP", "Andesite", TRUE);
         g_setenv("XCURSOR_THEME", "Andesite", FALSE);
-        g_setenv("GDK_BACKEND", "wayland", FALSE);
-        g_setenv("QT_QPA_PLATFORM", "wayland", FALSE);
-        g_setenv("SDL_VIDEODRIVER", "wayland", FALSE);
+        /* Wayland first. Programs from elsewhere that can only do X11 get Xwayland: labwc listens for
+         * them, and starts it for the first one. It need not be installed yet when the session starts. */
+        g_setenv("GDK_BACKEND", "wayland,x11", FALSE);
+        g_setenv("QT_QPA_PLATFORM", "wayland;xcb", FALSE);
+        g_setenv("SDL_VIDEODRIVER", "wayland,x11", FALSE);
+        g_setenv("ELECTRON_OZONE_PLATFORM_HINT", "auto", FALSE);
+        g_setenv("WLR_XWAYLAND", "/usr/bin/Xwayland", FALSE);
+        /* Qt's programs take colours, fonts and file dialogs from GTK. Programs made with libadwaita read the
+         * settings themselves, which takes less time than asking the session's portal. */
+        g_setenv("QT_QPA_PLATFORMTHEME", "gtk3", FALSE);
+        g_setenv("ADW_DISABLE_PORTAL", "1", FALSE);
         g_setenv("MOZ_ENABLE_WAYLAND", "1", FALSE);
         graphics_environment();
         int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);

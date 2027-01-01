@@ -5,6 +5,7 @@ char *address_from_input(const char *text, const char *search);
 char *address_for_display(const char *uri);
 gboolean address_is_web(const char *uri);
 char *address_file_name(const char *suggested);
+char *address_download_path_available(const char *dir, const char *suggested, GHashTable *taken);
 
 gboolean address_is_web(const char *uri)
 {
@@ -143,17 +144,25 @@ char *address_for_display(const char *uri)
 
 char *address_download_path(const char *dir, const char *suggested)
 {
+    return address_download_path_available(dir, suggested, NULL);
+}
+
+/* Like address_download_path(), but also skips paths already promised to another
+ * download in `taken` (a set of owned strings), before its file exists on disk. */
+char *address_download_path_available(const char *dir, const char *suggested, GHashTable *taken)
+{
     g_autofree char *name = address_file_name(suggested);
     const char *dot = strrchr(name, '.');
     size_t stem = dot && dot != name ? (size_t)(dot - name) : strlen(name);
-    char *path = g_build_filename(dir, name, NULL);
-    /* A dangling symlink is still a name that is taken; following it would fail or overwrite its target. */
-    for (unsigned n = 2; g_file_test(path, G_FILE_TEST_EXISTS) || g_file_test(path, G_FILE_TEST_IS_SYMLINK); n++) {
-        g_autofree char *other = g_strdup_printf("%.*s (%u)%s", (int)stem, name, n, name + stem);
+    for (unsigned n = 1;; n++) {
+        g_autofree char *candidate = n == 1 ? g_strdup(name) : g_strdup_printf("%.*s (%u)%s", (int)stem, name, n, name + stem);
+        char *path = g_build_filename(dir, candidate, NULL);
+        /* A dangling symlink is still a name that is taken; following it would fail or overwrite its target. */
+        if ((!taken || !g_hash_table_contains(taken, path)) &&
+            !g_file_test(path, G_FILE_TEST_EXISTS) && !g_file_test(path, G_FILE_TEST_IS_SYMLINK))
+            return path;
         g_free(path);
-        path = g_build_filename(dir, other, NULL);
     }
-    return path;
 }
 
 char *address_file_name(const char *suggested)

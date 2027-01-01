@@ -1,10 +1,140 @@
 #!/bin/sh
 # Shows the key bindings described in the sway configuration, searchable.
+# shellcheck disable=SC3043
 pkill -u "$(id -u)" -x fuzzel && exit 0
-conf=${XDG_CONFIG_HOME-$HOME/.config}/sway/config
-[ -f "$conf" ] || conf=/etc/sway/config
-grep -q '^#: ' "$conf" || conf=/etc/sway/config
-awk '
+
+# Match sway's get_config_path order: legacy ~/.sway first, then XDG, then i3,
+# then the system files. An empty XDG_CONFIG_HOME falls back to ~/.config.
+home=${HOME-}
+config_home=${XDG_CONFIG_HOME-}
+[ -n "$config_home" ] || config_home=${home:+$home/.config}
+conf=
+for candidate in \
+	"${home:+$home/.sway/config}" \
+	"${config_home:+$config_home/sway/config}" \
+	"${home:+$home/.i3/config}" \
+	"${config_home:+$config_home/i3/config}" \
+	/etc/sway/config \
+	/etc/i3/config
+do
+	if [ -n "$candidate" ] && [ -f "$candidate" ] && [ -r "$candidate" ]; then
+		conf=$candidate
+		break
+	fi
+done
+[ -n "$conf" ] || exit 0
+
+files=$(mktemp) || exit 1
+seen=
+trap 'rm -f "$files"' EXIT
+
+collect_include() { # pattern: recurse into matching files without splitting spaces
+	local pattern=$1 file saved_ifs=$IFS
+	IFS=
+	# shellcheck disable=SC2086 # pathname expansion; IFS= keeps spaces in paths
+	for file in $pattern; do
+		[ -f "$file" ] || continue
+		collect_config "$file"
+	done
+	IFS=$saved_ifs
+}
+
+collect_config() {
+	local path=$1 real dir line trimmed rest pat words
+	real=$(readlink -f -- "$path" 2>/dev/null) || return 0
+	[ -f "$real" ] || return 0
+	case "
+$seen
+" in *"
+$real
+"*) return 0 ;; esac
+	seen="$seen$real
+"
+	printf '%s\n' "$real"
+	# readlink -f returned an absolute file path. Its parent needs no process.
+	dir=${real%/*}
+	[ -n "$dir" ] || dir=/
+	while IFS= read -r line || [ -n "$line" ]; do
+		trimmed=${line#"${line%%[![:space:]]*}"}
+		case $trimmed in
+		include[[:space:]]*) ;;
+		*) continue ;;
+		esac
+		rest=${trimmed#include}
+		rest=${rest#"${rest%%[![:space:]]*}"}
+		# Most include directives are one bare relative/absolute path or
+		# glob. Pass those through without spawning the word parser.
+		# Preserve the original parser for whitespace, quotes, comments,
+		# environment/tilde expansion and multiple words.
+		case $rest in
+		*[[:space:]]*|*'"'*|*"'"*|*'$'*|*'#'*|*'~'*)
+		words=$(printf '%s\n' "$rest" | awk -v home="$HOME" -v confhome="$config_home" '
+		function expand_env(s,   out, name, val) {
+			out = ""
+			while (match(s, /\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/)) {
+				out = out substr(s, 1, RSTART - 1)
+				name = substr(s, RSTART + 1, RLENGTH - 1)
+				if (substr(name, 1, 1) == "{")
+					name = substr(name, 2, length(name) - 2)
+				val = ENVIRON[name]
+				out = out val
+				s = substr(s, RSTART + RLENGTH)
+			}
+			return out s
+		}
+		{
+			line = $0
+			n = length(line); word = ""; quote = ""; nw = 0
+			for (i = 1; i <= n; i++) {
+				c = substr(line, i, 1)
+				if (quote != "") {
+					if (c == quote) quote = ""
+					else word = word c
+				} else if (c == "\"" || c == "\047") quote = c
+				else if (c == " " || c == "\t") {
+					if (word != "") { words[++nw] = word; word = "" }
+				} else if (c == "#") break
+				else word = word c
+			}
+			if (word != "") words[++nw] = word
+			for (i = 1; i <= nw; i++) {
+				w = words[i]
+				if (w == "~") w = home
+				else if (substr(w, 1, 2) == "~/") {
+					if (substr(w, 1, 9) == "~/.config" && (length(w) == 9 || substr(w, 10, 1) == "/"))
+						w = confhome substr(w, 10)
+					else
+						w = home substr(w, 2)
+				}
+				w = expand_env(w)
+				print w
+			}
+		}
+		')
+			;;
+		*) words=$rest ;;
+		esac
+		while IFS= read -r pat; do
+			[ -n "$pat" ] || continue
+			case $pat in
+			/*) ;;
+			*) pat=$dir/$pat ;;
+			esac
+			collect_include "$pat"
+		done <<EOF
+$words
+EOF
+	done < "$real"
+}
+
+collect_config "$conf" > "$files"
+set --
+while IFS= read -r file; do
+	[ -n "$file" ] && set -- "$@" "$file"
+done < "$files"
+[ "$#" -gt 0 ] || exit 0
+
+LC_ALL=C awk '
 function pretty(k) {
 	gsub(/\$mod/, "Super", k); gsub(/\+/, " + ", k)
 	sub(/Return/, "Enter", k); sub(/slash/, "/", k); sub(/minus/, "-", k)
@@ -17,14 +147,53 @@ function pretty(k) {
 	k = part[1]; for (i = 2; i <= n; i++) k = k " " part[i]
 	return k
 }
-/^#: / { sub(/^#: /, ""); split($0, d, / \| /); next }
-/^bindsym / && d[2] != "" {
-	k = ($2 ~ /^--/) ? $3 : $2
-	k = pretty(k)
-	if (d[2] ~ /1-9/) sub(/1$/, "1-9", k)
-	if (d[2] ~ /^(Move focus|Move window|Resize window)$/) sub(/Left$/, "arrows or H J K L", k)
-	printf "%-13s %-38s %s\n", d[1], d[2], k
-	d[2] = ""
-}' "$conf" |
+function key_id(k) {
+	gsub(/\$mod/, "Mod4", k)
+	return tolower(k)
+}
+FNR == 1 { have = 0; grp = ""; act = "" }
+/^[ \t]*#: / {
+	line = $0
+	sub(/^[ \t]*#: /, "", line)
+	sub(/\r$/, "", line)
+	n = split(line, d, / \| /)
+	grp = d[1]
+	act = (n >= 2 ? d[2] : "")
+	have = (act != "")
+	next
+}
+/^[ \t]*bindsym[ \t]+/ {
+	line = $0
+	sub(/^[ \t]*bindsym[ \t]+/, "", line)
+	sub(/\r$/, "", line)
+	n = split(line, f)
+	i = 1
+	while (i <= n && f[i] ~ /^--/) i++
+	if (i > n) next
+	raw = f[i]
+	id = key_id(raw)
+	if (have) {
+		k = pretty(raw)
+		if (act ~ /1-9/) sub(/1$/, "1-9", k)
+		if (act ~ /^(Move focus|Move window|Resize window)$/) sub(/Left$/, "arrows or H J K L", k)
+		if (!(id in slot)) {
+			slot[id] = ++count
+			shown[count] = 1
+		} else
+			shown[slot[id]] = 1
+		group[slot[id]] = grp
+		action[slot[id]] = act
+		key[slot[id]] = k
+		have = 0
+	} else if (id in slot) {
+		shown[slot[id]] = 0
+	}
+	next
+}
+END {
+	for (i = 1; i <= count; i++)
+		if (shown[i])
+			printf "%-13s %-38s %s\n", group[i], action[i], key[i]
+}' "$@" |
 	fuzzel --dmenu --font "JetBrains Mono:size=11" --width 82 --lines 24 --line-height 22 \
 		--prompt "" --placeholder "Key bindings" >/dev/null

@@ -1,4 +1,8 @@
 #include "settings.h"
+#include <glib/gstdio.h>
+#include <png.h>
+#include <string.h>
+#include <sys/stat.h>
 
 static gboolean live(void) { return andesite_get_bool("Host", "Live", FALSE); }
 
@@ -199,46 +203,419 @@ static void on_rename(AdwEntryRow *row, gpointer data)
     andesite_run(GTK_WIDGET(row), "Users", "SetFullName", g_variant_new("(ss)", g_object_get_data(G_OBJECT(row), "name"), gtk_editable_get_text(GTK_EDITABLE(row))), own ? NULL : "Change another account");
 }
 
-typedef struct { GtkWidget *widget; char *name; } Picture;
+#define PICTURE_MAX_BYTES (64LL * 1024 * 1024)
+#define PICTURE_MAX_PIXELS (40LL * 1000 * 1000)
+#define PICTURE_MAX_EDGE 16384
+#define PICTURE_LOAD_SIZE 512
+#define PICTURE_SIZE 256
+#define AVATAR_MAX_BYTES (2LL * 1024 * 1024)
+#define AVATAR_MAX_PIXELS (4LL * 1024 * 1024)
+#define AVATAR_MAX_EDGE 2048
+#define AVATAR_TEXTURE_SIZE 128
+
+static void cancel_free(gpointer data)
+{
+    GCancellable *cancel = data;
+    g_cancellable_cancel(cancel);
+    g_object_unref(cancel);
+}
+
+/* gdk-pixbuf's PNG loader decodes the whole image even for new_from_file_at_scale().
+ * Stream the rows and keep only the downscaled pixels; an 8K PNG then uses a few
+ * megabytes in the worker instead of a hundred. */
+typedef struct {
+    FILE *file;
+    png_structp png;
+    png_infop info;
+    guchar *row;
+    guint64 *sums;
+    GdkPixbuf *out;
+} PngLoad;
+
+static void png_error_cb(png_structp png, png_const_charp message)
+{
+    (void)message;
+    longjmp(png_jmpbuf(png), 1);
+}
+
+static void png_warning_cb(png_structp png, png_const_charp message)
+{
+    (void)png;
+    (void)message;
+}
+
+static void png_load_free(PngLoad *load)
+{
+    if (load->out)
+        g_object_unref(load->out);
+    g_free(load->sums);
+    g_free(load->row);
+    if (load->png)
+        png_destroy_read_struct(&load->png, load->info ? &load->info : NULL, NULL);
+    if (load->file)
+        fclose(load->file);
+    g_free(load);
+}
+
+typedef enum { PNG_DONE, PNG_SKIP, PNG_FAIL } PngResult;
+
+/* PNG_DONE: *out is ready. PNG_SKIP: another loader may handle it. PNG_FAIL: error is set. */
+static PngResult png_scaled(const char *path, int width, int height, int max_size,
+                            GCancellable *cancel, GdkPixbuf **out, GError **error)
+{
+    FILE *file = g_fopen(path, "rb");
+    if (!file)
+        return PNG_SKIP;
+    guchar signature[8];
+    if (fread(signature, 1, sizeof signature, file) != sizeof signature ||
+        png_sig_cmp(signature, 0, sizeof signature)) {
+        fclose(file);
+        return PNG_SKIP;
+    }
+    rewind(file);
+
+    PngLoad *load = g_new0(PngLoad, 1);
+    load->file = file;
+    load->png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, png_error_cb, png_warning_cb);
+    if (!load->png) {
+        png_load_free(load);
+        return PNG_SKIP;
+    }
+    load->info = png_create_info_struct(load->png);
+    if (!load->info) {
+        png_load_free(load);
+        return PNG_SKIP;
+    }
+    if (setjmp(png_jmpbuf(load->png))) {
+        png_load_free(load);
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "picture cannot be read");
+        return PNG_FAIL;
+    }
+    png_init_io(load->png, file);
+    png_read_info(load->png, load->info);
+    if ((int)png_get_image_width(load->png, load->info) != width ||
+        (int)png_get_image_height(load->png, load->info) != height) {
+        png_load_free(load);
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "picture cannot be read");
+        return PNG_FAIL;
+    }
+    if (png_get_interlace_type(load->png, load->info) != PNG_INTERLACE_NONE) {
+        png_load_free(load);
+        return PNG_SKIP;
+    }
+    int depth = png_get_bit_depth(load->png, load->info);
+    png_byte color = png_get_color_type(load->png, load->info);
+    if (color == PNG_COLOR_TYPE_PALETTE)
+        png_set_palette_to_rgb(load->png);
+    if (color == PNG_COLOR_TYPE_GRAY && depth < 8)
+        png_set_expand_gray_1_2_4_to_8(load->png);
+    if (png_get_valid(load->png, load->info, PNG_INFO_tRNS))
+        png_set_tRNS_to_alpha(load->png);
+    if (depth == 16)
+        png_set_strip_16(load->png);
+    if (color == PNG_COLOR_TYPE_GRAY || color == PNG_COLOR_TYPE_GRAY_ALPHA)
+        png_set_gray_to_rgb(load->png);
+    png_read_update_info(load->png, load->info);
+    int channels = png_get_channels(load->png, load->info);
+    png_size_t rowbytes = png_get_rowbytes(load->png, load->info);
+    if ((channels != 3 && channels != 4) || rowbytes < (png_size_t)width * channels) {
+        png_load_free(load);
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "picture cannot be read");
+        return PNG_FAIL;
+    }
+    int out_w, out_h;
+    if (width >= height) {
+        out_w = max_size;
+        out_h = MAX(1, (int)(0.5 + (double)height * max_size / width));
+    } else {
+        out_h = max_size;
+        out_w = MAX(1, (int)(0.5 + (double)width * max_size / height));
+    }
+    load->out = gdk_pixbuf_new(GDK_COLORSPACE_RGB, channels == 4, 8, out_w, out_h);
+    if (!load->out) {
+        png_load_free(load);
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "picture is too large");
+        return PNG_FAIL;
+    }
+    load->row = g_malloc(rowbytes);
+    load->sums = g_new0(guint64, (gsize)out_w * 4);
+    int *spans = g_new(int, (gsize)out_w * 2);
+    for (int x = 0; x < out_w; x++) {
+        spans[2 * x] = (int)((guint64)x * width / out_w);
+        spans[2 * x + 1] = (int)((guint64)(x + 1) * width / out_w);
+        if (spans[2 * x + 1] <= spans[2 * x])
+            spans[2 * x + 1] = spans[2 * x] + 1;
+    }
+    guchar *pixels = gdk_pixbuf_get_pixels(load->out);
+    int stride = gdk_pixbuf_get_rowstride(load->out);
+    for (int y = 0; y < out_h; y++) {
+        if (g_cancellable_is_cancelled(cancel)) {
+            g_free(spans);
+            png_load_free(load);
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
+            return PNG_FAIL;
+        }
+        int y0 = (int)((guint64)y * height / out_h);
+        int y1 = (int)((guint64)(y + 1) * height / out_h);
+        memset(load->sums, 0, (gsize)out_w * 4 * sizeof(guint64));
+        for (int sy = y0; sy < y1; sy++) {
+            png_read_row(load->png, load->row, NULL);
+            const guchar *row = load->row;
+            for (int x = 0; x < out_w; x++) {
+                guint64 red = 0, green = 0, blue = 0, alpha = 0;
+                const guchar *p = row + (gsize)spans[2 * x] * channels;
+                const guchar *end = row + (gsize)spans[2 * x + 1] * channels;
+                if (channels == 4) {
+                    for (; p < end; p += 4) {
+                        red += p[0]; green += p[1]; blue += p[2]; alpha += p[3];
+                    }
+                } else {
+                    for (; p < end; p += 3) {
+                        red += p[0]; green += p[1]; blue += p[2];
+                    }
+                }
+                load->sums[4 * x] += red;
+                load->sums[4 * x + 1] += green;
+                load->sums[4 * x + 2] += blue;
+                load->sums[4 * x + 3] += alpha;
+            }
+        }
+        guchar *dst = pixels + (gsize)y * stride;
+        for (int x = 0; x < out_w; x++) {
+            guint64 area = (guint64)(spans[2 * x + 1] - spans[2 * x]) * (y1 - y0);
+            dst[channels * x] = (load->sums[4 * x] + area / 2) / area;
+            dst[channels * x + 1] = (load->sums[4 * x + 1] + area / 2) / area;
+            dst[channels * x + 2] = (load->sums[4 * x + 2] + area / 2) / area;
+            if (channels == 4)
+                dst[channels * x + 3] = (load->sums[4 * x + 3] + area / 2) / area;
+        }
+    }
+    g_free(spans);
+    png_read_end(load->png, NULL);
+    *out = g_steal_pointer(&load->out);
+    png_load_free(load);
+    return PNG_DONE;
+}
+
+/* Reject special files, huge files and pictures with too many pixels or an excessive edge before decoding. */
+static gboolean picture_limits(const char *path, gint64 max_bytes, gint64 max_pixels, int max_edge,
+                               int *width, int *height, GError **error)
+{
+    GStatBuf st;
+    if (g_stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "not a regular picture file");
+        return FALSE;
+    }
+    if ((gint64)st.st_size > max_bytes) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "picture is too large");
+        return FALSE;
+    }
+    if (!gdk_pixbuf_get_file_info(path, width, height) || *width <= 0 || *height <= 0) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "picture cannot be read");
+        return FALSE;
+    }
+    if (*width > max_edge || *height > max_edge || (gint64)*width * *height > max_pixels) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "picture is too large");
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static GdkPixbuf *image_load(const char *path, gint64 max_bytes, gint64 max_pixels, int max_edge,
+                             int max_size, GCancellable *cancel, GError **error)
+{
+    int width, height;
+    if (!picture_limits(path, max_bytes, max_pixels, max_edge, &width, &height, error))
+        return NULL;
+    if (g_cancellable_set_error_if_cancelled(cancel, error))
+        return NULL;
+    if (width > max_size || height > max_size) {
+        GdkPixbuf *scaled = NULL;
+        PngResult r = png_scaled(path, width, height, max_size, cancel, &scaled, error);
+        if (r == PNG_DONE)
+            return scaled;
+        if (r == PNG_FAIL)
+            return NULL;
+    }
+    return gdk_pixbuf_new_from_file_at_scale(path, max_size, max_size, TRUE, error);
+}
+
+static GdkPixbuf *upright(GdkPixbuf *picture)
+{
+    GdkPixbuf *turned = gdk_pixbuf_apply_embedded_orientation(picture);
+    return turned ? turned : g_object_ref(picture);
+}
+
+static GdkTexture *texture_of(GdkPixbuf *picture)
+{
+    g_autoptr(GBytes) bytes = gdk_pixbuf_read_pixel_bytes(picture);
+    return gdk_memory_texture_new(gdk_pixbuf_get_width(picture), gdk_pixbuf_get_height(picture),
+                                  gdk_pixbuf_get_has_alpha(picture) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8,
+                                  bytes, gdk_pixbuf_get_rowstride(picture));
+}
+
+typedef struct { GtkWidget *widget; char *name; GCancellable *cancel; } Picture;
+
+static void picture_free(Picture *p)
+{
+    if (!p)
+        return;
+    g_clear_object(&p->widget);
+    g_clear_object(&p->cancel);
+    g_free(p->name);
+    g_free(p);
+}
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(Picture, picture_free)
+
+typedef struct { GtkWidget *widget; char *name; char *path; } PictureJob;
+
+static void picture_job_free(gpointer data)
+{
+    PictureJob *job = data;
+    g_clear_object(&job->widget);
+    g_free(job->name);
+    g_free(job->path);
+    g_free(job);
+}
+
+static void picture_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    PictureJob *job = data;
+    GError *error = NULL;
+    g_autoptr(GdkPixbuf) loaded = image_load(job->path, PICTURE_MAX_BYTES, PICTURE_MAX_PIXELS, PICTURE_MAX_EDGE,
+                                             PICTURE_LOAD_SIZE, cancel, &error);
+    if (!loaded) {
+        g_task_return_error(task, error ? error : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "picture cannot be read"));
+        return;
+    }
+    if (g_cancellable_set_error_if_cancelled(cancel, &error)) {
+        g_task_return_error(task, error);
+        return;
+    }
+    g_autoptr(GdkPixbuf) turned = upright(loaded);
+    int w = gdk_pixbuf_get_width(turned), h = gdk_pixbuf_get_height(turned), side = MIN(w, h);
+    g_autoptr(GdkPixbuf) square = gdk_pixbuf_new_subpixbuf(turned, (w - side) / 2, (h - side) / 2, side, side);
+    g_autoptr(GdkPixbuf) small = square ? gdk_pixbuf_scale_simple(square, PICTURE_SIZE, PICTURE_SIZE, GDK_INTERP_BILINEAR) : NULL;
+    if (!small) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "picture cannot be read");
+        return;
+    }
+    gchar *png = NULL;
+    gsize size = 0;
+    if (!gdk_pixbuf_save_to_buffer(small, &png, &size, "png", &error, NULL)) {
+        g_free(png);
+        g_task_return_error(task, error ? error : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "picture cannot be read"));
+        return;
+    }
+    if (g_cancellable_set_error_if_cancelled(cancel, &error)) {
+        g_free(png);
+        g_task_return_error(task, error);
+        return;
+    }
+    g_task_return_pointer(task, g_bytes_new_take(png, size), (GDestroyNotify)g_bytes_unref);
+}
+
+static void on_picture_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GTask *task = G_TASK(result);
+    PictureJob *job = g_task_get_task_data(task);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GBytes) png = g_task_propagate_pointer(task, &error);
+    if (g_cancellable_is_cancelled(g_task_get_cancellable(task)) ||
+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
+    if (!gtk_widget_get_root(job->widget))
+        return;
+    if (!png) {
+        andesite_toast(job->widget, "This picture cannot be read");
+        return;
+    }
+    gsize size;
+    const void *bytes = g_bytes_get_data(png, &size);
+    andesite_run(job->widget, "Users", "SetIcon",
+                 g_variant_new("(s@ay)", job->name, g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, bytes, size, 1)),
+                 g_str_equal(job->name, g_get_user_name()) ? NULL : "Change another account");
+}
 
 static void on_picture_file(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autofree Picture *p = data;
-    g_autoptr(GtkWidget) widget = p->widget;
-    g_autofree char *name = p->name;
+    g_autoptr(Picture) p = data;
+    if (g_cancellable_is_cancelled(p->cancel))
+        return;
     g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
     g_autofree char *path = file ? g_file_get_path(file) : NULL;
-    g_autoptr(GError) error = NULL;
-    if (!path)
+    if (!path || g_cancellable_is_cancelled(p->cancel) || !gtk_widget_get_root(p->widget))
         return;
-    /* A square from the middle, 256 pixels wide */
-    g_autoptr(GdkPixbuf) picture = gdk_pixbuf_new_from_file(path, &error);
-    if (!picture) {
-        andesite_toast(widget, "This picture cannot be read");
-        return;
-    }
-    g_autoptr(GdkPixbuf) upright = gdk_pixbuf_apply_embedded_orientation(picture);
-    int w = gdk_pixbuf_get_width(upright), h = gdk_pixbuf_get_height(upright), side = MIN(w, h);
-    g_autoptr(GdkPixbuf) square = gdk_pixbuf_new_subpixbuf(upright, (w - side) / 2, (h - side) / 2, side, side);
-    g_autoptr(GdkPixbuf) small = gdk_pixbuf_scale_simple(square, 256, 256, GDK_INTERP_BILINEAR);
-    g_autofree char *png = NULL;
-    gsize size;
-    if (small && gdk_pixbuf_save_to_buffer(small, &png, &size, "png", &error, NULL))
-        andesite_run(widget, "Users", "SetIcon", g_variant_new("(s@ay)", name, g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, png, size, 1)),
-                     g_str_equal(name, g_get_user_name()) ? NULL : "Change another account");
+    PictureJob *job = g_new0(PictureJob, 1);
+    job->widget = g_object_ref(p->widget);
+    job->name = g_strdup(p->name);
+    job->path = g_strdup(path);
+    GTask *task = g_task_new(NULL, p->cancel, on_picture_ready, NULL);
+    g_task_set_task_data(task, job, picture_job_free);
+    g_task_run_in_thread(task, picture_thread);
+    g_object_unref(task);
 }
 
 static void on_picture(GtkWidget *button, gpointer data)
 {
     g_autoptr(GtkFileDialog) dialog = gtk_file_dialog_new();
     g_autoptr(GtkFileFilter) filter = gtk_file_filter_new();
+    GtkRoot *root = gtk_widget_get_root(button);
+    if (!root)
+        return;
     Picture *p = g_new0(Picture, 1);
     p->widget = g_object_ref(button);
     p->name = g_strdup(g_object_get_data(G_OBJECT(button), "name"));
+    p->cancel = g_cancellable_new();
+    GtkWidget *page = gtk_widget_get_ancestor(button, ADW_TYPE_PREFERENCES_PAGE);
+    if (!page)
+        page = GTK_WIDGET(root);
+    g_object_set_data_full(G_OBJECT(page), "picture-cancel", g_object_ref(p->cancel), cancel_free);
     gtk_file_filter_set_name(filter, "Pictures");
     gtk_file_filter_add_mime_type(filter, "image/*");
     gtk_file_dialog_set_default_filter(dialog, filter);
-    gtk_file_dialog_open(dialog, GTK_WINDOW(gtk_widget_get_root(button)), NULL, on_picture_file, p);
+    gtk_file_dialog_open(dialog, GTK_WINDOW(root), p->cancel, on_picture_file, p);
+}
+
+typedef struct { GtkWidget *avatar; char *path; } AvatarJob;
+
+static void avatar_job_free(gpointer data)
+{
+    AvatarJob *job = data;
+    g_clear_object(&job->avatar);
+    g_free(job->path);
+    g_free(job);
+}
+
+static void avatar_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    AvatarJob *job = data;
+    GError *error = NULL;
+    g_autoptr(GdkPixbuf) loaded = image_load(job->path, AVATAR_MAX_BYTES, AVATAR_MAX_PIXELS, AVATAR_MAX_EDGE,
+                                             AVATAR_TEXTURE_SIZE, cancel, &error);
+    if (!loaded) {
+        g_task_return_error(task, error ? error : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "avatar cannot be read"));
+        return;
+    }
+    if (g_cancellable_set_error_if_cancelled(cancel, &error)) {
+        g_task_return_error(task, error);
+        return;
+    }
+    g_autoptr(GdkPixbuf) turned = upright(loaded);
+    g_task_return_pointer(task, g_steal_pointer(&turned), g_object_unref);
+}
+
+static void on_avatar_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GTask *task = G_TASK(result);
+    AvatarJob *job = g_task_get_task_data(task);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GdkPixbuf) picture = g_task_propagate_pointer(task, &error);
+    if (!picture || g_cancellable_is_cancelled(g_task_get_cancellable(task)) || !gtk_widget_get_root(job->avatar))
+        return;
+    g_autoptr(GdkTexture) texture = texture_of(picture);
+    if (texture)
+        adw_avatar_set_custom_image(ADW_AVATAR(job->avatar), GDK_PAINTABLE(texture));
 }
 
 static void name_it(gpointer object, const char *name) { g_object_set_data_full(G_OBJECT(object), "name", g_strdup(name), g_free); }
@@ -246,6 +623,8 @@ static void name_it(gpointer object, const char *name) { g_object_set_data_full(
 static void fill(GtkWidget *owner, GVariant *list)
 {
     AdwPreferencesGroup *group = g_object_get_data(G_OBJECT(owner), "group");
+    GCancellable *cancel = g_cancellable_new();
+    g_object_set_data_full(G_OBJECT(owner), "avatar-cancel", cancel, cancel_free);
     guint admins = 0;
     group_clear(group);
     for (gsize i = 0; i < g_variant_n_children(list); i++) {
@@ -258,9 +637,15 @@ static void fill(GtkWidget *owner, GVariant *list)
         gboolean own = g_str_equal(name, g_get_user_name()), admin = andesite_dict_bool(v, "admin");
         GtkWidget *row = adw_expander_row_new(), *avatar = adw_avatar_new(40, *full ? full : name, TRUE), *picture = gtk_button_new();
         g_autofree char *subtitle = g_strdup_printf("%s%s%s", name, admin ? " · Administrator" : "", own ? " · You" : "");
-        g_autoptr(GdkTexture) texture = *icon ? gdk_texture_new_from_filename(icon, NULL) : NULL;
-        if (texture)
-            adw_avatar_set_custom_image(ADW_AVATAR(avatar), GDK_PAINTABLE(texture));
+        if (*icon) {
+            AvatarJob *job = g_new0(AvatarJob, 1);
+            job->avatar = g_object_ref(avatar);
+            job->path = g_strdup(icon);
+            GTask *task = g_task_new(NULL, cancel, on_avatar_ready, NULL);
+            g_task_set_task_data(task, job, avatar_job_free);
+            g_task_run_in_thread(task, avatar_thread);
+            g_object_unref(task);
+        }
         gtk_button_set_child(GTK_BUTTON(picture), avatar);
         gtk_widget_add_css_class(picture, "flat");
         gtk_widget_add_css_class(picture, "circular");

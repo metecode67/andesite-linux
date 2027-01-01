@@ -1,10 +1,14 @@
-# Answers for "andesite-install --answers FILE". Lines are KEY=value; leave out
-# what should keep its default. Values are taken literally.
+# Make a private copy named answers (mode 600), then edit it. Confirm the disk
+# by model and size, choose your own password and run:
+#   doas andesite-install --answers ./answers --check
+# Without --check the installer does not ask again before writing.
+# Lines are KEY=value; omit keys to keep their defaults.
 MODE=disk
-# ERASED without asking:
-DISK=/dev/sda
+# The whole disk to erase. Deliberately blank until you select it.
+DISK=
 ENCRYPT=no
-#PASSPHRASE=several words
+# For ENCRYPT=yes, set your own passphrase.
+#PASSPHRASE=
 # Swap file in MiB, 0 for none, or auto
 SWAP=auto
 HOSTNAME=andesite
@@ -17,7 +21,8 @@ PROFILE=standard
 PACKAGES=
 USER_NAME=alice
 USER_FULLNAME=Alice Example
-USER_PASSWORD=change me
+# Required for USER_NAME. Do not use an example or shared password.
+USER_PASSWORD=
 USER_ADMIN=yes
 # Empty: root cannot log in, administrators use doas
 ROOT_PASSWORD=
@@ -30,8 +35,8 @@ KERNEL_OPTIONS=
 FINISH=nothing
 #
 # To use existing partitions, replace MODE=disk and DISK above with the
-# following lines. The swap partition must already contain swap. Only use
-# swap:mkswap if you intend to erase that partition and create new swap.
+# following lines, substituting your own devices. The swap partition must
+# already contain swap. Use swap:mkswap only to erase it and create new swap.
 #MODE=manual
 #MOUNTS=/dev/sda2:/:ext4 /dev/sda1:/boot/efi:keep /dev/sda3:/home:keep /dev/sda4:swap:keep
 #BOOT_DISK=/dev/sda

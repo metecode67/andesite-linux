@@ -15,7 +15,7 @@ static const char usage_text[] =
 "\n"
 "usage: quarry [options] <command> [arguments]\n"
 "\n"
-"  install <name|file.qpk>...  install packages and what they need\n"
+"  install <name|file.qpk>...  install packages and what they need (.deb files: see quarry-debian)\n"
 "  remove <name>...            remove packages\n"
 "  upgrade [name]...           refresh the indexes and upgrade (default: everything)\n"
 "  autoremove                  remove dependencies nothing needs any more\n"
@@ -284,6 +284,8 @@ static int verify_one(pkg *p)
 		entry *e = &m->e[i];
 		const char *base, *what = NULL;
 		struct stat st;
+		if (e->type != 'd' && p->foreign && native_has(e->path))
+			continue;
 		int dir = fs_parent(e->path, false, &base);
 		bool conf = list_has(&p->conffile, e->path);
 		if (dir < 0 || fstatat(dir, base, &st, AT_SYMLINK_NOFOLLOW))
@@ -513,7 +515,10 @@ int main(int argc, char **argv)
 		return cmd_list(e, u, r);
 	if (upgrade) {
 		plan t = resolve_upgrade(&args);
-		return transaction_run(&t);
+		int failed = transaction_run(&t);
+		if (t.nadd && !failed)
+			repos_clean();
+		return failed;
 	}
 
 	/* Only a named install may implicitly fetch missing indexes. */
@@ -526,6 +531,14 @@ int main(int argc, char **argv)
 		if (repos_sync() && !any_index()) /* one repository of several is enough to go on */
 			return 1;
 	}
+	if (!repos_prepare(&args))
+		return 1;
 	plan t = resolve_install(&args);
-	return transaction_run(&t);
+	int failed = transaction_run(&t);
+	bool foreign = false;
+	for (size_t i = 0; i < t.nadd; i++)
+		foreign |= t.add[i]->repo && t.add[i]->repo->foreign;
+	if (foreign && !failed)
+		repos_clean();
+	return failed;
 }

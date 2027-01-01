@@ -3,5 +3,11 @@
 if [ -e /etc/andesite/live ]; then
 	exec notify-send -a desktop-osd "The live session cannot be locked" "Its user has no password."
 fi
-pgrep -u "$(id -u)" -x swaylock >/dev/null && exit 0
-exec swaylock -f
+# A matching locker process might belong to another display or still be
+# starting. Only swaylock -f on this display can confirm a new lock.
+if ! swaylock -f; then
+	# A compositor refusal may also mean a lock already exists.
+	notify-send -a desktop-lock -u critical -r 9101 "Cannot confirm the screen is locked" \
+		"If it is not already locked, try locking again."
+	exit 1
+fi

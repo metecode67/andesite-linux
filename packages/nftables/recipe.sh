@@ -1,6 +1,6 @@
 name=nftables
 version=1.1.7
-release=1
+release=5
 summary="Firewall: packet filtering and classification"
 url="https://netfilter.org/projects/nftables/"
 license="GPL-2.0-only"
@@ -9,6 +9,8 @@ sha256=("a6fbf060d8d4fff001517a2b94f356bb4366bfbf0ba366366f9d27cc38caa58f")
 depends=(musl libmnl libnftnl gmp readline andesite-base)
 makedepends=(pkgconf flex bison linux-headers)
 conffiles=(/etc/nftables.conf)
+# The firewall is opt-in until fresh live/installed guest networking is verified.
+# Package installation and upgrades must not change service enablement.
 
 build() {
 	./configure --prefix=/usr --sysconfdir=/etc --libdir=/usr/lib --sbindir=/usr/bin \

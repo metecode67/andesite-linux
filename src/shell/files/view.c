@@ -29,6 +29,10 @@ struct _FilesView {
   GtkMultiSelection *selection;
   GtkFilter *hidden_filter;
   GCancellable *busy;             /* search or trash listing */
+  GCancellable *fs_cancel;        /* free space and writability for location */
+  char *free_room;                /* ", 12 MB free", or NULL until fetched */
+  gboolean writable;
+  guint fs_gen;
   gboolean searching;
   GPtrArray *monitors;            /* of the folder, or of the trash directories */
   guint reload_id, status_id;
@@ -198,7 +202,7 @@ static gboolean emit_changed(gpointer data)
   }
   g_autoptr(GPtrArray) sel = selected(v);
   gboolean any = sel->len > 0, one = sel->len == 1, trash = in_trash(v);
-  gboolean writable = !trash && !v->search && access(v->location, W_OK) == 0;
+  gboolean writable = !trash && !v->search && v->writable;
   gboolean archive = FALSE;
   if (one && !trash) {
     g_autofree char *p = info_path(sel->pdata[0]);
@@ -301,6 +305,91 @@ static void on_trash_listed(GObject *source, GAsyncResult *res, gpointer data)
   v->searching = FALSE;
   g_list_store_splice(v->store, 0, g_list_model_get_n_items(G_LIST_MODEL(v->store)), items->pdata, items->len);
   queue_changed(v);
+}
+
+/* The free-space and write-permission answer belongs to the folder, not to the
+ * selection. Ask the filesystem in the background when the folder loads and
+ * answer status updates from the cached result. */
+typedef struct {
+  GWeakRef view;
+  GFile *file;
+  GCancellable *cancel;
+  char *location;
+  guint gen;
+  gboolean writable;
+} StatusQuery;
+
+static void status_query_free(StatusQuery *q)
+{
+  g_weak_ref_clear(&q->view);
+  g_clear_object(&q->file);
+  g_clear_object(&q->cancel);
+  g_free(q->location);
+  g_free(q);
+}
+
+static void on_status_fs(GObject *source, GAsyncResult *res, gpointer data)
+{
+  StatusQuery *q = data;
+  g_autoptr(GError) e = NULL;
+  g_autoptr(GFileInfo) info = g_file_query_filesystem_info_finish(q->file, res, &e);
+  g_autofree char *room = NULL;
+  if (info && g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_FILESYSTEM_FREE)) {
+    g_autofree char *s = g_format_size(g_file_info_get_attribute_uint64(info, G_FILE_ATTRIBUTE_FILESYSTEM_FREE));
+    room = g_strdup_printf(", %s free", s);
+  }
+  FilesView *v = g_weak_ref_get(&q->view);
+  if (v) {
+    if (v->fs_gen == q->gen) {
+      v->writable = q->writable;
+      g_free(v->free_room);
+      v->free_room = g_steal_pointer(&room);
+      queue_changed(v);
+    }
+    g_object_unref(v);
+  }
+  status_query_free(q);
+}
+
+static void on_status_access(GObject *source, GAsyncResult *res, gpointer data)
+{
+  StatusQuery *q = data;
+  g_autoptr(GError) e = NULL;
+  g_autoptr(GFileInfo) info = g_file_query_info_finish(q->file, res, &e);
+  if (e) {
+    status_query_free(q);
+    return;
+  }
+  q->writable = info && g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE);
+  g_file_query_filesystem_info_async(q->file, G_FILE_ATTRIBUTE_FILESYSTEM_FREE, G_PRIORITY_DEFAULT,
+                                     q->cancel, on_status_fs, q);
+}
+
+static void stop_status_query(FilesView *v)
+{
+  v->fs_gen++;
+  if (v->fs_cancel) {
+    g_cancellable_cancel(v->fs_cancel);
+    g_clear_object(&v->fs_cancel);
+  }
+  g_clear_pointer(&v->free_room, g_free);
+  v->writable = FALSE;
+}
+
+static void start_status_query(FilesView *v)
+{
+  stop_status_query(v);
+  if (in_trash(v) || v->search)
+    return;
+  StatusQuery *q = g_new0(StatusQuery, 1);
+  g_weak_ref_init(&q->view, v);
+  q->file = g_file_new_for_path(v->location);
+  q->cancel = g_cancellable_new();
+  q->location = g_strdup(v->location);
+  q->gen = v->fs_gen;
+  v->fs_cancel = g_object_ref(q->cancel);
+  g_file_query_info_async(q->file, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE, G_FILE_QUERY_INFO_NONE,
+                          G_PRIORITY_DEFAULT, q->cancel, on_status_access, q);
 }
 
 static void stop_work(FilesView *v)
@@ -602,6 +691,7 @@ static void load_folder(FilesView *v)
 static void load(FilesView *v)
 {
   stop_work(v);
+  start_status_query(v);
   g_ptr_array_set_size(v->monitors, 0);
   gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(v->selection));
   g_list_store_remove_all(v->store);
@@ -737,15 +827,7 @@ char *files_view_get_status(FilesView *v)
     return g_strdup_printf("Searching… %u found", n);
   if (v->search && g_list_model_get_n_items(G_LIST_MODEL(v->store)) >= MAX_RESULTS)
     return g_strdup_printf("The first %u results", n);
-  g_autofree char *room = NULL;
-  if (!in_trash(v) && !v->search) {
-    g_autoptr(GFile) f = g_file_new_for_path(v->location);
-    g_autoptr(GFileInfo) fs = g_file_query_filesystem_info(f, G_FILE_ATTRIBUTE_FILESYSTEM_FREE, NULL, NULL);
-    if (fs) {
-      g_autofree char *s = g_format_size(g_file_info_get_attribute_uint64(fs, G_FILE_ATTRIBUTE_FILESYSTEM_FREE));
-      room = g_strdup_printf(", %s free", s);
-    }
-  }
+  const char *room = !in_trash(v) && !v->search ? v->free_room : NULL;
   return g_strdup_printf("%u %s%s", n, n == 1 ? "item" : "items", room ? room : "");
 }
 
@@ -1675,6 +1757,7 @@ static void files_view_dispose(GObject *o)
   FilesView *v = FILES_VIEW(o);
   if (v->busy)
     stop_work(v);
+  stop_status_query(v);
   g_clear_handle_id(&v->status_id, g_source_remove);
   g_clear_handle_id(&v->reload_id, g_source_remove);
   g_clear_pointer(&v->popover, gtk_widget_unparent);
@@ -1690,6 +1773,8 @@ static void files_view_finalize(GObject *o)
   g_free(v->location);
   g_free(v->search);
   g_free(v->want_selected);
+  g_free(v->free_room);
+  g_clear_object(&v->fs_cancel);
   g_clear_pointer(&v->dirty, g_hash_table_unref);
   g_clear_error(&v->error);
   g_clear_object(&v->store);

@@ -235,6 +235,17 @@ def handle(iface, method, a, sender):
         for u in users:
             u["autologin"] = u["name"] == a[0]
         emit("Users", "UsersChanged")
+    elif method == "SetIcon":
+        u = find(users, "name", a[0])
+        if a[1]:
+            path = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / f"mock-icon-{u['name']}.png"
+            temp = path.with_suffix(".tmp")
+            temp.write_bytes(bytes(a[1]))
+            temp.replace(path)
+            u["icon"] = str(path)
+        else:
+            u["icon"] = ""
+        emit("Users", "UsersChanged")
     elif method == "Refresh":
         return job("refresh", [], lambda: change("Packages", LastCheck=int(time.time())))
     elif method == "ListApps":
@@ -267,6 +278,11 @@ def handle(iface, method, a, sender):
                 for x in apps:
                     if x["package"] == n:
                         x["installed"] = method != "Remove"
+            # The Software AppImage fixture uses fake runtime availability.
+            # Publish it only when the requested mock installation succeeds.
+            marker = os.environ.get("MOCK_APPIMAGE_RUNTIME_MARKER")
+            if marker and method == "Install" and names == ["debian-runtime"]:
+                Path(marker).touch()
             change("Packages", Updates=sum(1 for p in packages.values() if p["installed"] and p["update"]))
             emit("Packages", "Changed")
         return job(method.lower(), names, done)

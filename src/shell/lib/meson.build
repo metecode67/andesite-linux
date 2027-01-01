@@ -22,3 +22,6 @@ andesite_dep = declare_dependency(
 
 audio_test = executable('test-audio', 'test-audio.c', dependencies: andesite_dep)
 test('audio', audio_test)
+
+style_test = executable('test-style', 'test-style.c', dependencies: andesite_dep)
+test('style', style_test)

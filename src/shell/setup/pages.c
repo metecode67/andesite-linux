@@ -1,5 +1,6 @@
 /* The pages that the assistant and the installer share. */
 #include "setup.h"
+#include "account-names.h"
 #include <glib/gi18n.h>
 #include <glib/gstdio.h>
 
@@ -317,7 +318,7 @@ void page_timezone_enter(Flow *f)
 
 /* --- account -------------------------------------------------------------------- */
 
-static GtkWidget *ac_full, *ac_user, *ac_pass, *ac_again, *ac_host, *ac_auto, *ac_avatar, *ac_note;
+static GtkWidget *ac_page, *ac_full, *ac_user, *ac_pass, *ac_again, *ac_host, *ac_auto, *ac_avatar, *ac_note;
 static gboolean user_edited, host_edited, filling;
 
 static char *ascii_name(const char *s)
@@ -333,10 +334,24 @@ static char *ascii_name(const char *s)
 	return g_string_free(o, FALSE);
 }
 
-static gboolean good_user(const char *s)
+typedef enum { ACCOUNT_INVALID, ACCOUNT_TAKEN, ACCOUNT_UNCHECKED, ACCOUNT_AVAILABLE } AccountNameCheck;
+
+static AccountNameCheck user_name_check(const char *s)
 {
-	return g_regex_match_simple("^[a-z_][a-z0-9_-]{0,30}$", s, 0, 0) && !g_str_equal(s, "root") && !g_str_equal(s, "live") &&
-	       !g_str_equal(s, "greeter") && !g_str_equal(s, "nobody") && !g_str_equal(s, "daemon") && !g_str_equal(s, "bin");
+	if (!g_regex_match_simple("^[a-z_][a-z0-9_-]{0,30}$", s, 0, 0))
+		return ACCOUNT_INVALID;
+	if (g_str_equal(s, "root") || g_str_equal(s, "live") || g_str_equal(s, "greeter") ||
+	    g_str_equal(s, "nobody") || g_str_equal(s, "daemon") || g_str_equal(s, "bin"))
+		return ACCOUNT_TAKEN;
+	AccountNames *names = g_object_get_data(G_OBJECT(ac_page), "account-names");
+	if (!names)
+		return ACCOUNT_UNCHECKED;
+	return account_names_contains(names, s) ? ACCOUNT_TAKEN : ACCOUNT_AVAILABLE;
+}
+
+static void free_account_names(gpointer data)
+{
+	account_names_free(data);
 }
 
 static gboolean good_host(const char *s) { return g_regex_match_simple("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$", s, 0, 0); }
@@ -346,9 +361,13 @@ static void account_check(Flow *f)
 	const char *full = gtk_editable_get_text(GTK_EDITABLE(ac_full)), *user = gtk_editable_get_text(GTK_EDITABLE(ac_user));
 	const char *pass = gtk_editable_get_text(GTK_EDITABLE(ac_pass)), *again = gtk_editable_get_text(GTK_EDITABLE(ac_again));
 	const char *host = gtk_editable_get_text(GTK_EDITABLE(ac_host)), *note = "";
-	gboolean ok = FALSE;
-	if (*user && !good_user(user))
+	AccountNameCheck user_status = user_name_check(user);
+	if (*user && user_status == ACCOUNT_INVALID)
 		note = _("The account name needs small letters, digits, - or _, and must start with a letter or _.");
+	else if (*user && user_status == ACCOUNT_TAKEN)
+		note = _("This account name is already in use or reserved. Choose another name.");
+	else if (*user && user_status == ACCOUNT_UNCHECKED)
+		note = _("Could not check account names. Go back and try again.");
 	else if (*host && !good_host(host))
 		note = _("The computer name can have letters, digits and hyphens.");
 	else if (strpbrk(full, ":,"))
@@ -357,7 +376,7 @@ static void account_check(Flow *f)
 		note = _("The two passwords are different.");
 	else if (*pass && g_utf8_strlen(pass, -1) < 6 && *again)
 		note = _("This is a short password. Longer ones are safer.");
-	ok = good_user(user) && good_host(host) && *pass && g_str_equal(pass, again) && !strpbrk(full, ":,");
+	gboolean ok = user_status == ACCOUNT_AVAILABLE && good_host(host) && *pass && g_str_equal(pass, again) && !strpbrk(full, ":,");
 	gtk_label_set_text(GTK_LABEL(ac_note), note);
 	adw_avatar_set_text(ADW_AVATAR(ac_avatar), *full ? full : *user ? user : NULL);
 	flow_set_ready(f, ok);
@@ -395,6 +414,7 @@ static void host_changed(GtkEditable *e, Flow *f)
 GtkWidget *page_account(Flow *f)
 {
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14), *a = adw_preferences_group_new(), *b = adw_preferences_group_new();
+	ac_page = box;
 	ac_avatar = adw_avatar_new(76, NULL, TRUE);
 	ac_full = adw_entry_row_new(), ac_user = adw_entry_row_new();
 	ac_pass = adw_password_entry_row_new(), ac_again = adw_password_entry_row_new();
@@ -433,6 +453,10 @@ GtkWidget *page_account(Flow *f)
 
 void page_account_enter(Flow *f)
 {
+	/* Refresh only on entry, not on every keystroke. Both backends validate
+	 * again before using a name, in case the local snapshot becomes stale. */
+	g_object_set_data_full(G_OBJECT(ac_page), "account-names",
+			      account_names_read("/etc/passwd", "/etc/group"), free_account_names);
 	account_check(f);
 	gtk_widget_grab_focus(ac_full);
 }

@@ -5,9 +5,12 @@ based on another distribution: the toolchain bootstrap, package manager, package
 recipes, init setup, installer and images are all in this repository.
 
 > **Status: in development.** The images build, start, install and run in a
-> virtual machine, on BIOS and UEFI. Nothing has been tested on a real computer
-> yet. Images to download are under
-> [Releases](https://github.com/metecode67/andesite-linux/releases).
+> virtual machine, on BIOS and UEFI. One real computer has been tried so far, see
+> [Tested computers](#tested-computers); other hardware is untested. Images to
+> download are under
+> [Releases](https://github.com/metecode67/andesite-linux/releases). Test builds
+> use a temporary package signing key and are for testing only. See the
+> [project page](https://metecode67.github.io/andesite-linux/).
 
 ![The Andesite desktop with the Start menu open](docs/screenshots/start-menu.jpg)
 
@@ -25,10 +28,19 @@ The same desktop with a menu bar and a dock, a click away in Settings:
 | Boot loader     | GRUB, for BIOS and UEFI |
 | Desktop         | Andesite's own shell, settings, apps, login screen and installer, on Wayland (labwc, GTK 4) |
 
+## Tested computers
+
+| Computer    | Processor           | Graphics           | Memory | Tried with | Report |
+|-------------|---------------------|--------------------|--------|------------|--------|
+| Asus X543MA | Intel Celeron N4020 | Intel UHD Graphics | 4 GB   | 1.0-test1  | "Everything is working fine", by its user. Which parts were tried is not known. |
+
+No other computer has been tried. If you try one, share what worked, failed or
+was not tested in a [hardware report](https://github.com/metecode67/andesite-linux/issues/new?template=hardware-report.md).
+
 ## Check a fresh checkout
 
-On Linux with GNU Make, Bash and Python 3, run these checks from the repository
-root as your normal user:
+On Linux with GNU Make, Bash and Python 3.11 or later, run these checks from
+the repository root as your normal user:
 
 ```sh
 make test-image test-installer-ui

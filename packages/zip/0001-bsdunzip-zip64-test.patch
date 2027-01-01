@@ -1,0 +1,31 @@
+Recognize the paired libarchive bsdunzip when testing Zip64 archives.
+
+--- a/zip.c
++++ b/zip.c
+@@ -1289 +1289 @@
+-    char cmd[4004];
++    char cmd[4024];
+@@ -1292,0 +1293,23 @@
++
++#ifdef UNIX
++    /* Only a Zip64 archive needs a version check.  Andesite supplies
++     * libarchive's bsdunzip, whose -v lists an archive rather than
++     * printing a version.  Recognize its actual version response, then
++     * let the normal unzip -t below verify the archive contents. */
++    if (!zip64_archive)
++      return 1;
++    snprintf(cmd, sizeof(cmd), "%.4000s --version 2>/dev/null", unzippath);
++    if ((unzip_out = popen(cmd, "r")) != NULL) {
++      int bsdunzip = 0;
++      int status;
++      if (fgets(buf, sizeof(buf), unzip_out) != NULL) {
++        bsdunzip = strncmp(buf, "bsdunzip ", 9) == 0 &&
++                   strstr(buf, " - libarchive ") != NULL;
++        while (fgets(buf, sizeof(buf), unzip_out) != NULL) {
++        }
++      }
++      status = pclose(unzip_out);
++      if (bsdunzip && status == 0)
++        return 1;
++    }
++#endif

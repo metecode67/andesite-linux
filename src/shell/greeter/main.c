@@ -15,7 +15,9 @@ typedef struct {
 	GPtrArray *sessions; /* id, title, id, title... */
 	char *session;
 	char *last_user;
-	gboolean busy, caps;
+	guint focus_idle, clock_timer;
+	GdkDevice *keyboard;
+	gboolean busy, caps, retry, selected;
 } Greeter;
 
 static void user_free(gpointer p)
@@ -44,13 +46,27 @@ static void idle_hint(Greeter *g)
 static void set_busy(Greeter *g, gboolean busy)
 {
 	g->busy = busy;
-	gtk_widget_set_sensitive(g->entry_row, !busy);
+	/* The password stays editable: typing the next one goes on while the last is checked. */
+	gtk_widget_set_sensitive(g->go, !busy);
 	gtk_widget_set_sensitive(g->people, !busy);
 	gtk_stack_set_visible_child_name(GTK_STACK(g->spinner), busy ? "busy" : "go");
 }
 
+static void focus_widget(Greeter *g, GtkWidget *widget)
+{
+	/* Grabbing an entry's focus again selects its text, which would replace what is being typed. */
+	GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(g->window));
+	if (focus && (focus == widget || gtk_widget_is_ancestor(focus, widget)))
+		return;
+	gtk_widget_grab_focus(widget);
+}
+
 static void select_user(Greeter *g, User *u)
 {
+	/* What was typed while the screen was starting belongs to the first account; switching clears it. */
+	if (g->selected || !u)
+		gtk_editable_set_text(GTK_EDITABLE(g->password), "");
+	g->selected = TRUE;
 	g->current = u;
 	for (guint i = 0; i < g->users->len; i++) {
 		User *o = g->users->pdata[i];
@@ -64,15 +80,17 @@ static void select_user(Greeter *g, User *u)
 	gtk_label_set_text(GTK_LABEL(g->name), u ? title_of(u) : _("Another account"));
 	gtk_widget_set_visible(g->login, !u);
 	gtk_widget_set_visible(g->password, !u || u->password);
-	gtk_editable_set_text(GTK_EDITABLE(g->password), "");
 	/* The focus goes there, and the name above is then not read. */
 	g_autofree char *whose = u ? g_strdup_printf(_("Password for %s"), title_of(u)) : g_strdup(_("Password"));
 	g_autofree char *enter = u ? g_strdup_printf(_("Log in as %s"), title_of(u)) : g_strdup(_("Log in"));
 	andesite_label(g->password, whose);
 	andesite_label(g->go, enter);
 	idle_hint(g);
-	gtk_widget_grab_focus(!u ? g->login : u->password ? g->password : g->go);
+	focus_widget(g, !u ? g->login : u->password ? g->password : g->go);
 }
+
+static void login(Greeter *g);
+static void retry_if_asked(Greeter *g);
 
 static void login_done(GObject *source, GAsyncResult *result, gpointer data)
 {
@@ -84,24 +102,44 @@ static void login_done(GObject *source, GAsyncResult *result, gpointer data)
 		return;
 	}
 	set_busy(g, FALSE);
-	gtk_editable_set_text(GTK_EDITABLE(g->password), "");
 	hint(g, error->message, TRUE);
-	gtk_widget_grab_focus(gtk_widget_get_visible(g->password) ? g->password : g->go);
+	focus_widget(g, gtk_widget_get_visible(g->password) ? g->password : g->go);
+	retry_if_asked(g);
 }
 
 static void login(Greeter *g)
 {
 	const char *name = g->current ? g->current->name : gtk_editable_get_text(GTK_EDITABLE(g->login));
-	if (g->busy)
+	const char *password = gtk_editable_get_text(GTK_EDITABLE(g->password));
+	if (g->busy) {
+		if (*password)
+			g->retry = TRUE;
 		return;
+	}
 	if (!*name) {
-		gtk_widget_grab_focus(g->login);
+		if (gtk_widget_get_visible(g->login))
+			gtk_widget_grab_focus(g->login);
+		else if (*password)
+			g->retry = TRUE; /* tried before the account list arrived */
 		return;
 	}
 	set_busy(g, TRUE);
 	hint(g, NULL, FALSE);
-	sessiond_call(NULL, login_done, g, "login", name, gtk_editable_get_text(GTK_EDITABLE(g->password)),
+	sessiond_call(NULL, login_done, g, "login", name, password,
 		      g->session ? g->session : "", NULL);
+	/* Whatever is typed from now on is the next password, while this one is checked. */
+	gtk_editable_set_text(GTK_EDITABLE(g->password), "");
+	focus_widget(g, gtk_widget_get_visible(g->password) ? g->password : g->go);
+}
+
+/* An Enter pressed while the list loaded or a wrong password was checked is the next try. */
+static void retry_if_asked(Greeter *g)
+{
+	if (!g->retry)
+		return;
+	g->retry = FALSE;
+	if (gtk_widget_get_visible(g->password) && *gtk_editable_get_text(GTK_EDITABLE(g->password)))
+		login(g);
 }
 
 static void person_clicked(GtkButton *b, Greeter *g) { select_user(g, g_object_get_data(G_OBJECT(b), "user")); }
@@ -152,6 +190,7 @@ static void users_done(GObject *source, GAsyncResult *result, gpointer data)
 	select_user(g, first);
 	if (error)
 		hint(g, error->message, TRUE);
+	retry_if_asked(g);
 }
 
 static void status_done(GObject *source, GAsyncResult *result, gpointer data)
@@ -333,6 +372,45 @@ static GtkWidget *label(const char *css, GtkWidget *box)
 	return l;
 }
 
+static gboolean focus_first(gpointer data)
+{
+	Greeter *g = data;
+	g->focus_idle = 0;
+	if (g->current)
+		focus_widget(g, g->current->password ? g->password : g->go);
+	else if (gtk_widget_get_visible(g->login))
+		focus_widget(g, g->login);
+	else
+		focus_widget(g, g->password);
+	return G_SOURCE_REMOVE;
+}
+
+static void mapped(GtkWidget *w, Greeter *g)
+{
+	/* The field takes keys from the first frame, before the login service answers. */
+	g->focus_idle = g_idle_add(focus_first, g);
+	tick(g);
+	g->clock_timer = g_timeout_add_seconds(5, tick, g);
+	GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(w));
+	GdkDevice *kbd = seat ? gdk_seat_get_keyboard(seat) : NULL;
+	if (kbd) {
+		g->keyboard = g_object_ref(kbd);
+		g_signal_connect(kbd, "notify::caps-lock-state", G_CALLBACK(caps_changed), g);
+		caps_changed(kbd, NULL, g);
+	}
+}
+
+static void unmapped(GtkWidget *w, Greeter *g)
+{
+	/* The window can close before the first idle or between clock ticks. */
+	g_clear_handle_id(&g->focus_idle, g_source_remove);
+	g_clear_handle_id(&g->clock_timer, g_source_remove);
+	if (g->keyboard) {
+		g_signal_handlers_disconnect_by_func(g->keyboard, caps_changed, g);
+		g_clear_object(&g->keyboard);
+	}
+}
+
 static void activate(GApplication *app, gpointer data)
 {
 	Greeter *g = data;
@@ -408,15 +486,9 @@ static void activate(GApplication *app, gpointer data)
 	GtkEventController *keys = gtk_event_controller_key_new();
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(key_pressed), g);
 	gtk_widget_add_controller(w, keys);
-	GdkSeat *seat = gdk_display_get_default_seat(gdk_display_get_default());
-	GdkDevice *kbd = seat ? gdk_seat_get_keyboard(seat) : NULL;
-	if (kbd) {
-		g_signal_connect(kbd, "notify::caps-lock-state", G_CALLBACK(caps_changed), g);
-		g->caps = gdk_device_get_caps_lock_state(kbd);
-	}
+	g_signal_connect(w, "map", G_CALLBACK(mapped), g);
+	g_signal_connect(w, "unmap", G_CALLBACK(unmapped), g);
 	adw_application_window_set_content(ADW_APPLICATION_WINDOW(w), over);
-	tick(g);
-	g_timeout_add_seconds(5, tick, g);
 	gtk_window_fullscreen(g->window);
 	gtk_window_present(g->window);
 	sessiond_call(NULL, status_done, g, "status", NULL);

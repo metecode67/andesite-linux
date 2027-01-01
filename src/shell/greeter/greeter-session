@@ -12,4 +12,17 @@ mkdir -p "$XDG_CONFIG_HOME/labwc"
 cp /usr/share/andesite/greeter/labwc/* "$XDG_CONFIG_HOME/labwc/"
 rm -f "$XDG_CONFIG_HOME/labwc/environment"
 # The compositor needs the bus as well: it gives a screen reader its keys through it.
-exec dbus-run-session -- labwc -C "$XDG_CONFIG_HOME/labwc" -s "/usr/lib/andesite/greeter-session-run $program"
+# labwc -S ends when its primary client exits, but returns its own status.
+# Keep the client's result private to this greeter invocation, including on retry.
+ANDESITE_GREETER_STATUS_FILE=$(mktemp "${XDG_RUNTIME_DIR:?}/greeter-status.XXXXXXXX") || exit 1
+export ANDESITE_GREETER_STATUS_FILE
+trap 'rm -f "$ANDESITE_GREETER_STATUS_FILE"' 0
+compositor_status=0
+dbus-run-session -- labwc -C "$XDG_CONFIG_HOME/labwc" -S "/usr/lib/andesite/greeter-session-run $program" || compositor_status=$?
+if IFS= read -r program_status <"$ANDESITE_GREETER_STATUS_FILE"; then
+	[ "$program_status" = 0 ] || exit "$program_status"
+elif [ "$compositor_status" -eq 0 ]; then
+	echo "greeter-session: the compositor ended without a greeter result" >&2
+	exit 1
+fi
+exit "$compositor_status"

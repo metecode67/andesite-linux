@@ -42,8 +42,16 @@ typedef struct {
 } PendingCopy;
 
 typedef struct {
+  dev_t dev;
+  ino_t ino;
+  uid_t uid;
+  gboolean valid;
+} DirStamp;
+
+typedef struct {
   char *root, *files, *infos;
-  gboolean ready;
+  gboolean ready, require_owner;
+  DirStamp root_stamp, files_stamp, infos_stamp;
 } TrashDir;
 
 typedef struct {
@@ -1270,24 +1278,76 @@ static gboolean trash_path_is_inside_op(FileOp *op, const char *path)
   return FALSE;
 }
 
-static TrashDir *trash_dir_new(FileOp *op, const char *root)
+static TrashDir *trash_dir_new(FileOp *op, const char *root, gboolean require_owner)
 {
   TrashDir *d = g_new0(TrashDir, 1);
   d->root = g_strdup(root);
   d->files = g_build_filename(root, "files", NULL);
   d->infos = g_build_filename(root, "info", NULL);
+  d->require_owner = require_owner;
   g_ptr_array_add(op->trash_cache, d);
   trash_roots_add(op, root);
   return d;
 }
 
+static gboolean trash_dir_record(const char *path, DirStamp *stamp)
+{
+  struct stat st;
+  if (lstat(path, &st))
+    return FALSE;
+  if (!S_ISDIR(st.st_mode)) {
+    errno = ENOTDIR;
+    return FALSE;
+  }
+  if (access(path, W_OK | X_OK))
+    return FALSE;
+  stamp->dev = st.st_dev;
+  stamp->ino = st.st_ino;
+  stamp->uid = st.st_uid;
+  stamp->valid = TRUE;
+  return TRUE;
+}
+
+static gboolean trash_dir_recheck(const char *path, const DirStamp *stamp, gboolean require_owner)
+{
+  struct stat st;
+  if (lstat(path, &st))
+    return FALSE;
+  if (!S_ISDIR(st.st_mode)) {
+    errno = ENOTDIR;
+    return FALSE;
+  }
+  if (access(path, W_OK | X_OK))
+    return FALSE;
+  if (!stamp->valid || st.st_dev != stamp->dev || st.st_ino != stamp->ino ||
+      st.st_uid != stamp->uid || (require_owner && st.st_uid != getuid())) {
+    errno = EACCES;
+    return FALSE;
+  }
+  return TRUE;
+}
+
 static gboolean trash_dir_ready(TrashDir *d)
 {
-  if (d->ready)
+  if (!d->ready) {
+    if (!ensure_dir(d->root) || !ensure_dir(d->files) || !ensure_dir(d->infos))
+      return FALSE;
+    if (!trash_dir_record(d->root, &d->root_stamp) ||
+        !trash_dir_record(d->files, &d->files_stamp) ||
+        !trash_dir_record(d->infos, &d->infos_stamp))
+      return FALSE;
+    if (d->require_owner && (d->root_stamp.uid != getuid() ||
+                             access(d->root, W_OK | X_OK))) {
+      errno = EACCES;
+      return FALSE;
+    }
+    d->ready = TRUE;
     return TRUE;
-  if (!ensure_dir(d->files) || !ensure_dir(d->infos))
+  }
+  if (!trash_dir_recheck(d->root, &d->root_stamp, d->require_owner) ||
+      !trash_dir_recheck(d->files, &d->files_stamp, FALSE) ||
+      !trash_dir_recheck(d->infos, &d->infos_stamp, FALSE))
     return FALSE;
-  d->ready = TRUE;
   return TRUE;
 }
 
@@ -1301,7 +1361,7 @@ static TrashDir *trash_for(FileOp *op, dev_t dev, const char *parent)
     if (ensure_dir(op->home_trash_path) && !stat(op->home_trash_path, &st)) {
       op->home_trash_ok = TRUE;
       op->home_trash_dev = st.st_dev;
-      op->home_trash_dir = trash_dir_new(op, op->home_trash_path);
+      op->home_trash_dir = trash_dir_new(op, op->home_trash_path, FALSE);
     }
   }
   if (op->home_trash_ok && dev == op->home_trash_dev)
@@ -1318,7 +1378,7 @@ static TrashDir *trash_for(FileOp *op, dev_t dev, const char *parent)
   if (!lstat(shared, &st) && S_ISDIR(st.st_mode) && (st.st_mode & S_ISVTX)) {
     g_autofree char *mine = g_build_filename(shared, uid, NULL);
     if (ensure_dir(mine) && !lstat(mine, &st) && st.st_uid == getuid()) {
-      TrashDir *d = trash_dir_new(op, mine);
+      TrashDir *d = trash_dir_new(op, mine, TRUE);
       g_hash_table_insert(op->trash_by_top, g_strdup(top), d);
       return d;
     }
@@ -1327,7 +1387,7 @@ static TrashDir *trash_for(FileOp *op, dev_t dev, const char *parent)
   g_autofree char *own = g_build_filename(top, own_name, NULL);
   if ((mkdir(own, 0700) == 0 || errno == EEXIST) && !lstat(own, &st) && S_ISDIR(st.st_mode) &&
       st.st_uid == getuid() && st.st_dev == dev) {
-    TrashDir *d = trash_dir_new(op, own);
+    TrashDir *d = trash_dir_new(op, own, TRUE);
     g_hash_table_insert(op->trash_by_top, g_strdup(top), d);
     return d;
   }
@@ -1424,6 +1484,10 @@ static gboolean commit_trash_pending(FileOp *op, GError **error)
 {
   if (!op->pending_trash || !op->pending_trash->len)
     return TRUE;
+  if (g_cancellable_set_error_if_cancelled(op->cancellable, error)) {
+    rollback_trash_pending(op);
+    return FALSE;
+  }
   GPtrArray *dirs = g_ptr_array_new();
   GArray *devs = g_array_new(FALSE, FALSE, sizeof(dev_t));
   gboolean ok = TRUE;
@@ -1437,6 +1501,10 @@ static gboolean commit_trash_pending(FileOp *op, GError **error)
       }
     if (seen_dir)
       continue;
+    if (!trash_dir_ready(p->dir)) {
+      ok = fail(error, errno ? errno : EACCES, p->from, "Cannot move to the trash:");
+      break;
+    }
     g_ptr_array_add(dirs, p->dir);
     int fd = open(p->dir->infos, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) {
@@ -1477,6 +1545,19 @@ static gboolean commit_trash_pending(FileOp *op, GError **error)
   }
   for (guint i = 0; i < op->pending_trash->len; i++) {
     PendingTrash *p = op->pending_trash->pdata[i];
+    if (g_cancellable_set_error_if_cancelled(op->cancellable, error)) {
+      for (guint j = i; j < op->pending_trash->len; j++)
+        unlink(((PendingTrash *)op->pending_trash->pdata[j])->info);
+      g_ptr_array_set_size(op->pending_trash, 0);
+      return FALSE;
+    }
+    if (!trash_dir_ready(p->dir)) {
+      fail(error, errno ? errno : EACCES, p->from, "Cannot move to the trash:");
+      for (guint j = i; j < op->pending_trash->len; j++)
+        unlink(((PendingTrash *)op->pending_trash->pdata[j])->info);
+      g_ptr_array_set_size(op->pending_trash, 0);
+      return FALSE;
+    }
     if (rename_noreplace(p->from, p->to) == 0) {
       progress_add(op, 0, 1);
       g_ptr_array_add(op->results, op_result_new(p->full, p->to));

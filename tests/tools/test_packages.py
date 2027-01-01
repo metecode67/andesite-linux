@@ -35,6 +35,21 @@ class Recipes(unittest.TestCase):
         self.assertNotIn("Traceback", output)
         return output
 
+    def test_continued_dependency_array_has_no_phantom_entries(self):
+        self.recipe("core")
+        self.recipe("helper")
+        self.recipe("app", "depends=(\\\n"
+                           "  co\\\nre \\\n"
+                           "  # selected helpers\n"
+                           "  helper \\\n"
+                           ")")
+        self.assertEqual(self.tool("buildall", "--dry-run", "app"),
+                         "build core 1-1\nbuild helper 1-1\nbuild app 1-1\n")
+        self.tool("lint")
+        # An explicitly quoted empty element is a real (invalid) dependency.
+        self.recipe("app", "depends=(core '' helper)")
+        self.assertIn("bad dependency ''", self.tool("buildall", "--dry-run", "app", status=1))
+
     def test_versioned_subpackage_provider(self):
         self.recipe("old", "provides=(backend)", version="9")
         self.recipe("suite", "subpackages=(driver-lib)\nprovides_driver_lib=(backend=2)\npackage_driver_lib() { :; }")
@@ -43,6 +58,69 @@ class Recipes(unittest.TestCase):
         plan = self.tool("buildall", "-n", "frontend")
         self.assertEqual(plan.splitlines(), ["build suite 1-1", "build frontend 1-1"])
         self.assertEqual(self.tool("buildall", "-n", "driver-lib"), "build suite 1-1\n")
+
+    def test_build_plan_prioritizes_resolved_targets_and_their_dependencies(self):
+        self.recipe("alpha")
+        self.recipe("prep")
+        self.recipe("api", version="1")
+        self.recipe("suite", "makedepends=(prep)\nsubpackages=(driver)\n"
+                    "provides_driver=(api=2)\npackage_driver() { :; }")
+        for target in ("suite", "suite>=1", "driver", "driver>=1", "api>=2"):
+            with self.subTest(target=target):
+                # api>=2 must select driver's owning recipe, not the older
+                # real api package. prep must precede suite in every spelling.
+                plan = self.tool("buildall", "-n", target, "alpha")
+                self.assertEqual(plan.splitlines(), ["build prep 1-1", "build suite 1-1", "build alpha 1-1"])
+        self.assertEqual(self.tool("buildall", "-n", "alpha", "api>=2").splitlines(),
+                         ["build alpha 1-1", "build prep 1-1", "build suite 1-1"])
+
+    def test_targeted_build_ignores_unrelated_unreadable_recipe(self):
+        self.recipe("app", "depends=(runtime)")
+        self.recipe("runtime")
+        self.recipe("unfinished", "name=wrong")
+        self.assertEqual(self.tool("buildall", "-n", "app"),
+                         "build runtime 1-1\nbuild app 1-1\n")
+        for name in ("runtime", "app"):
+            self.run_command(sys.executable, "-B", "-c",
+                             f"from tools.lib import andesite as a; a.Builder(a.Recipe({name!r})).build()")
+        self.assertIn("built 0, failed 0, skipped 0", self.tool("buildall", "app"))
+        for args in ((), ("--self-host", "app")):
+            self.assertIn("unfinished: recipe says name=wrong",
+                          self.tool("buildall", "-n", *args, status=1))
+
+    def test_targeted_build_rejects_unreadable_dependencies(self):
+        self.recipe("broken", "name=wrong")
+        self.recipe("app", "depends=(library)")
+        for body in ("depends=('broken>=1')", "makedepends=(broken)",
+                     "subpackages=(library-extra)\ndepends_library_extra=(broken)\n"
+                     "package_library_extra() { :; }"):
+            with self.subTest(body=body):
+                self.recipe("library", body)
+                plan = self.tool("buildall", "-n", "app", status=1)
+                self.assertIn("broken: recipe says name=wrong", plan)
+                self.assertIn("library: no recipe satisfies dependency broken", plan)
+                self.assertIn("skipped app: needs library",
+                              self.tool("buildall", "app", status=1))
+        # A virtual provider cannot conceal a broken recipe bearing the
+        # requested name, even for a versioned request.
+        self.recipe("alternative", "provides=(broken=2)", version="2")
+        for target in ("broken", "broken>=1", "app"):
+            plan = self.tool("buildall", "-n", target, status=1)
+            self.assertIn("broken: recipe says name=wrong", plan)
+            self.assertNotIn("build alternative", plan)
+        self.assertIn("no recipe for: absent", self.tool("buildall", "-n", "absent", status=1))
+
+    def test_unreadable_recipe_name_cannot_overlap_split_package(self):
+        self.recipe("broken", "name=wrong")
+        self.recipe("suite", "subpackages=(broken)\npackage_broken() { :; }")
+        self.recipe("app")
+        # The recipe directory is itself a claimed output name, even when
+        # its metadata cannot be read. Do not allow ambiguous global names.
+        for targets in ((), ("suite",), ("broken",), ("broken>=1",), ("app",)):
+            with self.subTest(targets=targets):
+                plan = self.tool("buildall", "-n", *targets, status=1)
+                self.assertIn("broken: recipe says name=wrong", plan)
+                self.assertIn("suite: package output broken conflicts with unreadable recipe", plan)
 
     def test_unavailable_version(self):
         self.recipe("runtime", "provides=(api=1)")
@@ -56,24 +134,36 @@ class Recipes(unittest.TestCase):
         self.recipe("suite", "subpackages=(driver)\nprovides_driver=('bad==2')\npackage_driver() { :; }")
         self.assertIn("bad==2", self.tool("lint", status=1))
         self.assertIn("bad==2", self.tool("buildall", "-n", status=1))
+        self.recipe("app")
+        self.assertIn("bad==2", self.tool("buildall", "-n", "app", status=1))
 
     def test_duplicate_output(self):
         self.recipe("suite", "subpackages=(driver)\npackage_driver() { :; }")
         self.recipe("driver")
         self.assertIn("duplicate package driver", self.tool("lint", status=1))
         self.assertIn("duplicate package driver", self.tool("buildall", "-n", status=1))
+        self.recipe("app")
+        self.assertIn("duplicate package driver", self.tool("buildall", "-n", "app", status=1))
 
     def test_invalid_parallelism(self):
         self.recipe("app")
         for n in ("0", "-1"):
             self.assertIn("--parallel", self.tool("buildall", "-p", n, "-n", status=2))
 
+    def test_invalid_build_deadlines(self):
+        self.recipe("app")
+        for minutes in ("-1", "nan", "inf", "-inf", "1e308"):
+            with self.subTest(minutes=minutes):
+                self.assertIn("--time-limit", self.tool("buildall", f"--time-limit={minutes}", "-n", status=2))
+
     def test_license_expressions(self):
         good = ('"MIT"', '"GPL-2.0-or-later AND LGPL-2.1-or-later"', '"Apache-2.0 OR MIT"',
                 '"GPL-3.0-only WITH GCC-exception-3.1"', '"(MIT OR Apache-2.0) AND BSD-3-Clause"',
-                '"custom: Intel Microcode License"', '"LicenseRef-Proprietary"')
+                '"custom: Intel Microcode License"', '"LicenseRef-Proprietary"',
+                '"GPL-2.0+"', '"GPL-2.0-or-later+"')
         bad = ('"GPL-2.0-only LGPL-2.1-only"', '"MIT AND"', '"MIT and Apache-2.0"', '"MIT, Apache-2.0"',
-               '"(MIT OR Apache-2.0"', '"MIT WITH"')
+               '"(MIT OR Apache-2.0"', '"MIT WITH"', '"GPL-2.0++"', '"MIT++"', '"++/MIT"',
+               '"LicenseRef-Proprietary+"', '"GPL-2.0+foo"')
         for license in good:
             with self.subTest(license=license):
                 self.recipe("app", license=license)
@@ -83,6 +173,34 @@ class Recipes(unittest.TestCase):
                 self.recipe("app", license=license)
                 out = self.tool("lint", status=1)
                 self.assertIn("bad license expression", out)
+
+    def test_metapackage_shell_does_not_build_or_modify_repository(self):
+        self.recipe("base")
+        # Run the actual CLI. Only the root check is mocked: a metapackage
+        # has no mount or seed and its normal build is already rootless.
+        script = """
+import os, runpy, sys
+from unittest.mock import patch
+sys.argv = ["tools/mkpkg", *sys.argv[1:]]
+with patch.object(os, "geteuid", return_value=0):
+    runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        repo = self.build / "repo"
+        for args in ((), ("--if-needed",)):
+            with self.subTest(cached=False, args=args):
+                output = self.run_command(sys.executable, "-B", "-c", script,
+                                          "--shell", *args, "base", status=1)
+                self.assertIn("base: metapackage has no build root", output)
+                self.assertFalse(list(repo.iterdir()))
+        self.run_command(sys.executable, "-B", "-c", script, "base")
+        before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in repo.iterdir()}
+        for args in ((), ("--if-needed",)):
+            with self.subTest(cached=True, args=args):
+                output = self.run_command(sys.executable, "-B", "-c", script,
+                                          "--shell", *args, "base", status=1)
+                self.assertIn("base: metapackage has no build root", output)
+                after = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in repo.iterdir()}
+                self.assertEqual(before, after)
 
     def test_metapackage_needs_no_seed_rebuild(self):
         self.recipe("base", "depends=(runtime)")
@@ -190,6 +308,38 @@ runpy.run_path("tools/buildall", run_name="__main__")
         build("cached")
         self.assertEqual(self.tool("buildall", "-n"),
                          "ok    another 1-1\nok    cached 1-1\nok    unrelated 1-1\n")
+
+    def test_warm_layer_reuse_does_not_touch_cached_directory(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c",
+                         "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        script = """
+import os
+import sys
+from unittest.mock import patch
+sys.path.insert(0, "tools/lib")
+import andesite as a
+info = a.Index().pkgs["app"]
+with a.lock("repo", shared=True):
+    lid = a.layer_for(info)  # cold: real archive validation and unpack
+    layer = a.LAYERS / lid
+    os.utime(layer, ns=(1_000_000_000, 1_000_000_000))
+    before = layer.stat()
+    with (patch.object(a, "sha256_file", side_effect=AssertionError("hashed warm layer")),
+          patch.object(a.subprocess, "run", side_effect=AssertionError("unpacked warm layer"))):
+        for _ in range(3):
+            assert a.layer_for(info) == lid
+    after = layer.stat()
+    assert (after.st_atime_ns, after.st_mtime_ns, after.st_ctime_ns) == (
+        before.st_atime_ns, before.st_mtime_ns, before.st_ctime_ns), "warm layer timestamps changed"
+# Recency is not a collection policy: this old, still-indexed layer stays.
+with a.lock("repo"):
+    a.collect_layers()
+assert layer.is_dir()
+print("reused without a timestamp write")
+"""
+        self.assertEqual(self.run_command(sys.executable, "-B", "-c", script),
+                         "reused without a timestamp write\n")
 
     def test_layer_cache_verifies_archive(self):
         for name in ("alpha", "beta"):

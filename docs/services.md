@@ -28,7 +28,7 @@ Choose the command for the change you want:
 | --- | --- |
 | Start or stop it now, without changing the boot setting | `doas service start sshd` or `doas service stop sshd` |
 | Start it at boot, without starting it now | `doas service enable sshd` |
-| Remove it from startup, without stopping it now | `doas service disable sshd` |
+| Remove its boot link, without stopping it now | `doas service disable sshd` |
 | Enable it at boot and start it now | `doas service enable --now sshd` |
 | Disable it at boot and stop it now | `doas service disable --now sshd` |
 | Restart it, or start it if stopped | `doas service restart sshd` |
@@ -38,6 +38,26 @@ With `--now`, the boot setting is handled first. A failure does not undo boot
 setting changes that have already succeeded. After a failed command, use
 `service list` to check the **AT BOOT** column before retrying. The name-first
 form also works, for example `doas service sshd restart`.
+
+**AT BOOT** shows whether a service has its own boot link. A `-` does not
+prevent dinit from starting it as a dependency. For example, `iwd` requires
+`dbus`, so enabling `iwd` can start `dbus` at boot even without a link for
+`dbus` itself.
+
+### Check the firewall before changing it
+
+Installing or upgrading `nftables` does not change whether its service starts
+at boot. Use `doas service list` to check **AT BOOT**. Its **STATE** can be
+`done`: this is a scripted service that loads rules and exits, not a running
+daemon. To inspect the rules the kernel is using now, including any loaded
+separately, run `doas nft list ruleset`.
+
+Read `/etc/nftables.conf` before starting or restarting the service. The
+shipped file replaces the whole ruleset and does not allow new incoming SSH
+connections from other computers. Stopping the service flushes the entire
+ruleset, including rules loaded separately. If you manage the machine over
+SSH, arrange console access before changing the rules or rebooting with a
+changed configuration.
 
 ## How the system starts
 
@@ -51,8 +71,10 @@ form also works, for example `doas service sshd restart`.
    `/etc/crypttab` and swap, `tmpfiles` creates volatile files. `modules`,
    `sysctl`, `hostname`, `hwclock`, `random-seed`, `loopback`, `vconsole` and
    `syslogd` do what their names say.
-3. `network` starts the enabled network managers (`dhcpcd`, `iwd`).
-4. `services` starts everything enabled in `/etc/dinit.d/boot.d`.
+3. `network` waits for the services linked in `/etc/dinit.d/network.d`,
+   such as `dhcpcd` when enabled. An IP address may arrive later.
+4. `services` starts the services linked in `/etc/dinit.d/boot.d`. Enabling
+   `iwd` puts its link here; its service file still orders it before `network`.
 5. `login` starts the login prompts on tty1 to tty6, the graphical login if it is
    installed, and prompts on serial lines named by `console=ttyS0` and the like on
    the kernel command line.
@@ -72,8 +94,9 @@ words on the kernel command line help too (press `e` in the boot menu):
 | `single` | a root shell before the services start; leave it to go on |
 | `text` | no graphical login this time |
 | `fastboot` | no file system checks |
-| `forcefsck` | a full check of the root file system |
-| `nomodules` | ignore `modules-load.d` |
+| `forcefsck` | force an ext2, ext3 or ext4 root file system check (when a check would otherwise run) |
+| `nomodules` | skip boot-time loading from `modules-load.d` and `modules-load=` |
+| `modules-load=foo,bar` | also load the named, comma-separated modules at boot, unless `nomodules` is set |
 | `break` | a shell in the initramfs (`break=mount`, `break=init`: later) |
 
 ## Settings read during boot
@@ -86,11 +109,15 @@ words on the kernel command line help too (press `e` in the boot menu):
 | `/etc/locale.conf` | `LANG` for login shells |
 | `/etc/modules-load.d/*.conf` | modules to load, one per line |
 | `/etc/modprobe.d/*.conf` | module options and blacklists |
-| `/etc/sysctl.d/*.conf` | kernel settings, `key = value` |
+| `/etc/sysctl.d/*.conf`, `/etc/sysctl.conf` | kernel settings, `key = value` |
 | `/etc/tmpfiles.d/*.conf` | files to create at boot |
 | `/etc/syslog.conf`, `/etc/syslog.d` | where messages go |
 
-A file in `/etc` replaces the file of the same name in `/usr/lib`.
+For `modules-load.d`, `sysctl.d` and `tmpfiles.d`, boot reads one `.conf`
+file of each name. The search order is `/etc`, `/run`, then `/usr/lib`.
+The selected files are processed in filename order, regardless of their
+directory. If readable, `/etc/sysctl.conf` is applied last, so it can override
+settings from `sysctl.d`.
 
 ## Writing a service
 

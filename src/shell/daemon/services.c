@@ -77,13 +77,14 @@ gboolean service_enabled(const char *name)
 	return g_hash_table_contains(set, name);
 }
 
-/* "[{+}     ] sshd (pid: 12)", see dinitctl(8) */
+/* dinitctl puts the active mark in brackets for an explicit start:
+ * "[[+]     ] sshd (pid: 12)" as well as "[{+}     ] sshd (pid: 12)". */
 static GHashTable *parse_states(const char *out)
 {
 	GHashTable *h = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	g_auto(GStrv) lines = g_strsplit(out, "\n", -1);
 	for (char **l = lines; *l; l++) {
-		char *end = strchr(*l, ']');
+		char *end = strrchr(*l, ']');
 		if (**l != '[' || !end || end[1] != ' ')
 			continue;
 		*end = 0;
@@ -118,6 +119,12 @@ static void listed(gboolean ok, const char *out, const char *err, gpointer user)
 	g_hash_table_iter_init(&it, on);
 	while (g_hash_table_iter_next(&it, &k, NULL))
 		if (valid_service_name(k))
+			g_hash_table_add(names, g_strdup(k));
+	/* A template instance started on demand, such as a serial login,
+	 * has neither a file under its own name nor a link in a boot directory. */
+	g_hash_table_iter_init(&it, states);
+	while (g_hash_table_iter_next(&it, &k, NULL))
+		if (strchr(k, '@') && valid_service_name(k))
 			g_hash_table_add(names, g_strdup(k));
 	g_autoptr(GPtrArray) sorted = g_ptr_array_new();
 	g_hash_table_iter_init(&it, names);

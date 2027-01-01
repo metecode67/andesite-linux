@@ -1,12 +1,12 @@
 name=bzip2
 version=1.0.8
-release=1
+release=5
 summary="Block-sorting file compressor"
 url="https://sourceware.org/bzip2/"
 license="bzip2-1.0.6"
 sources=("https://sourceware.org/pub/bzip2/bzip2-$version.tar.gz")
 sha256=("ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269")
-depends=(musl)
+depends=(musl bash coreutils diffutils grep sed less)
 
 prepare() {
 	sed -i 's/^CFLAGS=.*/CFLAGS+= -D_FILE_OFFSET_BITS=64/' Makefile
@@ -17,11 +17,26 @@ build() {
 	make clean # leaves the shared library
 	make bzip2 bzip2recover libbz2.a
 }
-check() { make test; }
+check() {
+	make test
+	sh "$RECIPE/test-bzdiff-status.sh"
+	sh "$RECIPE/test-bzmore-pager.sh"
+}
 package() {
 	make PREFIX="$PKG/usr" install
 	rm -rf "$PKG/usr/man" "$PKG"/usr/bin/bz{cmp,egrep,fgrep,less}
-	install -Dm644 -t "$PKG/usr/share/man/man1" bzip2.1 bzdiff.1 bzgrep.1 bzmore.1
+	local man="$PKG/usr/share/man/man1" alias
+	install -Dm644 -t "$man" bzip2.1 bzdiff.1 bzgrep.1 bzmore.1
+	# Keep the alias pages dropped with upstream's /usr/man. mkpkg also
+	# compresses the relative symlink targets when it compresses the pages.
+	for alias in bunzip2 bzcat bzip2recover; do
+		ln -s bzip2.1 "$man/$alias.1"
+	done
+	for alias in bzegrep bzfgrep; do
+		ln -s bzgrep.1 "$man/$alias.1"
+	done
+	ln -s bzdiff.1 "$man/bzcmp.1"
+	ln -s bzmore.1 "$man/bzless.1"
 	install -m755 "libbz2.so.$version" "$PKG/usr/lib/"
 	ln -s "libbz2.so.$version" "$PKG/usr/lib/libbz2.so.1.0"
 	ln -s "libbz2.so.$version" "$PKG/usr/lib/libbz2.so.1"

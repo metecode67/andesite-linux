@@ -1,6 +1,6 @@
 name=ncurses
 version=6.6
-release=1
+release=2
 summary="Terminal handling library with wide character support, and terminfo"
 url="https://invisible-island.net/ncurses/"
 license="MIT"
@@ -18,16 +18,40 @@ build() {
 		--with-manpage-format=normal --enable-sp-funcs --enable-symlinks
 	make
 }
+check() (
+	PKG=$(mktemp -d)
+	trap 'rm -rf -- "$PKG"' EXIT
+	package
+	local lib
+	for lib in ncurses ncurses++ form panel menu; do
+		test "$(readlink "$PKG/usr/lib/lib$lib.a")" = "lib${lib}w.a"
+	done
+	for lib in curses tinfo; do
+		test "$(readlink "$PKG/usr/lib/lib$lib.a")" = libncursesw.a
+	done
+	export TERMINFO="$PKG/usr/share/terminfo"
+	for lib in ncurses curses tinfo; do
+		"${CC:-cc}" $CFLAGS -static -I"$PKG/usr/include" -L"$PKG/usr/lib" \
+			"$RECIPE/test-static.c" -lform -lmenu -lpanel "-l$lib" $LDFLAGS -o "$PKG/test-static"
+		"$PKG/test-static"
+	done
+	"${CXX:-c++}" $CXXFLAGS -static -I"$PKG/usr/include" -L"$PKG/usr/lib" \
+		"$RECIPE/test-static.cc" -lncurses++ -lform -lmenu -lpanel -lncurses $LDFLAGS -o "$PKG/test-static-cxx"
+	"$PKG/test-static-cxx"
+)
+
 package() {
 	local lib
 	make DESTDIR="$PKG" install
 	# The wide library serves everybody; programs asking for the old names get it.
 	for lib in ncurses ncurses++ form panel menu; do
 		echo "INPUT(-l${lib}w)" >"$PKG/usr/lib/lib$lib.so"
+		ln -sf "lib${lib}w.a" "$PKG/usr/lib/lib$lib.a"
 		ln -sf "${lib}w.pc" "$PKG/usr/lib/pkgconfig/$lib.pc"
 	done
 	for lib in curses tinfo; do
 		echo "INPUT(-lncursesw)" >"$PKG/usr/lib/lib$lib.so"
+		ln -sf libncursesw.a "$PKG/usr/lib/lib$lib.a"
 	done
 	ln -s ncursesw.pc "$PKG/usr/lib/pkgconfig/tinfo.pc"
 	# Everything a rescue shell needs also works with /usr/share missing.

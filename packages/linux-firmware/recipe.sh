@@ -1,6 +1,6 @@
 name=linux-firmware
 version=20261224
-release=2
+release=7
 summary="Firmware for wireless, Bluetooth, network, sound and storage devices"
 url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
 license="custom: redistributable, see WHENCE"
@@ -14,6 +14,26 @@ summary_linux_firmware_nvidia="Firmware for NVIDIA graphics (nouveau)"
 summary_linux_firmware_server="Firmware for server network and storage adapters"
 options=(nostrip)
 
+# Resolve a WHENCE link target relative to the link's path, without touching
+# the file system: "intel/ipu3-fw.bin" + "ipu/x.bin" -> "intel/ipu/x.bin".
+resolve_link() { # link-path target
+	local link=$1 target=$2 path part
+	local -a parts=()
+	case $target in
+		/*) path=${target#/} ;;
+		*) if [[ $link == */* ]]; then path="${link%/*}/$target"; else path=$target; fi ;;
+	esac
+	local IFS=/
+	for part in $path; do
+		case $part in
+			''|.) ;;
+			..) if ((${#parts[@]})); then unset 'parts[${#parts[@]}-1]'; fi ;;
+			*) parts+=("$part") ;;
+		esac
+	done
+	printf '%s\n' "${parts[*]}"
+}
+
 # Which package a file belongs to. Firmware for boards that a PC cannot have
 # (Arm and network switch chips) is left out.
 class() {
@@ -23,6 +43,11 @@ class() {
 	nvidia/*) echo nvidia ;;
 	mellanox/*|liquidio/*|cxgb*|qed/*|bnx2x/*|bnx2x-*|netronome/*|ql2*|phanfw.bin|ct*fw-*|cbfw-*|myri10ge*|\
 	intel/ice/*|intel/qat/*|qat_*|vxge/*|hfi1*|slicoss/*|sxg/*|acenic/*|tehuti/*|qlogic/*|cavium/*|airoha/*) echo server ;;
+	# Audio amplifier firmware used by x86 laptops; the other ti/ files are
+	# for ARM boards.
+	ti/audio/*) echo main ;;
+	# Targets of the Intel sensor hub aliases in intel/ish/ on x86 laptops.
+	LENOVO/ish/*|dell/ish/*) echo main ;;
 	mrvl/prestera/*|mrvl/cpt*|qcom/*|dpaa2/*|ti/*|ti-keystone/*|amlogic/*|arm/*|nxp/*|imx/*|cnm/*|s5p-*|r8a77*|\
 	rcar*|meson/*|rockchip/*|powervr/*|ueagle*|inside-secure/*|mediatek/mt8*|mediatek/sof*|mediatek/mt79[0-9]*soc*|\
 	mediatek/mt798*|mediatek/mt7996/*|mediatek/mt7988*|mediatek/mt7622*|ath10k/WCN3990/*|ath10k/QCA4019/*|ath11k/IPQ*|ath12k/IPQ*|ath11k/QCN*|\
@@ -33,7 +58,7 @@ class() {
 }
 
 package() {
-	local fw="$PKG/usr/lib/firmware" kind path target f c work="$SRC/list"
+	local fw="$PKG/usr/lib/firmware" kind path target resolved suffix f c work="$SRC/list"
 	mkdir -p "$fw"
 	: >"$work"
 	# WHENCE describes every file: "File: name", "RawFile: name" and
@@ -42,13 +67,20 @@ package() {
 	sed -n 's/^\(File\|RawFile\|Link\): */\1\t/p' WHENCE | tr -d '"' |
 	sed -e 's/\\ / /g' -e '/^Link\t/s/[[:blank:]]\+->[[:blank:]]\+/ -> /' | sort -u |
 	while IFS=$'\t' read -r kind path; do
-		if [ "$kind" = Link ]; then target=${path#* -> } path=${path%% -> *}; fi
+		if [ "$kind" = Link ]; then
+			target=${path#* -> } path=${path%% -> *}
+			resolved=$(resolve_link "$path" "$target")
+			[ "$(class "$resolved")" != skip ] || continue
+		fi
 		c=$(class "$path")
 		[ "$c" != skip ] || continue
 		[ "$kind" = Link ] || [ -f "$path" ] || continue
 		mkdir -p "$fw/$(dirname "$path")"
 		case $kind in
-		Link)	ln -sf "$target.zst" "$fw/$path.zst" ;;
+		Link)	# Only the payload files are compressed, not their directories.
+			suffix=.zst
+			[ ! -d "$resolved" ] || suffix=
+			ln -sf "$target$suffix" "$fw/$path$suffix" ;;
 		RawFile) install -m 644 "$path" "$fw/$path" ;;
 		File)	case $path in
 			amd-ucode/*) install -m 644 "$path" "$fw/$path" ;;
@@ -57,7 +89,7 @@ package() {
 		esac
 	done
 	# The kernel reads zstd-compressed firmware.
-	xargs -0 -P "$JOBS" -n 20 sh -c 'fw=$1; shift; for f; do zstd -q -19 "$f" -o "$fw/$f.zst"; done' sh "$fw" <"$work"
+	xargs -0 -P "$JOBS" -n 20 sh -ec 'fw=$1; shift; for f; do zstd -q -19 "$f" -o "$fw/$f.zst"; done' sh "$fw" <"$work"
 	# Drop links to files that were left out.
 	find "$fw" -xtype l -delete
 	find "$fw" -xtype l -delete
@@ -66,10 +98,16 @@ package() {
 }
 
 move() { # package class
-	local f p from="$PKG/usr/lib/firmware" to="$SUBPKG/usr/lib/firmware"
+	local f p c target from="$PKG/usr/lib/firmware" to="$SUBPKG/usr/lib/firmware"
 	(cd "$from" && find . ! -type d) | while IFS= read -r f; do
 		p=${f#./}
-		[ "$(class "${p%.zst}")" = "$1" ] || continue
+		if [ -L "$from/$p" ]; then
+			target=$(readlink "$from/$p") || continue
+			c=$(class "$(resolve_link "${p%.zst}" "${target%.zst}")")
+		else
+			c=$(class "${p%.zst}")
+		fi
+		[ "$c" = "$1" ] || continue
 		mkdir -p "$to/$(dirname "$p")"
 		mv "$from/$p" "$to/$p"
 	done

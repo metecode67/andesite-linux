@@ -9,8 +9,25 @@ if sqlite.found()
 endif
 if webkit.found() and sqlite.found()
   browser_res = gnome.compile_resources('browser-resources', 'browser.gresource.xml', c_name: 'browser')
-  executable('andesite-browser',
+  browser_exe = executable('andesite-browser',
     'address.c', 'downloads.c', 'library.c', 'main.c', 'prefs.c', 'store.c', 'tab.c', 'window.c', browser_res,
     dependencies: [andesite_dep, webkit, sqlite], install: true)
   install_data('org.andesite.Browser.desktop', install_dir: get_option('datadir') / 'applications')
+  if desktop_tests
+    prefs_ui_test = executable('test-browser-prefs-ui', 'test-prefs-ui.c', 'prefs.c', 'tab.c', 'address.c',
+      include_directories: include_directories('../lib'),
+      dependencies: [gio, gtk, adw, webkit],
+      link_args: ['-Wl,--wrap=g_app_info_get_default_for_uri_scheme', '-Wl,--wrap=g_app_info_get_default_for_type',
+                  '-Wl,--wrap=g_app_info_set_as_default_for_type', '-Wl,--wrap=g_desktop_app_info_new',
+                  '-Wl,--wrap=g_app_info_get_default_for_uri_scheme_async',
+                  '-Wl,--wrap=g_app_info_launch_uris_async', '-Wl,--wrap=g_app_info_launch_uris'])
+    test('browser prefs multiple windows', test_session, args: [prefs_ui_test, 'multi'])
+    test('browser prefs closing initiating window', test_session, args: [prefs_ui_test, 'close-origin'])
+    test('browser prefs closing last window', test_session, args: [prefs_ui_test, 'quit'])
+    test('browser external links', test_session, args: [prefs_ui_test, 'external'])
+    test('open file', test_session,
+         args: ['python3', meson.current_source_dir() / 'test-open-file.py', browser_exe],
+         env: ['GSETTINGS_SCHEMA_DIR=' + (meson.project_build_root() / 'data')],
+         timeout: 60)
+  endif
 endif

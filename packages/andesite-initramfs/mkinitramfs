@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # shellcheck disable=SC1007,SC1010,SC1091,SC2034,SC2046,SC2054,SC3013
 # mkinitramfs: build the initial RAM file system.
 set -eu
@@ -42,7 +42,13 @@ out=${out:-/boot/initramfs-$kver.img}
 [ -x /usr/bin/busybox ] || die "busybox is missing"
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/mkinitramfs.XXXXXX")
-trap 'rm -rf "${T:?}"; rm -f "$out.new"' EXIT
+new=
+cleanup() {
+	# Attempt both cleanups even if the destination became unavailable.
+	[ -z "$new" ] || rm -f -- "$new" || :
+	rm -rf "${T:?}"
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 R=$T/root
 mkdir -p "$R/bin" "$R/dev" "$R/etc" "$R/proc" "$R/sys" "$R/run" "$R/root" "$R/tmp" "$R/usr/lib/modules/$kver"
@@ -160,9 +166,13 @@ echo "MODULES_LOAD=\"$MODULES_LOAD\"" >"$R/etc/initramfs.conf"
 cp /usr/lib/os-release "$R/etc/initrd-release" 2>/dev/null || :
 
 # --- archive, with fixed times for a reproducible result
-find "$R" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-0}" {} +
-(cd "$R" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) |
-	zstd -q -T0 "-$COMPRESS_LEVEL" >"$T/main.zst" || die "cannot compress the initramfs"
+# Create a private output on the destination file system. This avoids keeping
+# another full compressed archive in TMPDIR (normally /tmp, a tmpfs) and
+# ensures simultaneous generators cannot overwrite each other's partial images.
+# Do not replace the existing image until every archive stage succeeded.
+set -o pipefail
+new=$(mktemp -- "$out.new.XXXXXX") || die "cannot create the temporary initramfs"
+chmod 600 -- "$new"
 
 # Processor microcode comes first, uncompressed, where the kernel looks early.
 E=$T/early
@@ -174,11 +184,18 @@ if [ "$MICROCODE" = yes ]; then
 	if ls $fw/intel-ucode/* >/dev/null 2>&1; then cat $fw/intel-ucode/* >"$U/GenuineIntel.bin"; fi
 	if [ -n "$(ls "$U")" ]; then
 		find "$E" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-0}" {} +
-		(cd "$E" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) >"$T/early.cpio"
+		(cd "$E" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) >"$T/early.cpio" || die "cannot create the microcode archive"
 	fi
 fi
-[ -e "$T/early.cpio" ] || : >"$T/early.cpio"
-cat "$T/early.cpio" "$T/main.zst" >"$out.new" || die "cannot write $out"
-chmod 600 "$out.new"
-mv "$out.new" "$out"
+if [ -e "$T/early.cpio" ]; then
+	cat "$T/early.cpio" >"$new" || die "cannot write $out"
+fi
+
+# A successful compressor does not imply that find/sort/cpio produced a
+# complete archive. Check the whole pipeline before replacing the old image.
+find "$R" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-0}" {} +
+(cd "$R" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) |
+	zstd -q -T0 "-$COMPRESS_LEVEL" >>"$new" || die "cannot create the initramfs archive"
+mv -fT --no-copy -- "$new" "$out"
+new=
 echo "$out: $(($(wc -c <"$out") / 1024)) KiB, $(wc -l <"$T/paths") modules"

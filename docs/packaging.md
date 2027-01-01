@@ -2,10 +2,14 @@
 
 A package is a directory `packages/<name>/` with a `recipe.sh`. The format is
 defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with it.
+Run commands from the repository root. Paths under `build/` refer to the default
+build directory; if you export `ANDESITE_BUILD`, keep that same directory for
+all steps, including when running as root (see [building.md](building.md)).
 
 ## A new package
 
-1. Write the recipe:
+1. Write the recipe. Here is the [GNU which recipe](../packages/which/recipe.sh)
+   with its checksum left for the next step:
 
    ```sh
    name=which
@@ -19,13 +23,15 @@ defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with i
    depends=(musl)
 
    build() {
-   	./configure --prefix=/usr
-   	make
+       # which 2.26 has a pre-C23 getopt declaration on musl.
+       ./configure --prefix=/usr CFLAGS="$CFLAGS -std=gnu17"
+       make
    }
    package() { make DESTDIR="$PKG" install; }
    ```
 
-2. `tools/fetch --hash which` downloads the source and prints the `sha256` line.
+2. Choose a distinct [source cache name](#sources) first. `tools/fetch --hash which`
+   fetches the source (or uses the cached copy) and prints the `sha256` line.
    Compare it with the checksum or signature upstream publishes, then paste it.
    For archives that GitLab generates (`/-/archive/`) the line says `content:…`: it pins
    the files in the archive, because the server packs them differently from time to time.
@@ -33,13 +39,32 @@ defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with i
 4. `tools/mkpkg --check which` builds it (as root), running `check()` if the
    recipe defines one and does not set `options=(nocheck)`. The log is
    `build/logs/which.log`; heed the warnings.
-5. Look at the result: `tar -I zstd -tvf build/repo/which-*.qpk`, and try it:
+5. Inspect the package in the selected build directory:
 
    ```sh
-   mkdir /tmp/r
-   build/host/bin/quarry --root /tmp/r --repo build/repo --key keys/andesite.pub install bash which
-   chroot /tmp/r which sh
+   builddir=${ANDESITE_BUILD:-build}
+   tar -I zstd -tvf "$builddir"/repo/which-*.qpk
    ```
+
+   To try the installed executable, the signed local repository must also have
+   `andesite-base`, `bash` and their dependencies. Bash supplies `sh`;
+   `andesite-base` supplies the `/lib -> usr/lib` link that lets the kernel
+   find musl's loader. Use a fresh directory on a filesystem that allows
+   execution:
+
+   ```sh
+   builddir=${ANDESITE_BUILD:-build}
+   testroot=$(mktemp -d) &&
+     "$builddir/host/bin/quarry" --root "$testroot" --repo "$builddir/repo" --key keys/andesite.pub \
+       --no-scripts install andesite-base bash which &&
+     unshare --user --map-root-user chroot "$testroot" /usr/bin/which sh
+   ```
+
+   The last command prints the path to `sh` in the test root. If the host
+   does not allow unprivileged user namespaces, run the final `chroot` as
+   root on a disposable build VM instead. This tests only the installed
+   files: `--no-scripts` skips install scripts and triggers. Do not use the
+   temporary tree as an installed system.
 
 When you change a recipe without a new version, raise `release`; otherwise
 installed systems do not see an upgrade.
@@ -52,6 +77,32 @@ installed systems do not see an upgrade.
 | `foo-1.0.tar.gz::https://…/v1.0.tar.gz` | the same, saved under a clear name |
 | `foo.conf` | a file beside the recipe, copied to `$SRC` |
 | `tree::src/quarry` | a file or directory of this repository, copied to `$SRC/<name>`; a directory source becomes the working directory unless an earlier archive set it |
+
+Remote sources share the same `build/sources` directory across all recipes. Give
+archives with different contents distinct cache filenames using `NAME::URL`,
+even if their upstream URLs are different. Do this **before** `tools/fetch --hash`:
+it reuses an existing file by name and could otherwise print the checksum of a
+different project's archive. `tools/lint foo` checks `foo`'s remote filenames
+against other recipes as well as within `foo`, and reports conflicting pinned
+checksums. The same name and checksum may be shared deliberately. Recipe-local
+files and `tree::` sources are not part of this cache.
+
+Cached archives must be regular files. Links to regular files work too. If a
+directory, pipe or device occupies an archive's name, `tools/fetch` stops and
+leaves it in place. Check the path before moving it or changing the recipe.
+
+For an existing pinned recipe, retry a failed source download with
+`tools/fetch PACKAGE` (replace `PACKAGE` with the recipe name). This verifies
+against the recipe's pins and reuses valid cached archives. A
+`<cache-name>.mismatch` file contains rejected source data kept for diagnosis,
+not an accepted cache entry; do not rename it back to the archive's cache name.
+`content:unreadable` means the normalized archive content hash could not be
+calculated. A timeout or checksum mismatch is not a reason to change the pin.
+
+Use `tools/fetch --hash PACKAGE` only to calculate a candidate checksum for a
+new recipe or a deliberate source update whose upstream source you have
+independently verified. It skips verification against the recipe's existing
+pins; do not use it to accept a failed verification.
 
 `*.patch` files beside the recipe are applied in order with `-p1`. Start each
 with a line on what it does and where it comes from.
@@ -74,6 +125,11 @@ A bare `provides=(runtime)` satisfies only unversioned requests.
 `provides=(runtime=2.1)` satisfies the example even if the provider has
 a different version of its own. Use `tools/buildall -n <name>` to see which
 recipes will build.
+
+When breaking a build cycle, `tools/buildall` can start a recipe before a
+package in `depends` is ready. If the build needs that package even during
+bootstrap, list it in `makedepends` too. For example, `less` links against
+`ncurses` and its configure script needs the terminal library to run.
 
 ## What mkpkg does
 
@@ -119,7 +175,7 @@ under `ANDESITE_BUILD`. The default uses the regular work directory.
 | `-v`, `--verbose` | show the build output (it is always logged to `build/logs/<name>.log`) |
 | `--check` | run `check()` (unless `options=(nocheck)`) |
 | `--keep` | keep the work directory and any separate overlay directory |
-| `--shell` | a shell in the build root; `bash /build/meta/driver.sh` runs the build |
+| `--shell` | a shell in the build root; `bash /build/meta/driver.sh` runs the build (not available for metapackages) |
 | `--seed` | build on the stage1 seed even if `base-devel` is packaged |
 | `--if-needed` | do nothing if the recipe is already built |
 | `--ignore-missing` | go on without dependencies that are not built yet |
@@ -130,7 +186,9 @@ under `ANDESITE_BUILD`. The default uses the regular work directory.
 
 `tools/buildall` builds everything that is not up to date, in dependency order
 and several at once (two by default); `tools/buildall andesite-shell` builds
-that recipe and all it needs; `-n`/`--dry-run` only shows the plan. `-p N` builds
+that recipe and all it needs; `-n`/`--dry-run` only shows the plan. When several
+targets are named, earlier targets and their prerequisites have priority,
+including when named by a subpackage or a versioned virtual provide. `-p N` builds
 N packages at once, `-l LOAD` starts no further package above that load average,
 `--check` rebuilds all selected packages and runs `check()`, `--time-limit
 MINUTES` starts no further package after that time and exits with status 3 if
@@ -144,6 +202,11 @@ lists existing packages whose recipe or source tree changed without a higher
 version or release.
 `tools/mkrepo --check` lists packages with unmet dependencies or needed
 libraries, and conflicts between file owners that do not declare a conflict.
+
+Keep the previous `andesite.db` when rebuilding a repository. If its contents
+change, the next serial is the current Unix time in seconds or the previous
+serial plus one, whichever is greater. This lets clients accept updates even
+after a clock correction. An unchanged index keeps its serial.
 
 ## Install scripts
 

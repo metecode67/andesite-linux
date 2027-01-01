@@ -1,12 +1,12 @@
 name=openssh
 version=10.7p2
-release=3
+release=4
 summary="SSH client, server and tools"
 url="https://www.openssh.com/portable.html"
 license="BSD-2-Clause"
 sources=("https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-$version.tar.gz" sshd sshd-keys)
 sha256=("16f91007ae0b9730bafaa2d5f2ecf085e03e815d2c4283c325b4bfbb20d12460")
-depends=(musl openssl zlib andesite-base)
+depends=(musl openssl zlib bash coreutils grep sed andesite-base)
 makedepends=(linux-headers)
 conffiles=(/etc/ssh/moduli /etc/ssh/ssh_config /etc/ssh/sshd_config)
 

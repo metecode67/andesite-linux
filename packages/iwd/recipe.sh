@@ -1,12 +1,12 @@
 name=iwd
 version=3.12
-release=1
+release=2
 summary="Wireless daemon with the interactive client iwctl"
 url="https://iwd.wiki.kernel.org/"
 license="LGPL-2.1-or-later"
 sources=("https://cdn.kernel.org/pub/linux/network/wireless/iwd-$version.tar.xz" main.conf iwd.service)
 sha256=("d89a5e45c7180170e19be828f9e944a768c593758094fc57a358d0e7c4cb1a49")
-depends=(musl readline dbus wireless-regdb andesite-base)
+depends=(musl readline dbus wireless-regdb dhcpcd andesite-base)
 makedepends=(pkgconf linux-headers)
 conffiles=(/etc/iwd/main.conf)
 

@@ -3,47 +3,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static Proc *proc(int pid, guint64 start, guint64 ticks)
-{
-  Proc *p = g_new0(Proc, 1);
-  p->pid = pid;
-  p->start = start;
-  p->ticks = ticks;
-  return p;
-}
-
-static void test_diff(void)
-{
-  GPtrArray *now = g_ptr_array_new_with_free_func((GDestroyNotify)proc_free);
-  GHashTable *old = g_hash_table_new_full(NULL, NULL, NULL, (GDestroyNotify)proc_free);
-  Proc *a = proc(1, 10, 150), *b = proc(2, 20, 1000), *c = proc(3, 30, 200), *d = proc(4, 40, 50);
-  g_ptr_array_add(now, a);
-  g_ptr_array_add(now, b);
-  g_ptr_array_add(now, c);
-  g_ptr_array_add(now, d);
-  Proc *before1 = proc(1, 10, 100), *before2 = proc(2, 20, 100), *before3 = proc(3, 29, 100);
-  /* pid 4 is new */
-  g_hash_table_insert(old, GINT_TO_POINTER(1), before1);
-  g_hash_table_insert(old, GINT_TO_POINTER(2), before2);
-  g_hash_table_insert(old, GINT_TO_POINTER(3), before3);
-
-  procs_diff(now, old, 200);
-  g_assert_cmpfloat_with_epsilon(a->cpu, 25.0, 1e-9); /* 50 / 200 */
-  g_assert_cmpfloat(b->cpu, ==, 100.0);              /* clamped */
-  g_assert_cmpfloat(c->cpu, ==, 0.0);                /* recycled PID */
-  g_assert_cmpfloat(d->cpu, ==, 0.0);                /* no previous sample */
-
-  /* No machine ticks must not divide by zero or invent usage. */
-  Proc *e = proc(5, 50, 300), *before5 = proc(5, 50, 100);
-  g_ptr_array_add(now, e);
-  g_hash_table_insert(old, GINT_TO_POINTER(5), before5);
-  procs_diff(now, old, 0);
-  g_assert_cmpfloat(e->cpu, ==, 0.0);
-
-  g_hash_table_unref(old);
-  g_ptr_array_unref(now);
-}
-
 static void test_live(void)
 {
   Proc *self = proc_read((int)getpid());
@@ -99,7 +58,6 @@ static void test_machine(void)
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
-  g_test_add_func("/procs/diff", test_diff);
   g_test_add_func("/procs/live", test_live);
   g_test_add_func("/procs/machine", test_machine);
   return g_test_run();

@@ -28,6 +28,7 @@ typedef struct {
 	const char *next;               /* label of the button; NULL: "Next"; "": no buttons */
 	gboolean destructive;
 	gboolean no_back;
+	gboolean block_close;           /* keep the window open while this page works */
 } FlowPage;
 
 struct _Flow {
@@ -45,6 +46,7 @@ Flow *flow_new(GtkApplication *app, const FlowPage *pages, guint n, gboolean ass
 void  flow_go(Flow *flow, guint page);
 void  flow_next(Flow *flow);
 void  flow_set_ready(Flow *flow, gboolean ready);
+gboolean flow_close_request(GtkWindow *window, Flow *flow);
 void  flow_alert(Flow *flow, const char *title, const char *text);
 
 /* Pages. */

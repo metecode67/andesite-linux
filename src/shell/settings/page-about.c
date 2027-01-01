@@ -15,17 +15,59 @@ static void set_title(gpointer label)
     gtk_label_set_label(label, text);
 }
 
-static void set_name(gpointer row)
+/* AdwEntryRow delegates keyboard focus to its child GtkText. */
+static gboolean name_has_focus(GtkWidget *row)
+{
+    return (gtk_widget_get_state_flags(row) & GTK_STATE_FLAG_FOCUS_WITHIN) != 0;
+}
+
+static void show_name(GtkWidget *row, gboolean force)
 {
     g_autofree char *name = andesite_get_string("Host", "Hostname", "");
-    if (!gtk_widget_has_focus(row))
-        gtk_editable_set_text(row, name);
+    if (force || !name_has_focus(row))
+        gtk_editable_set_text(GTK_EDITABLE(row), name);
+}
+
+static void set_name(gpointer row)
+{
+    show_name(row, FALSE);
+}
+
+static gboolean resync_name(gpointer data)
+{
+    GtkWidget *row = data;
+    if (!g_object_get_data(G_OBJECT(row), "sending") && !name_has_focus(row))
+        show_name(row, TRUE);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_name_state(GtkWidget *row, GtkStateFlags previous, gpointer data)
+{
+    if ((previous & GTK_STATE_FLAG_FOCUS_WITHIN) && !name_has_focus(row))
+        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, resync_name, g_object_ref(row), g_object_unref);
+}
+
+static void on_name_called(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GtkWidget) row = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    g_object_set_data(G_OBJECT(row), "sending", NULL);
+    if (reply)
+        return;
+    g_autofree char *text = andesite_error_text(error);
+    if (text)
+        andesite_toast(row, "%s", text);
+    show_name(row, TRUE);
 }
 
 static void on_name(AdwEntryRow *row, gpointer data)
 {
-    andesite_run(GTK_WIDGET(row), "Host", "SetHostname", g_variant_new("(s)", gtk_editable_get_text(GTK_EDITABLE(row))),
-                 "Rename this device");
+    if (g_object_get_data(G_OBJECT(row), "sending"))
+        return;
+    g_object_set_data(G_OBJECT(row), "sending", GINT_TO_POINTER(1));
+    andesite_call("Host", "SetHostname", g_variant_new("(s)", gtk_editable_get_text(GTK_EDITABLE(row))),
+                  "Rename this device", NULL, on_name_called, g_object_ref(row));
 }
 
 static void on_copy(GtkButton *button, gpointer page)
@@ -61,6 +103,7 @@ GtkWidget *page_about_new(void)
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(name), "Device name");
     adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(name), TRUE);
     g_signal_connect(name, "apply", G_CALLBACK(on_name), NULL);
+    g_signal_connect(name, "state-flags-changed", G_CALLBACK(on_name_state), NULL);
     adw_preferences_group_add(device, name);
     andesite_watch("Host", name, set_name, name);
     row_system_info(device, "Model", "Host", "Model");

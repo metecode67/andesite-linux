@@ -37,12 +37,12 @@ def drive_path(path):
 
 class VM:
     def __init__(self, work, name, uefi=False, iso=None, usb=None, disks=(), memory=2048, vga="virtio", log=print,
-                 extra=()):
+                 extra=(), *, cpus=2):
         self.dir = Path(work) / name
         self.dir.mkdir(parents=True, exist_ok=True)
         self.name, self.log = name, log
         self.buf = ""
-        cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", str(memory), "-smp", "2", "-display", "none", "-no-reboot",
+        cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", str(memory), "-smp", str(cpus), "-display", "none", "-no-reboot",
                # QEMU 8.2 emulates AVX2 gather loads wrongly now and then: Mesa's llvmpipe crashes, and with it pages with WebGL.
                "-cpu", "host" if KVM else "max,avx2=off", "-accel", "kvm" if KVM else "tcg,thread=multi",
                "-vga", vga,
@@ -77,6 +77,7 @@ class VM:
             (self.dir / "command").write_text(shlex.join(map(str, cmd)) + "\n")
             self.serial_log = resources.enter_context(open(self.dir / "serial.log", "ab"))
             self.err = resources.enter_context(open(self.dir / "qemu.err", "wb"))
+            self.launch_time = time.monotonic()
             self.proc = subprocess.Popen(list(map(str, cmd)), stdin=subprocess.DEVNULL, stdout=self.err, stderr=self.err)
             resources.callback(self._stop)
             self.ser = resources.enter_context(self._connect(ser))
@@ -91,7 +92,10 @@ class VM:
 
     def _qemu_err(self):
         try:
-            text = (self.dir / "qemu.err").read_text(errors="replace").strip()
+            with (self.dir / "qemu.err").open("rb") as log:
+                size = log.seek(0, os.SEEK_END)
+                log.seek(max(0, size - 2048))
+                text = log.read(2048).decode(errors="replace").strip()
         except OSError:
             text = ""
         return text[-500:] or "no output"
@@ -187,45 +191,113 @@ class VM:
         self.log(f"{self.name}: screenshot {path}")
         return path
 
+    def _screen(self, name):
+        """Read QEMU's binary PPM. The header length depends on the current video mode."""
+        path = self.dir / f"{name}.ppm"
+        try:
+            self.command("screendump", filename=str(path))
+            with path.open("rb") as f:
+                if f.readline(16) != b"P6\n":
+                    raise Failure(f"{self.name}: invalid screendump format")
+                size = re.fullmatch(rb"([0-9]+) ([0-9]+)\n", f.readline(64))
+                if not size or f.readline(16) != b"255\n":
+                    raise Failure(f"{self.name}: invalid screendump header")
+                w, h = map(int, size.groups())
+                pixels = f.read()
+                if not w or not h or len(pixels) != w * h * 3:
+                    raise Failure(f"{self.name}: incomplete screendump for {w}x{h}")
+                return w, h, pixels
+        finally:
+            path.unlink(missing_ok=True)
+
     def colors(self, name):
         """Number of different colours on the screen: a text console has few."""
-        path = self.dir / f"{name}.ppm"
-        self.command("screendump", filename=str(path))
-        time.sleep(0.3)
-        data = path.read_bytes()
-        path.unlink()
-        px = data[15:]
-        return len({px[i:i + 3] for i in range(0, len(px) - 3, 3 * 97)})
+        _, _, px = self._screen(name)
+        return self._sampled_colors(px)
 
-    def is_splash(self):
-        """The logo of the boot menu or the splash: orange, in the middle, at a known height."""
-        path = self.dir / "splash-probe.ppm"
-        self.command("screendump", filename=str(path))
-        data = path.read_bytes()
-        path.unlink()
-        w, h = map(int, data.split(None, 3)[1:3])
-        px = data[len(data) - w * h * 3:]
+    @staticmethod
+    def _sampled_colors(px):
+        return len({px[i:i + 3] for i in range(0, len(px), 3 * 97)})
+
+    def _text_console_frame(self):
+        """A visible, low-palette VT: check contrast and splash on one frame."""
+        frame = self._screen("console-probe")
+        _, _, px = frame
+        # Even a low-palette splash or boot-loader logo is not a console.
+        if self._splash_frame(*frame):
+            return None
+        palette = {}
+        for i in range(0, len(px), 3):
+            color = px[i:i + 3]
+            palette[color] = palette.get(color, 0) + 1
+            # Linux's virtual console uses at most 16 colours; the graphical
+            # splash has many more. Stop scanning as soon as it cannot be a VT.
+            if len(palette) > 16:
+                return None
+        background = max(palette, key=palette.get)
+        # Require visible foreground strokes, not a blank frame or a stray
+        # pixel. A real monochrome console may only have two colours.
+        contrast = sum(n for color, n in palette.items()
+                       if max(abs(a - b) for a, b in zip(color, background)) >= 64)
+        return frame if contrast >= 16 else None
+
+    def is_text_console(self):
+        return self._text_console_frame() is not None
+
+    def wait_text_console(self, name, timeout):
+        end = time.monotonic() + timeout * SLOW
+        while time.monotonic() < end:
+            if self.proc.poll() is not None:
+                raise Failure(f"{self.name}: the machine ended waiting for the text console")
+            frame = self._text_console_frame()
+            if frame is not None:
+                # Save the frame which met the visual predicate, not a second
+                # screendump that might show a different state.
+                w, h, px = frame
+                path = self.dir / f"{name}.ppm"
+                with path.open("wb") as f:
+                    f.write(f"P6\n{w} {h}\n255\n".encode("ascii"))
+                    f.write(px)
+                self.log(f"{self.name}: screenshot {path}")
+                return path
+            time.sleep(1)
+        self.screenshot(name + "-timeout")
+        raise Failure(f"{self.name}: the text console did not come back")
+
+    @staticmethod
+    def _splash_frame(w, h, px):
+        """The logo of the boot menu or splash, on an already captured frame."""
         for y in (h * 105 // 800, h * 268 // 800):
-            r, g, b = px[(y * w + w // 2) * 3:][:3]
+            offset = (y * w + w // 2) * 3
+            r, g, b = px[offset:offset + 3]
             if r > 200 and 100 < g < 170 and b < 100:
                 return True
         return False
 
+    def is_splash(self):
+        """The logo of the boot menu or the splash: orange, in the middle, at a known height."""
+        return self._splash_frame(*self._screen("splash-probe"))
+
     def accent_at(self, x, y):
         """Is there something in the accent colour of the desktop at this place of the 1280x800 screen?"""
-        path = self.dir / "accent-probe.ppm"
-        self.command("screendump", filename=str(path))
-        data = path.read_bytes()
-        path.unlink()
-        r, g, b = data[len(data) - 1280 * 800 * 3:][((y + 14) * 1280 + x) * 3:][:3]
+        w, h, px = self._screen("accent-probe")
+        offset = ((y + 14) * h // 800 * w + x * w // 1280) * 3
+        r, g, b = px[offset:offset + 3]
         return r > 190 and 80 < g < 150 and b < 70
 
-    def wait_picture(self, name, timeout, at_least=200):
-        end = time.time() + timeout * SLOW
-        while time.time() < end:
+    def picture_ready(self, at_least=200, skip_splash=False):
+        # Apply both predicates to the same capture: a splash may disappear
+        # before a second probe, without the expected picture being ready.
+        w, h, px = self._screen("probe")
+        return self._sampled_colors(px) >= at_least and not (
+            skip_splash and self._splash_frame(w, h, px))
+
+    def wait_picture(self, name, timeout, at_least=200, skip_splash=False):
+        end = time.monotonic() + timeout * SLOW
+        while time.monotonic() < end:
             if self.proc.poll() is not None:
                 raise Failure(f"{self.name}: the machine ended while waiting for {name}")
-            if self.colors("probe") >= at_least:
+            if self.picture_ready(at_least, skip_splash):
                 return self.screenshot(name)
             time.sleep(1)
         self.screenshot(name + "-timeout")
@@ -293,13 +365,23 @@ class VM:
             raise Failure(f"{self.name}: \"{cmd}\" failed ({m[2]}):\n{out[-1500:]}")
         return out
 
+    def shutdown_complete(self):
+        """Guest poweroff and reboot under -no-reboot should exit QEMU normally."""
+        status = self.proc.poll()
+        if status is None:
+            return False
+        while self._read(0.1):
+            pass
+        if status:
+            reason = f"signal {-status}" if status < 0 else f"status {status}"
+            raise Failure(f"{self.name}: qemu exited with {reason} during shutdown: {self._qemu_err()}")
+        return True
+
     def wait_off(self, timeout=60):
         end = time.time() + timeout * SLOW
         while time.time() < end:
             self._read(0.2)
-            if self.proc.poll() is not None:
-                while self._read(0.1):
-                    pass
+            if self.shutdown_complete():
                 return
         self.screenshot("not-off")
         raise Failure(f"{self.name}: the machine did not turn off; last output:\n{self.buf[-1000:]}")

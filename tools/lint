@@ -2,6 +2,7 @@
 """Check recipes for mistakes. Exits 1 if there are errors."""
 import argparse
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -153,8 +154,9 @@ def license_error(value):
 
     def valid_id(token):
         if token.startswith("LicenseRef-"):
-            return len(token) > len("LicenseRef-")
-        return token.removesuffix("+") in SPDX_LICENSES
+            return len(token) > len("LicenseRef-") and "+" not in token
+        base, plus, rest = token.partition("+")
+        return not rest and base in SPDX_LICENSES and (not plus or not base.endswith("+"))
 
     def term():
         nonlocal i, reason
@@ -209,20 +211,35 @@ def dep_names(values):
     return names
 
 
+def dependency_packages(deps, known):
+    packages = set()
+    for dep in deps:
+        m = andesite.DEP_RE.fullmatch(dep)
+        if not m:
+            continue
+        name, op, version = m.groups()
+        if name in known.packages:
+            have = known.packages[name][0]
+            if not op or andesite.vercmp_op(have, op, version):
+                packages.add(name)
+                continue
+        possible = [p for p, provided in known.providers.get(name, ())
+                    if not op or (provided is not None and andesite.vercmp_op(provided, op, version))]
+        if possible:
+            packages.add(min(possible))
+    return packages
+
+
 def runtime_graph(recipes, known):
     graph = {}
     for name, r in recipes.items():
-        deps = list(r.depends)
+        graph[name] = dependency_packages(r.depends, known)
         for sub in r.subpackages:
-            deps += r.sub("depends", sub) or []
-        owners = set()
-        for d in deps:
-            if not andesite.DEP_RE.fullmatch(d):
-                continue
-            owner = known.find(d)
-            if owner is not None:
-                owners.add(owner)
-        graph[name] = owners
+            deps = r.sub("depends", sub)
+            if deps is None:
+                deps = [d for d in r.depends
+                        if (m := andesite.DEP_RE.fullmatch(d)) and m[1] != sub]
+            graph[sub] = dependency_packages(deps, known)
     return graph
 
 
@@ -240,11 +257,11 @@ def closure(name, graph, cache):
     return seen
 
 
-def provider_owners(known, name):
-    owners = {known.packages[p][1] for p, _ in known.providers.get(name, ())}
+def provider_packages(known, name):
+    packages = {p for p, _ in known.providers.get(name, ())}
     if name in known.packages:
-        owners.add(known.packages[name][1])
-    return owners
+        packages.add(name)
+    return packages
 
 
 def shell_interpreter(path):
@@ -271,12 +288,31 @@ def shell_interpreter(path):
     return interp if interp in ("sh", "bash") else None
 
 
+def source_files(r, srcs):
+    seen = set()
+    for fn, url, _ in srcs:
+        if url is not None:
+            continue
+        path = Path(fn) if os.path.isabs(fn) else r.dir / fn
+        if path.is_dir():
+            files = ((child, child.relative_to(andesite.TOP).as_posix())
+                     for child in sorted(path.rglob("*")) if child.is_file())
+        elif path.is_file():
+            label = path.relative_to(andesite.TOP).as_posix() if os.path.isabs(fn) else fn
+            files = [(path, label)]
+        else:
+            continue
+        for script, label in files:
+            if script not in seen:
+                seen.add(script)
+                yield script, label
+
+
 def shell_dependency_error(r, script, interp, known, graph, closures):
-    provides = dep_names(r.vars["provides"] + [x for p in r.subpackages for x in r.sub("provides", p) or []])
-    if "libc" in provides:
+    if "libc" in dep_names(r.vars["provides"]):
         return None  # the libc package cannot depend on the shell that a usable system gets anyway
     capability = "sh" if interp == "sh" else "bash"
-    if closure(r.name, graph, closures) & provider_owners(known, capability):
+    if closure(r.name, graph, closures) & provider_packages(known, capability):
         return None
     if interp == "sh":
         return f"{script}: script runs with /bin/sh but the package has no shell dependency " \
@@ -284,7 +320,30 @@ def shell_dependency_error(r, script, interp, known, graph, closures):
     return f"{script}: script runs with /bin/bash but the package does not depend on bash"
 
 
-def lint(name, known, graph, closures):
+def build_inputs(r):
+    return r.depends + r.makedepends + [x for p in r.subpackages for x in r.sub("depends", p) or []]
+
+
+def in_build_cycle(name, dep, known, recipes):
+    """Only a repeated dependency needs this check. Follow recipe owners as buildall does."""
+    start = known.find(dep) if andesite.DEP_RE.fullmatch(dep) else None
+    if not start or start == name:
+        return False
+    seen, todo = set(), [start]
+    while todo:
+        current = todo.pop()
+        if current == name:
+            return True
+        if current in seen:
+            continue
+        seen.add(current)
+        for d in build_inputs(recipes[current]):
+            if andesite.DEP_RE.fullmatch(d) and (owner := known.find(d)):
+                todo.append(owner)
+    return False
+
+
+def lint(name, known, graph, closures, recipes):
     err, wrn = [], []
     try:
         r = andesite.Recipe(name)
@@ -299,15 +358,10 @@ def lint(name, known, graph, closures):
         err.append(problem)
     if len(r.summary) > 80 or r.summary.endswith("."):
         wrn.append("summary should be under 80 characters and without a full stop")
-    for fn, url, _ in srcs:
-        if url is not None or os.path.isabs(fn):
-            continue
-        script = r.dir / fn
-        if not script.is_file():
-            continue
+    for script, label in source_files(r, srcs):
         interp = shell_interpreter(script)
         if interp:
-            problem = shell_dependency_error(r, fn, interp, known, graph, closures)
+            problem = shell_dependency_error(r, label, interp, known, graph, closures)
             if problem:
                 err.append(problem)
     for fn, url, sha in srcs:
@@ -333,14 +387,15 @@ def lint(name, known, graph, closures):
         err.append(f"unknown option {o}")
     if "net" in r.options:
         wrn.append("builds with network access")
-    deps = r.depends + r.makedepends + [x for p in r.subpackages for x in r.sub("depends", p) or []]
+    deps = build_inputs(r)
     for d in deps + r.vars["conflicts"] + r.vars["replaces"] + r.vars["provides"]:
         if not andesite.DEP_RE.fullmatch(d):
             err.append(f"bad dependency syntax {d!r}")
         elif d in deps and known.find(d) is None:
             err.append(f"no recipe satisfies dependency {d}")
     for d in set(r.depends) & set(r.makedepends):
-        wrn.append(f"{d} is in both depends and makedepends")
+        if not in_build_cycle(name, d, known, recipes):
+            wrn.append(f"{d} is in both depends and makedepends")
     for c in r.vars["conffiles"]:
         if not c.startswith("/etc/"):
             err.append(f"conffile {c} is not under /etc")
@@ -366,6 +421,30 @@ def lint(name, known, graph, closures):
     return err, wrn
 
 
+def source_cache_errors(recipes):
+    # Remote sources share build/sources regardless of the recipe they came
+    # from. Identical archives may be shared, but different pinned contents
+    # must not use the same cache file (even within a single recipe).
+    entries = {}
+    for name, recipe in recipes.items():
+        try:
+            sources = recipe.source_list()
+        except andesite.Error:
+            continue  # lint() reports the invalid source list
+        for fn, url, digest in sources:
+            if url is not None:
+                entries.setdefault(fn, set()).add((name, digest))
+    errors = {}
+    for fn, uses in sorted(entries.items()):
+        if len({digest for _, digest in uses}) > 1:
+            names = sorted({name for name, _ in uses})
+            message = (f"source cache file {fn} has different checksums in {', '.join(names)}; "
+                       "give each distinct archive its own name with NAME::URL")
+            for name in names:
+                errors.setdefault(name, []).append(message)
+    return errors
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("name", nargs="*", help="packages (default: all)")
@@ -381,9 +460,11 @@ def main():
         recipes[n] = r
     graph = runtime_graph(recipes, known)
     closures = {}
+    cache_errors = source_cache_errors(recipes)
     names = a.name or andesite.all_recipes()
     for n in names:
-        err, wrn = lint(n, known, graph, closures)
+        err, wrn = lint(n, known, graph, closures, recipes)
+        err.extend(cache_errors.get(n, []))
         errors += len(err)
         for e in err:
             print(f"{n}: error: {e}")

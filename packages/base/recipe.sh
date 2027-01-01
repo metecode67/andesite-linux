@@ -1,6 +1,6 @@
 name=base
 version=1.0
-release=1
+release=2
 summary="Everything a comfortable text-mode system needs, except kernel and boot loader"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
@@ -14,7 +14,7 @@ depends=(
 	# system administration
 	util-linux procps-ng psmisc shadow doas sysklogd kbd tzdata e2fsprogs dosfstools htop
 	# network
-	ca-certificates openssl curl iproute2 iputils dhcpcd openssh chrony
+	ca-certificates openssl curl netbase iproute2 iputils dhcpcd openssh chrony
 	# documentation, editor, identity
 	mandoc nano andesite-fetch
 )

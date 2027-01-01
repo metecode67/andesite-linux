@@ -106,8 +106,11 @@ read_answers() { # KEY=value lines from stdin, never executed. $1 is the source 
 
 # --- checks -------------------------------------------------------------------
 valid_hostname() { [[ $1 =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$ && ${#1} -le 64 ]]; }
-valid_user() { # a name that no system account has
-	[[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] && ! awk -F: -v u="$1" '$1 == u && ($3 < 1000 || $3 >= 65534) {f = 1} END {exit !f}' /etc/passwd
+valid_user() { # a name that no system account or group has
+	[[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || return 1
+	# A lookup error must also reject the name, rather than being mistaken for no match.
+	awk -F: -v u="$1" '$1 == u && ($3 < 1000 || $3 >= 65534) {f = 1} END {if (f) exit 1}' /etc/passwd || return 1
+	awk -F: -v u="$1" '$1 == u {f = 1} END {if (f) exit 1}' /etc/group
 }
 disk_bytes() { blockdev --getsize64 "$1" 2>/dev/null || echo 0; }
 live_disk() { # the disk the live system runs from
@@ -136,7 +139,13 @@ check_profile() { # Print why this profile cannot be installed. "verify" also ch
 	done
 	return 0
 }
-min_mib() { case $PROFILE in minimal) echo 2048 ;; standard) echo 3072 ;; *) echo 8192 ;; esac; }
+min_mib() {
+	local mib
+	case $PROFILE in minimal) mib=2048 ;; standard) mib=3072 ;; *) mib=8192 ;; esac
+	# The encrypted disk layout in partition_disk has a separate 1 GiB /boot.
+	[[ $ENCRYPT != yes ]] || mib=$((mib + 1024))
+	echo "$mib"
+}
 
 device_info() {
 	[[ -b $1 ]] && lsblk -dnrpo NAME,RO,TYPE -- "$1" 2>/dev/null
@@ -236,7 +245,7 @@ validate_layout() { # Check the whole plan before formatting any device.
 	disk)
 		if [[ -z $DISK ]]; then echo "DISK is empty"
 		elif check_device "$DISK" disk "$live" && (($(disk_bytes "$DISK") < $(min_mib) * 1048576)); then
-			echo "$DISK is too small: the $PROFILE profile needs $(($(min_mib) / 1024)) GiB"
+			echo "$DISK is too small: the $PROFILE profile$([[ $ENCRYPT == yes ]] && echo " with encryption") needs $(($(min_mib) / 1024)) GiB"
 		fi ;;
 	manual)
 		read -ra entries <<<"$MOUNTS"
@@ -459,6 +468,39 @@ mount_manual() {
 	done < <(for m in "${entries[@]}"; do IFS=: read -r dev mp act <<<"$m"; echo "$mp $dev $act"; done | sort)
 }
 
+# Check the flag field, not the filename printed by lsattr. Btrfs can
+# silently leave NOCOW unset when a change is too late or incompatible.
+check_btrfs_swapfile_flags() {
+	local attrs
+	attrs=$(lsattr -- "$1") || return 1
+	case ${attrs%% *} in
+		*[cm]*) ;;
+		*C*) return 0 ;;
+	esac
+	echo "Btrfs swap file must have NOCOW and no compression flags." >&2
+	return 1
+}
+
+# Prepare a new inode: Btrfs needs NOCOW before blocks are allocated. Link the
+# finished file in place without ever truncating a target on a kept filesystem.
+create_swapfile() (
+	local size=$1 dest=$2 tmp fs
+	tmp=$(mktemp -- "${dest}.XXXXXXXX") || exit 1
+	trap 'rm -f -- "$tmp"' EXIT
+	fs=$(stat -f -c %T -- "$tmp") || exit 1
+	if [[ $fs == btrfs ]]; then
+		# Clear both inherited compression flags first. The kernel rejects
+		# setting NOCOW while either old flag is set, and mkswap ignores EINVAL.
+		chattr -cm -- "$tmp" && chattr +C -- "$tmp" &&
+			check_btrfs_swapfile_flags "$tmp" || exit 1
+	fi
+	mkswap --file --size "$size" "$tmp" || exit 1
+	if [[ $fs == btrfs ]]; then
+		check_btrfs_swapfile_flags "$tmp" || exit 1
+	fi
+	ln -T -- "$tmp" "$dest"
+)
+
 make_swap() {
 	local mib=$SWAP free ram
 	free=$(df -Pm "$T" | awk 'NR == 2 {print $4}')
@@ -470,9 +512,10 @@ make_swap() {
 	mib=$((10#$mib))
 	((mib > 0)) || return 0
 	((mib < free / 2)) || { log "no room for $mib MiB of swap"; return 0; }
-	must fallocate -l "${mib}MiB" "$T/swapfile"
-	must chmod 600 "$T/swapfile"
-	must mkswap "$T/swapfile"
+	if [[ -e $T/swapfile || -L $T/swapfile ]]; then
+		fail "/swapfile already exists on the target. Move it first, or set SWAP=0 to leave it alone."
+	fi
+	run create_swapfile "${mib}MiB" "$T/swapfile" || fail "Cannot create /swapfile. Use a swap partition or set SWAP=0 if this file system does not support it."
 	FSTAB+="/swapfile none swap defaults 0 0"$'\n'
 }
 
@@ -544,19 +587,117 @@ install_packages() {
 		# In a session of its own so an interruption can stop quarry and the
 		# commands it runs before the target is unmounted. Prepare the target
 		# synchronously; there must be no target writes before setsid takes over.
+		local monitor=0 start_status=0
+		if ((UI_ON)) || [[ $PROGRESS ]]; then
+			monitor=1
+			# Explicit local repositories can use byte-weighted progress.
+			# With network/configured repositories --porcelain also polls
+			# curl, adding a wait to each download. Use the existing package
+			# count messages there instead, without slowing the transfers.
+			if [[ $REPO == /* ]]; then quarry_cmd=(quarry --porcelain "${quarry_cmd[@]:1}"); fi
+		fi
 		log "+ ${quarry_cmd[*]}"
 		# Defer cancellation only while starting and recording the worker.
 		# Do not ignore TERM here, or the child could inherit that disposition.
 		local interrupted=0
 		set +m # setsid must not fork away from the PID we record
 		trap 'interrupted=1' INT TERM
-		setsid "${quarry_cmd[@]}" >>"$LOG" 2>&1 </dev/null &
+		if ((monitor)); then
+			# Read Quarry's flushed stdout events in this shell; hook
+			# output and errors still go straight to the diagnostic log.
+			exec {PACKAGES_OUT}< <(exec setsid "${quarry_cmd[@]}" 2>>"$LOG" </dev/null) || start_status=$?
+		else
+			setsid "${quarry_cmd[@]}" >>"$LOG" 2>&1 </dev/null &
+		fi
 		PACKAGES_PID=$!
 		trap 'fail "Interrupted."' INT TERM
 		((interrupted == 0)) || fail "Interrupted."
-		return 0
+		return "$start_status"
 	fi
 	run "${quarry_cmd[@]}"
+}
+# Local Quarry reports the weighted fraction of the package transaction.
+# For network repositories use its existing completed-package count instead.
+# Unknown records remain in the log, without repeatedly traversing the
+# installed tree to guess progress. Only wait's status determines success,
+# even if the worker has reported 100%.
+follow_packages() {
+	local chunk line= oversized=0 n k total shown=8 status last_count=0 package_total=0
+	local drain_until=0 drained=0
+	# The recorded PID comes from $!, never from output or an answer file.
+	if ! [[ ${PACKAGES_PID-} =~ ^[1-9][0-9]*$ ]]; then PACKAGES_PID=; return 1; fi
+	local record=$'^progress\t([0-9]{1,3})(\.[0-9]+)?\t[01]\t'
+	local count='^:: \(([0-9]{1,7})/([0-9]{1,7})\) (installing|upgrading|removing) '
+	if [[ -n ${PACKAGES_OUT-} ]]; then
+		while :; do
+			# Check the real worker even when an inherited stdout is
+			# continuously readable. Once it has exited, drain buffered
+			# diagnostics without waiting for its descendants. The bounds
+			# also stop a descendant that keeps the pipe full.
+			if ((drain_until == 0)) && ! kill -0 "$PACKAGES_PID" 2>/dev/null; then
+				drain_until=$((SECONDS + 2))
+			fi
+			if ((drain_until)); then
+				if ((SECONDS >= drain_until || drained >= 1048576)); then
+					if [[ -n $line ]] || ((oversized)); then printf '\n' >>"$LOG"; fi
+					printf '%s\n' "Installer: stopped reading inherited package output after worker exit." >>"$LOG"
+					break
+				fi
+				if ! read -r -t 0 -u "$PACKAGES_OUT"; then
+					if [[ -n $line ]] || ((oversized)); then printf '\n' >>"$LOG"; fi
+					break
+				fi
+			fi
+			# A timeout also lets us finish if an older worker leaves a
+			# silent child with stdout open. No target filesystem probe.
+			# Stream long diagnostics to the log without retaining them
+			# in memory. An oversized line cannot be a progress record.
+			IFS= read -r -t 1 -n 4096 -u "$PACKAGES_OUT" chunk; status=$?
+			if ((drain_until)); then drained=$((drained + ${#chunk} + 1)); fi
+			if ((oversized == 0)); then
+				if ((${#line} + ${#chunk} <= 4096)); then line+=$chunk
+				else oversized=1; line=; fi
+			fi
+			if ((status == 0 && ${#chunk} == 4096)) ||
+				{ ((status > 128)) && kill -0 "$PACKAGES_PID" 2>/dev/null; }; then
+				printf '%s' "$chunk" >>"$LOG"
+				continue
+			fi
+			if ((status == 0 || oversized)) || [[ -n $line ]]; then
+				printf '%s\n' "$chunk" >>"$LOG"
+				n=-1
+				if [[ $oversized == 0 && $REPO == /* && $line =~ $record ]]; then
+					n=$((10#${BASH_REMATCH[1]}))
+					if ((n == 100)) && [[ ${BASH_REMATCH[2]} == *[1-9]* ]]; then n=-1; fi
+				elif [[ $oversized == 0 && $REPO != /* && $line =~ $count ]]; then
+					k=$((10#${BASH_REMATCH[1]})); total=$((10#${BASH_REMATCH[2]}))
+					# This is a human log, not a protocol. Only accept the
+					# consecutive counts of one transaction. Human output
+					# cannot authenticate the sender; only wait decides
+					# success. The message precedes each package's work.
+					if ((k == last_count + 1 && k <= total && (last_count == 0 || total == package_total))); then
+						last_count=$k package_total=$total
+						n=$(((k - 1) * 100 / total))
+					fi
+				fi
+				if ((n >= 0 && n <= 100)); then
+					n=$((8 + n * 67 / 100))
+					((n <= 74)) || n=74
+					if ((n > shown)); then
+						shown=$n
+						if ((UI_ON)); then ui_progress 2 "$shown"; else echo "PROGRESS $shown ${STEPS[2]}"; fi
+					fi
+				fi
+			fi
+			line= oversized=0
+			((status == 0)) || break
+		done
+		exec {PACKAGES_OUT}<&-
+		PACKAGES_OUT=
+	fi
+	wait "$PACKAGES_PID"; status=$?
+	PACKAGES_PID=
+	return "$status"
 }
 mount_kernel() {
 	mkdir -p "$T"/{dev,proc,sys,run}
@@ -719,7 +860,7 @@ do_install() {
 	: >"$LOG" || { echo "cannot write $LOG" >&2; exit 1; }
 	chmod 600 "$LOG"
 	trap 'fail "Interrupted."' INT TERM
-	OPENED= MOUNTED= CRYPT_DEV= ROOT_DEV= PACKAGES_PID=
+	OPENED= MOUNTED= CRYPT_DEV= ROOT_DEV= PACKAGES_PID= PACKAGES_OUT=
 	((UI_ON)) && ui_progress_start "Installing $NAME" "${STEPS[@]}"
 	progress 0 0
 	prepare_packages >>"$LOG" 2>&1 || fail "Package verification failed. The disk has not been changed. See $LOG."
@@ -737,20 +878,7 @@ do_install() {
 	progress 2 8
 	mount_kernel
 	install_packages bg || fail "Cannot start package installation."
-	local pid=$PACKAGES_PID n total status
-	# Follow the size of /usr while quarry works.
-	while kill -0 $pid 2>/dev/null; do
-		sleep 1
-		if ((UI_ON)) || [[ $PROGRESS ]]; then
-			n=$(du -sm "$T/usr" 2>/dev/null | cut -f1); n=${n:-0}
-			case $PROFILE in minimal) total=700 ;; standard) total=1400 ;; *) total=2600 ;; esac
-			n=$((n * 67 / total)); ((n > 66)) && n=66
-			if ((UI_ON)); then ui_progress 2 $((8 + n)); else echo "PROGRESS $((8 + n)) ${STEPS[2]}"; fi
-		fi
-	done
-	wait "$pid"; status=$?
-	PACKAGES_PID=
-	((status == 0)) || fail "The packages could not be installed: the disk may be full or the network may be down."
+	follow_packages || fail "The packages could not be installed: the disk may be full or the network may be down."
 	progress 3 75
 	configure_system
 	progress 4 80
@@ -771,11 +899,14 @@ human() { numfmt --to=iec-i --suffix=B --format=%.0f "$1" 2>/dev/null || echo "$
 
 ask_keymap() {
 	local -a items=()
-	local k name seen=' '
+	local k name label seen=' '
 	# Layouts with a name for people first, then every other keymap there is.
 	while IFS=$'\t' read -r name k; do
 		[[ -n $k && $seen != *" $k "* ]] || continue
-		seen+="$k "; items+=("$k" "$(printf '%-32s %s' "$name" "$k")")
+		seen+="$k "
+		# Keep label formatting in this shell; no child per catalog row.
+		printf -v label '%-32s %s' "$name" "$k"
+		items+=("$k" "$label")
 	done < <(awk -F '\t' '!/^#/ && $4 {n = split($4, p, "/"); print $1 "\t" p[n]}' /usr/share/andesite/keyboards)
 	while read -r k; do [[ $seen == *" $k "* ]] || items+=("$k" "$k"); done < <(find /usr/share/kbd/keymaps -name '*.map.gz' -not -path '*/include/*' 2>/dev/null | sed 's/.*\///;s/\.map\.gz//' | sort -u)
 	((${#items[@]})) || return 0
@@ -899,7 +1030,7 @@ ask_users() {
 	while :; do
 		ui_input "Your account" "A short name to log in with:" "$guess" || return 1
 		valid_user "$REPLY" && { USER_NAME=$REPLY; break; }
-		ui_msg "Your account" "Use small letters, digits, - and _, starting with a letter. Names of system accounts are taken."
+		ui_msg "Your account" "Use small letters, digits, - and _, starting with a letter. Names of system accounts and groups are taken."
 	done
 	ui_password "Your account" "Password for $USER_NAME:" || return 1
 	USER_PASSWORD=$REPLY USER_ADMIN=yes

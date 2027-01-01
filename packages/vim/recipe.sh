@@ -1,6 +1,6 @@
 name=vim
 version=9.2.1646
-release=2
+release=4
 summary="Vi IMproved, the programmer's text editor"
 url="https://www.vim.org/"
 license="Vim"
@@ -9,7 +9,7 @@ sources=(
 	"vimrc"
 )
 sha256=("17a6054b766d0ccc4ae20277ec2b55575e21a366b46446ee7397f99375bf86c7")
-depends=(musl ncurses)
+depends=(musl ncurses bash coreutils)
 provides=(vi)
 conffiles=(/etc/vimrc)
 
@@ -23,6 +23,7 @@ build() {
 package() {
 	make DESTDIR="$PKG" STRIP=true install
 	ln -s vim "$PKG/usr/bin/vi"
+	ln -s vim.1 "$PKG/usr/share/man/man1/vi.1"
 	rm "$PKG/usr/share/applications/gvim.desktop" # there is no gvim
 	install -Dm644 ../vimrc "$PKG/etc/vimrc"
 	# translations of the tutor and menus are useless without message catalogues

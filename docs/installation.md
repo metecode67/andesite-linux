@@ -4,7 +4,8 @@
 
 A 64-bit x86 computer with BIOS or UEFI (Secure Boot off), 1 GiB of memory for a
 text-mode system or 2 GiB for the desktop, and a disk of at least 2, 3 or 8 GiB
-for the minimal, standard and desktop profiles, respectively.
+for the minimal, standard and desktop profiles, respectively. The automatic
+encrypted layout requires 1 GiB more for its separate boot partition (3, 4 or 9 GiB).
 
 ## Choose and verify an image
 
@@ -48,17 +49,41 @@ dd if=andesite-1.0-x86_64.iso of=/dev/sdX bs=4M conv=fsync,nocreat status=progre
 
 Wait for `dd` to finish before removing the stick. Start the computer from it.
 The desktop image offers both desktop and text sessions. The menu also offers
-a copy to memory (if there is enough free memory, the stick can be removed
-afterwards), safe graphics for screens that stay black, and a serial console.
+safe graphics for screens that stay black, a serial console and **Copy to memory**.
 The user of the live system is `live`, without a password; `doas` runs a command
 as root.
 
+If you chose **Copy to memory**, leave the stick connected until the live session
+starts. Before unplugging it, run:
+
+```sh
+findmnt -n -o FSTYPE --mountpoint /run/live/medium
+```
+
+If it prints `tmpfs`, the live system and its installer packages are in memory.
+If it prints anything else or nothing, leave the stick connected. A failed copy
+or too little memory can leave the live system running from the stick.
+
 The live system finds a wired network by itself. Wireless networks are in the
-quick settings of the desktop; in text mode:
+quick settings of the desktop; in text mode, start the wireless utility:
+
+```sh
+iwctl
+```
+
+At its prompt, list the wireless devices, then scan for nearby networks. Replace
+`wlan0` with the device name from the list and `Network name` with the network
+you want to join. Wait for the scan to finish; repeat `get-networks` if necessary.
 
 ```
-iwctl station wlan0 connect "Network name"
+device list
+station wlan0 scan
+station wlan0 get-networks
+station wlan0 connect "Network name"
 ```
+
+Enter the Wi-Fi password when prompted, not on the command line. Type `exit`
+to return to the shell.
 
 ## Install
 
@@ -99,7 +124,11 @@ GRUB is installed for both BIOS and UEFI, so the disk starts in either kind of
 computer. Unless a manual layout provides a swap partition or you set `SWAP=0`,
 swap is a file, `/swapfile`. With the default `SWAP=auto` it is sized from RAM
 and free space, at most 4 GiB; a number sets its size in MiB if there is room.
-With encryption it is encrypted too.
+With encryption it is encrypted too. On a kept root file system the installer
+will not overwrite an existing `/swapfile`. Move it first, or set `SWAP=0` and
+configure swap yourself. On Btrfs an active swap file prevents snapshots of its
+containing subvolume. Use a swap partition if you snapshot `/` or if the file
+cannot be allocated on one device with the `single` data profile.
 
 ### Your own partitions
 
@@ -188,8 +217,11 @@ doas andesite-install --answers ./answers --check
 | `REPO` | package repository: a directory, `file:///` URL or HTTP(S) URL | the medium, then the live system’s `/etc/quarry.d/` files |
 | `FINISH` | `reboot`, `poweroff` or `nothing`; interactive installs ask separately at the end | `nothing` |
 
-An example is in `/usr/share/doc/andesite-install/answers.example`. For a local
-repository (a directory or a `file:///` URL), both `--check` and installation
+The template in `/usr/share/doc/andesite-install/answers.example` leaves the
+whole-disk target and the example user's password blank. Edit a private copy
+(mode `600`), not the shipped file, and run the `--check` command above first.
+
+For a local repository (a directory or a `file:///` URL), both `--check` and installation
 verify the signed index and that it contains every package of the profile, resolve
 dependencies and check every selected archive against the index before preparing
 the disk. This includes extra packages, firmware selected for this machine and
@@ -206,7 +238,13 @@ the packages during installation, so keep the network connected.
 
 For a computer without a screen, add `sshd=PASSWORD` to the kernel command line of
 the live system: it sets the password of the user `live` and starts the SSH
-server.
+server. Use a long, random, one-time password made of letters and digits, and
+never reuse a password from another account.
+
+**Use this only on a trusted network.** The password stays in clear text in
+`/proc/cmdline`, which other local users can read. Anyone who logs in as `live`
+can run commands as root with `doas` without another password. Shut down the
+live system when you are finished.
 
 ## Afterwards
 

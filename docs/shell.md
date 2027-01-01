@@ -169,3 +169,22 @@ Start search and the setup pages. Each gets a temporary home, session bus and
 display. Run one on its own with, for example,
 `meson test -C build/desktop editor --print-errorlogs`. These tests do not
 require root or an Andesite image.
+
+### Run the uninstalled desktop
+
+From the repository root, run a program with the mock system service and
+an invisible Wayland display. The runner uses the programs and launchers
+in the build and source trees, private D-Bus buses and a temporary home.
+It needs labwc, GLib tools, dbus-daemon and Python with PyGObject. Install
+grim to capture screenshots and wlr-randr to change the display size.
+
+```sh
+tests/mock/run -s build/settings.png build/desktop andesite-settings
+MOCK_LIVE=1 tests/mock/run build/desktop tests/mock/smoke build/screens
+```
+
+The second command opens Start, Quick Settings, Files, Settings, Software
+and the graphical installer, checks that they respond and saves six PNGs.
+It stops at the installer's first page. Try `MOCK_NO_WIFI=1` or
+`MOCK_NO_BATTERY=1` to see the desktop without those devices. Set
+`MOCK_HOME` to a dedicated test directory to keep settings between runs.

@@ -1,0 +1,14 @@
+Subject: Preserve an explicit DRM device in either CLI option order
+
+get_display_name clears the arguments it has consumed, leaving NULL entries
+for get_device_name to skip. Otherwise a --display pair after --device is
+misinterpreted as another device option and resets the explicit device.
+
+--- a/common/va_display.c
++++ b/common/va_display.c
+@@ -86,4 +86,4 @@
+     for (i = 1; i < argc; i++) {
+-        if (argv[i] && (strcmp(argv[i], "--device") != 0))
++        if (!argv[i] || strcmp(argv[i], "--device") != 0)
+             continue;
+         argv[i] = NULL;

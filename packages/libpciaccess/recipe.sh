@@ -1,12 +1,12 @@
 name=libpciaccess
-version=0.19
-release=1
+version=0.19.1
+release=2
 summary="Library to find and read PCI devices"
 url="https://gitlab.freedesktop.org/xorg/lib/libpciaccess"
 license="MIT"
 sources=("https://www.x.org/releases/individual/lib/libpciaccess-$version.tar.xz")
-sha256=("3c55aa86c82e54a4e3109786f0463530d53b36b6d1cfd14616454f985dd2aa43")
-depends=(zlib)
+sha256=("4fe577ca49bc019a6a7d2250ce17c1b9be50d8e3035959dd51f8c2cf900ebe49")
+depends=(zlib hwdata)
 makedepends=(meson)
 
 build() {

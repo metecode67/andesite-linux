@@ -1,6 +1,6 @@
 name=gdk-pixbuf
 version=2.44.8
-release=1
+release=2
 summary="Image loading library"
 url="https://gitlab.gnome.org/GNOME/gdk-pixbuf"
 license="LGPL-2.1-or-later"
@@ -11,7 +11,7 @@ makedepends=(meson)
 
 build() {
 	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --localstatedir=/var --sbindir=bin --buildtype=plain --wrap-mode=nodownload \
-		-Dglycin=disabled -Dbuiltin_loaders=all -Dpng=enabled -Djpeg=enabled -Dtiff=enabled -Dgif=enabled -Dothers=enabled -Ddocumentation=false -Dintrospection=disabled -Dman=false -Dtests=false -Dinstalled_tests=false -Dthumbnailer=enabled
+		-Dglycin=disabled -Dbuiltin_loaders=all -Dpng=enabled -Djpeg=enabled -Dtiff=enabled -Dgif=enabled -Dothers=enabled -Ddocumentation=false -Dintrospection=disabled -Dman=false -Dtests=false -Dinstalled_tests=false -Dthumbnailer=disabled
 	ninja -C build -j"$JOBS"
 }
 

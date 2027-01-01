@@ -36,11 +36,12 @@ typedef struct {
 	char *path, *kind, *state, *message;
 	char **names;     /* for people */
 	GPtrArray *argv;  /* quarry's arguments */
-	char *upload;     /* a private copy of a .qpk, to be deleted */
+	char *upload;     /* a private copy of a package file, to be deleted */
 	double percent;
 	gboolean cancellable, cancelled, automatic;
 	GSubprocess *proc;
 	GString *errors;
+	char *error;      /* the last "error: " reason, even after 64 KiB of output */
 	int open;         /* streams and process still to finish */
 	GCancellable *reading;
 	guint drain;
@@ -87,6 +88,7 @@ static gboolean job_forget(gpointer user)
 	g_clear_object(&j->proc);
 	g_clear_object(&j->reading);
 	g_string_free(j->errors, TRUE);
+	g_free(j->error);
 	g_free(j);
 	return G_SOURCE_REMOVE;
 }
@@ -137,7 +139,7 @@ static void job_part_done(Job *j)
 	if (--j->open)
 		return;
 	g_clear_handle_id(&j->drain, g_source_remove);
-	const char *err = j->errors->str, *last = err;
+	const char *err = j->errors->str;
 	if (j->ok) {
 		note_reboot(j);
 		if (!strcmp(j->kind, "refresh")) {
@@ -150,8 +152,10 @@ static void job_part_done(Job *j)
 		job_end(j, "cancelled", "Cancelled");
 	else {
 		/* "error: " starts the reason; lines before it are details. */
-		for (const char *p = err; (p = strstr(p, "error: ")); p += 7)
-			last = p + 7;
+		const char *last = j->error ? j->error : err;
+		if (!j->error)
+			for (const char *p = last; (p = strstr(p, "error: ")); p += 7)
+				last = p + 7;
 		g_autofree char *line = g_strndup(last, strcspn(last, "\n"));
 		job_end(j, "failed", *line ? line : "The operation failed");
 	}
@@ -187,6 +191,13 @@ static void read_errors(GObject *o, GAsyncResult *res, gpointer user)
 	}
 	if (j->errors->len < 65536)
 		g_string_append_printf(j->errors, "%s\n", line);
+	const char *reason = NULL;
+	for (const char *p = line; (p = strstr(p, "error: ")); p += 7)
+		reason = p + 7;
+	if (reason) {
+		g_free(j->error);
+		j->error = g_strndup(reason, 65536);
+	}
 	g_message("quarry: %s", line);
 	g_data_input_stream_read_line_async(g_object_ref(in), G_PRIORITY_DEFAULT, j->reading, read_errors, j);
 }
@@ -734,7 +745,7 @@ static void refresh(Call *c)
 	return_job(c, refresh_job());
 }
 
-/* A .qpk belongs to the caller, who could swap it at any time. So take a private copy,
+/* A package file belongs to the caller, who could swap it at any time. So take a private copy,
  * from a descriptor of a file the caller is allowed to read. */
 static char *take_upload(uid_t uid, const char *path, guint number, GError **error)
 {
@@ -750,17 +761,33 @@ static char *take_upload(uid_t uid, const char *path, guint number, GError **err
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The package file is too large");
 	} else {
 		g_mkdir_with_parents(dir, 0700);
-		copy = g_strdup_printf("%s/%u.qpk", dir, number);
+		/* quarry goes by the end of the name */
+		copy = g_strdup_printf("%s/%u.%s", dir, number, g_str_has_suffix(path, ".deb") ? "deb" : "qpk");
 		unlink(copy);
 		out = open(copy, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 		ssize_t n = -1;
 		gint64 total = 0;
 		char *buf = g_malloc(1 << 20);
-		while (out >= 0 && (n = read(in, buf, 1 << 20)) > 0 && (total += n) <= 2ll << 30)
-			if (write(out, buf, (size_t)n) != n) {
-				n = -1;
+		while (out >= 0) {
+			do
+				n = read(in, buf, 1 << 20);
+			while (n < 0 && errno == EINTR);
+			if (n <= 0 || (total += n) > 2ll << 30)
 				break;
+			for (ssize_t off = 0; off < n;) {
+				ssize_t w = write(out, buf + off, (size_t)(n - off));
+				if (w < 0 && errno == EINTR)
+					continue;
+				if (w <= 0) {
+					if (!w) errno = EIO;
+					n = -1;
+					break;
+				}
+				off += w;
 			}
+			if (n < 0)
+				break;
+		}
 		g_free(buf);
 		if (n != 0) {
 			g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot copy the package file: %s", g_strerror(errno));
@@ -827,6 +854,12 @@ static gboolean names_ok(Call *c, const char *const *names, gboolean may_be_empt
 	return TRUE;
 }
 
+static gboolean is_installed(const char *name)
+{
+	Pkg *p = g_hash_table_lookup(by_name, name);
+	return p && p->installed;
+}
+
 static void install(Call *c)
 {
 	static guint uploads;
@@ -845,7 +878,8 @@ static void install(Call *c)
 	if (!names_ok(c, names, FALSE))
 		return;
 	for (int i = 0; names[i]; i++)
-		if (!g_hash_table_contains(by_name, names[i])) {
+		/* quarry's helper makes packages of another distribution only when they are wanted */
+		if (!g_hash_table_contains(by_name, names[i]) && !(g_str_has_prefix(names[i], "debian-") && is_installed("quarry-debian"))) {
 			call_fail(c, ERR_INVALID, "There is no package %s", names[i]);
 			return;
 		}

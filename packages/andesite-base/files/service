@@ -3,7 +3,7 @@
 # service: manage system services (a friendly front end to dinitctl).
 set -u
 etc=${SERVICE_ETC:-/etc/dinit.d}
-dirs="$etc /run/dinit.d /usr/local/lib/dinit.d /usr/lib/dinit.d"
+dirs="/run/dinit.d /usr/local/lib/dinit.d /usr/lib/dinit.d"
 if [ -t 1 ]; then g='\033[32m' r='\033[31m' d='\033[2m' n='\033[0m'; else g='' r='' d='' n=''; fi
 
 usage() {
@@ -21,8 +21,9 @@ Usage: service <command> [name...]
 U
 }
 die() { echo "service: $*" >&2; exit 1; }
+regex_escape() { printf '%s' "$1" | sed 's/[][\\.^$*+?(){}|]/\\&/g'; }
 find_file() { # name: path of the description; a template "getty" serves "getty@tty1"
-	for D in $dirs; do
+	for D in "$etc" $dirs; do
 		[ -f "$D/$1" ] && { echo "$D/$1"; return; }
 		[ -f "$D/${1%%@*}" ] && { echo "$D/${1%%@*}"; return; }
 	done
@@ -36,40 +37,76 @@ is_enabled() { for L in "$etc"/*.d/"$1"; do [ -L "$L" ] && return 0; done; retur
 
 do_list() {
 	online || [ ! -S /run/dinitctl ] || [ ! -t 2 ] || echo "Only root can see which services run: doas service list" >&2
-	running=
-	online && running=$(dinitctl list 2>/dev/null)
+	known=0
+	if online && running=$(dinitctl list 2>/dev/null); then known=1; else running=; fi
 	printf '%-18s %-9s %-9s %s\n' SERVICE STATE "AT BOOT" DESCRIPTION
+	# Read each description once, including templates shared by many instances.
+	# The first directory containing an instance or its template wins.
 	{
-		for D in $dirs; do
-			for F in "$D"/*; do [ -f "$F" ] && echo "${F##*/}"; done
+		printf '%s\n' "$running"
+		for D in "$etc" $dirs; do
+			echo dir
+			for F in "$D"/*; do [ -f "$F" ] && printf 'file %s\n' "$F"; done
 		done
-		for L in "$etc"/*.d/*@*; do [ -L "$L" ] && echo "${L##*/}"; done
-	} | sort -u | while read -r s; do
-		f=$(find_file "$s") || continue
-		desc=$(sed -n 's/^description *[=:] *//p' "$f" | head -n1)
-		desc=$(printf %s "$desc" | sed "s/[$]1/${s#*@}/")
-		type=$(sed -n 's/^type *[=:] *//p' "$f" | head -n1)
-		case $s in *@*) ;; *) grep -q '\$1' "$f" && continue ;; esac
-		on='' b=-
-		is_enabled "$s" && b=yes
-		# Parts of the boot sequence are only listed with -a.
-		[ "$b" = - ] && grep -q '^# *part of the boot sequence' "$f" && [ -z "${all-}" ] && continue
-		st=stopped c=$d
-		case $(printf '%s\n' "$running" | grep -E "\] $(printf %s "$s" | sed 's/[.]/\\./g')( |\$)") in
-		'[{+}'*|'[[+]'*) st=running c=$g; [ "$type" = process ] || [ "$type" = bgprocess ] || st=done ;;
-		*X*) st=failed c=$r ;;
-		*'<<'*|*'>>'*) st=changing c= ;;
-		esac
-		online || st='?' c=
-		printf "%-18s $c%-9s$n %-9s %s\n" "$s" "$st" "$b" "$desc"
-	done
+		for L in "$etc"/*.d/*; do [ -L "$L" ] && printf 'link %s\n' "${L##*/}"; done
+	} | awk -v known="$known" -v all="${all-}" -v g="$g" -v r="$r" -v d="$d" -v n="$n" '
+	# dinitctl prints a ten-character status such as "[[+]     ]" before the name.
+	/^\[........\] / {
+		s = substr($0, 12)
+		sub(/ .*/, "", s)
+		state[s] = substr($0, 1, 10)
+		names[s] = 1
+	}
+	/^link / { s = substr($0, 6); enabled[s] = names[s] = 1 }
+	/^dir$/ { dir++ }
+	/^file / {
+		path = substr($0, 6)
+		s = path
+		sub(/^.*\//, "", s)
+		if (s in priority) next
+		priority[s] = dir
+		names[s] = 1
+		while ((getline line < path) > 0) {
+			if (index(line, "$1")) template[s] = 1
+			if (line ~ /^# *part of the boot sequence/) boot[s] = 1
+			if (sub(/^description[ \t]*[=:][ \t]*/, "", line)) desc[s] = line
+			else if (sub(/^type[ \t]*[=:][ \t]*/, "", line)) type[s] = line
+		}
+		close(path)
+	}
+	END {
+		for (s in names) {
+			k = base = s
+			sub(/@.*/, "", base)
+			if (base in priority && (!(s in priority) || priority[base] < priority[s])) k = base
+			if (!(k in priority) || (template[k] && s == base)) continue
+			if (boot[k] && !enabled[s] && !all) continue
+			text = desc[k]
+			if (index(text, "$1")) {
+				arg = substr(s, length(base) + 2)
+				count = split(text, parts, /[$]1/)
+				text = parts[1]
+				for (i = 2; i <= count; i++) text = text arg parts[i]
+			}
+			st = "stopped"; c = d
+			if (!known) { st = "?"; c = "" }
+			else if (index(state[s], "+")) {
+				st = (type[k] == "process" || type[k] == "bgprocess") ? "running" : "done"
+				c = g
+			} else if (index(state[s], "X")) { st = "failed"; c = r }
+			else if (state[s] ~ /<<|>>/) { st = "changing"; c = "" }
+			printf "%-18s %s%-9s%s %-9s %s\n", s, c, st, n, (enabled[s] ? "yes" : "-"), text
+		}
+	}' | sort
 }
 do_enable() {
-	f=$(find_file "$1") || die "no such service: $1"
+	f=$(find_file "$1") || { echo "service: no such service: $1" >&2; return 1; }
+	is_enabled "$1" && return 0
 	t=$(target "$f")
-	mkdir -p "$etc/$t.d"
-	if ! is_enabled "$1"; then ln -s "$f" "$etc/$t.d/$1" || exit 1; [ -t 1 ] && echo "$1 will start at boot"; fi
-	:
+	mkdir -p "$etc/$t.d" || return 1
+	# The link must have the service name, not be placed inside a directory of that name.
+	ln -sT "$f" "$etc/$t.d/$1" || return 1
+	[ ! -t 1 ] || echo "$1 will start at boot"
 }
 do_disable() {
 	failed=0 removed=0
@@ -93,7 +130,9 @@ do_logs() {
 	cmd=$(sed -n 's/^command *[=:] *//p' "$s" | head -n1); cmd=${cmd%% *}; cmd=${cmd##*/}
 	if online && grep -q '^log-type *[=:] *buffer' "$s"; then dinitctl catlog "$1" 2>/dev/null; fi
 	lf=$(sed -n 's/^logfile *[=:] *//p' "$s"); [ -n "$lf" ] && [ -r "$lf" ] && cat "$lf"
-	pat=" ($1|${cmd:-$1})(\\[[0-9]+\\])?: "
+	svc=$(regex_escape "$1")
+	bin=$(regex_escape "${cmd:-$1}")
+	pat=" ($svc|$bin)(\\[[0-9]+\\])?: "
 	[ -r $log ] && cat /var/log/auth.log $log 2>/dev/null | grep -aE "$pat"
 	[ $f ] && [ -r $log ] && exec sh -c 'tail -q -n 0 -F /var/log/auth.log "$1" | grep --line-buffered -aE "$2"' sh $log "$pat"
 	:
@@ -142,7 +181,11 @@ start|stop|restart|reload|enable|disable)
 		restart) need_online
 			if dinitctl is-started "$s" >/dev/null 2>&1; then dinitctl restart "$s"; else dinitctl start "$s"; fi || rc=1 ;;
 		reload)	need_online; dinitctl signal HUP "$s" || rc=1 ;;
-		enable)	do_enable "$s"; [ -z "$now" ] || { need_online; dinitctl start "$s" || rc=1; } ;;
+		enable)	if do_enable "$s"; then
+				[ -z "$now" ] || { need_online; dinitctl start "$s" || rc=1; }
+			else
+				rc=1
+			fi ;;
 		disable) if do_disable "$s"; then
 				[ -z "$now" ] || { need_online; dinitctl stop "$s" || rc=1; }
 			else

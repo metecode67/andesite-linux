@@ -55,25 +55,46 @@ static void on_updates(GObject *source, GAsyncResult *result, gpointer data)
         g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
         GVariantIter iter;
         GVariant *d;
-        GtkWidget *group = adw_preferences_group_new();
+        GtkWidget *group = adw_preferences_group_new(), *parts = NULL; /* of programs from elsewhere: one row for all */
+        guint part_count = 0;
+        guint64 part_size = 0;
         g_variant_iter_init(&iter, list);
         while ((d = g_variant_iter_next_value(&iter))) {
             const char *name = andesite_dict_string(d, "name");
             App *app = store_app_of(name);
             GtkWidget *row = adw_action_row_new();
+            gboolean part = !app && foreign_package(name);
             g_autofree char *size = g_format_size(andesite_dict_uint(d, "size"));
             g_autofree char *change = g_strdup_printf("%s → %s", andesite_dict_string(d, "installed"), andesite_dict_string(d, "version"));
             GtkWidget *label = gtk_label_new(size);
             adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
             adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), app ? app->name : name);
             adw_action_row_set_subtitle(ADW_ACTION_ROW(row), change);
-            adw_action_row_add_prefix(ADW_ACTION_ROW(row), app_icon(app ? app->icon : "package-x-generic", 32));
+            if (!part)
+                adw_action_row_add_prefix(ADW_ACTION_ROW(row), app_icon(app ? app->icon : "package-x-generic", 32));
             gtk_widget_add_css_class(label, "dim-label");
             adw_action_row_add_suffix(ADW_ACTION_ROW(row), label);
-            adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+            if (part) {
+                if (!parts)
+                    parts = adw_expander_row_new();
+                adw_expander_row_add_row(ADW_EXPANDER_ROW(parts), row);
+                part_count++;
+                part_size += andesite_dict_uint(d, "size");
+            } else
+                adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
             u->count++;
             u->total += andesite_dict_uint(d, "size");
             g_variant_unref(d);
+        }
+        if (parts) {
+            g_autofree char *title = g_strdup_printf("Parts of Programs from %s", foreign_title()), *size = g_format_size(part_size);
+            g_autofree char *text = g_strdup_printf("%u package%s, %s", part_count, part_count == 1 ? "" : "s", size);
+            adw_preferences_row_set_title(ADW_PREFERENCES_ROW(parts), title);
+            adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(parts), text);
+            adw_expander_row_add_prefix(ADW_EXPANDER_ROW(parts), app_icon("package-x-generic", 32));
+            andesite_label(parts, title);
+            andesite_describe(parts, text);
+            adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), parts);
         }
         if (u->count)
             gtk_box_append(GTK_BOX(u->holder), group);

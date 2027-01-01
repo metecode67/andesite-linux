@@ -341,8 +341,21 @@ static void test_into_itself(void)
  * polling thread against the disk can miss the copy or hang on early failure. */
 static FileOp *watched;
 gboolean __real_g_cancellable_set_error_if_cancelled(GCancellable *, GError **);
+static GCancellable *swap_files_target;
+static int swap_files_at, swap_files_calls;
+static char *swap_files_path, *swap_backup_path, *swap_outside_path;
+static gboolean swap_files_done;
+static void swap_trash_files_hook(GCancellable *c)
+{
+  g_assert_true(c != NULL);
+  g_assert_no_errno(rename(swap_files_path, swap_backup_path));
+  g_assert_no_errno(symlink(swap_outside_path, swap_files_path));
+  swap_files_done = TRUE;
+}
 gboolean __wrap_g_cancellable_set_error_if_cancelled(GCancellable *c, GError **error)
 {
+  if (swap_files_at && c == swap_files_target && ++swap_files_calls == swap_files_at)
+    swap_trash_files_hook(c);
   if (watched && c) {
     OpProgress p;
     file_op_get_progress(watched, &p);
@@ -849,6 +862,112 @@ static void test_trash_batch(void)
 }
 static void test_trash_sync(void) { test_trash_batch(); }
 
+/* A cached trash directory is revalidated for every item: replacing files/
+ * with a link to another directory must not move later items outside Trash. */
+static void test_trash_identity(void)
+{
+  g_autofree char *trash = g_build_filename(g_get_user_data_dir(), "Trash", NULL);
+  g_autofree char *files = g_build_filename(trash, "files", NULL);
+  g_autofree char *infos = g_build_filename(trash, "info", NULL);
+  g_assert_no_errno(g_mkdir_with_parents(files, 0700));
+  g_assert_no_errno(g_mkdir_with_parents(infos, 0700));
+  g_autofree char *d = fresh(disk);
+  put(d, "pair/a", "A");
+  put(d, "pair/b", "B");
+  g_autofree char *pa = at(d, "pair/a"), *pb = at(d, "pair/b");
+  g_autofree char *outside = g_build_filename(d, "outside", NULL);
+  g_assert_no_errno(g_mkdir(outside, 0700));
+  g_autofree char *backup = g_build_filename(trash, "files.identity-test", NULL);
+  g_assert_false(g_file_test(backup, G_FILE_TEST_EXISTS));
+
+  g_autoptr(GCancellable) c = g_cancellable_new();
+  swap_files_path = files;
+  swap_backup_path = backup;
+  swap_outside_path = outside;
+  swap_files_target = c;
+  swap_files_at = 2;
+  swap_files_calls = 0;
+  swap_files_done = FALSE;
+  const char *paths[] = { pa, pb, NULL };
+  FileOp *op = file_op_new(OP_TRASH, paths, NULL);
+  g_autoptr(GError) e = NULL;
+  g_assert_false(file_op_run(op, c, &e));
+  swap_files_target = NULL;
+  swap_files_at = 0;
+  swap_files_path = swap_backup_path = swap_outside_path = NULL;
+
+  g_assert_true(swap_files_done);
+  g_assert_nonnull(e);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 1);
+  assert_text(d, "pair/b", "B");
+  g_assert_false(have(outside, "b"));
+  g_autofree char *info_b = g_build_filename(infos, "b.trashinfo", NULL);
+  g_assert_false(g_file_test(info_b, G_FILE_TEST_EXISTS));
+
+  /* Put the real files directory back and remove the item that was moved. */
+  g_assert_no_errno(g_unlink(files));
+  g_assert_no_errno(rename(backup, files));
+  OpResult *moved = g_ptr_array_index(file_op_get_results(op), 0);
+  g_autofree char *moved_to = g_strdup(moved->to);
+  g_autofree char *moved_info = trash_info_path(moved_to);
+  g_assert_nonnull(moved_info);
+  wipe(moved_to);
+  g_assert_false(g_file_test(moved_info, G_FILE_TEST_EXISTS));
+  file_op_free(op);
+  g_clear_error(&e);
+  wipe(d);
+}
+
+/* Cancelling during a batched metadata flush stops before the next source is
+ * moved; only the already committed item stays in the trash. */
+static void test_trash_cancel(void)
+{
+  g_autofree char *trash = g_build_filename(g_get_user_data_dir(), "Trash", NULL);
+  g_autofree char *infos = g_build_filename(trash, "info", NULL);
+  guint info_before = count(infos);
+  put(trash, "files/collide", "old");
+  g_autofree char *old = at(trash, "files/collide");
+  g_autofree char *d = fresh(disk);
+  GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+  put(d, "collide", "new");
+  g_ptr_array_add(paths, at(d, "collide"));
+  for (int i = 0; i < 39; i++) {
+    g_autofree char *rel = g_strdup_printf("rest/f%02d", i);
+    put(d, rel, "keep");
+    g_ptr_array_add(paths, at(d, rel));
+  }
+  g_ptr_array_add(paths, NULL);
+
+  g_autoptr(GCancellable) c = g_cancellable_new();
+  fsync_calls = syncfs_calls = 0;
+  fail_syncfs = FALSE;
+  cancel_in_fsync = c;
+  FileOp *op = file_op_new(OP_TRASH, (const char *const *)paths->pdata, NULL);
+  g_autoptr(GError) e = NULL;
+  g_assert_false(file_op_run(op, c, &e));
+  cancel_in_fsync = NULL;
+  g_assert_error(e, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  g_assert_cmpint(fsync_calls, ==, 1);
+  g_assert_cmpint(syncfs_calls, ==, 1);
+  g_assert_cmpuint(file_op_get_results(op)->len, ==, 1);
+  OpResult *moved = g_ptr_array_index(file_op_get_results(op), 0);
+  g_assert_true(g_str_has_suffix(moved->to, "/collide.2"));
+  g_assert_false(have(d, "collide"));
+  g_autofree char *rest = at(d, "rest");
+  g_assert_cmpuint(count(rest), ==, 39);
+  g_assert_cmpuint(count(infos), ==, info_before + 1);
+
+  g_autofree char *moved_to = g_strdup(moved->to);
+  wipe(moved_to);
+  wipe(old);
+  file_op_free(op);
+  g_clear_error(&e);
+  wipe(rest);
+  wipe(d);
+  g_ptr_array_unref(paths);
+  g_assert_cmpuint(count(infos), ==, info_before);
+}
+
 /* Small trash operations keep the per-file fsync flush. */
 static void test_trash_small_sync(void)
 {
@@ -1250,6 +1369,8 @@ int main(int argc, char **argv)
   g_test_add_func("/ops/delete-read-errors", test_delete_errors);
   g_test_add_func("/ops/trash", test_trash);
   g_test_add_func("/ops/trash-sync", test_trash_sync);
+  g_test_add_func("/ops/trash-identity", test_trash_identity);
+  g_test_add_func("/ops/trash-cancel", test_trash_cancel);
   g_test_add_func("/ops/trash-small-sync", test_trash_small_sync);
   g_test_add_func("/ops/trash-collision", test_trash_collision);
   g_test_add_func("/ops/trash-symlink", test_trash_symlink);

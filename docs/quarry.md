@@ -19,10 +19,15 @@ quarry verify                   # compare installed files with their manifests
 ```
 
 `-y` answers the question in advance. `quarry list -e` shows what was installed
-on request, `quarry list -u` shows packages with an upgrade available, and
-`quarry list -r` lists the packages in the repositories, marking installed
-ones; the explicit list together with `/etc` describes a system.
+on request, `quarry list -u` shows upgrades known from the saved repository
+indexes, and `quarry list -r` lists the packages in the repositories, marking
+installed ones. The explicit list together with `/etc` describes a system.
 `quarry verify` reports changed configuration files but does not fail for them.
+
+`doas quarry sync` refreshes the saved repository indexes without installing
+updates. Then `quarry list -u` shows the upgrades found. The list can be empty
+if no index has been saved yet; an empty list does not by itself mean the system
+is up to date.
 
 Requesting an already installed dependency with `quarry install` marks it as
 explicit, so `autoremove` will keep it. Download-only, declined and rejected
@@ -30,9 +35,18 @@ requests leave the reason unchanged. Use `quarry mark dependency <name>` to
 let `autoremove` manage it again.
 
 Use `--dry-run` with `install`, `upgrade`, `remove` or `autoremove` to see
-the plan without root access. It leaves the cache and installed files untouched;
-`upgrade --dry-run` fetches and verifies fresh indexes in memory without saving
-them. Checks that require package contents (file conflicts) and the free-space
+the plan without root access. It leaves the cache and installed files untouched.
+By default, `quarry --dry-run upgrade` tries to fetch and verify fresh indexes
+in memory without saving them, but may use saved indexes when a mirror is
+unavailable or stale. To preview using only the saved indexes, run
+`quarry --dry-run --no-refresh upgrade`.
+
+`doas quarry --no-refresh upgrade` uses the saved indexes for the actual
+upgrade. It may still download package archives. If no repository index is
+saved, it fails: run `doas quarry sync` first. `--no-refresh` cannot be combined
+with `--repo` for an upgrade.
+
+Checks that require package contents (file conflicts) and the free-space
 check happen only in an actual transaction.
 For scripts, `--dry-run --porcelain` prints one tab-separated line per change:
 the action (`install`, `upgrade`, `downgrade`, `reinstall`, `remove` or
@@ -50,6 +64,15 @@ as `file.new`. A configuration file you deleted does not come back, though a new
 default may still appear as `file.new` if the package changed it. When a package
 is removed, or no longer marks a changed file as configuration, the changed file
 is kept as `file.saved`.
+
+With `mandoc` installed, package changes to files under `/usr/share/man/`
+normally rebuild a quick manual index for name and description searches such
+as `man -k` and ordinary `apropos` queries. Advanced `apropos` macro-key
+searches (for example, command options with `Fl=`) may need a full index. To
+rebuild the full index for that manual tree as an administrator, run
+`doas makewhatis -T utf8 /usr/share/man`. The next package transaction that
+changes files under `/usr/share/man/` and runs the trigger rebuilds the quick
+index again.
 
 ## Repositories
 
@@ -120,6 +143,39 @@ must be available. `--repo-dir` is only for `install`, cannot be combined with
 When two repositories have a package of the same name, the first one wins, even
 for a versioned request; a later repository cannot shadow the first copy.
 
+### Repositories that a helper fills
+
+A repository can offer packages that are only made when somebody wants them, out of another
+distribution's. [Programs from other distributions](foreign.md) works like that. Two more keys
+in its `.repo` file, which belong together, say so:
+
+```
+url = file:///var/lib/quarry-debian/repo
+foreign = debian
+helper = /usr/lib/quarry/debian/helper.py
+```
+
+`foreign = debian` gives this repository all names that begin with `debian-`, and no others.
+`helper` is run as root with
+
+* `sync`, when the indexes are refreshed: it puts packages for what has a newer version
+  into the directory;
+* `prepare NAME…`, before such a name or a `.deb` file is installed: the same, for the names
+  (without `debian-`) and for the full paths of files. `requested` in the directory says
+  what the files are called;
+* `clean`, after an installation: packages that are installed are no longer needed.
+
+It is run only for a real installation on the running system: not with `--root`, and not for
+`--dry-run`. If it fails, nothing is installed; a `sync` goes on with the other repositories.
+
+Quarry trusts such a repository less than others. Whatever its index or its packages say, they
+have no install script, no setuid or setgid file and nothing that others can write to; they cannot
+provide, replace or conflict with a name outside their own; and they have no file in places that the
+system starts something from, or where Andesite's own libraries are. `src/quarry/foreign.c`
+is the list. Where such a package and one of Andesite's own have the same file, that is no conflict:
+Andesite's file is the one that stays, also when its package comes later. If that package is
+removed again, its file is left for the other one, which gets its own back when it is reinstalled.
+
 ## Trust
 
 The index `andesite.db` is signed with Ed25519 (`andesite.db.sig`) and carries
@@ -148,9 +204,16 @@ There is one version of each package per repository, so quarry does not search.
 It starts with the installed set, adds what was asked for, and repairs until
 nothing changes: missing dependencies are added, `replaces` is honoured, and an
 installed package that would lose a dependency is upgraded, or the operation is
-refused. Packages also record the sonames they provide and need. An upgrade that
-would take `libssl.so.3` away from an installed program pulls in the rebuilt
-program too, or is refused.
+refused.
+
+Packages record the shared library names (sonames) they provide and need. If a
+new program needs `libssl.so.3` and an installed dependency only supplies
+`libssl.so.1`, quarry looks for an upgrade of that dependency. This also works
+when you upgrade just the program. If another installed program would lose
+`libssl.so.1`, quarry looks for a newer build of that program too. It refuses
+the operation before changing any packages if it would leave a new package
+without a required library, take one away from an installed program or break
+a version constraint you requested.
 
 Version numbers compare piecewise: numbers as numbers, letters as text, a number
 is newer than a letter, `~` sorts before everything, and `alpha`, `beta`, `pre`,

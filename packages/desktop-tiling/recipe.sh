@@ -1,11 +1,11 @@
 name=desktop-tiling
 version=$DISTRO_VERSION
-release=5
+release=24
 summary="An additional session: the tiling compositor sway with matching tools"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
-depends=(sway swaybg swayidle swaylock foot fuzzel mako grim slurp wl-clipboard seatd dbus json-c notify-send
-	andesite-artwork andesite-fonts coreutils grep sed gawk procps-ng util-linux nnn swayimg)
+depends=(sway swaybg swayidle swaylock foot fuzzel mako grim slurp wl-clipboard seatd dbus json-c notify-send doas
+	iproute2 pipewire wireplumber nano andesite-artwork andesite-fonts coreutils grep sed gawk procps-ng util-linux nnn swayimg)
 conffiles=(/etc/sway/config /etc/xdg/foot/foot.ini /etc/xdg/fuzzel/fuzzel.ini /etc/swaylock/config /etc/andesite/mako.conf)
 
 build() {
@@ -29,5 +29,4 @@ package() {
 	install -Dm644 "$RECIPE/etc/fuzzel/fuzzel.ini" "$PKG/etc/xdg/fuzzel/fuzzel.ini"
 	install -Dm644 "$RECIPE/etc/swaylock/config" "$PKG/etc/swaylock/config"
 	install -Dm644 "$RECIPE/etc/mako.conf" "$PKG/etc/andesite/mako.conf"
-	install -Dm644 "$RECIPE/share/90-backlight.rules" "$PKG/usr/lib/udev/rules.d/90-backlight.rules"
 }

@@ -1,13 +1,13 @@
 name=linux
 version=6.18.71
-release=1
+release=3
 summary="Linux kernel (long-term support) and its modules"
 url="https://www.kernel.org/"
 license="GPL-2.0-only WITH Linux-syscall-note"
 sources=("https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$version.tar.xz")
 sha256=("d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536")
 depends=(andesite-initramfs kmod)
-makedepends=(bc flex bison perl elfutils openssl zstd xz kmod)
+makedepends=(bc flex bison perl elfutils openssl zstd xz)
 subpackages=(linux-devel)
 summary_linux_devel="Files to build kernel modules outside the kernel tree"
 depends_linux_devel=(elfutils openssl)

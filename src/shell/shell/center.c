@@ -3,6 +3,8 @@
 
 static Panel *panel;
 static GtkWidget *list, *empty, *clear_button, *calendar, *day, *date, *quiet;
+static gboolean history_bound;
+static guint bind_id;
 
 gboolean center_is_open(void) { return panel && panel_is_open(panel); }
 void center_toggle(GdkMonitor *monitor) { panel_toggle(panel, monitor); }
@@ -13,6 +15,36 @@ static GtkWidget *card(gpointer item, gpointer data)
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), c);
     andesite_label(row, g_object_get_data(G_OBJECT(c), "spoken"));
     return row;
+}
+
+static void refresh_cards(void)
+{
+    for (guint i = 0; i < g_list_model_get_n_items(notify_history()); i++) {
+        g_autoptr(ShellNotification) n = g_list_model_get_item(notify_history(), i);
+        notify_card_refresh(gtk_list_box_row_get_child(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), (int)i)), n);
+    }
+}
+
+/* The rows (and their cards) only exist while the panel is open, and are built when the panel
+ * has been shown rather than before its first frame. */
+static gboolean bind_history(gpointer data)
+{
+    bind_id = 0;
+    if (!center_is_open() || history_bound)
+        return G_SOURCE_REMOVE;
+    gtk_list_box_bind_model(GTK_LIST_BOX(list), notify_history(), card, NULL, NULL);
+    history_bound = TRUE;
+    refresh_cards();
+    return G_SOURCE_REMOVE;
+}
+
+static void on_closed(gpointer p)
+{
+    g_clear_handle_id(&bind_id, g_source_remove);
+    if (history_bound) {
+        gtk_list_box_bind_model(GTK_LIST_BOX(list), NULL, NULL, NULL, NULL);
+        history_bound = FALSE;
+    }
 }
 
 static void on_items(GListModel *m, guint at, guint removed, guint added, gpointer data)
@@ -55,15 +87,15 @@ static void on_today(GtkButton *b, gpointer data)
 
 static void on_opened(gpointer p)
 {
+    if (history_bound)
+        refresh_cards();
+    else if (!bind_id)
+        bind_id = g_idle_add_full(G_PRIORITY_DEFAULT, bind_history, NULL, NULL);
     g_autoptr(GDateTime) now = g_date_time_new_now_local();
     g_autofree char *d = g_date_time_format(now, "%A"), *full = g_date_time_format(now, "%-d %B %Y");
     gtk_label_set_text(GTK_LABEL(day), d);
     gtk_label_set_text(GTK_LABEL(date), full);
     show_today(now);
-    for (guint i = 0; i < g_list_model_get_n_items(notify_history()); i++) {
-        g_autoptr(ShellNotification) n = g_list_model_get_item(notify_history(), i);
-        notify_card_refresh(gtk_list_box_row_get_child(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), (int)i)), n);
-    }
     notify_mark_read();
 }
 
@@ -104,7 +136,6 @@ void center_init(void)
 
     list = gtk_list_box_new();
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
-    gtk_list_box_bind_model(GTK_LIST_BOX(list), notify_history(), card, NULL, NULL);
     gtk_widget_add_css_class(list, "history");
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -144,5 +175,5 @@ void center_init(void)
 
     g_signal_connect(notify_history(), "items-changed", G_CALLBACK(on_items), NULL);
     on_items(notify_history(), 0, 0, 0, NULL);
-    panel = panel_new("center", "Notifications and calendar", root, GTK_ALIGN_END, GTK_ALIGN_END, on_opened, NULL);
+    panel = panel_new("center", "Notifications and calendar", root, GTK_ALIGN_END, GTK_ALIGN_END, on_opened, on_closed);
 }

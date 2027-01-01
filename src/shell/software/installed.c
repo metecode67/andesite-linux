@@ -47,11 +47,31 @@ static GtkWidget *row_new(const Row *r)
     return row;
 }
 
+/* Everything that is not an app, in one row that opens. */
+static void add_rest(Installed *w, const char *title, GArray *rows)
+{
+    guint64 total = 0;
+    for (guint i = 0; i < rows->len; i++)
+        total += g_array_index(rows, Row, i).size;
+    if (!rows->len)
+        return;
+    g_autofree char *size = g_format_size(total), *text = g_strdup_printf("%u package%s, %s", rows->len, rows->len == 1 ? "" : "s", size);
+    GtkWidget *more = adw_preferences_group_new(), *exp = adw_expander_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(exp), title);
+    adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(exp), text);
+    andesite_label(exp, title);
+    andesite_describe(exp, text);
+    for (guint i = 0; i < rows->len; i++)
+        adw_expander_row_add_row(ADW_EXPANDER_ROW(exp), row_new(&g_array_index(rows, Row, i)));
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(more), exp);
+    gtk_box_append(GTK_BOX(w->holder), more);
+}
+
 static void fill(Installed *w)
 {
     g_autoptr(GArray) mine = g_array_new(FALSE, FALSE, sizeof(Row)), other = g_array_new(FALSE, FALSE, sizeof(Row));
+    g_autoptr(GArray) parts = g_array_new(FALSE, FALSE, sizeof(Row)); /* of programs from elsewhere */
     GPtrArray *apps = store_apps();
-    guint64 total = 0;
     widget_clear(w->holder);
     for (guint i = 0; i < apps->len; i++) {
         App *a = g_ptr_array_index(apps, i);
@@ -68,14 +88,14 @@ static void fill(Installed *w)
             const char *name = andesite_dict_string(d, "name");
             Row r = { name, name, andesite_dict_string(d, "summary"), NULL, NULL, andesite_dict_uint(d, "size") };
             g_ptr_array_add(keep, d);
-            total += r.size;
             if (!store_app_of(name))
-                g_array_append_val(other, r);
+                g_array_append_vals(foreign_package(name) ? parts : other, &r, 1);
         }
     }
     GCompareFunc order = gtk_drop_down_get_selected(GTK_DROP_DOWN(w->sort)) == 1 ? by_size : by_title;
     g_array_sort(mine, order);
     g_array_sort(other, order);
+    g_array_sort(parts, order);
 
     GtkWidget *group = adw_preferences_group_new();
     adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Apps");
@@ -85,18 +105,9 @@ static void fill(Installed *w)
         adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(group), "No apps are installed.");
     gtk_box_append(GTK_BOX(w->holder), group);
 
-    if (other->len) {
-        g_autofree char *size = g_format_size(total), *text = g_strdup_printf("%u packages; everything together takes %s", other->len, size);
-        GtkWidget *more = adw_preferences_group_new(), *exp = adw_expander_row_new();
-        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(exp), "System and Command Line");
-        adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(exp), text);
-        andesite_label(exp, "System and Command Line");
-        andesite_describe(exp, text);
-        for (guint i = 0; i < other->len; i++)
-            adw_expander_row_add_row(ADW_EXPANDER_ROW(exp), row_new(&g_array_index(other, Row, i)));
-        adw_preferences_group_add(ADW_PREFERENCES_GROUP(more), exp);
-        gtk_box_append(GTK_BOX(w->holder), more);
-    }
+    g_autofree char *title = g_strdup_printf("Command Line and Libraries from %s", foreign_title());
+    add_rest(w, "System and Command Line", other);
+    add_rest(w, title, parts);
 }
 
 static void on_packages(GObject *source, GAsyncResult *result, gpointer data)

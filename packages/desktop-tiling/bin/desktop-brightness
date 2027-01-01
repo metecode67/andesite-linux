@@ -1,20 +1,64 @@
 #!/bin/sh
 # desktop-brightness up|down: screen backlight in steps of 5 percent.
 # A udev rule lets the group "video" write to the backlight.
-for d in /sys/class/backlight/*; do
-	[ -e "$d/brightness" ] && break
-	notify-send -a desktop-level -r 9101 "No adjustable backlight"
-	exit 0
-done
-max=$(cat "$d/max_brightness") now=$(cat "$d/brightness")
-step=$((max / 20)); [ $step -gt 0 ] || step=1
 case ${1-} in
-up) now=$((now + step)) ;;
-down) now=$((now - step)) ;;
+up|down) action=$1 ;;
 *) echo "usage: desktop-brightness up|down" >&2; exit 2 ;;
 esac
-[ $now -gt "$max" ] && now=$max
-[ $now -lt $step ] && now=$step   # never entirely dark
-echo $now >"$d/brightness" || exit 1
+[ $# -eq 1 ] || { echo "usage: desktop-brightness up|down" >&2; exit 2; }
+
+d=
+present=
+for candidate in /sys/class/backlight/*; do
+	[ -e "$candidate/brightness" ] || continue
+	present=1
+	if [ -r "$candidate/brightness" ] && [ -r "$candidate/max_brightness" ]; then
+		d=$candidate
+		break
+	fi
+done
+if [ -z "$d" ]; then
+	if [ -n "$present" ]; then
+		notify-send -a desktop-level -r 9101 "Cannot read the brightness"
+		exit 1
+	fi
+	notify-send -a desktop-level -r 9101 "No adjustable backlight"
+	exit 0
+fi
+
+# Read the two decimal sysfs attributes in this shell, not in a child per file.
+read_number() {
+	value=
+	IFS= read -r value || [ -n "$value" ] || return 1
+	case $value in ''|*[!0-9]*) return 1 ;; esac
+	# Never act on just the first line of a malformed value.
+	while IFS= read -r extra || [ -n "$extra" ]; do
+		[ -z "$extra" ] || return 1
+	done
+	return 0
+}
+
+if ! read_number 2>/dev/null <"$d/max_brightness" || [ "$value" = 0 ]; then
+	notify-send -a desktop-level -r 9101 "Cannot read the backlight settings"
+	exit 1
+fi
+max=$value
+if ! read_number 2>/dev/null <"$d/brightness"; then
+	notify-send -a desktop-level -r 9101 "Cannot read the brightness"
+	exit 1
+fi
+now=$value
+
+step=$((max / 20)); [ "$step" -gt 0 ] || step=1
+case $action in
+up) now=$((now + step)) ;;
+down) now=$((now - step)) ;;
+esac
+[ "$now" -gt "$max" ] && now=$max
+[ "$now" -lt "$step" ] && now=$step   # never entirely dark
+if ! printf '%s\n' "$now" 2>/dev/null >"$d/brightness"; then
+	notify-send -a desktop-level -r 9101 "Cannot change the brightness"
+	exit 1
+fi
 percent=$((now * 100 / max))
 exec notify-send -a desktop-level -r 9101 -h "int:value:$percent" "Brightness $percent%"

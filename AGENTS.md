@@ -88,6 +88,11 @@ find there on a pull request of theirs instead of opening your own.
   (`src/quarry`), the desktop shell (`src/shell/shell`) and the start of the system
   (`packages/andesite-init`, `packages/andesite-initramfs`) have just had a full round of
   fixes. Start from the newest `main` there, and only with something that is still wrong in it.
+* **Open since 1 January 2027: programs from other distributions and AppImages.** Small pieces wait for
+  an agent in [docs/foreign-tasks.md](docs/foreign-tasks.md), which also says how to claim one and what
+  nobody may claim. Read [docs/foreign.md](docs/foreign.md) first. Outside those pieces, the area is
+  taken: `src/debian`, `src/quarry/foreign.c`, `packages/quarry-debian`, `gnupg` and its libraries,
+  Xwayland in `wlroots` and `labwc`, and the pages for it in `src/shell/software`.
 * **Free:** recipes of packages, documentation, the small programs in `src/shell/apps`.
 
 ### The website
@@ -101,7 +106,7 @@ are for the owner.
 Prepare these if you were asked to, and then stop:
 
 * **Publishing.** Never start *Build and publish* with *Publish* ticked, never create a
-  release or a tag. The tick is set by default, so a test build has to say
+  release or a tag. Publish is off by default; still make test builds explicit with
   `-f publish=false`.
 * **The signing key.** Never create, replace or delete `keys/andesite.pub` or the secret
   `ANDESITE_SIGNING_KEY`, not even for a moment. Every installed system trusts that key.
@@ -115,7 +120,7 @@ Without root and without an image, from the root of the repository:
 ```sh
 make host
 make lint
-make test-image test-tools test-sysuser test-service test-splash
+make test-image test-tools test-sysuser test-service test-splash test-debian
 make test-installer test-installer-ui test-installer-repo test-initramfs test-boot-tools
 tests/quarry/run.sh
 tools/buildall --dry-run
@@ -143,5 +148,5 @@ Build a package with `sudo tools/buildall NAME`, and the whole system as
 
 [Architecture and recipe format](docs/ARCHITECTURE.md),
 [packaging](docs/packaging.md), [the desktop](docs/shell.md),
-[services and boot](docs/services.md), [accessibility](docs/accessibility.md),
+[services and boot](docs/services.md), [programs from elsewhere](docs/foreign.md), [accessibility](docs/accessibility.md),
 [releases](docs/releasing.md).
