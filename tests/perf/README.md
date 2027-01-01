@@ -122,3 +122,49 @@ occupancy is not compressed RAM allocation; report observed backend use and its
 RAM cost separately, or mark unavailable. Without observed use, do not attribute
 a timing difference to compression.
 Share only relevant redacted measurements, never personal files or full logs.
+
+### Optional: check one GPU client's engine time
+
+On physical hardware, a driver may expose
+[DRM client counters](https://docs.kernel.org/6.18/gpu/drm-usage-stats.html).
+During the same playback or rendering test, set `pid` to the still-running
+player or worker **you started**. As that user, list just its candidate DRM
+descriptor numbers, not the other files it has open:
+
+```sh
+for entry in /proc/"$pid"/fd/[0-9]*; do
+    case "$(readlink "$entry")" in /dev/dri/*) printf '%s\n' "${entry##*/}";; esac
+done
+```
+
+Set `fd` to **one** listed number. While the same workload and client remain
+open, take two readings. Stop if unavailable; do not change permissions.
+
+```sh
+engine_sample() {
+    read -r up _ < /proc/uptime || return 1
+    printf 'uptime before (s): %s\n' "$up"
+    awk '/^drm-(driver|pdev|client-id|engine-[^:[:space:]]+):/ { print }' "$1" || return 1
+    read -r up _ < /proc/uptime || return 1
+    printf 'uptime after (s): %s\n' "$up"
+}
+file="/proc/$pid/fdinfo/$fd"
+engine_sample "$file" && sleep 5 && engine_sample "$file"
+```
+
+Match `drm-driver`, `drm-client-id` and `drm-pdev` (when present) across
+readings. For a matching `drm-engine-*` field in **ns**, report the increase
+and the observed uptime window, not an assumed exact five seconds. For
+example, an [i915](https://docs.kernel.org/6.18/gpu/i915.html#i915-drm-client-usage-stats-implementation)
+`video` increase of 120,000,000 ns is 120 ms of video-engine work for this
+client; it does not identify the decoder. `drm-engine-capacity-*` is an engine
+count, not time. Do not add unlike engines or count duplicate/shared file
+descriptors as separate clients.
+
+Drivers with only cycle counters do not supply this nanosecond comparison.
+Mark a missing time or identity, a closed/reopened client, or a decreasing
+counter inconclusive (it can temporarily fall before catching up). A client
+can be shared, or the app can use other clients. A zero delta is not proof
+that the whole GPU was idle. This is busy time, not clock rate, frame time
+or device-wide utilization. Compare actual work, frames, decoder and CPU cost
+first; share the redacted result, not a full descriptor listing.
