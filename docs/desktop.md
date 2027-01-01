@@ -218,8 +218,9 @@ cursor is drawn by software too; `WLR_NO_HARDWARE_CURSORS=0` turns that off.
 
 Mesa has the OpenGL drivers for Intel (iris, crocus, i915), AMD (radeonsi, r600,
 r300), NVIDIA (nouveau) and virtual cards (virgl, svga), and llvmpipe, which
-draws on the processor. `eglinfo -B` from the package `mesa-demos` tells which one is
-in use. Programs that use Vulkan pull in `vulkan-loader` and with it `mesa-vulkan`
+draws on the processor. The optional `eglinfo` from `mesa-demos` reports rendering
+for its own EGL test contexts, not the compositor's renderer. Programs that use
+Vulkan pull in `vulkan-loader` and with it `mesa-vulkan`
 (Intel, AMD, virtual cards and the processor; there is no Vulkan for NVIDIA).
 
 ### Checking graphics performance
@@ -230,18 +231,32 @@ a terminal in the desktop session, as your normal user, run:
 ```sh
 timeout 15s /usr/lib/andesite/gpu-check
 printf 'GPU probe exit: %s\n' "$?"
-eglinfo -B  # optional: from mesa-demos, if already available
 ```
 
 A probe exit of 0 means that at least one render node made a usable OpenGL ES
 context without a recognized software renderer. Exit 1 means the probe did not
-find one; 124 means it timed out. Other failures are worth noting, too. If
-`eglinfo` is available, record its EGL driver and renderer names (including
-the platform). Names such as llvmpipe indicate CPU rendering. Neither a render
-node nor a successful probe measures utilization, frame time or the particular
-GPU a program will choose on a computer with more than one. A QEMU boot using
-virtual graphics or the safe, non-accelerated menu entry checks the fallback,
-not physical GPU performance.
+find one; 124 means it timed out. Other failures are worth noting, too.
+
+If the optional `mesa-demos` package is already installed, run in the same session:
+
+```sh
+timeout 15s eglinfo -B -p wayland
+printf 'EGL probe exit: %s\n' "$?"
+```
+
+This requests the Wayland platform rather than probing other platforms and
+devices as well. In brief mode (`-B`), record the actual `Wayland platform:`
+section, its EGL vendor/version and any OpenGL or OpenGL ES `renderer:` lines;
+the EGL driver name is not printed in this mode. Exit 0 alone is not proof:
+the platform may be unsupported (no Wayland section), a default display may be
+tried instead, or EGL may initialize without a usable GL context. Record
+timeouts (124), errors or missing Wayland renderer lines as inconclusive.
+
+Names such as llvmpipe indicate CPU rendering for the context reported. Neither a
+render node nor a successful probe establishes the compositor's or an application's
+renderer, GPU utilization, frame time or which GPU a program will choose on a
+computer with more than one. A QEMU boot using virtual graphics or the safe,
+non-accelerated menu entry checks the fallback, not physical GPU performance.
 
 If the optional `vulkan-tools` package is already installed, run
 `timeout 15s vulkaninfo --summary` as your normal user in the active desktop
