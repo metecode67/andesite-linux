@@ -19,6 +19,7 @@ sys.path.insert(0, str(TOP / "tools/lib"))
 import andesite  # noqa: E402
 SOURCE = "archive.tar.gz"
 GOOD = b"expected source archive"
+TRICKLE = 0.06  # 23 bytes take 1.4 s: long enough for curl's 1 s speed-time to trigger
 
 
 class FetchTests(unittest.TestCase):
@@ -44,7 +45,8 @@ class FetchTests(unittest.TestCase):
                     for i in range(0, len(payload), 1 if self.path in test.slow else 1 << 20):
                         self.wfile.write(payload[i:i + (1 if self.path in test.slow else 1 << 20)])
                         self.wfile.flush()
-                        time.sleep(0.2 if self.path in test.slow else 0)
+                        if self.path in test.slow:
+                            time.sleep(TRICKLE)
                 except OSError:
                     pass  # the client gave up
 
@@ -52,7 +54,7 @@ class FetchTests(unittest.TestCase):
                 pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = Thread(target=server.serve_forever, daemon=True)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join)

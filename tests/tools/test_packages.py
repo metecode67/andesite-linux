@@ -164,15 +164,22 @@ class Recipes(unittest.TestCase):
         bad = ('"GPL-2.0-only LGPL-2.1-only"', '"MIT AND"', '"MIT and Apache-2.0"', '"MIT, Apache-2.0"',
                '"(MIT OR Apache-2.0"', '"MIT WITH"', '"GPL-2.0++"', '"MIT++"', '"++/MIT"',
                '"LicenseRef-Proprietary+"', '"GPL-2.0+foo"')
-        for license in good:
+        # These metadata-only recipes share no dependencies or sources. Check
+        # all valid cases in one real lint invocation, then each invalid case
+        # by its own recipe name in a second invocation.
+        for i, license in enumerate(good):
+            self.recipe(f"good-{i}", license=license)
+        self.assertEqual(self.tool("lint"), f"{len(good)} recipes checked, 0 errors\n")
+        for i, license in enumerate(bad):
+            self.recipe(f"bad-{i}", license=license)
+        lines = self.tool("lint", status=1).splitlines()
+        self.assertEqual(lines[-1], f"{len(good) + len(bad)} recipes checked, {len(bad)} errors")
+        self.assertEqual(len(lines) - 1, len(bad))
+        for i, license in enumerate(bad):
             with self.subTest(license=license):
-                self.recipe("app", license=license)
-                self.tool("lint")
-        for license in bad:
-            with self.subTest(license=license):
-                self.recipe("app", license=license)
-                out = self.tool("lint", status=1)
-                self.assertIn("bad license expression", out)
+                value = license[1:-1]  # the recipe supplies a quoted expression
+                prefix = f"bad-{i}: error: bad license expression {value!r}"
+                self.assertEqual(sum(line.startswith(prefix) for line in lines[:-1]), 1, lines)
 
     def test_metapackage_shell_does_not_build_or_modify_repository(self):
         self.recipe("base")
