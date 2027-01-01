@@ -60,6 +60,119 @@ static gboolean finish(gpointer data)
   return G_SOURCE_REMOVE;
 }
 
+typedef struct { gboolean called, ok; } Done;
+
+static void job_done(gboolean ok, GPtrArray *results, gpointer data)
+{
+  Done *done = data;
+  done->called = TRUE;
+  done->ok = ok;
+}
+
+static gboolean jobs_shown(void) { return g_list_model_get_n_items(files_jobs()) > 0; }
+
+static AdwApplicationWindow *question_window;
+static gboolean question_dialog_visible(void) { return question_window && adw_application_window_get_visible_dialog(question_window) != NULL; }
+
+static Done *wait_done;
+static gboolean done_called(void) { return wait_done && wait_done->called; }
+static gboolean no_question_dialog(void) { return question_window && adw_application_window_get_visible_dialog(question_window) == NULL; }
+
+static void remove_tree(const char *path)
+{
+  const char *paths[] = { path, NULL };
+  FileOp *op = file_op_new(OP_DELETE, paths, NULL);
+  GError *e = NULL;
+  g_assert_true(file_op_run(op, NULL, &e));
+  g_assert_no_error(e);
+  file_op_free(op);
+}
+
+static char *make_conflict(const char *prefix, char **source, char **target)
+{
+  char *dir = g_dir_make_tmp(prefix, NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *from = g_build_filename(dir, "source", NULL), *to = g_build_filename(dir, "target", NULL);
+  g_assert_cmpint(g_mkdir_with_parents(from, 0700), ==, 0);
+  g_assert_cmpint(g_mkdir_with_parents(to, 0700), ==, 0);
+  *source = g_build_filename(from, "file.txt", NULL);
+  *target = g_build_filename(to, "file.txt", NULL);
+  g_assert_true(g_file_set_contents(*source, "new", -1, NULL));
+  g_assert_true(g_file_set_contents(*target, "old", -1, NULL));
+  return dir;
+}
+
+static void assert_target_unchanged(const char *target)
+{
+  g_autofree char *text = NULL;
+  g_assert_true(g_file_get_contents(target, &text, NULL, NULL));
+  g_assert_cmpstr(text, ==, "old");
+}
+
+static void test_cancel_conflict(void)
+{
+  g_autofree char *source = NULL, *target = NULL;
+  g_autofree char *dir = make_conflict("andesite-job-cancel-XXXXXX", &source, &target);
+  Done done = { 0 };
+  wait_done = &done;
+  question_window = ADW_APPLICATION_WINDOW(adw_application_window_new(GTK_APPLICATION(app)));
+  gtk_window_present(GTK_WINDOW(question_window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  const char *paths[] = { source, NULL };
+  g_autofree char *dest = g_path_get_dirname(target);
+  files_job_start(GTK_WIDGET(question_window), file_op_new(OP_COPY, paths, dest), FALSE, job_done, &done);
+  pump_until(question_dialog_visible, 5 * G_TIME_SPAN_SECOND);
+  g_assert_nonnull(adw_application_window_get_visible_dialog(question_window));
+  pump_until(jobs_shown, 3 * G_TIME_SPAN_SECOND);
+  g_assert_cmpuint(g_list_model_get_n_items(files_jobs()), ==, 1);
+  FilesJob *job = g_list_model_get_item(files_jobs(), 0);
+  g_assert_nonnull(job);
+  files_job_cancel(job);
+  g_object_unref(job);
+  pump_until(done_called, 3 * G_TIME_SPAN_SECOND);
+  g_assert_true(done.called);
+  g_assert_false(done.ok);
+  pump_until(no_question_dialog, 2 * G_TIME_SPAN_SECOND);
+  g_assert_null(adw_application_window_get_visible_dialog(question_window));
+  g_assert_cmpuint(g_list_model_get_n_items(files_jobs()), ==, 0);
+  assert_target_unchanged(target);
+  gtk_window_destroy(GTK_WINDOW(question_window));
+  question_window = NULL;
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  wait_done = NULL;
+  remove_tree(dir);
+}
+
+static void test_close_parent_conflict(void)
+{
+  g_autofree char *source = NULL, *target = NULL;
+  g_autofree char *dir = make_conflict("andesite-job-parent-XXXXXX", &source, &target);
+  Done done = { 0 };
+  wait_done = &done;
+  question_window = ADW_APPLICATION_WINDOW(adw_application_window_new(GTK_APPLICATION(app)));
+  gtk_window_present(GTK_WINDOW(question_window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  const char *paths[] = { source, NULL };
+  g_autofree char *dest = g_path_get_dirname(target);
+  files_job_start(GTK_WIDGET(question_window), file_op_new(OP_COPY, paths, dest), FALSE, job_done, &done);
+  pump_until(question_dialog_visible, 5 * G_TIME_SPAN_SECOND);
+  g_assert_nonnull(adw_application_window_get_visible_dialog(question_window));
+  pump_until(jobs_shown, 3 * G_TIME_SPAN_SECOND);
+  g_assert_cmpuint(g_list_model_get_n_items(files_jobs()), ==, 1);
+  gtk_window_destroy(GTK_WINDOW(question_window));
+  question_window = NULL;
+  pump_until(done_called, 3 * G_TIME_SPAN_SECOND);
+  g_assert_true(done.called);
+  g_assert_false(done.ok);
+  g_assert_cmpuint(g_list_model_get_n_items(files_jobs()), ==, 0);
+  assert_target_unchanged(target);
+  wait_done = NULL;
+  remove_tree(dir);
+}
+
 static void activate(AdwApplication *application, gpointer data)
 {
   window = ADW_APPLICATION_WINDOW(adw_application_window_new(GTK_APPLICATION(application)));
@@ -92,6 +205,10 @@ static void activate(AdwApplication *application, gpointer data)
   adw_dialog_force_close(dialog);
   while (g_main_context_iteration(NULL, FALSE))
     ;
+
+  /* Cancelling a job or closing its window must also answer a pending question. */
+  test_cancel_conflict();
+  test_close_parent_conflict();
 
   /* Closing the window while the list is being read must not present anything
    * on the destroyed parent. */

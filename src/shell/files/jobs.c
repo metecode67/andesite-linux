@@ -183,6 +183,7 @@ void files_job_end(FilesJob *j)
 /* --- Questions from the worker ------------------------------------------- */
 
 typedef struct {
+  gint refs;
   FilesJob *job;
   GMutex lock;
   GCond cond;
@@ -194,20 +195,63 @@ typedef struct {
   /* answer */
   char *response;
   gboolean all;
+  /* widgets, main thread only */
   GtkWidget *check;
+  AdwDialog *dialog;
+  GtkWidget *parent;
+  gulong parent_destroy_id;
 } Question;
 
-static void answer(Question *q, const char *response)
+static Question *question_ref(Question *q)
+{
+  g_atomic_int_inc(&q->refs);
+  return q;
+}
+
+static void question_unref(Question *q)
+{
+  if (!g_atomic_int_dec_and_test(&q->refs))
+    return;
+  g_mutex_clear(&q->lock);
+  g_cond_clear(&q->cond);
+  g_clear_object(&q->job);
+  g_free(q->response);
+  g_free(q);
+}
+
+static void question_destroy_notify(gpointer data) { question_unref(data); }
+static void question_closure_unref(gpointer data, GClosure *closure) { question_unref(data); }
+
+static Question *question_new(FilesJob *job, gboolean is_conflict)
+{
+  Question *q = g_new0(Question, 1);
+  q->refs = 1;
+  q->job = g_object_ref(job);
+  q->is_conflict = is_conflict;
+  g_mutex_init(&q->lock);
+  g_cond_init(&q->cond);
+  return q;
+}
+
+static void question_answer(Question *q, const char *response, gboolean read_check)
 {
   g_mutex_lock(&q->lock);
-  q->response = g_strdup(response);
-  q->all = q->check && gtk_check_button_get_active(GTK_CHECK_BUTTON(q->check));
-  q->answered = TRUE;
-  g_cond_signal(&q->cond);
+  if (!q->answered) {
+    g_free(q->response);
+    q->response = g_strdup(response);
+    q->all = read_check && q->check && gtk_check_button_get_active(GTK_CHECK_BUTTON(q->check));
+    q->answered = TRUE;
+    g_cond_signal(&q->cond);
+  }
   g_mutex_unlock(&q->lock);
 }
 
-static void on_answer(AdwAlertDialog *d, const char *response, gpointer data) { answer(data, response); }
+static void question_cancel(Question *q) { question_answer(q, "cancel", FALSE); }
+
+static void on_answer(AdwDialog *d, const char *response, gpointer data)
+{
+  question_answer(data, response, TRUE);
+}
 
 static char *describe(const char *path)
 {
@@ -222,9 +266,64 @@ static char *describe(const char *path)
   return g_strdup_printf("%s, changed %s", size, when);
 }
 
+static void clear_parent_handler(Question *q)
+{
+  if (q->parent && q->parent_destroy_id) {
+    GtkWidget *parent = q->parent;
+    gulong id = q->parent_destroy_id;
+    q->parent = NULL;
+    q->parent_destroy_id = 0;
+    g_signal_handler_disconnect(parent, id);
+  } else {
+    q->parent = NULL;
+    q->parent_destroy_id = 0;
+  }
+}
+
+static void on_dialog_closed(AdwDialog *dialog, gpointer data)
+{
+  Question *q = data;
+  if (q->dialog != dialog)
+    return;
+  q->dialog = NULL;
+  clear_parent_handler(q);
+  question_cancel(q);
+}
+
+static void on_dialog_destroy(GtkWidget *widget, gpointer data)
+{
+  Question *q = data;
+  AdwDialog *dialog = (AdwDialog *)widget;
+  if (q->dialog == dialog) {
+    q->dialog = NULL;
+    clear_parent_handler(q);
+  }
+  question_cancel(q);
+}
+
+static void on_parent_destroy(GtkWidget *parent, gpointer data)
+{
+  Question *q = data;
+  q->parent = NULL;
+  q->parent_destroy_id = 0;
+  if (q->dialog) {
+    AdwDialog *dialog = q->dialog;
+    q->dialog = NULL;
+    adw_dialog_force_close(dialog);
+  }
+  question_cancel(q);
+}
+
 static gboolean pose(gpointer data)
 {
   Question *q = data;
+  g_mutex_lock(&q->lock);
+  gboolean answered = q->answered;
+  g_mutex_unlock(&q->lock);
+  if (answered || g_cancellable_is_cancelled(q->job->cancellable)) {
+    question_cancel(q);
+    return G_SOURCE_REMOVE;
+  }
   g_autofree char *name = g_filename_display_basename(q->is_conflict ? q->target : q->source);
   AdwDialog *dialog;
   GtkWidget *parent = q->job->parent;
@@ -236,7 +335,7 @@ static gboolean pose(gpointer data)
     parent = app ? GTK_WIDGET(gtk_application_get_active_window(app)) : NULL;
   }
   if (!parent) { /* every window is closed: the careful answer */
-    answer(q, "cancel");
+    question_cancel(q);
     return G_SOURCE_REMOVE;
   }
   if (q->is_conflict) {
@@ -268,48 +367,78 @@ static gboolean pose(gpointer data)
     gtk_widget_set_halign(q->check, GTK_ALIGN_CENTER);
     adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), q->check);
   }
-  g_signal_connect(dialog, "response", G_CALLBACK(on_answer), q);
+  q->dialog = dialog;
+  q->parent = parent;
+  q->parent_destroy_id = g_signal_connect_data(parent, "destroy", G_CALLBACK(on_parent_destroy),
+    question_ref(q), question_closure_unref, 0);
+  g_signal_connect_data(dialog, "response", G_CALLBACK(on_answer), question_ref(q), question_closure_unref, 0);
+  g_signal_connect_data(dialog, "closed", G_CALLBACK(on_dialog_closed), question_ref(q), question_closure_unref, 0);
+  g_signal_connect_data(dialog, "destroy", G_CALLBACK(on_dialog_destroy), question_ref(q), question_closure_unref, 0);
   adw_dialog_present(dialog, parent);
   return G_SOURCE_REMOVE;
 }
 
+static gboolean close_cancelled_question(gpointer data)
+{
+  Question *q = data;
+  if (q->dialog) {
+    AdwDialog *dialog = q->dialog;
+    adw_dialog_force_close(dialog);
+  }
+  question_cancel(q);
+  return G_SOURCE_REMOVE;
+}
+
+static void on_question_cancelled(GCancellable *cancellable, gpointer data)
+{
+  Question *q = data;
+  g_main_context_invoke_full(NULL, G_PRIORITY_DEFAULT, close_cancelled_question,
+    question_ref(q), question_destroy_notify);
+}
+
 static void ask(Question *q)
 {
-  g_mutex_init(&q->lock);
-  g_cond_init(&q->cond);
-  g_main_context_invoke(NULL, pose, q);
+  gulong cancel_handler = g_signal_connect_data(q->job->cancellable, "cancelled", G_CALLBACK(on_question_cancelled),
+    question_ref(q), question_closure_unref, 0);
+  g_main_context_invoke_full(NULL, G_PRIORITY_DEFAULT, pose, question_ref(q), question_destroy_notify);
+  if (g_cancellable_is_cancelled(q->job->cancellable))
+    g_main_context_invoke_full(NULL, G_PRIORITY_DEFAULT, close_cancelled_question,
+      question_ref(q), question_destroy_notify);
   g_mutex_lock(&q->lock);
   while (!q->answered)
     g_cond_wait(&q->cond, &q->lock);
   g_mutex_unlock(&q->lock);
-  g_mutex_clear(&q->lock);
-  g_cond_clear(&q->cond);
+  g_signal_handler_disconnect(q->job->cancellable, cancel_handler);
 }
 
 static ConflictAnswer on_conflict(FileOp *op, const char *source, const char *target, gboolean both_dirs,
                                   gboolean can_replace, gboolean *all, gpointer data)
 {
-  Question q = { .job = data, .is_conflict = TRUE, .source = (char *)source, .target = (char *)target,
-                 .both_dirs = both_dirs, .can_replace = can_replace };
-  ask(&q);
-  g_autofree char *r = q.response;
-  *all = q.all;
-  if (!strcmp(r, "replace"))
-    return CONFLICT_REPLACE;
-  if (!strcmp(r, "both"))
-    return CONFLICT_KEEP_BOTH;
-  return !strcmp(r, "skip") ? CONFLICT_SKIP : CONFLICT_CANCEL;
+  Question *q = question_new(data, TRUE);
+  q->source = (char *)source;
+  q->target = (char *)target;
+  q->both_dirs = both_dirs;
+  q->can_replace = can_replace;
+  ask(q);
+  g_autofree char *r = g_steal_pointer(&q->response);
+  *all = q->all;
+  ConflictAnswer answer = !strcmp(r, "replace") ? CONFLICT_REPLACE : !strcmp(r, "both") ? CONFLICT_KEEP_BOTH
+                        : !strcmp(r, "skip") ? CONFLICT_SKIP : CONFLICT_CANCEL;
+  question_unref(q);
+  return answer;
 }
 
 static TroubleAnswer on_trouble(FileOp *op, const char *path, const GError *error, gboolean *all, gpointer data)
 {
-  Question q = { .job = data, .source = (char *)path, .message = error->message };
-  ask(&q);
-  g_autofree char *r = q.response;
-  *all = q.all;
-  if (!strcmp(r, "retry"))
-    return TROUBLE_RETRY;
-  return !strcmp(r, "skip") ? TROUBLE_SKIP : TROUBLE_CANCEL;
+  Question *q = question_new(data, FALSE);
+  q->source = (char *)path;
+  q->message = error->message;
+  ask(q);
+  g_autofree char *r = g_steal_pointer(&q->response);
+  *all = q->all;
+  TroubleAnswer answer = !strcmp(r, "retry") ? TROUBLE_RETRY : !strcmp(r, "skip") ? TROUBLE_SKIP : TROUBLE_CANCEL;
+  question_unref(q);
+  return answer;
 }
 
 /* --- Running ------------------------------------------------------------- */
