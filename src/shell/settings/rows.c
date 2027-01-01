@@ -349,25 +349,39 @@ void group_clear(AdwPreferencesGroup *group)
         g_ptr_array_set_size(rows, 0);
 }
 
+/* A visited Settings page stays rooted in the stack while another page is
+ * visible. Track the page, not individual groups: empty device lists can
+ * hide their own group and must still discover the first device. */
 typedef struct {
-    guint serial;
+    GWeakRef page;
+    gulong map, unmap;
+    char *iface, *method;
+    FillFunc fill;
+    gboolean dirty;
     GCancellable *cancel;
 } ListLoad;
 
 typedef struct {
     GWeakRef owner;
-    FillFunc fill;
-    guint serial;
     GCancellable *cancel;
 } Load;
+
+static void list_suspend(ListLoad *state)
+{
+    g_autoptr(GCancellable) active = g_steal_pointer(&state->cancel);
+    if (active) {
+        state->dirty = TRUE;
+        g_cancellable_cancel(active);
+    }
+}
 
 static void list_load_free(gpointer data)
 {
     ListLoad *state = data;
-    if (state->cancel) {
-        g_cancellable_cancel(state->cancel);
-        g_clear_object(&state->cancel);
-    }
+    list_suspend(state);
+    g_weak_ref_clear(&state->page);
+    g_free(state->iface);
+    g_free(state->method);
     g_free(state);
 }
 
@@ -376,32 +390,76 @@ static void on_list(GObject *source, GAsyncResult *result, gpointer data)
     (void)source;
     Load *load = data;
     g_autoptr(GtkWidget) owner = g_weak_ref_get(&load->owner);
-    guint serial = load->serial;
-    FillFunc fill = load->fill;
+    g_autoptr(GCancellable) token = load->cancel;
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
     g_weak_ref_clear(&load->owner);
-    g_clear_object(&load->cancel);
     g_free(load);
     if (!owner)
         return;
     ListLoad *state = g_object_get_data(G_OBJECT(owner), "list-load");
-    if (!state || serial != state->serial)
-        return; /* a newer request superseded this one */
+    if (!state || state->cancel != token)
+        return; /* superseded, suspended or closed */
+    g_clear_object(&state->cancel);
     if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
-    if (!gtk_widget_get_root(owner))
-        return; /* the owner is closed, even if another reference keeps it alive */
     if (reply) {
         g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
-        fill(owner, list);
+        state->fill(owner, list);
     } else {
         g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_array(G_VARIANT_TYPE_VARDICT, NULL, 0));
         g_autofree char *text = andesite_error_text(error);
         if (text)
             g_message("%s", text);
-        fill(owner, none);
+        state->fill(owner, none);
     }
+}
+
+static void list_resume(GtkWidget *page, GtkWidget *owner)
+{
+    ListLoad *state = g_object_get_data(G_OBJECT(owner), "list-load");
+    if (!state->dirty || !gtk_widget_get_root(owner) || !gtk_widget_get_mapped(page))
+        return;
+    state->dirty = FALSE;
+    state->cancel = g_cancellable_new();
+    Load *load = g_new0(Load, 1);
+    g_weak_ref_init(&load->owner, owner);
+    load->cancel = g_object_ref(state->cancel);
+    andesite_call(state->iface, state->method, NULL, NULL, state->cancel, on_list, load);
+}
+
+static void list_unmap(GtkWidget *page, GtkWidget *owner)
+{
+    (void)page;
+    list_suspend(g_object_get_data(G_OBJECT(owner), "list-load"));
+}
+
+static void list_sync(GtkWidget *owner, GParamSpec *pspec, gpointer unused)
+{
+    (void)pspec;
+    (void)unused;
+    ListLoad *state = g_object_get_data(G_OBJECT(owner), "list-load");
+    g_autoptr(GtkWidget) old = g_weak_ref_get(&state->page);
+    GtkWidget *page = NULL;
+    if (gtk_widget_get_root(owner)) {
+        page = ADW_IS_PREFERENCES_PAGE(owner) ? owner : gtk_widget_get_ancestor(owner, ADW_TYPE_PREFERENCES_PAGE);
+        if (!page)
+            page = owner;
+    }
+    if (page != old) {
+        if (old) {
+            g_signal_handler_disconnect(old, state->map);
+            g_signal_handler_disconnect(old, state->unmap);
+        }
+        list_suspend(state);
+        g_weak_ref_set(&state->page, page);
+        if (page) {
+            state->map = g_signal_connect_object(page, "map", G_CALLBACK(list_resume), owner, 0);
+            state->unmap = g_signal_connect_object(page, "unmap", G_CALLBACK(list_unmap), owner, 0);
+        }
+    }
+    if (page)
+        list_resume(page, owner);
 }
 
 void load_list(GtkWidget *owner, const char *iface, const char *method, FillFunc fill)
@@ -409,20 +467,16 @@ void load_list(GtkWidget *owner, const char *iface, const char *method, FillFunc
     ListLoad *state = g_object_get_data(G_OBJECT(owner), "list-load");
     if (!state) {
         state = g_new0(ListLoad, 1);
+        g_weak_ref_init(&state->page, NULL);
         g_object_set_data_full(G_OBJECT(owner), "list-load", state, list_load_free);
+        g_signal_connect(owner, "notify::root", G_CALLBACK(list_sync), NULL);
     }
-    state->serial++;
-    if (state->cancel) {
-        g_cancellable_cancel(state->cancel);
-        g_clear_object(&state->cancel);
-    }
-    state->cancel = g_cancellable_new();
-    Load *load = g_new0(Load, 1);
-    g_weak_ref_init(&load->owner, G_OBJECT(owner));
-    load->fill = fill;
-    load->serial = state->serial;
-    load->cancel = g_object_ref(state->cancel);
-    andesite_call(iface, method, NULL, NULL, state->cancel, on_list, load);
+    list_suspend(state);
+    g_set_str(&state->iface, iface);
+    g_set_str(&state->method, method);
+    state->fill = fill;
+    state->dirty = TRUE;
+    list_sync(owner, NULL, NULL);
 }
 
 char *format_size(guint64 bytes) { return g_format_size_full(bytes, G_FORMAT_SIZE_IEC_UNITS); }

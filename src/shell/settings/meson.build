@@ -53,3 +53,14 @@ if desktop_tests
   test('settings list load', test_session, args: [list_load_test],
     env: ['G_DEBUG=fatal-criticals', 'GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'], timeout: 45)
 endif
+
+if desktop_tests
+  list_page_test = executable('test-list-page', 'test-list-page.c', 'rows.c', 'page-network.c',
+    c_args: ['-Dandesite_call=fixture_call', '-Dandesite_watch=fixture_watch',
+             '-Dandesite_on_signal=fixture_signal', '-Dandesite_get_string=fixture_string',
+             '-Dandesite_get_int=fixture_int', '-Dandesite_get_bool=fixture_bool',
+             '-Dandesite_system_available=fixture_available'],
+    dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
+  test('settings list page visibility', test_session, args: [list_page_test],
+       env: ['G_DEBUG=fatal-criticals'], timeout: 30)
+endif
