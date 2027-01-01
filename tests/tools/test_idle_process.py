@@ -40,14 +40,68 @@ class IdleProcess(unittest.TestCase):
                 fixture(retired, 18, 25, 2048, 2048)
 
             with mock.patch("time.sleep", side_effect=advance), \
-                    mock.patch("time.monotonic_ns", side_effect=[1000, 1500]):
+                    mock.patch("time.monotonic_ns", side_effect=[950, 1050, 1450, 1550]):
                 result = sample(proc, 12)
         self.assertEqual(result["elapsed_ns"], 500)
+        self.assertEqual(result["elapsed_ns_bounds"], [400, 600])
         self.assertEqual(result["user_ticks"], [11, 18])
         self.assertEqual(result["system_ticks"], [22, 25])
         self.assertEqual(result["pss_kib"], [4096, 2048])
         # Lower resident PSS can coincide with pages moving into swap.
         self.assertEqual(result["swap_pss_kib"], [0, 2048])
+        self.assertEqual(result["cpu_seconds"], 10 / os.sysconf("SC_CLK_TCK"))
+
+    def test_interval_bounds_when_read_returns_after_counter_capture(self):
+        # Model a long scheduling delay immediately after the second stat read.
+        # Record when the *actual fixture bytes* were read separately from the
+        # observer clock at return; do not sleep or load the system.
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / "12"
+            fixture(proc, 1, 2, 1024)
+            now, captures = [0], []
+
+            class DelayedStat:
+                def __init__(self, f):
+                    self.f = f
+
+                def __enter__(self):
+                    self.f.__enter__()
+                    return self
+
+                def __exit__(self, *args):
+                    return self.f.__exit__(*args)
+
+                def read(self):
+                    result = self.f.read()
+                    captures.append(now[0])
+                    if len(captures) == 2:
+                        now[0] += 200_000_000
+                    return result
+
+            def advance(_):
+                now[0] += 100_000_000
+                fixture(proc, 7, 6, 1024)
+
+            real_open = open
+
+            def delay_stat(name, *args, **kwargs):
+                f = real_open(name, *args, **kwargs)
+                return DelayedStat(f) if name == "stat" else f
+
+            clock = mock.Mock(wraps=time)
+            clock.monotonic_ns.side_effect = lambda: now[0]
+            clock.sleep.side_effect = advance
+            with mock.patch.dict(sample.__globals__, {"time": clock}), \
+                    mock.patch("builtins.open", side_effect=delay_stat):
+                result = sample(proc, 0.1)
+
+        interval = captures[1] - captures[0]
+        self.assertEqual(interval, 100_000_000)
+        first, last = result["elapsed_ns_bounds"]
+        self.assertEqual([first, last], [100_000_000, 300_000_000])
+        self.assertLessEqual(first, interval)
+        self.assertGreaterEqual(last, interval)
+        self.assertEqual(result["elapsed_ns"], 200_000_000)
         self.assertEqual(result["cpu_seconds"], 10 / os.sysconf("SC_CLK_TCK"))
 
     def test_missing_swap_pss_is_unknown_not_zero_or_unproportional_swap(self):
@@ -125,7 +179,10 @@ class IdleProcess(unittest.TestCase):
                              capture_output=True, text=True, timeout=10)
         data = json.loads(run.stdout)
         self.assertGreater(data["pid"], 0)
-        self.assertGreaterEqual(data["elapsed_ns"], 20_000_000)
+        short, long = data["elapsed_ns_bounds"]
+        self.assertGreaterEqual(short, 20_000_000)
+        self.assertLessEqual(short, data["elapsed_ns"])
+        self.assertLessEqual(data["elapsed_ns"], long)
         self.assertEqual(data["ticks_per_second"], os.sysconf("SC_CLK_TCK"))
         self.assertTrue(all(n > 0 for n in data["pss_kib"]))
         # Check actual kernel availability using only this test process's procfs.
