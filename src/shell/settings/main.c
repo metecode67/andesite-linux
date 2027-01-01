@@ -110,9 +110,28 @@ static void on_search(GtkSearchEntry *search, gpointer data)
 
 static void on_search_activate(GtkSearchEntry *search, gpointer data)
 {
-    GtkListBoxRow *first = gtk_list_box_get_row_at_index(app.results, 0);
-    if (first)
-        on_row_activated(app.results, first, NULL);
+    /* GtkSearchEntry delays search-changed. Return must answer the text the
+     * user just finished typing, not the previous results. Do not build widgets
+     * only to throw them away after opening the winning page. */
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(search));
+    if (!*text)
+        return;
+    g_auto(GStrv) words = g_str_tokenize_and_fold(text, NULL, NULL);
+    const AndesiteSettingsEntry *best = NULL;
+    int best_score = 0;
+    for (const AndesiteSettingsEntry *e = andesite_settings_index(); e->page; e++) {
+        int score = andesite_settings_match_score(e, words);
+        if (score > best_score) {
+            best = e;
+            best_score = score;
+            if (score == 2) /* first title hit in index order */
+                break;
+        }
+    }
+    if (best) {
+        show_page(best->page);
+        gtk_editable_set_text(GTK_EDITABLE(search), "");
+    }
 }
 
 static gboolean on_find(GtkWidget *widget, GVariant *args, gpointer data)

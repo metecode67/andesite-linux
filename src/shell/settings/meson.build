@@ -46,3 +46,9 @@ if desktop_tests
   test('settings slider keyfile', test_session, args: [slider_ui_test], timeout: 45,
        env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'])
 endif
+
+if desktop_tests
+  search_activate_test = executable('test-search-activate', 'test-search-activate.c', dependencies: andesite_dep)
+  test('settings current query on Return', test_session, args: [search_activate_test], timeout: 20,
+       env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data', 'G_DEBUG=fatal-criticals'])
+endif
