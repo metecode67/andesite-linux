@@ -255,7 +255,9 @@ static void zones_loaded(GObject *source, GAsyncResult *result, gpointer data)
 		tz_list = choice_list(f, (const char *const *)tz_titles->pdata, (const char *const *)tz_details->pdata, zone_picked);
 		gtk_box_append(GTK_BOX(tz_page), tz_list);
 	}
-	page_timezone_enter(f);
+	/* A late list must not silently replace the zone after the user left this page. */
+	if (f->pages && f->at < f->n && g_str_equal(f->pages[f->at].id, "timezone"))
+		page_timezone_enter(f);
 }
 
 static void zones_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
