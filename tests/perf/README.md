@@ -87,9 +87,10 @@ of whichever shared runner was assigned.
 Use one copy of this summary per workload and condition, alongside the raw
 numeric samples. Record both commits or ISO checksums and the test procedure:
 
-- Physical: make/model, CPU, RAM, storage, GPU and renderer/driver; or VM:
-  host, QEMU/accelerator, vCPU/RAM allocation and virtual graphics. Do not use
-  VM results as physical GPU or laptop performance.
+- Physical: make/model, CPU, RAM, storage and GPU. Record the driver or the
+  app's renderer separately if known. For a VM, record host, QEMU/accelerator,
+  vCPU/RAM allocation and virtual graphics. Do not use VM results as physical
+  GPU or laptop performance.
 - Live/installed session, display resolution/refresh, AC/battery and power
   mode as reported by Settings > Power (if shown), cooling conditions,
   background work and monitor visibility. A Quick Settings switch alone does
@@ -102,7 +103,7 @@ numeric samples. Record both commits or ISO checksums and the test procedure:
 | Trials: completed / failed / skipped, total elapsed | | |
 | [Idle process](#measure-a-desktop-process-at-idle): CPU s / actual interval, resident PSS and SwapPss KiB before / after | | |
 | [Desktop responsiveness](../../docs/desktop.md#comparing-responsiveness): first open, warm idle/loaded median and slowest, stalls; CPU % and RAM/swap where observed | | |
-| [Graphics](../../docs/desktop.md#checking-graphics-performance): probe renderer/driver (not utilization), actual decoder (incl. fallback), output drops, user + system CPU s | | |
+| [Graphics](../../docs/desktop.md#checking-graphics-performance): EGL probe exit status and Wayland renderer lines (if present; not app selection or utilization), actual decoder (incl. fallback), output drops, user + system CPU s | | |
 | Reported CPU frequency and temperature (GHz, °C, when shown; idle / loaded) | | |
 | [VM boot](../../docs/building.md#compare-guest-resource-sizes): launch-to-serial-prompt and complete test elapsed separately | | |
 | [Build-order planning](#measure-build-order-planning): graph size/edges, wall and CPU time | | |
