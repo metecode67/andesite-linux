@@ -1,13 +1,14 @@
 name=gobject-introspection
 version=1.86.0
-release=1
+release=2
 summary="Describes C libraries so that other languages can call them"
 url="https://gi.readthedocs.io/"
 license="LGPL-2.0-or-later AND GPL-2.0-or-later"
 sources=("https://download.gnome.org/sources/gobject-introspection/${version%.*}/gobject-introspection-$version.tar.xz")
 sha256=("920d1a3fcedeadc32acff95c2e203b319039dd4b4a08dd1a2dfd283d19c0b9ae")
-# The scanner is a Python program that compiles and runs a small C program.
-depends=(glib libffi python python-setuptools gobject-introspection-data)
+# The scanner calls pkg-config, preprocesses headers and compiles/runs a C program.
+# Keep the compiler and pkgconf on the scanner, not the runtime-only GIR data.
+depends=(glib libffi python python-setuptools gobject-introspection-data gcc pkgconf)
 makedepends=(meson bison flex)
 subpackages=(gobject-introspection-data)
 
@@ -18,6 +19,18 @@ build() {
 	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --localstatedir=/var --sbindir=bin --buildtype=plain --wrap-mode=nodownload \
 		-Dcairo=disabled -Ddoctool=disabled -Dtests=false
 	ninja -C build -j"$JOBS"
+}
+
+# A native build already runs g-ir-scanner to generate the introspection data;
+# make sure both tools it uses there are shipped as runtime dependencies, too.
+check() {
+	local dep
+	for dep in gcc pkgconf; do
+		if [[ " ${depends[*]} " != *" $dep "* ]]; then
+			echo "g-ir-scanner needs $dep as a runtime dependency" >&2
+			return 1
+		fi
+	done
 }
 
 package() { DESTDIR="$PKG" meson install -C build --no-rebuild; }

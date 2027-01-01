@@ -1,0 +1,80 @@
+Andesite: preserve tgz source arguments and publish only completed archives.
+
+--- a/scripts/tgz
++++ b/scripts/tgz
+@@ -42,18 +42,14 @@
+ 	exit 1
+ }
+ 
+-if [ $# = 0 ]; then
+-	dest=
+-	src=.
+-	tar cvf - . | gzip -9v
+-	exit 0
+-elif [ $# = 1 ]; then
+-	dest=$1
+-	src=.
++if [ "$#" -eq 0 ]; then
++	dest=-
+ else
+ 	dest=$1
+ 	shift
+-	src="${@-}"
++fi
++if [ "$#" -eq 0 ]; then
++	set -- .
+ fi
+ 
+ case $dest in
+@@ -61,26 +57,37 @@
+ 	echo "Usage: $0: [destination [source...] ]" >&2
+ 	exit 1
+ 	;;
++- )
++	echo "Writing gzipp'd tar archive to standard output." >&2
++	exec tar -cvSf - --use-compress-program='gzip -9v' --no-unquote -- "$@"
++	;;
+ *.t?z | *.?z | *.z | *.Z | *.tz | *.tz? )
+ 	;;
+ *)
+ 	dest=${dest}.tgz	## Add on .tgz as default suffix
+ esac
+ 
+-if [ -h "$dest" ]; then
+-	Error "Destination file \"$dest\" already exists as a symbolic link"
+-elif [ -f "$dest" ]; then
+-	Error "Destination \"$dest\" already exists as a file"
+-elif [ -d "$dest" ]; then
+-	Error "Destination \"$dest\" already exists as a directory"
+-fi
+-if [ -z "$dest" -o "X$dest" = 'X-' ]; then
+-	echo "Writing gzipp'd tar archive to standard output." >&2
+-	tar cvfS - -- $src | gzip -9v
+-else
+-	echo "Writing gzip'd tar archive to \"$dest\"." >&2
+-	tar -cvS --totals --exclude "$dest" -f - -- $src | gzip -9v > "$dest" 
+-	ls -l "$dest" >&2
++# Also reject broken symlinks and other non-regular destinations.
++if [ -e "$dest" ] || [ -L "$dest" ]; then
++	Error "Destination \"$dest\" already exists"
+ fi
+ 
++# Keep the private output on the destination filesystem so a completed
++# archive can be published with one non-clobbering rename. Do not include
++# its temporary name in an archive of the destination directory itself.
++case $dest in
++	*/*) dir=${dest%/*}; dir=${dir:-/} ;;
++	*)   dir=. ;;
++esac
++tmp=$(mktemp --tmpdir="$dir" .tgz.tmp.XXXXXXXXXXXX)
++trap 'rm -f -- "$tmp"' EXIT
++trap 'exit 1' HUP INT TERM
++
++echo "Writing gzip'd tar archive to \"$dest\"." >&2
++# Let GNU tar run gzip itself, so failure of either program is reported.
++tar -cvSf "$tmp" --use-compress-program='gzip -9v' --totals \
++	--no-unquote --no-wildcards --exclude="${tmp##*/}" -- "$@"
++mv -T --no-copy --update=none-fail -- "$tmp" "$dest"
++ls -l -- "$dest" >&2
++
+ exit 0

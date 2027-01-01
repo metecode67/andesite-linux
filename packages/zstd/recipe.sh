@@ -1,6 +1,6 @@
 name=zstd
 version=1.6.0
-release=1
+release=2
 summary="Zstandard fast compression algorithm, tools and library"
 url="https://facebook.github.io/zstd/"
 license="BSD-3-Clause OR GPL-2.0-only"
@@ -12,7 +12,10 @@ build() {
 	make PREFIX=/usr LIBDIR=/usr/lib lib-mt
 	make PREFIX=/usr LIBDIR=/usr/lib -C programs zstd
 }
-check() { make -C tests test-zstd; }
+check() {
+	make -C tests test-zstd
+	sh "$RECIPE/test-zstdgrep-stdin.sh"
+}
 package() {
 	make PREFIX=/usr LIBDIR=/usr/lib DESTDIR="$PKG" install
 }
