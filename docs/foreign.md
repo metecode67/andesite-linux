@@ -156,9 +156,15 @@ Repeat `--f4-app NAME` to select cases (see `--help`); for Cura, supply a known 
 from elsewhere. The guest requires the repository's signature; do not combine artifacts from
 different test builds or use an unsigned repository.
 
-This is evidence collection, not an automatic compatibility verdict. It records the host and
-virtual hardware, guest services and audio graph, the launcher's state and last words, and two
-pictures after each launch, in a new output directory. The HDA sound device and PipeWire can be
+This is evidence collection, not an automatic compatibility verdict. The programs start as the
+disposable live guest's ordinary UID; that account has passwordless `doas`, and same-UID programs
+can write the guest's serial evidence channel. This is not a sandbox for untrusted programs or an
+adversarial acceptance test: use only free programs from the checked Debian repository or the
+explicitly supplied Cura fixture, and never use a real installation or user home for this test.
+
+It records the host and virtual hardware, guest services and audio graph, the launcher's state and
+last words, and two pictures after each launch, in a new output directory. Earlier observations
+remain saved if a later screenshot, guest command or cleanup fails. The HDA sound device and PipeWire can be
 examined, but this QEMU configuration does not prove audible sound, gameplay, hardware-accelerated
 OpenGL, or functionality of a window's controls. A missing prerequisite is recorded as blocked,
 not as a working program. Review the pictures and log before changing the survey claims above.
