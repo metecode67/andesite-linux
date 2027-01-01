@@ -10,7 +10,7 @@ char *address_file_name(const char *suggested);
 char *address_download_path(const char *dir, const char *name);
 char *address_download_path_available(const char *dir, const char *name, GHashTable *taken);
 void address_download_path_async(const char *dir, const char *name, GHashTable *taken,
-                                 GAsyncReadyCallback callback, gpointer user_data);
+                                 GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data);
 char *address_download_path_finish(GAsyncResult *result, GError **error);
 
 static GThread *main_thread;
@@ -82,7 +82,7 @@ static char *wait_async_path(const char *dir, const char *suggested, GHashTable 
 {
     AsyncPath state = { .loop = g_main_loop_new(NULL, FALSE) };
     g_assert_nonnull(state.loop);
-    address_download_path_async(dir, suggested, taken, async_path_ready, &state);
+    address_download_path_async(dir, suggested, taken, NULL, async_path_ready, &state);
     g_assert_false(state.done); /* the filesystem work must not run in the caller */
     guint timeout = g_timeout_add_seconds(5, async_path_timeout, &state);
     g_main_loop_run(state.loop);

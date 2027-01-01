@@ -2,10 +2,14 @@
 
 #define DOWNLOAD_TYPE_ITEM (download_item_get_type())
 G_DECLARE_FINAL_TYPE(DownloadItem, download_item, DOWNLOAD, ITEM, GObject)
-struct _DownloadItem { GObject parent; WebKitDownload *download; char *path, *state; double done; gboolean active, ok, private; };
+struct _DownloadItem { GObject parent; WebKitDownload *download; GCancellable *lookup; char *path, *state; double done; gboolean active, cancelling, ok, private; };
 G_DEFINE_FINAL_TYPE(DownloadItem, download_item, G_TYPE_OBJECT)
 static guint item_changed;
 static GHashTable *reserved_paths; /* destinations chosen for active downloads */
+/* A fast download can write its file and leave reserved_paths while a slower
+ * worker still holds an earlier "free" result. Keep bounded decision stamps,
+ * not completed paths; a hash collision only causes an extra worker lookup. */
+static guint64 choice_epoch, last_choice[64];
 
 static GHashTable *reserved(void)
 {
@@ -14,11 +18,19 @@ static GHashTable *reserved(void)
     return reserved_paths;
 }
 
+static void cancel_lookup(DownloadItem *i)
+{
+    g_autoptr(GCancellable) lookup = g_steal_pointer(&i->lookup);
+    if (lookup)
+        g_cancellable_cancel(lookup);
+}
+
 static void download_item_finalize(GObject *o)
 {
     DownloadItem *i = DOWNLOAD_ITEM(o);
     if (i->active && reserved_paths && i->path)
         g_hash_table_remove(reserved_paths, i->path);
+    cancel_lookup(i);
     g_clear_object(&i->download);
     g_free(i->path);
     g_free(i->state);
@@ -45,61 +57,75 @@ static void set_state(DownloadItem *i, char *state)
 
 typedef struct {
     DownloadItem *item;
-    char *dir, *suggested;
+    GCancellable *lookup;
+    guint64 epoch;
+    char *suggested;
 } DestinationRequest;
 
 static void destination_request_free(DestinationRequest *request)
 {
-    g_free(request->dir);
+    g_object_unref(request->lookup);
     g_free(request->suggested);
     g_object_unref(request->item);
     g_free(request);
 }
+
+static void find_destination(DestinationRequest *request);
 
 static void on_destination_ready(GObject *source, GAsyncResult *result, gpointer data)
 {
     DestinationRequest *request = data;
     DownloadItem *i = request->item;
     g_autofree char *path = address_download_path_finish(result, NULL);
-    if (!i->active) {
+    if (!i->active || request->lookup != i->lookup) {
         destination_request_free(request);
         return;
     }
     if (!path) {
+        g_clear_object(&i->lookup);
         webkit_download_cancel(i->download);
         destination_request_free(request);
         return;
     }
     GHashTable *taken = reserved();
-    if (g_hash_table_contains(taken, path)) {
-        /* Another download reserved this name while the worker was checking it. */
-        address_download_path_async(request->dir, request->suggested, taken,
-                                    on_destination_ready, request);
+    guint bucket = g_str_hash(path) % G_N_ELEMENTS(last_choice);
+    if (g_hash_table_contains(taken, path) || last_choice[bucket] > request->epoch) {
+        find_destination(request);
         return;
     }
+    g_clear_object(&i->lookup);
     if (i->path)
         g_hash_table_remove(taken, i->path);
     g_free(i->path);
     i->path = g_steal_pointer(&path);
     g_hash_table_add(taken, g_strdup(i->path));
+    last_choice[bucket] = ++choice_epoch;
     webkit_download_set_allow_overwrite(i->download, FALSE);
     webkit_download_set_destination(i->download, i->path);
     g_signal_emit(i, item_changed, 0);
     destination_request_free(request);
 }
 
+static void find_destination(DestinationRequest *request)
+{
+    request->epoch = choice_epoch;
+    address_download_path_async(NULL, request->suggested, reserved(), request->lookup,
+                                on_destination_ready, request);
+}
+
 static gboolean on_destination(WebKitDownload *d, const char *suggested, DownloadItem *i)
 {
+    if (!i->active || i->cancelling)
+        return TRUE;
     webkit_download_set_allow_overwrite(d, FALSE);
-    const char *special = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    cancel_lookup(i);
+    i->lookup = g_cancellable_new();
     DestinationRequest *request = g_new0(DestinationRequest, 1);
     request->item = g_object_ref(i);
-    request->dir = special ? g_strdup(special) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
+    request->lookup = g_object_ref(i->lookup);
     request->suggested = g_strdup(suggested);
-    /* The filesystem checks may block on a slow or network home directory;
-     * return TRUE now and set the destination once the worker has chosen it. */
-    address_download_path_async(request->dir, request->suggested, reserved(),
-                                on_destination_ready, request);
+    /* Defer WebKit's destination without doing home-directory I/O on GTK. */
+    find_destination(request);
     return TRUE;
 }
 
@@ -146,6 +172,7 @@ static void finish(DownloadItem *i, gboolean ok, const char *why)
     if (!i->active)
         return;
     i->active = FALSE;
+    cancel_lookup(i);
     i->ok = ok;
     if (reserved_paths && i->path)
         g_hash_table_remove(reserved_paths, i->path);
@@ -189,7 +216,16 @@ static void on_started(WebKitNetworkSession *s, WebKitDownload *d, gpointer data
 
 static void on_open(GtkButton *b, DownloadItem *i) { g_action_group_activate_action(G_ACTION_GROUP(browser_app()), "open-file", g_variant_new_string(i->path)); }
 static void on_show(GtkButton *b, DownloadItem *i) { g_action_group_activate_action(G_ACTION_GROUP(browser_app()), "show-file", g_variant_new_string(i->path)); }
-static void on_cancel(GtkButton *b, DownloadItem *i) { webkit_download_cancel(i->download); }
+static void on_cancel(GtkButton *b, DownloadItem *i)
+{
+    if (!i->active || i->cancelling)
+        return;
+    i->cancelling = TRUE;
+    /* WebKit can deliver failed after the button handler returns. Stop any
+     * pending name lookup now, so it cannot hand off a destination meanwhile. */
+    cancel_lookup(i);
+    webkit_download_cancel(i->download);
+}
 
 static void update_row(DownloadItem *i, GtkWidget *row)
 {

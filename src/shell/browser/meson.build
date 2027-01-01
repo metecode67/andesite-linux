@@ -13,6 +13,14 @@ if webkit.found() and sqlite.found()
     'address.c', 'downloads.c', 'library.c', 'main.c', 'prefs.c', 'store.c', 'tab.c', 'window.c', browser_res,
     dependencies: [andesite_dep, webkit, sqlite], install: true)
   install_data('org.andesite.Browser.desktop', install_dir: get_option('datadir') / 'applications')
+  download_test = executable('test-download-destination', 'test-download-destination.c', 'address.c',
+    include_directories: include_directories('../lib'),
+    dependencies: [gio, gtk, adw, webkit],
+    link_args: ['-Wl,--wrap=g_get_user_special_dir', '-Wl,--wrap=g_file_test', '-Wl,--wrap=g_task_new',
+                '-Wl,--wrap=webkit_download_set_allow_overwrite', '-Wl,--wrap=webkit_download_set_destination',
+                '-Wl,--wrap=webkit_download_cancel', '-Wl,--wrap=webkit_download_get_received_data_length',
+                '-Wl,--wrap=g_application_send_notification'])
+  test('browser download destination', download_test, protocol: 'tap')
   if desktop_tests
     prefs_ui_test = executable('test-browser-prefs-ui', 'test-prefs-ui.c', 'prefs.c', 'tab.c', 'address.c',
       include_directories: include_directories('../lib'),

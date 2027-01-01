@@ -150,20 +150,27 @@ char *address_download_path(const char *dir, const char *suggested)
 
 /* Like address_download_path(), but also skips paths already promised to another
  * download in `taken` (a set of owned strings), before its file exists on disk. */
-char *address_download_path_available(const char *dir, const char *suggested, GHashTable *taken)
+static char *find_download_path(const char *dir, const char *suggested, GHashTable *taken, GCancellable *cancel)
 {
     g_autofree char *name = address_file_name(suggested);
     const char *dot = strrchr(name, '.');
     size_t stem = dot && dot != name ? (size_t)(dot - name) : strlen(name);
-    for (unsigned n = 1;; n++) {
+    for (unsigned n = 1; !g_cancellable_is_cancelled(cancel); n++) {
         g_autofree char *candidate = n == 1 ? g_strdup(name) : g_strdup_printf("%.*s (%u)%s", (int)stem, name, n, name + stem);
         char *path = g_build_filename(dir, candidate, NULL);
         /* A dangling symlink is still a name that is taken; following it would fail or overwrite its target. */
         if ((!taken || !g_hash_table_contains(taken, path)) &&
-            !g_file_test(path, G_FILE_TEST_EXISTS) && !g_file_test(path, G_FILE_TEST_IS_SYMLINK))
+            !g_file_test(path, G_FILE_TEST_EXISTS) && !g_cancellable_is_cancelled(cancel) &&
+            !g_file_test(path, G_FILE_TEST_IS_SYMLINK))
             return path;
         g_free(path);
     }
+    return NULL;
+}
+
+char *address_download_path_available(const char *dir, const char *suggested, GHashTable *taken)
+{
+    return find_download_path(dir, suggested, taken, NULL);
 }
 
 typedef struct {
@@ -185,8 +192,16 @@ static void download_lookup_thread(GTask *task, gpointer source, gpointer data, 
     DownloadLookup *lookup = data;
     if (g_task_return_error_if_cancelled(task))
         return;
+    /* A cold g_get_user_special_dir() reads user-dirs.dirs from the home
+     * directory too. Resolve it on this worker, not in decide-destination. */
+    if (!lookup->dir) {
+        const char *special = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+        lookup->dir = special ? g_strdup(special) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
+        if (g_task_return_error_if_cancelled(task))
+            return;
+    }
     g_mkdir_with_parents(lookup->dir, 0755);
-    char *path = address_download_path_available(lookup->dir, lookup->suggested, lookup->taken);
+    char *path = find_download_path(lookup->dir, lookup->suggested, lookup->taken, cancellable);
     if (g_task_return_error_if_cancelled(task)) {
         g_free(path);
         return;
@@ -195,7 +210,7 @@ static void download_lookup_thread(GTask *task, gpointer source, gpointer data, 
 }
 
 void address_download_path_async(const char *dir, const char *suggested, GHashTable *taken,
-                                 GAsyncReadyCallback callback, gpointer user_data)
+                                 GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
 {
     DownloadLookup *lookup = g_new0(DownloadLookup, 1);
     lookup->dir = g_strdup(dir);
@@ -208,8 +223,10 @@ void address_download_path_async(const char *dir, const char *suggested, GHashTa
         while (g_hash_table_iter_next(&iter, &key, NULL))
             g_hash_table_add(lookup->taken, g_strdup(key));
     }
-    GTask *task = g_task_new(NULL, NULL, callback, user_data);
+    GTask *task = g_task_new(NULL, cancellable, callback, user_data);
     g_task_set_task_data(task, lookup, download_lookup_free);
+    if (cancellable)
+        g_task_set_return_on_cancel(task, TRUE);
     g_task_run_in_thread(task, download_lookup_thread);
     g_object_unref(task);
 }
