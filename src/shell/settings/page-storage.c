@@ -4,6 +4,9 @@ typedef struct {
     GPtrArray *groups;
     GCancellable *loads, *actions;
     guint serial;
+    gboolean mapped;      /* between map and unmap */
+    gboolean ever_mapped; /* the initial map keeps the constructor's read */
+    gboolean dirty;       /* reload once the page is mapped again */
 } Storage;
 
 typedef struct { GWeakRef page; guint serial; } Load;
@@ -21,6 +24,7 @@ static void storage_free(gpointer p)
 }
 
 static void reload(GtkWidget *page);
+static void request_reload(GtkWidget *page);
 
 static void on_done(GObject *source, GAsyncResult *result, gpointer data)
 {
@@ -38,7 +42,7 @@ static void on_done(GObject *source, GAsyncResult *result, gpointer data)
     if (text)
         andesite_toast(page, "%s", text);
     if (page) /* Mount and eject change the volume without a VolumeAdded/Removed signal. */
-        reload(page);
+        request_reload(page);
 }
 
 static void on_action(GtkButton *button, gpointer data)
@@ -153,22 +157,68 @@ static void on_loaded(GObject *source, GAsyncResult *result, gpointer data)
     }
 }
 
+static void cancel_load(Storage *s)
+{
+    s->serial++;
+    if (s->loads) {
+        g_cancellable_cancel(s->loads);
+        g_clear_object(&s->loads);
+    }
+    s->loads = g_cancellable_new();
+}
+
 static void reload(GtkWidget *page)
 {
     Storage *s = g_object_get_data(G_OBJECT(page), "storage");
     if (!s)
         return;
-    s->serial++;
-    g_cancellable_cancel(s->loads);
-    g_clear_object(&s->loads);
-    s->loads = g_cancellable_new();
+    cancel_load(s);
     Load *load = g_new0(Load, 1);
     g_weak_ref_init(&load->page, G_OBJECT(page));
     load->serial = s->serial;
     andesite_call("Storage", "ListVolumes", NULL, NULL, s->loads, on_loaded, load);
 }
 
-static void on_volume(GVariant *params, gpointer page) { reload(page); }
+/* Hidden signals only mark the page for a fresh read when it is shown again. */
+static void request_reload(GtkWidget *page)
+{
+    Storage *s = g_object_get_data(G_OBJECT(page), "storage");
+    if (!s)
+        return;
+    if (!s->mapped) {
+        s->dirty = TRUE;
+        return;
+    }
+    s->dirty = FALSE;
+    reload(page);
+}
+
+static void on_volume(GVariant *params, gpointer page) { request_reload(page); }
+
+static void on_map(GtkWidget *page, gpointer data)
+{
+    Storage *s = g_object_get_data(G_OBJECT(page), "storage");
+    if (!s || s->mapped)
+        return;
+    s->mapped = TRUE;
+    if (!s->ever_mapped) {
+        s->ever_mapped = TRUE;
+        if (!s->dirty)
+            return; /* the constructor already started the first read */
+    }
+    s->dirty = FALSE;
+    reload(page);
+}
+
+static void on_unmap(GtkWidget *page, gpointer data)
+{
+    Storage *s = g_object_get_data(G_OBJECT(page), "storage");
+    if (!s)
+        return;
+    s->mapped = FALSE;
+    s->dirty = TRUE; /* mounts can change without a VolumeAdded/Removed signal */
+    cancel_load(s);
+}
 
 GtkWidget *page_storage_new(void)
 {
@@ -180,6 +230,8 @@ GtkWidget *page_storage_new(void)
     g_object_set_data_full(G_OBJECT(page), "storage", s, storage_free);
     andesite_on_signal("Storage", "VolumeAdded", page, on_volume, page);
     andesite_on_signal("Storage", "VolumeRemoved", page, on_volume, page);
+    g_signal_connect(page, "map", G_CALLBACK(on_map), NULL);
+    g_signal_connect(page, "unmap", G_CALLBACK(on_unmap), NULL);
     reload(GTK_WIDGET(page));
     return GTK_WIDGET(page);
 }
