@@ -47,6 +47,17 @@ int main(void)
 	account_names_free(updated);
 	account_names_free(names);
 
+	const char *valid_passwd = "root:x:0:0::/root:/bin/bash\nmessagebus:x:12:12::/:/bin/false\n";
+	write_file(passwd, "root:x:0:0::/root:/bin/bash\ntruncated-without-colon\n");
+	check(account_names_read(passwd, group) == NULL, "line without colon fails closed");
+	write_file(passwd, "root:x:0:0::/root:/bin/bash\ntruncated-at-eof");
+	check(account_names_read(passwd, group) == NULL, "truncated final line fails closed");
+	write_file(passwd, "root:x:0:0::/root:/bin/bash\n\nmessagebus:x:12:12::/:/bin/false\n");
+	check(account_names_read(passwd, group) == NULL, "blank line fails closed");
+	write_file(passwd, "root:x:0:0::/root:/bin/bash\n:x:13:13::/:/bin/false\n");
+	check(account_names_read(passwd, group) == NULL, "empty account name fails closed");
+	write_file(passwd, valid_passwd);
+
 	check(unlink(group) == 0, "remove group fixture");
 	check(account_names_read(passwd, group) == NULL, "missing group fails closed");
 	check(account_names_read(group, passwd) == NULL, "missing passwd fails closed");
