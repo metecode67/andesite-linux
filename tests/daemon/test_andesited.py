@@ -6,6 +6,7 @@ ANDESITED  the daemon, QUARRY  the package manager
 """
 import crypt_compat
 from fixture_diagnostics import creation_diagnostics, wrap_creation_helper
+from fixture_useradd import SKELETON_FILE, SKELETON_CONTENT, write_useradd_defaults
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -195,7 +196,7 @@ class Base(unittest.TestCase):
         self.put("usr/share/andesite/keyboards", "# comment\nGerman\tde\t\tde-latin1\nGerman, no dead keys\tde\tnodeadkeys\tde-latin1-nodeadkeys\n"
                  "English (US, Colemak)\tus\tcolemak\tcolemak/en-latin9\nUnsafe\tzz\t\t/etc/passwd\n")
         self.put("etc/login.defs", "UID_MIN 1000\nUID_MAX 60000\nGID_MIN 1000\nGID_MAX 60000\nUSERGROUPS_ENAB yes\nCREATE_HOME yes\n")
-        self.put("etc/default/useradd", "SHELL=/bin/bash\nHOME=/home\n")
+        write_useradd_defaults(self.put)
         self.put("usr/share/zoneinfo/Europe/Berlin", "TZif2...")
         self.put("usr/share/zoneinfo/Europe/README", "text")
         (self.root / "home").mkdir()
@@ -379,6 +380,7 @@ class FirstStart(Base):
         g.call("Time.SetTimezone", "s", "Europe/Berlin")
         with creation_diagnostics(self.root, "eve", self.creation_markers):
             g.call("Users.CreateUser", "ssbs", "eve", "Eve", True, "pw")
+        self.assertEqual(self.read("home/eve/" + SKELETON_FILE), SKELETON_CONTENT)
         self.denied("AuthRequired", g, "Users.DeleteUser", "sb", "anna", True)
         self.denied("AuthRequired", g, "Packages.Remove", "as", ["a"])
         self.denied("AuthRequired", self.ben, "Host.SetHostname", "s", "x")
