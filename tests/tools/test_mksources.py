@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Exercise tools/mksources with small local recipes and source archives."""
+import fcntl
 import hashlib
 import io
 import os
+import queue
 import runpy
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -196,6 +200,66 @@ class MkSources(unittest.TestCase):
                     with self.assertRaises(KeyboardInterrupt):
                         pack(out, found)
                 self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, old)
+
+    def test_interrupted_writer_cannot_undo_a_second_writer(self):
+        pack = runpy.run_path(str(TOP / "tools/mksources"))["pack_sources"]
+        self.out.mkdir()
+        found = {}
+        for rev in ("original", "first", "second"):
+            folder = self.root / rev
+            folder.mkdir()
+            source = folder / "file.tar"
+            source.write_bytes(rev.encode())
+            found[rev] = [(SimpleNamespace(name="demo", version=rev),
+                           [(source, hashlib.sha256(rev.encode()).hexdigest())])]
+        pack(self.out, found["original"])
+        part = self.out / "andesite-1.0-sources-1.tar"
+        first_paused, interrupt = threading.Event(), threading.Event()
+        second_state = queue.Queue()
+        writer = threading.local()
+        replace, flock = os.replace, fcntl.flock
+
+        def pause_after_replace(src, dst):
+            replace(src, dst)
+            if dst == part and writer.name == "first":
+                first_paused.set()
+                if not interrupt.wait(10):
+                    raise TimeoutError("first writer left paused")
+                raise KeyboardInterrupt
+
+        def observe_lock(fd, mode):
+            if writer.name == "second" and mode == fcntl.LOCK_EX:
+                try:
+                    return flock(fd, mode | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    second_state.put("waiting")
+            return flock(fd, mode)
+
+        def run(name):
+            writer.name = name
+            pack(self.out, found[name])
+            if name == "second":
+                second_state.put("finished")
+
+        with mock.patch("os.replace", pause_after_replace), mock.patch("fcntl.flock", observe_lock), \
+                ThreadPoolExecutor(2) as pool:
+            first = pool.submit(run, "first")
+            try:
+                self.assertTrue(first_paused.wait(10))
+                second = pool.submit(run, "second")
+                # Wait for real lock contention or for an unprotected writer
+                # to finish, without guessing how long either operation takes.
+                self.assertIn(second_state.get(timeout=10), ("waiting", "finished"))
+            finally:
+                interrupt.set()
+            with self.assertRaises(KeyboardInterrupt):
+                first.result(timeout=10)
+            second.result(timeout=10)
+        with tarfile.open(part) as archive:
+            payload = archive.extractfile("sources/file.tar").read()
+        self.assertEqual(payload, b"second")
+        listing = (self.out / "andesite-1.0-sources.txt").read_text().splitlines()
+        self.assertEqual(listing[-1], f"{hashlib.sha256(payload).hexdigest()}  file.tar  demo second")
 
     def test_pack_failure_on_stale_file_or_content_record_preserves_the_previous_set(self):
         # Fixed inputs from two ordinary revisions exercise the packing stage

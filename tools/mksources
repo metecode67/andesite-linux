@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pack the source archives of every package for a release: tar files below GitHub's 2 GiB limit and a list."""
 import argparse
+import fcntl
 import hashlib
 import os
 import re
@@ -115,12 +116,22 @@ def pack_sources(directory, found):
             "# SHA-256, file, and the package it is for. The recipes and patches are in packages/ of the\n"
             "# Andesite repository, at the tag of this release.\n" + "".join(lines))
 
+        publish_parts(directory, prefix, parts, built, listing)
+
+
+def publish_parts(directory, prefix, parts, built, listing):
+    # Two writers can pack in parallel. Snapshot the old set only after
+    # locking the output directory, and keep the lock through any rollback.
+    # A directory lock leaves no extra file among the exported archives.
+    guard = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX)
         finals = [directory / f"{prefix}-sources-{i + 1}.tar" for i in range(len(built))]
         keep = {final.name for final in finals}
         stale = [old for old in directory.glob(f"{prefix}-sources-*.tar")
                  if old.name not in keep and re.fullmatch(re.escape(prefix) + r"-sources-\d+\.tar", old.name)]
         listing_final = directory / f"{prefix}-sources.txt"
-        backups = work / "previous"
+        backups = listing.parent / "previous"
         backups.mkdir()
         old_files = {}
         for path in [*finals, listing_final, *stale]:
@@ -152,6 +163,8 @@ def pack_sources(directory, found):
                 else:
                     path.unlink(missing_ok=True)
             raise
+    finally:
+        os.close(guard)
 
 
 if __name__ == "__main__":
