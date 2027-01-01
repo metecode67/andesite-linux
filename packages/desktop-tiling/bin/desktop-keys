@@ -3,10 +3,26 @@
 # shellcheck disable=SC3043
 pkill -u "$(id -u)" -x fuzzel && exit 0
 
-config_home=${XDG_CONFIG_HOME:-$HOME/.config}
-conf=$config_home/sway/config
-[ -f "$conf" ] || conf=/etc/sway/config
-[ -f "$conf" ] || exit 0
+# Match sway's get_config_path order: legacy ~/.sway first, then XDG, then i3,
+# then the system files. An empty XDG_CONFIG_HOME falls back to ~/.config.
+home=${HOME-}
+config_home=${XDG_CONFIG_HOME-}
+[ -n "$config_home" ] || config_home=${home:+$home/.config}
+conf=
+for candidate in \
+	"${home:+$home/.sway/config}" \
+	"${config_home:+$config_home/sway/config}" \
+	"${home:+$home/.i3/config}" \
+	"${config_home:+$config_home/i3/config}" \
+	/etc/sway/config \
+	/etc/i3/config
+do
+	if [ -n "$candidate" ] && [ -f "$candidate" ] && [ -r "$candidate" ]; then
+		conf=$candidate
+		break
+	fi
+done
+[ -n "$conf" ] || exit 0
 
 files=$(mktemp) || exit 1
 seen=
