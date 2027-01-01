@@ -221,13 +221,28 @@ The template in `/usr/share/doc/andesite-install/answers.example` leaves the
 whole-disk target and the example user's password blank. Edit a private copy
 (mode `600`), not the shipped file, and run the `--check` command above first.
 
-For a local repository (a directory or a `file:///` URL), both `--check` and installation
-verify the signed index and that it contains every package of the profile, resolve
-dependencies and check every selected archive against the index before preparing
-the disk. This includes extra packages, firmware selected for this machine and
-`cryptsetup` for encrypted installations. Reading the archives can take a few
-minutes on slow media. The installer reads them in place and removes its temporary
-package database afterwards.
+For a local repository (a directory or a `file:///` URL), install the repository's
+**public** signing key from a trusted source in `/usr/share/quarry/keys/` before
+running `--check` or installing, or use an index signed by a key already trusted
+there. The installer passes `--repo` to Quarry without `--key`, and Quarry trusts
+only keys ending in `.pub` in that directory; without a matching key it fails
+with `no trusted keys` or `BAD SIGNATURE`. For example:
+
+```sh
+doas install -m 644 /path/to/local.pub /usr/share/quarry/keys/local.pub
+```
+
+All keys in that directory are trusted for all signed repositories, and packages
+may run install scripts as root. See [Quarry](quarry.md#repositories) for trust
+and key handling.
+
+For a local repository, both `--check` and installation verify the signed index
+and that it contains every package of the profile, resolve dependencies and
+check every selected archive against the index before preparing the disk. This
+includes extra packages, firmware selected for this machine and `cryptsetup`
+for encrypted installations. Reading the archives can take a few minutes on
+slow media. The installer reads them in place and removes its temporary package
+database afterwards.
 
 For a network installation, set `REPO` to an HTTP(S) URL. If the medium
 has no package directory and `REPO` is empty, the installer uses the live
