@@ -1,0 +1,50 @@
+Do not truncate an interactive merge input when it is also the destination.
+Compare opened file descriptors before truncating a regular file; hard links,
+symlinks and directory-expanded input operands can refer to the same inode.
+Keep the same destination descriptor for writing and leave stream outputs alone.
+
+--- a/src/sdiff.c
++++ b/src/sdiff.c
+@@ -292,6 +292,33 @@
+   return r;
+ }
+
++/* Open the destination without truncating an input reached by another name.
++   Compare the opened descriptors; do not reopen the path after the check.  */
++static FILE *
++open_output (FILE *left, FILE *right)
++{
++  int fd = open (output, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
++  struct stat dst;
++  if (fd < 0 || fstat (fd, &dst) != 0)
++    perror_fatal (squote (0, output));
++
++  if (S_ISREG (dst.st_mode))
++    {
++      struct stat lst, rst;
++      if (fstat (fileno (left), &lst) != 0 || fstat (fileno (right), &rst) != 0)
++        perror_fatal ("fstat");
++      if (SAME_INODE (dst, lst) || SAME_INODE (dst, rst))
++        fatal ("output file is also an input file");
++      if (ftruncate (fd, 0) != 0)
++        perror_fatal (squote (0, output));
++    }
++
++  FILE *out = fdopen (fd, "w");
++  if (! out)
++    perror_fatal (squote (0, output));
++  return out;
++}
++
+ static void
+ ck_fclose (FILE *f)
+ {
+@@ -591,7 +618,7 @@
+         = expand_name (argv[optind + 1], rightdir, argv[optind]);
+       FILE *left = ck_fopen (lname, "re");
+       FILE *right = ck_fopen (rname, "re");
+-      FILE *out = ck_fopen (output, "we");
++      FILE *out = open_output (left, right);
+
+       diffarg ("--sdiff-merge-assist");
+       diffarg ("--");
