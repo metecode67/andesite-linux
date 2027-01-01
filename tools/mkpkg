@@ -18,9 +18,19 @@ def main():
     ap.add_argument("--if-needed", action="store_true", help="do nothing if this recipe is already built")
     ap.add_argument("--ignore-missing", action="store_true", help="only warn when a dependency is not in the repository")
     ap.add_argument("-v", "--verbose", action="store_true", help="show the build output (it is always logged)")
-    ap.add_argument("-j", "--jobs", type=int, default=int(os.environ.get("ANDESITE_JOBS", min(4, os.cpu_count() or 1))))
-    ap.add_argument("-l", "--load", type=float, default=float(os.environ.get("ANDESITE_LOAD", (os.cpu_count() or 1) * 1.5)))
+    ap.add_argument("-j", "--jobs", type=int)
+    ap.add_argument("-l", "--load", type=float)
     a = ap.parse_args()
+    if a.jobs is None:
+        try:
+            a.jobs = int(os.environ.get("ANDESITE_JOBS", min(4, os.cpu_count() or 1)))
+        except ValueError:
+            ap.error("ANDESITE_JOBS must be an integer")
+    if a.load is None:
+        try:
+            a.load = float(os.environ.get("ANDESITE_LOAD", (os.cpu_count() or 1) * 1.5))
+        except ValueError:
+            ap.error("ANDESITE_LOAD must be a number")
     if os.geteuid() != 0:
         raise andesite.Error("mkpkg must run as root (it uses chroot and overlay mounts)")
     andesite.make_dirs()
