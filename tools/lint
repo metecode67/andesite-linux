@@ -346,7 +346,11 @@ def in_build_cycle(name, dep, known, recipes):
 def lint(name, known, graph, closures, recipes):
     err, wrn = [], []
     try:
-        r = andesite.Recipe(name)
+        # main() already read every valid recipe; reuse it instead of running
+        # the Bash recipe dump a second time for each package.
+        r = recipes.get(name)
+        if r is None:
+            r = andesite.Recipe(name)
         srcs = r.source_list()
     except andesite.Error as e:
         return [str(e)], []
@@ -451,7 +455,8 @@ def main():
     ap.add_argument("-W", "--no-warnings", action="store_true")
     a = ap.parse_args()
     known, recipes, errors = andesite.PackageNames(), {}, 0
-    for n in andesite.all_recipes():
+    all_names = andesite.all_recipes()
+    for n in all_names:
         try:
             r = andesite.Recipe(n)
         except andesite.Error:
@@ -461,7 +466,7 @@ def main():
     graph = runtime_graph(recipes, known)
     closures = {}
     cache_errors = source_cache_errors(recipes)
-    names = a.name or andesite.all_recipes()
+    names = a.name or all_names
     for n in names:
         err, wrn = lint(n, known, graph, closures, recipes)
         err.extend(cache_errors.get(n, []))
