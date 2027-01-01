@@ -6,7 +6,15 @@ typedef struct {
     gboolean setting;
     guint count;
     guint64 total;
+    char *error;
 } Updates;
+
+static void updates_free(gpointer p)
+{
+    Updates *u = p;
+    g_free(u->error);
+    g_free(u);
+}
 
 static char *ago(gint64 then)
 {
@@ -27,13 +35,16 @@ static void sync_state(gpointer data)
     Updates *u = data;
     AndesiteJob *all = store_job("*"), *check = store_job("refresh");
     gboolean up = andesite_system_available();
+    gboolean failed = up && u->error && !all && !check;
     g_autofree char *when = ago(andesite_get_int("Packages", "LastCheck", 0)), *size = g_format_size(u->total);
     g_autofree char *some = g_strdup_printf("%u update%s, %s to download", u->count, u->count == 1 ? "" : "s", size);
+    g_autofree char *failure = failed ? g_markup_escape_text(u->error, -1) : NULL;
     AdwStatusPage *s = ADW_STATUS_PAGE(u->status);
-    adw_status_page_set_icon_name(s, !up ? "dialog-error-symbolic" : u->count ? "software-update-available-symbolic" : "object-select-symbolic");
+    adw_status_page_set_icon_name(s, !up || failed ? "dialog-error-symbolic" : u->count ? "software-update-available-symbolic" : "object-select-symbolic");
     adw_status_page_set_title(s, !up ? "Updates Are Not Available" : all ? "Installing Updates" : check ? "Checking for Updates"
+                                 : failed ? "Could Not Check for Updates"
                                  : u->count ? "Updates Are Available" : "Everything Is Up to Date");
-    adw_status_page_set_description(s, !up ? "The system service is not running." : u->count ? some : when);
+    adw_status_page_set_description(s, !up ? "The system service is not running." : failed ? failure : u->count ? some : when);
     gtk_widget_set_visible(u->all, u->count && !all);
     gtk_widget_set_visible(u->check, up && !all && !check);
     gtk_widget_set_visible(u->restart, andesite_get_bool("Packages", "RebootNeeded", FALSE) && !all);
@@ -47,11 +58,13 @@ static void on_updates(GObject *source, GAsyncResult *result, gpointer data)
 {
     g_autoptr(GtkWidget) box = data; /* keeps u alive */
     Updates *u = g_object_get_data(G_OBJECT(box), "updates");
-    g_autoptr(GVariant) reply = andesite_call_finish(result, NULL);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
     widget_clear(u->holder);
     u->count = 0;
     u->total = 0;
     if (reply) {
+        g_clear_pointer(&u->error, g_free);
         g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
         GVariantIter iter;
         GVariant *d;
@@ -101,6 +114,13 @@ static void on_updates(GObject *source, GAsyncResult *result, gpointer data)
         else {
             g_object_ref_sink(group);
             g_object_unref(group);
+        }
+    } else {
+        g_free(u->error);
+        u->error = andesite_error_text(error);
+        if (!u->error || !*u->error) {
+            g_free(u->error);
+            u->error = g_strdup("The list of updates could not be loaded");
         }
     }
     sync_state(u);
@@ -172,7 +192,7 @@ GtkWidget *updates_new(void)
     Updates *u = g_new0(Updates, 1);
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *under = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12), *bar, *group, *row;
     u->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 24);
-    g_object_set_data_full(G_OBJECT(u->box), "updates", u, g_free);
+    g_object_set_data_full(G_OBJECT(u->box), "updates", u, updates_free);
     u->status = adw_status_page_new();
     gtk_widget_add_css_class(u->status, "compact");
     u->all = gtk_button_new_with_label("Install Updates");
