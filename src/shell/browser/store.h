@@ -6,6 +6,9 @@ typedef struct { char *uri, *title; gint64 time; } Entry;
 void entry_free(Entry *e);
 void store_init(void);
 void store_close(void);
+/* Startup maintenance off the main loop; reads already exclude expired history. */
+void store_prune_async(GAsyncReadyCallback callback, gpointer data);
+gboolean store_prune_finish(GAsyncResult *result, GError **error);
 void store_visit(const char *uri, const char *title);
 void store_title(const char *uri, const char *title);
 GPtrArray *store_history(const char *text, int limit);     /* newest first */

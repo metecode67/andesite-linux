@@ -3,6 +3,10 @@
 #include <glib/gstdio.h>
 #include <sqlite3.h>
 
+/* Keep the retention boundary identical for reads, revisits and pruning. */
+#define HISTORY_CUTOFF "unixepoch() - 366*86400"
+#define PRUNE_BATCH 1000
+
 static sqlite3 *db;
 static char *history_path;
 static GKeyFile *config;
@@ -140,8 +144,9 @@ void store_visit(const char *uri, const char *title)
 {
     if (!g_str_has_prefix(uri, "http"))
         return;
-    sqlite3_stmt *s = query("INSERT INTO history VALUES(?1, ?2, 1, unixepoch()) ON CONFLICT(uri) DO UPDATE SET visits = visits + 1, last = unixepoch(), "
-                            "title = CASE WHEN ?2 = '' THEN title ELSE ?2 END");
+    sqlite3_stmt *s = query("INSERT INTO history VALUES(?1, ?2, 1, unixepoch()) ON CONFLICT(uri) DO UPDATE SET "
+                            "visits = CASE WHEN last < " HISTORY_CUTOFF " THEN 1 ELSE visits + 1 END, last = unixepoch(), "
+                            "title = CASE WHEN last >= " HISTORY_CUTOFF " AND ?2 = '' THEN title ELSE ?2 END");
     if (s) { text(s, 1, uri); text(s, 2, title); }
     run(s);
 }
@@ -165,7 +170,7 @@ static GPtrArray *history_on(sqlite3 *conn, const char *t, int limit)
         return empty;
     g_autofree char *p = pattern(t);
     sqlite3_stmt *s = NULL;
-    if (sqlite3_prepare_v2(conn, "SELECT uri, title, last FROM history WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' "
+    if (sqlite3_prepare_v2(conn, "SELECT uri, title, last FROM history WHERE last >= " HISTORY_CUTOFF " AND (uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\') "
                            "ORDER BY last DESC LIMIT ?2", -1, &s, NULL) != SQLITE_OK)
         return empty;
     text(s, 1, p);
@@ -218,7 +223,7 @@ static GPtrArray *suggest_on(sqlite3 *conn, const char *t, int limit, gboolean i
     sqlite3_stmt *s = NULL;
     if (sqlite3_prepare_v2(conn, "SELECT uri, max(title), max(time) FROM ("
         "SELECT uri, title, added AS time, 50 AS weight FROM bookmarks WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' UNION ALL "
-        "SELECT uri, title, last, visits * 10.0 / (1 + (unixepoch() - last) / 86400.0 / 7) FROM history WHERE ?4 AND (uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\')) "
+        "SELECT uri, title, last, visits * 10.0 / (1 + (unixepoch() - last) / 86400.0 / 7) FROM history WHERE ?4 AND last >= " HISTORY_CUTOFF " AND (uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\')) "
         "GROUP BY uri ORDER BY sum(weight) + (instr(uri, '://' || ?3) > 0 OR instr(uri, '://www.' || ?3) > 0) * 100 - length(uri) / 50.0 DESC LIMIT ?2",
         -1, &s, NULL) != SQLITE_OK)
         return empty;
@@ -360,7 +365,7 @@ typedef enum { WRITE_FORGET, WRITE_FORGET_SINCE, WRITE_BOOKMARK, WRITE_PRUNE } W
 typedef struct {
     char *path, *uri, *title;
     gint64 since;
-    gboolean on;
+    gboolean on, prune_changed;
     WriteKind kind;
 } WriteJob;
 
@@ -394,46 +399,55 @@ static void write_thread(GTask *task, gpointer source, gpointer data, GCancellab
         sqlite3_close(conn);
         return;
     }
+    if (j->kind == WRITE_PRUNE) {
+        /* A worker executes only one short transaction. The next batch waits
+         * for a low-priority main-context completion, so a visit already
+         * waiting to write can finish before the worker reclaims the lock. */
+        sqlite3_stmt *s = NULL;
+        gboolean ok = sqlite3_exec(conn, "PRAGMA synchronous=NORMAL", NULL, NULL, NULL) == SQLITE_OK &&
+            sqlite3_prepare_v2(conn, "DELETE FROM history WHERE rowid IN (SELECT rowid FROM history "
+                               "WHERE last < " HISTORY_CUTOFF " LIMIT ?1)", -1, &s, NULL) == SQLITE_OK;
+        if (ok) {
+            sqlite3_bind_int(s, 1, PRUNE_BATCH);
+            ok = sqlite3_step(s) == SQLITE_DONE;
+        }
+        int changes = sqlite3_changes(conn);
+        sqlite3_finalize(s);
+        /* Truncation must not take the writer lock and wait for an existing
+         * reader. If busy, ordinary WAL checkpoint/close reclaims the log. */
+        if (ok && changes < PRUNE_BATCH && (changes || j->prune_changed)) {
+            sqlite3_busy_timeout(conn, 0);
+            sqlite3_exec(conn, "PRAGMA wal_checkpoint(TRUNCATE)", NULL, NULL, NULL);
+        }
+        if (!ok)
+            g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "history: %s", sqlite3_errmsg(conn));
+        else
+            g_task_return_int(task, changes);
+        sqlite3_close(conn);
+        return;
+    }
     static GMutex write_lock; /* serialize Library writes */
     g_mutex_lock(&write_lock);
     gboolean ok = TRUE;
-    if (j->kind == WRITE_PRUNE) {
-        /* Long history must not hold the write lock for the whole delete: remove
-         * a bounded batch per transaction so visits and other writes can run. */
-        for (;;) {
-            sqlite3_stmt *s = NULL;
-            if (sqlite3_prepare_v2(conn, "DELETE FROM history WHERE rowid IN (SELECT rowid FROM history "
-                                         "WHERE last < unixepoch() - 366*86400 LIMIT 20000)", -1, &s, NULL) != SQLITE_OK) {
-                ok = FALSE;
-                break;
-            }
-            ok = sqlite3_step(s) == SQLITE_DONE;
-            int changes = sqlite3_changes(conn);
-            sqlite3_finalize(s);
-            if (!ok || changes < 20000)
-                break;
+    sqlite3_stmt *s = NULL;
+    const char *sql = j->kind == WRITE_FORGET ? "DELETE FROM history WHERE uri = ?1"
+                    : j->kind == WRITE_FORGET_SINCE ? "DELETE FROM history WHERE last >= ?1"
+                    : j->on ? "INSERT OR REPLACE INTO bookmarks VALUES(?1, ?2, unixepoch())"
+                    : "DELETE FROM bookmarks WHERE uri = ?1";
+    ok = sqlite3_prepare_v2(conn, sql, -1, &s, NULL) == SQLITE_OK;
+    if (ok) {
+        if (j->kind == WRITE_FORGET)
+            text(s, 1, j->uri);
+        else if (j->kind == WRITE_FORGET_SINCE)
+            sqlite3_bind_int64(s, 1, j->since);
+        else {
+            text(s, 1, j->uri);
+            if (j->on)
+                text(s, 2, j->title && *j->title ? j->title : j->uri);
         }
-    } else {
-        sqlite3_stmt *s = NULL;
-        const char *sql = j->kind == WRITE_FORGET ? "DELETE FROM history WHERE uri = ?1"
-                        : j->kind == WRITE_FORGET_SINCE ? "DELETE FROM history WHERE last >= ?1"
-                        : j->on ? "INSERT OR REPLACE INTO bookmarks VALUES(?1, ?2, unixepoch())"
-                        : "DELETE FROM bookmarks WHERE uri = ?1";
-        ok = sqlite3_prepare_v2(conn, sql, -1, &s, NULL) == SQLITE_OK;
-        if (ok) {
-            if (j->kind == WRITE_FORGET)
-                text(s, 1, j->uri);
-            else if (j->kind == WRITE_FORGET_SINCE)
-                sqlite3_bind_int64(s, 1, j->since);
-            else {
-                text(s, 1, j->uri);
-                if (j->on)
-                    text(s, 2, j->title && *j->title ? j->title : j->uri);
-            }
-            ok = sqlite3_step(s) == SQLITE_DONE;
-        }
-        sqlite3_finalize(s);
+        ok = sqlite3_step(s) == SQLITE_DONE;
     }
+    sqlite3_finalize(s);
     if (ok && j->kind != WRITE_BOOKMARK)
         sqlite3_exec(conn, "PRAGMA wal_checkpoint(TRUNCATE)", NULL, NULL, NULL);
     g_autofree char *failure = ok ? NULL : g_strdup(sqlite3_errmsg(conn));
@@ -463,16 +477,45 @@ static void start_write(WriteKind kind, const char *uri, const char *title, gboo
     g_object_unref(task);
 }
 
-static void prune_done(GObject *source, GAsyncResult *result, gpointer data)
+static void start_prune_batch(GTask *overall, gboolean changed);
+
+static void prune_batch_done(GObject *source, GAsyncResult *result, gpointer data)
 {
+    g_autoptr(GTask) overall = data;
     g_autoptr(GError) error = NULL;
-    if (!g_task_propagate_boolean(G_TASK(result), &error) && error)
-        g_warning("history: %s", error->message);
+    gssize changes = g_task_propagate_int(G_TASK(result), &error);
+    if (error)
+        g_task_return_error(overall, g_steal_pointer(&error));
+    else if (changes == PRUNE_BATCH)
+        start_prune_batch(overall, TRUE);
+    else
+        g_task_return_boolean(overall, TRUE);
 }
 
-void store_prune_async(void)
+static void start_prune_batch(GTask *overall, gboolean changed)
 {
-    start_write(WRITE_PRUNE, NULL, NULL, FALSE, 0, NULL, prune_done, NULL);
+    GTask *batch = g_task_new(NULL, NULL, prune_batch_done, g_object_ref(overall));
+    WriteJob *j = g_new0(WriteJob, 1);
+    j->path = g_strdup(g_task_get_task_data(overall));
+    j->kind = WRITE_PRUNE;
+    j->prune_changed = changed;
+    g_task_set_task_data(batch, j, (GDestroyNotify)write_job_free);
+    g_task_set_priority(batch, G_PRIORITY_LOW);
+    g_task_run_in_thread(batch, write_thread);
+    g_object_unref(batch);
+}
+
+void store_prune_async(GAsyncReadyCallback callback, gpointer data)
+{
+    GTask *overall = g_task_new(NULL, NULL, callback, data);
+    g_task_set_task_data(overall, g_strdup(history_path), g_free);
+    start_prune_batch(overall, FALSE);
+    g_object_unref(overall);
+}
+
+gboolean store_prune_finish(GAsyncResult *result, GError **error)
+{
+    return g_task_propagate_boolean(G_TASK(result), error);
 }
 
 void store_forget_async(const char *uri, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data)

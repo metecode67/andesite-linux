@@ -1,6 +1,7 @@
 /* Each test has its own data, configuration and state directories. */
 #include "store.h"
 #include <glib/gstdio.h>
+#include <sqlite3.h>
 #include <string.h>
 
 static gboolean file_contains(const char *path, const char *needle)
@@ -213,6 +214,119 @@ static void test_async_forgetting(void)
     store_close();
 }
 
+static sqlite3 *history_fixture(void)
+{
+    g_autofree char *path = g_build_filename(g_get_user_data_dir(), "andesite-browser", "history.db", NULL);
+    sqlite3 *conn = NULL;
+    g_assert_cmpint(sqlite3_open_v2(path, &conn, SQLITE_OPEN_READWRITE, NULL), ==, SQLITE_OK);
+    sqlite3_busy_timeout(conn, 2000);
+    return conn;
+}
+
+static void fixture_exec(sqlite3 *conn, const char *sql)
+{
+    g_assert_cmpint(sqlite3_exec(conn, sql, NULL, NULL, NULL), ==, SQLITE_OK);
+}
+
+static int fixture_int(sqlite3 *conn, const char *sql)
+{
+    sqlite3_stmt *stmt = NULL;
+    g_assert_cmpint(sqlite3_prepare_v2(conn, sql, -1, &stmt, NULL), ==, SQLITE_OK);
+    g_assert_cmpint(sqlite3_step(stmt), ==, SQLITE_ROW);
+    int value = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return value;
+}
+
+static void test_expired_history_hidden(void)
+{
+    store_init();
+    sqlite3 *conn = history_fixture();
+    fixture_exec(conn, "INSERT INTO history VALUES('https://expired.test/one','Old title',42,unixepoch()-367*86400),"
+                 "('https://expired.test/bookmarked','Old secret title',99,unixepoch()-367*86400),"
+                 "('https://recent.test/one','Recent title',2,unixepoch()-365*86400)");
+    sqlite3_close(conn);
+    store_close();
+    store_init();
+    store_set_bookmark("https://expired.test/bookmarked", "Bookmark title", TRUE);
+    /* These queries can finish before the startup cleanup worker even starts. */
+    g_autoptr(GPtrArray) history = store_history("", 20);
+    g_assert_cmpuint(history->len, ==, 1);
+    g_assert_cmpstr(((Entry *)history->pdata[0])->uri, ==, "https://recent.test/one");
+    g_autoptr(GPtrArray) suggestions = store_suggest("expired.test", 20, TRUE);
+    g_assert_cmpuint(suggestions->len, ==, 1);
+    g_assert_cmpstr(((Entry *)suggestions->pdata[0])->title, ==, "Bookmark title");
+    SearchWait search = { .loop = g_main_loop_new(NULL, FALSE) };
+    store_history_async("expired.test", 20, NULL, on_search_ready, &search);
+    g_main_loop_run(search.loop);
+    g_assert_cmpuint(search.result->len, ==, 0);
+    g_ptr_array_unref(search.result);
+    SuggestWait suggest = { .loop = search.loop };
+    store_suggest_async("Old secret", 20, TRUE, NULL, on_suggest_ready, &suggest);
+    g_main_loop_run(suggest.loop);
+    g_assert_cmpuint(suggest.result->len, ==, 0);
+    g_ptr_array_unref(suggest.result);
+    g_main_loop_unref(search.loop);
+    store_close();
+}
+
+static void test_expired_revisit(void)
+{
+    store_init();
+    sqlite3 *conn = history_fixture();
+    fixture_exec(conn, "INSERT INTO history VALUES('https://expired.test/one','Old title',42,unixepoch()-367*86400),"
+                 "('https://recent.test/one','Recent title',2,unixepoch()-365*86400)");
+    sqlite3_close(conn);
+    store_close();
+    store_init();
+    conn = history_fixture();
+    /* A visit on the main connection may beat the cleanup worker. It must
+     * have the same count/title as if the expired row was already deleted. */
+    store_visit("https://expired.test/one", "");
+    store_visit("https://recent.test/one", "");
+    g_assert_cmpint(fixture_int(conn, "SELECT visits FROM history WHERE uri='https://expired.test/one'"), ==, 1);
+    g_assert_cmpint(fixture_int(conn, "SELECT title='' FROM history WHERE uri='https://expired.test/one'"), ==, 1);
+    g_assert_cmpint(fixture_int(conn, "SELECT visits FROM history WHERE uri='https://recent.test/one'"), ==, 3);
+    g_assert_cmpint(fixture_int(conn, "SELECT title='Recent title' FROM history WHERE uri='https://recent.test/one'"), ==, 1);
+    sqlite3_close(conn);
+    store_close();
+}
+
+static void on_prune_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    ForgetWait *wait = data;
+    wait->ok = store_prune_finish(result, &wait->error);
+    g_main_loop_quit(wait->loop);
+}
+
+static void test_prune_history(void)
+{
+    store_init();
+    sqlite3 *conn = history_fixture();
+    fixture_exec(conn, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 2501) "
+                 "INSERT INTO history SELECT 'https://expired.test/item-' || i,'Expired marker',42,unixepoch()-367*86400 FROM n");
+    store_set_bookmark("https://expired.test/item-4", "Saved", TRUE);
+    store_visit("https://recent.test/one", "Recent title");
+    ForgetWait wait = { .loop = g_main_loop_new(NULL, FALSE) };
+    store_prune_async(on_prune_ready, &wait);
+    /* A new visit must survive whether it runs before or between batches. */
+    store_visit("https://expired.test/item-2501", "Revisited");
+    g_main_loop_run(wait.loop);
+    g_assert_no_error(wait.error);
+    g_assert_true(wait.ok);
+    g_assert_cmpint(fixture_int(conn, "SELECT count(*) FROM history"), ==, 2);
+    g_assert_cmpint(fixture_int(conn, "SELECT visits FROM history WHERE uri='https://expired.test/item-2501'"), ==, 1);
+    g_assert_true(store_is_bookmark("https://expired.test/item-4"));
+    sqlite3_close(conn);
+    g_main_loop_unref(wait.loop);
+    g_autofree char *dir = g_build_filename(g_get_user_data_dir(), "andesite-browser", NULL);
+    g_autofree char *path = g_build_filename(dir, "history.db", NULL);
+    g_autofree char *wal = g_build_filename(dir, "history.db-wal", NULL);
+    g_assert_false(file_contains(path, "Expired marker"));
+    g_assert_false(file_contains(wal, "Expired marker"));
+    store_close();
+}
+
 static void test_restore(void)
 {
     store_init();
@@ -319,6 +433,9 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
     g_test_add_func("/browser/restore", test_restore);
+    g_test_add_func("/browser/expired-history-hidden", test_expired_history_hidden);
+    g_test_add_func("/browser/expired-revisit", test_expired_revisit);
+    g_test_add_func("/browser/prune-history", test_prune_history);
     g_test_add_func("/browser/suggestions", test_suggestions);
     g_test_add_func("/browser/async-suggestions", test_async_suggestions);
     g_test_add_func("/browser/async-searches", test_async_searches);

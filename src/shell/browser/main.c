@@ -1,8 +1,6 @@
 /* org.andesite.Browser: application, WebKit set-up, session. */
 #include "browser.h"
 
-void store_prune_async(void);
-
 const struct SearchEngine search_engines[] = {
     { "duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s" },
     { "startpage", "Startpage", "https://www.startpage.com/do/search?q=%s" },
@@ -479,9 +477,18 @@ static void on_window_removed(GtkApplication *a, GtkWindow *w, gpointer data)
         session_changed();
 }
 
+static void prune_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GApplication *a = G_APPLICATION(data);
+    g_autoptr(GError) error = NULL;
+    if (!store_prune_finish(result, &error) && error)
+        g_warning("%s", error->message);
+    g_application_release(a);
+}
+
 static gboolean prune_history(gpointer data)
 {
-    store_prune_async();
+    store_prune_async(prune_done, data);
     return G_SOURCE_REMOVE;
 }
 
@@ -492,7 +499,9 @@ static void on_window_added(GtkApplication *a, GtkWindow *w, gpointer data)
     quitting = FALSE;
     if (!pruned) {
         pruned = TRUE;
-        g_idle_add_full(G_PRIORITY_LOW, prune_history, NULL, NULL); /* after the first window */
+        /* Even a quick close must not abandon the startup retention pass. */
+        g_application_hold(G_APPLICATION(a));
+        g_idle_add_full(G_PRIORITY_LOW, prune_history, a, NULL); /* after the first window */
     }
 }
 
