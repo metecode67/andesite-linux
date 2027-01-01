@@ -8,7 +8,7 @@ if desktop_tests
   test('greeter', test_session, args: [greeter_test], timeout: 45)
 endif
 
-executable('gpu-check', 'gpu-check.c',
+executable('gpu-check', 'gpu-check.c', 'probe-nodes.c',
   dependencies: [dependency('egl'), dependency('glesv2'), dependency('gbm')],
   install: true, install_dir: get_option('prefix') / 'lib/andesite')
 

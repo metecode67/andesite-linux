@@ -5,8 +5,12 @@ program=/usr/bin/andesite-greeter
 [ "${1-}" = setup ] && program="/usr/bin/andesite-setup"
 export XDG_CONFIG_HOME=/var/lib/greeter/config XDG_CACHE_HOME=/var/lib/greeter/cache
 export XCURSOR_THEME=Andesite XCURSOR_SIZE=24
-# Without a graphics processor, draw in software.
-if ! /usr/lib/andesite/gpu-check; then export WLR_RENDERER=pixman GSK_RENDERER=cairo WLR_NO_HARDWARE_CURSORS=1; fi
+# Without a graphics processor, draw in software. A driver that hangs must not
+# hold up the login screen either. The probe budgets just under three seconds across all
+# adapters. This outer guard also covers a broken helper before it can start.
+if ! timeout --foreground -s KILL 3 /usr/lib/andesite/gpu-check; then
+	export WLR_RENDERER=pixman GSK_RENDERER=cairo WLR_NO_HARDWARE_CURSORS=1
+fi
 # A copy, because the assistant changes the keyboard layout in it.
 mkdir -p "$XDG_CONFIG_HOME/labwc"
 cp /usr/share/andesite/greeter/labwc/* "$XDG_CONFIG_HOME/labwc/"

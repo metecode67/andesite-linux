@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <gbm.h>
 #include <glob.h>
+#include "probe-nodes.h"
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -41,11 +42,10 @@ int main(void)
 	glob_t g;
 	if (glob("/dev/dri/renderD*", 0, NULL, &g))
 		return 1;
-	for (size_t i = 0; i < g.gl_pathc; i++)
-		if (check(g.gl_pathv[i])) {
-			fflush(stdout);
-			_exit(0); /* without the exit handlers of the driver */
-		}
-	fflush(stdout);
-	_exit(1);
+	/* Keep the three-second outer bound, with a final tenth for cleanup.
+	 * A slow usable GPU can still answer in the last second; an unrelated
+	 * stalled node cannot prevent a working adapter from being tried. */
+	int ok = probe_nodes(g.gl_pathv, g.gl_pathc, check, 2900, 200);
+	globfree(&g);
+	return ok ? 0 : 1;
 }
