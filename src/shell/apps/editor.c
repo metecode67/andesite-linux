@@ -143,7 +143,13 @@ static void update_position(Editor *e)
   GtkTextIter it, a, b;
   GtkTextBuffer *buf = GTK_TEXT_BUFFER(d->buffer);
   gtk_text_buffer_get_iter_at_mark(buf, &it, gtk_text_buffer_get_insert(buf));
-  guint column = gtk_source_view_get_visual_column(GTK_SOURCE_VIEW(d->view), &it) + 1;
+  /* GtkSourceView's visual column walks the line up to the cursor. On an
+   * unwrapped long line that costs milliseconds per cursor move, so use the
+   * cheap character offset there and keep visual columns for short lines. */
+  int offset = gtk_text_iter_get_line_offset(&it);
+  guint column = d->long_lines || offset > WRAP_LIMIT
+    ? (guint)offset + 1
+    : gtk_source_view_get_visual_column(GTK_SOURCE_VIEW(d->view), &it) + 1;
   g_autofree char *s = gtk_text_buffer_get_selection_bounds(buf, &a, &b)
     ? g_strdup_printf("Line %d, column %u, %d selected", gtk_text_iter_get_line(&it) + 1, column, ABS(gtk_text_iter_get_offset(&b) - gtk_text_iter_get_offset(&a)))
     : g_strdup_printf("Line %d, column %u", gtk_text_iter_get_line(&it) + 1, column);

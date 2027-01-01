@@ -876,6 +876,67 @@ static void test_long_line(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void test_long_line_position(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorLongLinePosition", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-position-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "long.txt", NULL);
+  const guint length = 200000;
+  g_autofree char *long_text = g_strconcat(g_strnfill(length, 'x'), "\n", NULL);
+  g_assert_true(g_file_set_contents(path, long_text, -1, NULL));
+  g_autoptr(GFile) file = g_file_new_for_path(path);
+  load(d, file);
+  wait_for_io(d);
+  g_assert_true(d->long_lines);
+  g_assert_cmpint(gtk_text_view_get_wrap_mode(GTK_TEXT_VIEW(d->view)), ==, GTK_WRAP_NONE);
+
+  GtkTextIter it;
+  g_autofree char *at_end = g_strdup_printf("Line 1, column %u", length + 1);
+  g_autofree char *before_end = g_strdup_printf("Line 1, column %u", length);
+  gtk_text_buffer_get_iter_at_offset(GTK_TEXT_BUFFER(d->buffer), &it, (int)length);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
+  g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(e->status)), ==, at_end);
+  gtk_text_buffer_get_iter_at_offset(GTK_TEXT_BUFFER(d->buffer), &it, (int)length - 1);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
+  g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(e->status)), ==, before_end);
+
+  update_position(e);
+  gint64 start = g_get_monotonic_time();
+  for (int i = 0; i < 50; i++)
+    update_position(e);
+  gint64 elapsed = g_get_monotonic_time() - start;
+  g_test_message("50 long-line update_position calls: %" G_GINT64_FORMAT " us", elapsed);
+  g_assert_cmpint(elapsed, <, 100000); /* no visual-column walk on long lines */
+  g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(e->status)), ==, before_end);
+
+  /* Normal lines keep reporting visual columns, including tab expansion. */
+  g_assert_true(g_file_set_contents(path, "\tfoo\n", -1, NULL));
+  on_reload_answer(NULL, "reload", d->root);
+  wait_for_io(d);
+  g_assert_false(d->long_lines);
+  gtk_text_buffer_get_iter_at_offset(GTK_TEXT_BUFFER(d->buffer), &it, 1);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
+  g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(e->status)), ==, "Line 1, column 5");
+
+  /* A long line pasted into an untitled tab is not marked long_lines yet. */
+  Doc *pasted = doc_new(e);
+  g_autofree char *pasted_text = g_strnfill(WRAP_LIMIT + 100, 'y');
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(pasted->buffer), pasted_text, -1);
+  gtk_text_buffer_get_end_iter(GTK_TEXT_BUFFER(pasted->buffer), &it);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(pasted->buffer), &it);
+  g_autofree char *pasted_end = g_strdup_printf("Line 1, column %u", WRAP_LIMIT + 101);
+  g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(e->status)), ==, pasted_end);
+
+  gtk_window_close(GTK_WINDOW(e->window));
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void test_close_loading(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorCloseLoading", G_APPLICATION_NON_UNIQUE);
@@ -959,6 +1020,7 @@ int main(int argc, char **argv)
   g_test_add_func("/editor/lazy-language-menu", test_lazy_language_menu);
   g_test_add_func("/editor/language", test_language);
   g_test_add_func("/editor/long-line", test_long_line);
+  g_test_add_func("/editor/long-line-position", test_long_line_position);
   g_test_add_func("/editor/replace", test_replace);
   g_test_add_func("/editor/search-tabs", test_search_tabs);
   g_test_add_func("/editor/search-debounce", test_search_debounce);
