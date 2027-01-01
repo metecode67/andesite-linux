@@ -39,11 +39,24 @@ static void update(gpointer row)
     g_object_set_data(row, "updating", NULL);
 }
 
+static void cancel_unref(gpointer data)
+{
+    GCancellable *cancel = data;
+    g_cancellable_cancel(cancel);
+    g_object_unref(cancel);
+}
+
 static void on_called(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GtkWidget) row = data;
+    (void)source;
+    GWeakRef *weak = data;
+    g_autoptr(GtkWidget) row = g_weak_ref_get(weak);
+    g_weak_ref_clear(weak);
+    g_free(weak);
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!row || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
     g_autofree char *text = andesite_error_text(error);
     if (reply)
         andesite_toast(row, "Log out and in again to use it everywhere");
@@ -54,13 +67,44 @@ static void on_called(GObject *source, GAsyncResult *result, gpointer data)
 
 static void on_language(AdwComboRow *row, GParamSpec *pspec, gpointer data)
 {
+    (void)pspec; (void)data;
     guint i = adw_combo_row_get_selected(row);
-    if (!g_object_get_data(G_OBJECT(row), "updating") && i < G_N_ELEMENTS(locales))
-        andesite_call("Locale", "SetLanguage", g_variant_new("(s)", locales[i]), "Change the language of the system", NULL, on_called, g_object_ref(row));
+    if (g_object_get_data(G_OBJECT(row), "updating") || i >= G_N_ELEMENTS(locales))
+        return;
+    /* A newer choice supersedes the pending request; closing the row cancels it. */
+    GCancellable *cancel = g_cancellable_new();
+    g_object_set_data_full(G_OBJECT(row), "language-cancel", cancel, cancel_unref);
+    GWeakRef *weak = g_new0(GWeakRef, 1);
+    g_weak_ref_init(weak, G_OBJECT(row));
+    andesite_call("Locale", "SetLanguage", g_variant_new("(s)", locales[i]), "Change the language of the system", cancel, on_called, weak);
+}
+
+static void on_keyboard_called(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    GWeakRef *weak = data;
+    g_autoptr(GtkWidget) row = g_weak_ref_get(weak);
+    g_weak_ref_clear(weak);
+    g_free(weak);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!row)
+        return;
+    g_object_set_data(G_OBJECT(row), "keyboard-busy", NULL);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
+    if (!reply) {
+        g_autofree char *text = andesite_error_text(error);
+        if (text)
+            andesite_toast(row, "%s", text);
+    }
 }
 
 static void on_keyboard(GtkWidget *row, gpointer data)
 {
+    (void)data;
+    if (g_object_get_data(G_OBJECT(row), "keyboard-busy"))
+        return; /* the authenticated request is still pending */
     g_auto(GStrv) layouts = g_settings_get_strv(andesite_settings(), "keyboard-layouts");
     g_autoptr(GString) l = g_string_new(NULL);
     g_autoptr(GString) v = g_string_new(NULL);
@@ -73,7 +117,12 @@ static void on_keyboard(GtkWidget *row, gpointer data)
         g_string_append_printf(l, "%s%.*s", i ? "," : "", paren ? (int)(paren - layouts[i]) : (int)strlen(layouts[i]), layouts[i]);
         g_string_append_printf(v, "%s%.*s", i ? "," : "", paren ? (int)strcspn(paren + 1, ")") : 0, paren ? paren + 1 : "");
     }
-    andesite_run(row, "Locale", "SetKeyboard", g_variant_new("(ss)", l->str, v->str), "Change the keyboard of the login screen");
+    g_object_set_data(G_OBJECT(row), "keyboard-busy", GINT_TO_POINTER(1));
+    GCancellable *cancel = g_cancellable_new();
+    g_object_set_data_full(G_OBJECT(row), "keyboard-cancel", cancel, cancel_unref);
+    GWeakRef *weak = g_new0(GWeakRef, 1);
+    g_weak_ref_init(weak, G_OBJECT(row));
+    andesite_call("Locale", "SetKeyboard", g_variant_new("(ss)", l->str, v->str), "Change the keyboard of the login screen", cancel, on_keyboard_called, weak);
 }
 
 GtkWidget *page_language_new(void)
