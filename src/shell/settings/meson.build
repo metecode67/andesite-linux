@@ -46,3 +46,10 @@ if desktop_tests
   test('settings slider keyfile', test_session, args: [slider_ui_test], timeout: 45,
        env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'])
 endif
+
+if desktop_tests
+  list_load_test = executable('test-list-load', 'test-list-load.c', 'rows.c',
+    dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
+  test('settings list load', test_session, args: [list_load_test],
+    env: ['G_DEBUG=fatal-criticals', 'GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'], timeout: 45)
+endif
