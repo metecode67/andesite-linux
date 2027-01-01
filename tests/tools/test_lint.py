@@ -44,6 +44,16 @@ class Lint(unittest.TestCase):
         self.assertNotIn("Traceback", output)
         return output
 
+    def test_build_cycle_can_require_a_runtime_dependency_at_build_time(self):
+        self.recipe("pager", "depends=(terminal helper)\nmakedepends=(terminal helper)")
+        self.recipe("helper")
+        self.recipe("terminal", "depends=(compiler-libs)")
+        self.recipe("compiler", "subpackages=(compiler-libs)\ndepends=(compressor)")
+        self.recipe("compressor", "depends=(pager)")
+        out = self.lint("pager")
+        self.assertNotIn("terminal is in both", out)
+        self.assertIn("helper is in both depends and makedepends", out)
+
     def test_placeholder_checksum_is_an_error(self):
         # espeak-ng shipped an all-zero checksum until c99f126.
         source = 'sources=("https://example.org/app-1.tar.gz")\npackage() { :; }\n'
