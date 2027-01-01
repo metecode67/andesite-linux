@@ -156,6 +156,8 @@ jobs:
         run: python3 -B tests/software/test_foreign.py /tmp/shell
       - name: Test a refused Wi-Fi password in Quick settings
         run: python3 -B tests/shell/test_quick_wifi.py /tmp/shell
+      - name: Test taskbar tray registration, updates and removal
+        run: python3 -B tests/shell/test_tray.py /tmp/shell
       - name: Test the shell's clocks, notifications and panels
         run: python3 -B tests/shell/test_shell.py /tmp/shell
       - name: Test Settings account pictures
