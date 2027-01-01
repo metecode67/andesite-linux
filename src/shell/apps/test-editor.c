@@ -609,6 +609,13 @@ static void test_search_debounce(void)
   trace_debounce_phase(&trace, "clear-previous-selection");
   gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &it);
   gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
+  /* Moving the cursor releases PRIMARY. On X11 its ownership change can
+   * arrive after the next search has selected a match and clear that match.
+   * Finish the previous interaction before starting the edit and Enter. */
+  gdk_display_sync(gdk_clipboard_get_display(trace.primary));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_false(gtk_text_buffer_get_has_selection(buffer));
   guint notifications = 0;
   gulong notification = g_signal_connect_after(e->search, "search-changed",
                                                 G_CALLBACK(count_search_notification), &notifications);
