@@ -5,6 +5,7 @@ Standard library only. Needs on the host: bash, curl, tar, patch, zstd, unshare.
 import collections
 import contextlib
 import ctypes
+import errno
 import fcntl
 import gzip
 import hashlib
@@ -1826,9 +1827,20 @@ class Builder:
         for dirpath, _, files in os.walk(t):
             for f in sorted(files):
                 p = Path(dirpath) / f
-                if p.is_symlink() or not p.is_file():
+                try:
+                    st = p.lstat()
+                except OSError as e:
+                    # Keep the Path.is_symlink()/is_file() error policy of
+                    # this Python version on Linux, including vanished paths.
+                    if sys.version_info >= (3, 14) or e.errno in (
+                            errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+                        continue
+                    raise
+                except ValueError:  # Non-encodable path, as in pathlib.
                     continue
-                key = p.stat().st_ino
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                key = st.st_ino
                 if key in seen:
                     continue
                 seen.add(key)

@@ -1,5 +1,7 @@
 """Exercise post-build license copying and strip command generation."""
+import errno
 import io
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -121,6 +123,105 @@ class PackageTidy(unittest.TestCase):
             self.assertEqual((tree / "usr/lib/keep-link").readlink(), Path("absent"))
             self.assertTrue((tree / "usr/lib/dir.la").is_dir())
             self.assertCountEqual(checked, ["dir", "charset.alias", "dir", "charset.alias"])
+
+
+class PackageScan(unittest.TestCase):
+    def test_regular_file_stat_is_reused_without_following_links(self):
+        with tempfile.TemporaryDirectory(prefix="andesite-scan.") as tmp:
+            tree = Path(tmp)
+            archive = tree / "a.a"
+            archive.write_bytes(b"!<arch>\n")
+            os.link(archive, tree / "b.a")
+            (tree / "c.a").symlink_to("a.a")
+            (tree / "d.a").symlink_to("missing")
+            os.mkfifo(tree / "e.a")
+            (tree / "f").write_text("not ELF")
+            (tree / "g").mkdir()
+            other = tree / "h.a"
+            other.write_bytes(b"!<arch>\n")
+            self.assertTrue(archive.samefile(tree / "b.a"))
+            self.assertFalse(archive.samefile(other))
+            builder = a.Builder.__new__(a.Builder)
+            seen, follow = [], []
+            lstat, stat = os.lstat, os.stat
+            watched = {p for p in tree.iterdir() if p.name != "g"}
+
+            def note(path, follows):
+                if isinstance(path, (str, Path)) and Path(path) in watched:
+                    (follow if follows else seen).append(Path(path).name)
+
+            def track_lstat(path, *args, **kwargs):
+                note(path, False)
+                return lstat(path, *args, **kwargs)
+
+            def track_stat(path, *args, **kwargs):
+                note(path, kwargs.get("follow_symlinks", True))
+                return stat(path, *args, **kwargs)
+
+            with mock.patch.object(os, "lstat", track_lstat), \
+                    mock.patch.object(os, "stat", track_stat):
+                entries = builder.scan("fixture", tree)
+            self.assertEqual([(n, p, i["type"]) for n, p, i in entries],
+                             [("fixture", archive, "ar"), ("fixture", other, "ar")])
+            self.assertCountEqual(seen, [p.name for p in watched])
+            self.assertEqual(follow, [])
+
+    def test_scan_keeps_host_path_error_policy(self):
+        with tempfile.TemporaryDirectory(prefix="andesite-scan-error.") as tmp:
+            tree = Path(tmp)
+            file = tree / "vanished"
+            file.touch()
+            builder = a.Builder.__new__(a.Builder)
+            real_lstat, real_stat = os.lstat, os.stat
+            errors = [FileNotFoundError(errno.ENOENT, "missing"),
+                      NotADirectoryError(errno.ENOTDIR, "not a directory"),
+                      OSError(errno.EBADF, "bad descriptor"),
+                      OSError(errno.ELOOP, "symlink loop"),
+                      PermissionError(errno.EACCES, "denied"),
+                      OSError(errno.EIO, "I/O error"),
+                      ValueError("path cannot be encoded")]
+            for error in errors:
+                with self.subTest(error=error):
+                    def fail_lstat(path, *args, **kwargs):
+                        if path in (file, str(file)):
+                            raise error
+                        return real_lstat(path, *args, **kwargs)
+
+                    def fail_stat(path, *args, **kwargs):
+                        if path in (file, str(file)):
+                            raise error
+                        return real_stat(path, *args, **kwargs)
+
+                    with mock.patch.object(os, "lstat", fail_lstat), \
+                            mock.patch.object(os, "stat", fail_stat):
+                        # Determine how this host's public pathlib predicates
+                        # treat the same error, rather than assuming a version.
+                        try:
+                            self.assertFalse(file.is_symlink() or file.is_file())
+                        except OSError as expected:
+                            with self.assertRaises(OSError) as got:
+                                builder.scan("fixture", tree)
+                            self.assertEqual(got.exception.errno, expected.errno)
+                        else:
+                            self.assertEqual(builder.scan("fixture", tree), [])
+
+    def test_file_removed_after_listing_is_skipped(self):
+        with tempfile.TemporaryDirectory(prefix="andesite-scan-vanished.") as tmp:
+            tree = Path(tmp)
+            gone = tree / "gone.a"
+            gone.write_bytes(b"!<arch>\n")
+            walk = os.walk
+
+            def disappearing_walk(*args, **kwargs):
+                for path, dirs, files in walk(*args, **kwargs):
+                    if "gone.a" in files:
+                        gone.unlink()
+                    yield path, dirs, files
+
+            builder = a.Builder.__new__(a.Builder)
+            with mock.patch.object(a.os, "walk", disappearing_walk):
+                self.assertEqual(builder.scan("fixture", tree), [])
+            self.assertFalse(gone.exists())
 
 
 @unittest.skipUnless(shutil.which("cc"), "needs a host C compiler")
