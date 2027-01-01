@@ -4,6 +4,8 @@
 #include "account-names.h"
 #include <glib/gi18n.h>
 #include <glib/gstdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static GtkWidget *find_widget(GtkWidget *widget, GType type)
 {
@@ -26,13 +28,86 @@ static void run_for(gint64 microseconds)
 	}
 }
 
-static gboolean loaded(Flow *f, GtkWidget *box, guint expected)
+static guint zone_count(GtkWidget *box)
 {
 	GtkWidget *view = find_widget(box, GTK_TYPE_LIST_VIEW);
 	if (!view)
-		return FALSE;
+		return 0;
 	GtkSelectionModel *model = gtk_list_view_get_model(GTK_LIST_VIEW(view));
-	return g_list_model_get_n_items(G_LIST_MODEL(model)) == expected && f->a.timezone && g_str_equal(f->a.timezone, "America/New_York");
+	return model ? g_list_model_get_n_items(G_LIST_MODEL(model)) : 0;
+}
+
+static gboolean loaded(Flow *f, GtkWidget *box, guint expected)
+{
+	return zone_count(box) == expected && f->a.timezone && g_str_equal(f->a.timezone, "America/New_York");
+}
+
+static const FlowPage test_pages[] = {
+	{ .id = "timezone", .title = "Time zone" },
+	{ .id = "summary", .title = "Ready to install" },
+};
+
+static char *write_zone_tab(void)
+{
+	g_autofree char *dir = g_dir_make_tmp("andesite-zones-XXXXXX", NULL);
+	g_assert_nonnull(dir);
+	g_autofree char *path = g_build_filename(dir, "zone.tab", NULL);
+	GString *tab = g_string_new("# many cities with a slow zone list\n");
+	for (guint i = 0; i < 4000; i++)
+		g_string_append(tab, "US\t+404251-0740023\tAmerica/New_York\tEastern\n");
+	g_assert_true(g_file_set_contents(path, tab->str, -1, NULL));
+	g_string_free(tab, TRUE);
+	g_setenv("ANDESITE_ZONEINFO_TAB", path, TRUE);
+	return g_steal_pointer(&dir);
+}
+
+static void remove_zone_tab(char *dir)
+{
+	g_autofree char *path = g_build_filename(dir, "zone.tab", NULL);
+	g_unlink(path);
+	g_rmdir(dir);
+	g_free(dir);
+}
+
+/* A fresh process is needed because the zone list is cached in static state. */
+static int run_late_timezone_test(void)
+{
+	adw_init();
+	char *dir = write_zone_tab();
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	Flow f = {
+		.assistant = TRUE, .cancel = cancel,
+		.pages = test_pages, .n = G_N_ELEMENTS(test_pages), .at = 0,
+		.a.language = g_strdup("en_US.UTF-8"),
+	};
+	GtkWidget *window = gtk_window_new();
+	gtk_window_set_default_size(GTK_WINDOW(window), 500, 400);
+	GtkWidget *box = page_timezone(&f);
+	page_timezone_enter(&f);
+	g_assert_true(g_str_equal(f.a.timezone, "UTC"));
+	g_assert_null(find_widget(box, GTK_TYPE_LIST_VIEW));
+
+	/* Model pressing Next while the worker is still reading zone.tab. */
+	GtkWidget *summary = g_object_ref_sink(gtk_label_new(f.a.timezone));
+	f.at = 1;
+	gtk_window_set_child(GTK_WINDOW(window), box);
+	gtk_window_present(GTK_WINDOW(window));
+
+	gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+	while (zone_count(box) != 4001 && g_get_monotonic_time() < end) {
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpuint(zone_count(box), ==, 4001);
+	g_assert_cmpstr(f.a.timezone, ==, "UTC");
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(summary)), ==, "UTC");
+
+	g_cancellable_cancel(cancel);
+	gtk_window_destroy(GTK_WINDOW(window));
+	g_object_unref(summary);
+	remove_zone_tab(dir);
+	g_free(f.a.language);
+	return 0;
 }
 
 /* Only this test binary redirects the snapshot loader. Production callers
@@ -129,20 +204,30 @@ static void test_account_names(void)
 
 int main(int argc, char **argv)
 {
+	if (g_getenv("ANDESITE_SETUP_LATE_TEST"))
+		return run_late_timezone_test();
+	/* Run the late-list regression in a fresh process with its own static
+	 * time-zone cache before this process loads the zone list. */
+	pid_t pid = fork();
+	g_assert_cmpint(pid, >=, 0);
+	if (pid == 0) {
+		g_setenv("ANDESITE_SETUP_LATE_TEST", "1", TRUE);
+		_exit(run_late_timezone_test());
+	}
+	int status = 0;
+	g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
+	g_assert_true(WIFEXITED(status));
+	g_assert_cmpint(WEXITSTATUS(status), ==, 0);
+
 	adw_init();
 
-	g_autofree char *dir = g_dir_make_tmp("andesite-zones-XXXXXX", NULL);
-	g_assert_nonnull(dir);
-	g_autofree char *path = g_build_filename(dir, "zone.tab", NULL);
-	GString *tab = g_string_new("# many cities with a slow zone list\n");
-	for (guint i = 0; i < 4000; i++)
-		g_string_append(tab, "US\t+404251-0740023\tAmerica/New_York\tEastern\n");
-	g_assert_true(g_file_set_contents(path, tab->str, -1, NULL));
-	g_string_free(tab, TRUE);
-	g_setenv("ANDESITE_ZONEINFO_TAB", path, TRUE);
-
+	char *dir = write_zone_tab();
 	g_autoptr(GCancellable) cancel = g_cancellable_new();
-	Flow f = { .assistant = TRUE, .cancel = cancel, .a.language = g_strdup("en_US.UTF-8") };
+	Flow f = {
+		.assistant = TRUE, .cancel = cancel,
+		.pages = test_pages, .n = G_N_ELEMENTS(test_pages), .at = 0,
+		.a.language = g_strdup("en_US.UTF-8"),
+	};
 	GtkWidget *window = gtk_window_new(), *box;
 	gtk_window_set_default_size(GTK_WINDOW(window), 500, 400);
 
@@ -167,8 +252,7 @@ int main(int argc, char **argv)
 
 	g_cancellable_cancel(cancel);
 	gtk_window_destroy(GTK_WINDOW(window));
-	g_unlink(path);
-	g_rmdir(dir);
+	remove_zone_tab(dir);
 	g_free(f.a.language);
 
 	test_account_names();
