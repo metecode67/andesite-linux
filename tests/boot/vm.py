@@ -91,7 +91,10 @@ class VM:
 
     def _qemu_err(self):
         try:
-            text = (self.dir / "qemu.err").read_text(errors="replace").strip()
+            with (self.dir / "qemu.err").open("rb") as log:
+                size = log.seek(0, os.SEEK_END)
+                log.seek(max(0, size - 2048))
+                text = log.read(2048).decode(errors="replace").strip()
         except OSError:
             text = ""
         return text[-500:] or "no output"
@@ -301,13 +304,23 @@ class VM:
             raise Failure(f"{self.name}: \"{cmd}\" failed ({m[2]}):\n{out[-1500:]}")
         return out
 
+    def shutdown_complete(self):
+        """Guest poweroff and reboot under -no-reboot should exit QEMU normally."""
+        status = self.proc.poll()
+        if status is None:
+            return False
+        while self._read(0.1):
+            pass
+        if status:
+            reason = f"signal {-status}" if status < 0 else f"status {status}"
+            raise Failure(f"{self.name}: qemu exited with {reason} during shutdown: {self._qemu_err()}")
+        return True
+
     def wait_off(self, timeout=60):
         end = time.time() + timeout * SLOW
         while time.time() < end:
             self._read(0.2)
-            if self.proc.poll() is not None:
-                while self._read(0.1):
-                    pass
+            if self.shutdown_complete():
                 return
         self.screenshot("not-off")
         raise Failure(f"{self.name}: the machine did not turn off; last output:\n{self.buf[-1000:]}")

@@ -223,7 +223,7 @@ ui_password() { # title text: asks twice
 		ui_input -p "$1" "$2" || return 1
 		first=$REPLY
 		if [[ -z $first ]]; then ui_msg "$1" "The password is empty."; continue; fi
-		ui_input -p "$1" "Type it again to be sure." || continue
+		ui_input -p "$1" "Type it again to be sure." || return 1
 		[[ $REPLY == "$first" ]] && return 0
 		ui_msg "$1" "The two passwords are different. Please try again."
 	done

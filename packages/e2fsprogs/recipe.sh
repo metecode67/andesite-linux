@@ -1,6 +1,6 @@
 name=e2fsprogs
 version=1.47.4
-release=2
+release=3
 summary="Tools for ext2, ext3 and ext4 file systems"
 url="https://e2fsprogs.sourceforge.net/"
 license="GPL-2.0-only AND LGPL-2.0-only AND MIT AND BSD-3-Clause"
@@ -18,7 +18,10 @@ build() {
 	make
 }
 
-check() { make check; }
+check() {
+	make check
+	sh "$RECIPE/test-e2image-output.sh" "$PWD/misc/e2image" "$PWD/tests/i_qcow/image1024.orig.bz2"
+}
 
 package() {
 	make DESTDIR="$PKG" install install-libs
