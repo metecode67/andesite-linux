@@ -87,6 +87,57 @@ static void test_folder_formats(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+/* Two genuine 2x1 RGBA frames (blue and orange), encoded by Pillow. GTK's
+ * PNG reader shows the default frame even on systems without an APNG animator. */
+static void test_folder_apng(void)
+{
+  static const char image[] =
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACGFjVEwAAAACAAAAAYSKo+YA"
+    "AAAaZmNUTAAAAAAAAAACAAAAAQAAAAAAAAAAAAIAGQAAoOnRgAAAABFJREFUeJxjNCm7/p+B"
+    "gYEBAA7xAoK7iNWhAAAAGmZjVEwAAAABAAAAAgAAAAEAAAAAAAAAAAACABkAADuaO1QAAAAV"
+    "ZmRBVAAAAAJ4nGN87K/9n4GBgQEAD1ACXl3l1CgAAAAASUVORK5CYII=";
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerAPNG", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-apng-XXXXXX", NULL);
+  g_autofree char *apng = g_build_filename(dir, "a.apng", NULL), *png = g_build_filename(dir, "b.png", NULL);
+  gsize len;
+  g_autofree guchar *bytes = g_base64_decode(image, &len);
+  g_assert_true(g_file_set_contents(apng, (const char *)bytes, len, NULL));
+  g_assert_true(make_png(png, 3, 2));
+  g_autoptr(GFile) file = g_file_new_for_path(apng);
+  g_autoptr(GFileInfo) info = g_file_query_info(file, "standard::display-name,standard::content-type", 0, NULL, NULL);
+  g_assert_nonnull(info);
+  Viewer *v = viewer_new(GTK_APPLICATION(app));
+  open_file(v, file);
+  wait_load(v);
+  g_assert_nonnull(v->canvas->texture);
+  g_assert_cmpint(gdk_texture_get_width(v->canvas->texture), ==, 2);
+  g_autoptr(GdkTextureDownloader) reader = gdk_texture_downloader_new(v->canvas->texture);
+  gdk_texture_downloader_set_format(reader, GDK_MEMORY_R8G8B8A8);
+  gsize stride;
+  g_autoptr(GBytes) pixels = gdk_texture_downloader_download_bytes(reader, &stride);
+  const guint8 blue[] = { 0x34, 0x76, 0xd7, 255 };
+  g_assert_cmpmem(g_bytes_get_data(pixels, NULL), 4, blue, 4);
+  g_autoptr(GtkFileFilter) filter = gtk_file_filter_new();
+  pixbuf_filter_add_formats(filter);
+  g_assert_true(gtk_filter_match(GTK_FILTER(filter), info));
+  g_assert_cmpuint(v->files->len, ==, 2);
+  g_assert_cmpint(v->index, ==, 0);
+  go(v, 1);
+  wait_load(v);
+  g_assert_cmpint(gdk_texture_get_width(v->canvas->texture), ==, 3);
+  go(v, -1);
+  wait_load(v);
+  g_assert_true(g_file_equal(v->file, file));
+  g_assert_cmpint(gdk_texture_get_width(v->canvas->texture), ==, 2);
+  gtk_window_destroy(GTK_WINDOW(v->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_cmpint(g_unlink(apng), ==, 0);
+  g_assert_cmpint(g_unlink(png), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void test_navigation(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewer", G_APPLICATION_NON_UNIQUE);
@@ -544,6 +595,7 @@ int main(int argc, char **argv)
   adw_init();
   g_test_add_func("/viewer/folder-scan", test_folder_scan);
   g_test_add_func("/viewer/folder-formats", test_folder_formats);
+  g_test_add_func("/viewer/folder-apng", test_folder_apng);
   g_test_add_func("/viewer/navigation", test_navigation);
   g_test_add_func("/viewer/broken-image", test_broken_image);
   g_test_add_func("/viewer/wheel-before-motion", test_wheel_before_pointer_moves);

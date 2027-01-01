@@ -648,6 +648,11 @@ static GHashTable *pixbuf_mime_types(void)
       g_hash_table_add(types, g_strdup(*m));
   }
   g_slist_free(formats);
+  /* The PNG texture fallback can show an APNG's default frame. The MIME
+   * database gives it its own type, but the PNG loader reports only image/png.
+   * Do not treat every TIFF/JPEG subtype as decodable (e.g. camera RAW). */
+  if (g_hash_table_contains(types, "image/png"))
+    g_hash_table_add(types, g_strdup("image/apng"));
   return types;
 }
 
