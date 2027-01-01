@@ -3,7 +3,8 @@
 typedef struct {
     GtkWidget *box, *status, *check, *all, *list, *restart, *holder;
     GtkSwitch *auto_check, *auto_install;
-    gboolean setting;
+    gboolean setting, loaded, loading, again;
+    GCancellable *cancel;
     guint count;
     guint64 total;
     char *error;
@@ -12,8 +13,33 @@ typedef struct {
 static void updates_free(gpointer p)
 {
     Updates *u = p;
+    g_cancellable_cancel(u->cancel);
+    g_object_unref(u->cancel);
     g_free(u->error);
     g_free(u);
+}
+
+static void on_page_gone(gpointer data, GObject *object)
+{
+    GCancellable *cancel = data;
+    g_cancellable_cancel(cancel);
+    g_object_unref(cancel);
+}
+
+static GWeakRef *weak_box(Updates *u)
+{
+    GWeakRef *weak = g_new(GWeakRef, 1);
+    g_weak_ref_init(weak, u->box);
+    return weak;
+}
+
+static GtkWidget *take_box(gpointer data)
+{
+    GWeakRef *weak = data;
+    GtkWidget *box = g_weak_ref_get(weak);
+    g_weak_ref_clear(weak);
+    g_free(weak);
+    return box;
 }
 
 static char *ago(gint64 then)
@@ -35,17 +61,23 @@ static void sync_state(gpointer data)
     Updates *u = data;
     AndesiteJob *all = store_job("*"), *check = store_job("refresh");
     gboolean up = andesite_system_available();
-    gboolean failed = up && u->error && !all && !check;
+    if (!up)
+        u->loaded = FALSE;
+    gboolean loading = u->loading || !u->loaded;
+    gboolean failed = up && !loading && u->error && !all && !check;
     g_autofree char *when = ago(andesite_get_int("Packages", "LastCheck", 0)), *size = g_format_size(u->total);
     g_autofree char *some = g_strdup_printf("%u update%s, %s to download", u->count, u->count == 1 ? "" : "s", size);
     g_autofree char *failure = failed ? g_markup_escape_text(u->error, -1) : NULL;
     AdwStatusPage *s = ADW_STATUS_PAGE(u->status);
-    adw_status_page_set_icon_name(s, !up || failed ? "dialog-error-symbolic" : u->count ? "software-update-available-symbolic" : "object-select-symbolic");
+    adw_status_page_set_icon_name(s, !up || failed ? "dialog-error-symbolic" : loading ? "view-refresh-symbolic" :
+                                  u->count ? "software-update-available-symbolic" : "object-select-symbolic");
     adw_status_page_set_title(s, !up ? "Updates Are Not Available" : all ? "Installing Updates" : check ? "Checking for Updates"
-                                 : failed ? "Could Not Check for Updates"
+                                 : loading ? "Loading Updates" : failed ? "Could Not Check for Updates"
                                  : u->count ? "Updates Are Available" : "Everything Is Up to Date");
-    adw_status_page_set_description(s, !up ? "The system service is not running." : failed ? failure : u->count ? some : when);
-    gtk_widget_set_visible(u->all, u->count && !all);
+    adw_status_page_set_description(s, !up ? "The system service is not running." :
+                                    loading ? "Reading the list of available updates" : failed ? failure : u->count ? some : when);
+    gtk_widget_set_visible(u->all, up && !loading && u->count && !all);
+    gtk_widget_set_visible(u->holder, up && !loading);
     gtk_widget_set_visible(u->check, up && !all && !check);
     gtk_widget_set_visible(u->restart, andesite_get_bool("Packages", "RebootNeeded", FALSE) && !all);
     u->setting = TRUE;
@@ -54,12 +86,32 @@ static void sync_state(gpointer data)
     u->setting = FALSE;
 }
 
+static void load(gpointer data);
+
 static void on_updates(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GtkWidget) box = data; /* keeps u alive */
-    Updates *u = g_object_get_data(G_OBJECT(box), "updates");
+    g_autoptr(GtkWidget) box = take_box(data);
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!box)
+        return;
+    Updates *u = g_object_get_data(G_OBJECT(box), "updates");
+    if (g_cancellable_is_cancelled(u->cancel))
+        return;
+    u->loading = FALSE;
+    if (u->again) {
+        /* A store notification arrived during the request. Its newer list is
+         * still due: do not publish this stale success or failure. */
+        u->again = FALSE;
+        load(u);
+        return;
+    }
+    if (!andesite_system_available()) {
+        u->loaded = FALSE;
+        sync_state(u);
+        return;
+    }
+    u->loaded = TRUE;
     widget_clear(u->holder);
     u->count = 0;
     u->total = 0;
@@ -129,8 +181,20 @@ static void on_updates(GObject *source, GAsyncResult *result, gpointer data)
 static void load(gpointer data)
 {
     Updates *u = data;
+    if (g_cancellable_is_cancelled(u->cancel))
+        return;
+    if (u->loading) {
+        u->again = TRUE;
+        sync_state(u);
+        return;
+    }
+    if (!andesite_system_available()) {
+        sync_state(u);
+        return;
+    }
+    u->loading = TRUE;
     sync_state(u);
-    andesite_call("Packages", "ListUpdates", NULL, NULL, NULL, on_updates, g_object_ref(u->box));
+    andesite_call("Packages", "ListUpdates", NULL, NULL, u->cancel, on_updates, weak_box(u));
 }
 
 static void on_all(GtkButton *button, gpointer data)
@@ -157,21 +221,26 @@ static void on_restart(GtkWidget *row, gpointer data)
 
 static void on_option_done(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GtkWidget) box = data;
+    g_autoptr(GtkWidget) box = take_box(data);
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!box)
+        return;
+    Updates *u = g_object_get_data(G_OBJECT(box), "updates");
+    if (g_cancellable_is_cancelled(u->cancel))
+        return;
     g_autofree char *text = reply ? NULL : andesite_error_text(error);
     if (text)
         andesite_toast(box, "%s", text);
-    sync_state(g_object_get_data(G_OBJECT(box), "updates")); /* back to the truth if it was refused */
+    sync_state(u); /* back to the truth if it was refused */
 }
 
 static void on_switch(GtkSwitch *sw, GParamSpec *pspec, gpointer data)
 {
     Updates *u = data;
-    if (!u->setting)
+    if (!u->setting && !g_cancellable_is_cancelled(u->cancel))
         andesite_call("Packages", sw == u->auto_check ? "SetAutoCheck" : "SetAutoInstall", g_variant_new("(b)", gtk_switch_get_active(sw)),
-                      "Change how updates are installed", NULL, on_option_done, g_object_ref(u->box));
+                      "Change how updates are installed", NULL, on_option_done, weak_box(u));
 }
 
 static GtkSwitch *option(GtkWidget *group, const char *title, const char *subtitle, Updates *u)
@@ -191,6 +260,7 @@ GtkWidget *updates_new(void)
 {
     Updates *u = g_new0(Updates, 1);
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *under = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12), *bar, *group, *row;
+    u->cancel = g_cancellable_new();
     u->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 24);
     g_object_set_data_full(G_OBJECT(u->box), "updates", u, updates_free);
     u->status = adw_status_page_new();
@@ -234,7 +304,10 @@ GtkWidget *updates_new(void)
     gtk_box_append(GTK_BOX(u->box), group);
 
     GtkWidget *scroll = page_scroller(u->box, 700);
-    andesite_watch("Packages", u->box, sync_state, u);
-    store_watch(u->box, load, u);
+    /* The scroller, not a pending callback or a retained child, owns the
+     * watches and can cancel an obsolete list when the window closes. */
+    g_object_weak_ref(G_OBJECT(scroll), on_page_gone, g_object_ref(u->cancel));
+    andesite_watch("Packages", scroll, sync_state, u);
+    store_watch(scroll, load, u);
     return scroll;
 }
