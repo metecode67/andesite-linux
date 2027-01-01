@@ -899,11 +899,14 @@ human() { numfmt --to=iec-i --suffix=B --format=%.0f "$1" 2>/dev/null || echo "$
 
 ask_keymap() {
 	local -a items=()
-	local k name seen=' '
+	local k name label seen=' '
 	# Layouts with a name for people first, then every other keymap there is.
 	while IFS=$'\t' read -r name k; do
 		[[ -n $k && $seen != *" $k "* ]] || continue
-		seen+="$k "; items+=("$k" "$(printf '%-32s %s' "$name" "$k")")
+		seen+="$k "
+		# Keep label formatting in this shell; no child per catalog row.
+		printf -v label '%-32s %s' "$name" "$k"
+		items+=("$k" "$label")
 	done < <(awk -F '\t' '!/^#/ && $4 {n = split($4, p, "/"); print $1 "\t" p[n]}' /usr/share/andesite/keyboards)
 	while read -r k; do [[ $seen == *" $k "* ]] || items+=("$k" "$k"); done < <(find /usr/share/kbd/keymaps -name '*.map.gz' -not -path '*/include/*' 2>/dev/null | sed 's/.*\///;s/\.map\.gz//' | sort -u)
 	((${#items[@]})) || return 0
