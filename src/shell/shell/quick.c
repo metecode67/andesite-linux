@@ -128,11 +128,49 @@ static void on_dnd(GtkToggleButton *b, gpointer data)
         g_settings_set_boolean(andesite_settings(), "do-not-disturb", gtk_toggle_button_get_active(b));
 }
 
+static void update_power(gpointer data);
+
+/* A two-way switch is meaningful only for a known current mode and when
+ * both of its choices are available. Mixed/default modes stay in Settings. */
+static gboolean saver_available(const char *profile)
+{
+    if (!*profile)
+        return FALSE;
+    GDBusProxy *proxy = andesite_system("Power");
+    g_autoptr(GVariant) modes = proxy ? g_dbus_proxy_get_cached_property(proxy, "Profiles") : NULL;
+    g_auto(GStrv) available = modes && g_variant_is_of_type(modes, G_VARIANT_TYPE_STRING_ARRAY)
+        ? g_variant_dup_strv(modes, NULL) : NULL;
+    return available && g_strv_contains((const char *const *)available, profile) &&
+        g_strv_contains((const char *const *)available, "power-saver") &&
+        g_strv_contains((const char *const *)available, "balanced");
+}
+
+static void on_saver_reply(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (reply)
+        return;
+    /* Restore the reported state even when the failed call changed no
+     * properties and consequently sent no notification to the watcher. */
+    update_power(NULL);
+    g_autofree char *text = andesite_error_text(error);
+    if (text)
+        notify_send("quick", "dialog-error-symbolic", data, text, NULL, FALSE, NULL, NULL, NULL);
+}
+
 static void on_saver(GtkToggleButton *b, gpointer data)
 {
-    if (!updating)
-        andesite_call("Power", "SetProfile", g_variant_new("(s)", gtk_toggle_button_get_active(b) ? "power-saver" : "balanced"),
-                      NULL, NULL, on_reply, "The power mode did not change");
+    if (updating)
+        return;
+    g_autofree char *profile = andesite_get_string("Power", "Profile", "");
+    const char *target = gtk_toggle_button_get_active(b) ? "power-saver" : "balanced";
+    if (!saver_available(profile) || g_str_equal(profile, target)) {
+        update_power(NULL);
+        return;
+    }
+    andesite_call("Power", "SetProfile", g_variant_new("(s)", target),
+                  NULL, NULL, on_saver_reply, "The power mode did not change");
 }
 
 static void arrange(void)
@@ -180,7 +218,7 @@ static void update_power(gpointer data)
 {
     gboolean battery = andesite_get_bool("Power", "BatteryPresent", FALSE);
     g_autofree char *profile = andesite_get_string("Power", "Profile", "");
-    gtk_widget_set_visible(saver_tile, *profile != 0);
+    gtk_widget_set_visible(saver_tile, saver_available(profile));
     tile_set(saver_tile, g_str_equal(profile, "power-saver"), NULL, NULL);
     gtk_widget_set_visible(battery_icon, battery);
     gtk_widget_set_visible(battery_label, battery);
