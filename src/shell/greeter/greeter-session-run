@@ -1,10 +1,6 @@
 #!/bin/sh
-# The compositor ends with its program.
-program_status=0
-andesite-session greeter "$@" || program_status=$?
-labwc_status=0
-labwc --exit || labwc_status=$?
-if [ "$program_status" -ne 0 ]; then
-	exit "$program_status"
-fi
-exit "$labwc_status"
+# labwc watches this primary client, so it ends even if the greeter crashes.
+status=0
+andesite-session greeter "$@" || status=$?
+printf '%s\n' "$status" >"${ANDESITE_GREETER_STATUS_FILE:?}" || exit 1
+exit "$status"
