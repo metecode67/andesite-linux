@@ -1,12 +1,12 @@
 name=shadow
 version=4.21.1
-release=1
+release=2
 summary="Users, groups, passwords, login and su"
 url="https://github.com/shadow-maint/shadow"
 license="BSD-3-Clause"
 sources=("https://github.com/shadow-maint/shadow/releases/download/$version/shadow-$version.tar.xz")
 sha256=("152995040083fff50aab77be76e674efe1dab32958e03deb37f8cbd06efb0e5a")
-depends=(musl)
+depends=(musl bash)
 conffiles=(/etc/limits /etc/login.access /etc/login.defs /etc/default/useradd)
 
 build() {

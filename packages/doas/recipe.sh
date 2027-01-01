@@ -1,6 +1,6 @@
 name=doas
 version=6.8.2
-release=1
+release=2
 summary="Run commands as another user"
 url="https://github.com/Duncaen/OpenDoas"
 license="BSD-2-Clause AND ISC"
@@ -9,7 +9,7 @@ sources=(
 	"doas.conf"
 )
 sha256=("6da058a0e70b7543bc60624389b0b00b686189ec933828c522bf8b2600495a67")
-depends=(musl)
+depends=(musl bash)
 makedepends=(bison)
 conffiles=(/etc/doas.conf)
 
