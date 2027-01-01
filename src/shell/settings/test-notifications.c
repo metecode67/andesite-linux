@@ -1,6 +1,6 @@
 /* The Notifications page appears at once; its app rows follow without stopping
  * the main loop, and closing the page while they load is safe. */
-#include "settings.h"
+#include "page-notifications.c"
 #include <glib/gstdio.h>
 
 #define APP_COUNT 800
@@ -194,12 +194,21 @@ static int run_without_apps(void)
     GtkWidget *page = page_notifications_new();
     gtk_window_set_child(GTK_WINDOW(window), page);
     gtk_window_present(GTK_WINDOW(window));
-    gint64 end = g_get_monotonic_time() + 500 * G_TIME_SPAN_MILLISECOND;
-    while (g_get_monotonic_time() < end) {
-        while (g_main_context_iteration(NULL, FALSE))
-            ;
-        g_usleep(1000);
+    /* The page's owner and the outstanding worker/row idle hold separate
+     * references. Wait until just the owner remains, not a guessed delay. */
+    AppsState *state = g_object_get_data(G_OBJECT(page), "notification-apps");
+    g_assert_nonnull(state);
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (state->refs > 1 || state->idle_id) {
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(1000);
     }
+    g_assert_cmpint(state->refs, ==, 1);
+    g_assert_false(state->closed);
+    g_assert_false(g_cancellable_is_cancelled(state->cancel));
+    g_assert_null(state->apps);
+    g_assert_cmpuint(state->idle_id, ==, 0);
 
     GtkWidget *group = find_apps_group(page);
     g_assert_nonnull(group);
