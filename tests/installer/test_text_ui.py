@@ -33,6 +33,64 @@ class TextDialogs(unittest.TestCase):
         r = self.run_ui('ui_input Hostname "Enter a name" || exit 2; exit 9', b"\x1b")
         self.assertEqual(r.returncode, 2, r.stderr)
 
+    def test_filter_preserves_ranking_and_literal_matching(self):
+        # Deliberately put the substring match before the prefix and exact
+        # tag. Search must rank exact tags first, then prefixes, then others.
+        menu = r'''export LC_ALL=C.UTF-8; REPLY=previous
+ui_menu -f "Fixture" "Select a generated row" \
+    contains "Other exact" prefix "Exact name" exact "Not a prefix" \
+    tr "İstanbul Türkçe" cafe "École_Café" underscore "Some_Region" \
+    star "Literal * star" bracket "Literal [ bracket"
+rc=$?
+printf '\nRESULT:%d:%s\n' "$rc" "$REPLY"
+ui_stop
+exit "$rc"
+'''
+        for keys, expected in (
+            (b"EXACT\n", "exact"),
+            (b"exact\x1b[B\n", "prefix"),
+            (b"exact\x1b[B\x1b[B\n", "contains"),
+            ("İST\n".encode(), "tr"),
+            ("éCOLE\n".encode(), "cafe"),
+            (b"some_region\n", "underscore"),
+            (b"*\n", "star"),
+            (b"[\n", "bracket"),
+            (b"zz\x7f\x15exact\n", "exact"),
+        ):
+            with self.subTest(keys=keys):
+                r = self.run_ui(menu, keys, capture=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(f"RESULT:0:{expected}\n".encode(), r.stdout)
+        r = self.run_ui(menu, b"no match\n\x1b", capture=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn(b"RESULT:1:previous\n", r.stdout)
+        r = self.run_ui(menu, b"exact", capture=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn(b"\x1b[?25h", r.stdout)
+        self.assertNotIn(b"RESULT:", r.stdout)
+
+    def test_filter_cache_is_local_to_each_menu(self):
+        code = r'''ui_menu -f Fixture "First list" old "Shared name" &&
+[[ $REPLY == old ]] &&
+ui_menu -f Fixture "Second list" irrelevant "Different" new "Shared name" &&
+[[ $REPLY == new ]]
+'''
+        r = self.run_ui(code, b"shared\nshared\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_filter_selects_exact_tag_in_large_list(self):
+        code = r'''args=()
+for ((i = 0; i < 700; i++)); do
+    printf -v tag 'tag%04d' "$i"
+    printf -v label 'Generated region %04d' "$i"
+    args+=("$tag" "$label")
+done
+ui_menu -f Fixture "Select a generated row" "${args[@]}" &&
+[[ $REPLY == tag0699 ]]
+'''
+        r = self.run_ui(code, b"TAG0699\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_optional_question_distinguishes_back_from_no(self):
         ask = 'ui_ask_bool -n Encryption "Encrypt the disk?" Encrypt "Do not encrypt"'
         for key, expected in [(b"y", "yes"), (b"n", "no"), (b"\n", "no")]:
