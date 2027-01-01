@@ -9,8 +9,6 @@ sha256=("d57762026a77a83f85f6fac7b73fbf431e3258305cdfd8497447bad5b36f36c3")
 depends=(brotli gcc-libs)
 makedepends=(cmake ninja)
 
-prepare() { patch -Np1 -i "$RECIPE/convert-output-path.patch"; }
-
 build() {
 	# The sources rely on headers that no longer include <cstdint>.
 	CXXFLAGS+=" -include cstdint" cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=ON -DCMAKE_SKIP_RPATH=ON
