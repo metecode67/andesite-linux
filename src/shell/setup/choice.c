@@ -11,6 +11,7 @@ typedef struct {
 	GtkWidget *view, *search;
 	char *needle;
 	gboolean quiet;
+	guint scroll_id;
 } Choice;
 
 static gboolean match(gpointer item, gpointer data)
@@ -71,6 +72,7 @@ static void activated(GtkListView *v, guint pos, Choice *c)
 static void choice_free(gpointer p)
 {
 	Choice *c = p;
+	g_clear_handle_id(&c->scroll_id, g_source_remove);
 	g_free(c->needle);
 	g_free(c);
 }
@@ -115,6 +117,7 @@ GtkWidget *choice_list(Flow *flow, const char *const *titles, const char *const 
 static gboolean scroll_later(gpointer data)
 {
 	Choice *c = data;
+	c->scroll_id = 0;
 	guint pos = gtk_single_selection_get_selected(c->sel);
 	if (pos != GTK_INVALID_LIST_POSITION)
 		gtk_list_view_scroll_to(GTK_LIST_VIEW(c->view), pos, GTK_LIST_SCROLL_NONE, NULL);
@@ -131,7 +134,8 @@ void choice_list_select(GtkWidget *box, guint index)
 			c->quiet = TRUE;
 			gtk_single_selection_set_selected(c->sel, i);
 			c->quiet = FALSE;
-			g_timeout_add(60, scroll_later, c);
+			g_clear_handle_id(&c->scroll_id, g_source_remove);
+			c->scroll_id = g_timeout_add(60, scroll_later, c);
 			return;
 		}
 	}
