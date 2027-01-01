@@ -21,6 +21,11 @@ def merged_config():
 
 
 class LinuxConfig(unittest.TestCase):
+    def test_legacy_via_pata_has_a_native_driver(self):
+        config = merged_config()
+        self.assertIn(config.get("CONFIG_PATA_VIA"), ("y", "m"),
+                      "the default generic ATA driver does not claim ordinary VIA IDE controllers")
+
     def test_lsm_list_enables_configured_security_modules(self):
         config = merged_config()
         self.assertEqual(config.get("CONFIG_SECURITY_APPARMOR"), "y")
