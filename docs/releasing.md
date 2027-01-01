@@ -121,6 +121,30 @@ The official secret key is provided only to the key-checking and image-building
 steps, not to the jobs that compile the packages. Only the last job may write to
 the repository.
 
+## Experimental LLVM preference for trials
+
+In **Run workflow**, leave **Publish** unticked and optionally tick
+`prefer-llvm` (Experimental trial only; prefer LLVM when ready during the
+self-host pass). It is off by default and ignored when **Publish** is
+ticked. The equivalent CLI command is:
+
+```sh
+gh workflow run build.yml --ref main -f publish=false -f prefer-llvm=true
+```
+
+After the usual base-devel pass, this asks the self-host pass to try
+LLVM first among eligible pending recipes. It does not add targets, request
+a rebuild of an otherwise current LLVM package, bypass dependencies or
+change the dry-run plan, load limits, time limits, package checks or boot
+tests. It is a scheduling preference, not a measured speed improvement.
+
+Compare only runs of the same source commit with equivalent restored cache
+states. Record seed-cache hits or misses, package-cache restore keys and the
+recipes actually rebuilt. Record queue delays separately from elapsed source,
+bootstrap, package and image jobs, and include the final test result.
+Different cache states can dominate build time; a run that reaches image
+assembly sooner has not necessarily produced a verified ISO.
+
 ## By hand
 
 On a trusted build host with the dependencies installed, use the matching
