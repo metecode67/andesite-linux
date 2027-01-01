@@ -173,6 +173,108 @@ static void test_close_parent_conflict(void)
   remove_tree(dir);
 }
 
+/* Exercise the real button path: emitting "response" directly bypasses the
+ * close that libadwaita sends before a button's response. */
+static GtkButton *response_button(GtkWidget *w, const char *label)
+{
+  if (GTK_IS_BUTTON(w) && !g_strcmp0(gtk_button_get_label(GTK_BUTTON(w)), label))
+    return GTK_BUTTON(w);
+  for (GtkWidget *child = gtk_widget_get_first_child(w); child; child = gtk_widget_get_next_sibling(child)) {
+    GtkButton *found = response_button(child, label);
+    if (found)
+      return found;
+  }
+  return NULL;
+}
+
+static void test_choice(const char *response, gboolean trouble)
+{
+  g_autofree char *source = NULL, *target = NULL;
+  g_autofree char *dir = make_conflict("andesite-job-choice-XXXXXX", &source, &target);
+  g_autofree char *from = g_path_get_dirname(source), *to = g_path_get_dirname(target);
+  g_autofree char *missing = g_build_filename(from, "late.txt", NULL);
+  g_autofree char *retried = g_build_filename(to, "late.txt", NULL);
+  g_autofree char *copy = g_build_filename(to, "file (2).txt", NULL);
+  const char *paths[] = { trouble ? missing : source, NULL };
+  Done done = { 0 };
+  wait_done = &done;
+  question_window = ADW_APPLICATION_WINDOW(adw_application_window_new(GTK_APPLICATION(app)));
+  gtk_window_present(GTK_WINDOW(question_window));
+  files_job_start(GTK_WIDGET(question_window), file_op_new(OP_COPY, paths, to), FALSE, job_done, &done);
+  pump_until(question_dialog_visible, 3 * G_TIME_SPAN_SECOND);
+  AdwAlertDialog *dialog = ADW_ALERT_DIALOG(adw_application_window_get_visible_dialog(question_window));
+  g_assert_nonnull(dialog);
+  gboolean progress_cancel = !strcmp(response, "progress");
+  if (progress_cancel) {
+    pump_until(jobs_shown, 3 * G_TIME_SPAN_SECOND);
+    g_autoptr(FilesJob) job = g_list_model_get_item(files_jobs(), 0);
+    g_assert_nonnull(job);
+    files_job_cancel(job);
+  } else {
+    GtkButton *button = response_button(GTK_WIDGET(dialog), adw_alert_dialog_get_response_label(dialog, response));
+    g_assert_nonnull(button);
+    if (!strcmp(response, "retry"))
+      g_assert_true(g_file_set_contents(missing, "arrived", -1, NULL));
+    g_signal_emit_by_name(button, "clicked");
+  }
+  pump_until(done_called, 3 * G_TIME_SPAN_SECOND);
+  g_assert_true(done.called);
+  g_assert_cmpint(done.ok, ==, !progress_cancel && strcmp(response, "cancel") != 0);
+  g_assert_cmpuint(g_list_model_get_n_items(files_jobs()), ==, 0);
+  pump_until(no_question_dialog, 2 * G_TIME_SPAN_SECOND);
+  g_assert_null(adw_application_window_get_visible_dialog(question_window));
+  g_autofree char *text = NULL, *second = NULL;
+  g_assert_true(g_file_get_contents(target, &text, NULL, NULL));
+  g_assert_cmpstr(text, ==, !strcmp(response, "replace") ? "new" : "old");
+  if (!strcmp(response, "both")) {
+    g_assert_true(g_file_get_contents(copy, &second, NULL, NULL));
+    g_assert_cmpstr(second, ==, "new");
+  } else
+    g_assert_false(g_file_test(copy, G_FILE_TEST_EXISTS));
+  if (!strcmp(response, "retry")) {
+    g_assert_true(g_file_get_contents(retried, &second, NULL, NULL));
+    g_assert_cmpstr(second, ==, "arrived");
+  } else
+    g_assert_false(g_file_test(retried, G_FILE_TEST_EXISTS));
+  gtk_window_destroy(GTK_WINDOW(question_window));
+  question_window = NULL;
+  wait_done = NULL;
+  remove_tree(dir);
+}
+
+static void test_retained_parent(gboolean before_pose, gboolean trouble)
+{
+  g_autofree char *source = NULL, *target = NULL;
+  g_autofree char *dir = make_conflict("andesite-job-retained-XXXXXX", &source, &target);
+  g_autofree char *from = g_path_get_dirname(source), *to = g_path_get_dirname(target);
+  g_autofree char *missing = g_build_filename(from, "missing.txt", NULL);
+  const char *paths[] = { trouble ? missing : source, NULL };
+  Done done = { 0 };
+  wait_done = &done;
+  question_window = ADW_APPLICATION_WINDOW(adw_application_window_new(GTK_APPLICATION(app)));
+  /* Active file views and other async callbacks may outlive their window. */
+  g_autoptr(AdwApplicationWindow) held = g_object_ref(question_window);
+  GtkWidget *child = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  adw_application_window_set_content(question_window, child);
+  gtk_window_present(GTK_WINDOW(question_window));
+  files_job_start(child, file_op_new(OP_COPY, paths, to), FALSE, job_done, &done);
+  if (!before_pose) {
+    pump_until(question_dialog_visible, 3 * G_TIME_SPAN_SECOND);
+    g_assert_nonnull(adw_application_window_get_visible_dialog(question_window));
+  }
+  gtk_window_destroy(GTK_WINDOW(held));
+  pump_until(done_called, 3 * G_TIME_SPAN_SECOND);
+  g_assert_true(done.called);
+  g_assert_false(done.ok);
+  g_assert_cmpuint(g_list_model_get_n_items(files_jobs()), ==, 0);
+  g_assert_null(adw_application_window_get_visible_dialog(held));
+  g_assert_null(adw_application_window_get_visible_dialog(window)); /* unrelated live window */
+  assert_target_unchanged(target);
+  question_window = NULL;
+  wait_done = NULL;
+  remove_tree(dir);
+}
+
 static void activate(AdwApplication *application, gpointer data)
 {
   window = ADW_APPLICATION_WINDOW(adw_application_window_new(GTK_APPLICATION(application)));
@@ -209,6 +311,17 @@ static void activate(AdwApplication *application, gpointer data)
   /* Cancelling a job or closing its window must also answer a pending question. */
   test_cancel_conflict();
   test_close_parent_conflict();
+  test_choice("replace", FALSE);
+  test_choice("both", FALSE);
+  test_choice("skip", FALSE);
+  test_choice("retry", TRUE);
+  test_choice("skip", TRUE);
+  test_choice("cancel", TRUE);
+  test_choice("progress", TRUE);
+  test_retained_parent(TRUE, FALSE);
+  test_retained_parent(FALSE, FALSE);
+  test_retained_parent(TRUE, TRUE);
+  test_retained_parent(FALSE, TRUE);
 
   /* Closing the window while the list is being read must not present anything
    * on the destroyed parent. */

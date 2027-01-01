@@ -9,6 +9,7 @@ struct _FilesJob {
   FileOp *op;
   GCancellable *cancellable;
   GtkWidget *parent;      /* weak */
+  gboolean use_active_window; /* only for requests started without a parent */
   FilesJobDone done;
   gpointer done_data;
   gboolean undoable;
@@ -200,6 +201,9 @@ typedef struct {
   AdwDialog *dialog;
   GtkWidget *parent;
   gulong parent_destroy_id;
+  GtkApplication *app;    /* held while watching the true toplevel */
+  GtkWindow *owner;
+  gulong owner_removed_id;
 } Question;
 
 static Question *question_ref(Question *q)
@@ -266,7 +270,7 @@ static char *describe(const char *path)
   return g_strdup_printf("%s, changed %s", size, when);
 }
 
-static void clear_parent_handler(Question *q)
+static void clear_parent_handlers(Question *q)
 {
   if (q->parent && q->parent_destroy_id) {
     GtkWidget *parent = q->parent;
@@ -278,6 +282,13 @@ static void clear_parent_handler(Question *q)
     q->parent = NULL;
     q->parent_destroy_id = 0;
   }
+  if (q->owner_removed_id) {
+    gulong id = q->owner_removed_id;
+    q->owner_removed_id = 0;
+    q->owner = NULL;
+    g_signal_handler_disconnect(q->app, id);
+    g_clear_object(&q->app);
+  }
 }
 
 static void on_dialog_closed(AdwDialog *dialog, gpointer data)
@@ -286,8 +297,9 @@ static void on_dialog_closed(AdwDialog *dialog, gpointer data)
   if (q->dialog != dialog)
     return;
   q->dialog = NULL;
-  clear_parent_handler(q);
-  question_cancel(q);
+  clear_parent_handlers(q);
+  /* AdwAlertDialog closes before it emits the chosen button response. An
+   * ordinary close emits the configured cancel response. Do not preempt either. */
 }
 
 static void on_dialog_destroy(GtkWidget *widget, gpointer data)
@@ -296,9 +308,20 @@ static void on_dialog_destroy(GtkWidget *widget, gpointer data)
   AdwDialog *dialog = (AdwDialog *)widget;
   if (q->dialog == dialog) {
     q->dialog = NULL;
-    clear_parent_handler(q);
+    clear_parent_handlers(q);
   }
   question_cancel(q);
+}
+
+static void cancel_owner_question(Question *q)
+{
+  clear_parent_handlers(q);
+  question_cancel(q);
+  if (q->dialog) {
+    AdwDialog *dialog = q->dialog;
+    q->dialog = NULL;
+    adw_dialog_force_close(dialog);
+  }
 }
 
 static void on_parent_destroy(GtkWidget *parent, gpointer data)
@@ -306,12 +329,21 @@ static void on_parent_destroy(GtkWidget *parent, gpointer data)
   Question *q = data;
   q->parent = NULL;
   q->parent_destroy_id = 0;
-  if (q->dialog) {
-    AdwDialog *dialog = q->dialog;
-    q->dialog = NULL;
-    adw_dialog_force_close(dialog);
-  }
-  question_cancel(q);
+  cancel_owner_question(q);
+}
+
+static void on_owner_removed(GtkApplication *app, GtkWindow *window, gpointer data)
+{
+  Question *q = data;
+  if (q->owner == window)
+    cancel_owner_question(q);
+}
+
+static GtkWindow *registered_owner(GtkApplication *app, GtkWidget *parent)
+{
+  GtkRoot *root = parent ? gtk_widget_get_root(parent) : NULL;
+  /* A destroyed window can still be referenced (and still be a GtkRoot). */
+  return GTK_IS_WINDOW(root) && app && g_list_find(gtk_application_get_windows(app), root) ? GTK_WINDOW(root) : NULL;
 }
 
 static gboolean pose(gpointer data)
@@ -326,15 +358,12 @@ static gboolean pose(gpointer data)
   }
   g_autofree char *name = g_filename_display_basename(q->is_conflict ? q->target : q->source);
   AdwDialog *dialog;
+  GtkApplication *app = GTK_APPLICATION(g_application_get_default());
   GtkWidget *parent = q->job->parent;
-
-  if (parent && !gtk_widget_get_root(parent))
-    parent = NULL;
-  if (!parent) {
-    GtkApplication *app = GTK_APPLICATION(g_application_get_default());
-    parent = app ? GTK_WIDGET(gtk_application_get_active_window(app)) : NULL;
-  }
-  if (!parent) { /* every window is closed: the careful answer */
+  if (!parent && q->job->use_active_window && app)
+    parent = GTK_WIDGET(gtk_application_get_active_window(app));
+  GtkWindow *owner = registered_owner(app, parent);
+  if (!owner) { /* never divert a closed parent's question to an unrelated window */
     question_cancel(q);
     return G_SOURCE_REMOVE;
   }
@@ -369,6 +398,10 @@ static gboolean pose(gpointer data)
   }
   q->dialog = dialog;
   q->parent = parent;
+  q->app = g_object_ref(app);
+  q->owner = owner;
+  q->owner_removed_id = g_signal_connect_data(app, "window-removed", G_CALLBACK(on_owner_removed),
+    question_ref(q), question_closure_unref, 0);
   q->parent_destroy_id = g_signal_connect_data(parent, "destroy", G_CALLBACK(on_parent_destroy),
     question_ref(q), question_closure_unref, 0);
   g_signal_connect_data(dialog, "response", G_CALLBACK(on_answer), question_ref(q), question_closure_unref, 0);
@@ -437,6 +470,10 @@ static TroubleAnswer on_trouble(FileOp *op, const char *path, const GError *erro
   g_autofree char *r = g_steal_pointer(&q->response);
   *all = q->all;
   TroubleAnswer answer = !strcmp(r, "retry") ? TROUBLE_RETRY : !strcmp(r, "skip") ? TROUBLE_SKIP : TROUBLE_CANCEL;
+  /* The operation keeps the original I/O error when a retry is declined.
+   * Do not ask about it again from an outer copy loop or after completion. */
+  if (answer == TROUBLE_CANCEL)
+    g_cancellable_cancel(q->job->cancellable);
   question_unref(q);
   return answer;
 }
@@ -480,16 +517,15 @@ static void on_done(GObject *source, GAsyncResult *res, gpointer data)
   hide_job(j);
   if (j->undoable && kind != OP_DELETE && kind != OP_RESTORE)
     undo_push(kind, FALSE, results);
-  if (e && kind == OP_TRASH && g_error_matches(e, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED)) {
-    offer_delete(j, e->message);
-  } else if (e && !g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-    GtkWidget *parent = j->parent && gtk_widget_get_root(j->parent) ? j->parent : NULL;
-    AdwDialog *d = adw_alert_dialog_new("The operation stopped", e->message);
-    adw_alert_dialog_add_response(ADW_ALERT_DIALOG(d), "close", "_Close");
-    if (parent)
-      adw_dialog_present(d, parent);
-    else
-      g_object_ref_sink(d), g_object_unref(d);
+  if (e && !g_cancellable_is_cancelled(j->cancellable) && !g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
+      registered_owner(GTK_APPLICATION(g_application_get_default()), j->parent)) {
+    if (kind == OP_TRASH && g_error_matches(e, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED)) {
+      offer_delete(j, e->message);
+    } else {
+      AdwDialog *d = adw_alert_dialog_new("The operation stopped", e->message);
+      adw_alert_dialog_add_response(ADW_ALERT_DIALOG(d), "close", "_Close");
+      adw_dialog_present(d, j->parent);
+    }
   } else if (ok && kind == OP_TRASH && results->len && j->undoable) {
     g_autofree char *name = g_filename_display_basename(((OpResult *)results->pdata[0])->from);
     g_autofree char *text = results->len == 1 ? g_strdup_printf("“%s” moved to the trash", name)
@@ -515,6 +551,7 @@ void files_job_start(GtkWidget *parent, FileOp *op, gboolean undoable, FilesJobD
   j->cancellable = g_cancellable_new();
   j->title = dest ? g_strdup_printf("%s %u %s to “%s”", verbs[file_op_get_kind(op)], n, plural(n), dest)
                   : g_strdup_printf("%s %u %s", verbs[file_op_get_kind(op)], n, plural(n));
+  j->use_active_window = parent == NULL;
   g_set_weak_pointer(&j->parent, parent);
   file_op_set_callbacks(op, on_conflict, on_trouble, j);
   j->show_id = g_timeout_add(400, show_job, j);
