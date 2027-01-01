@@ -133,3 +133,7 @@ int main(int argc, char **argv)
                         os.waitpid(pid, 0)
                 except ChildProcessError:
                     pass
+
+
+if __name__ == '__main__':
+    unittest.main()
