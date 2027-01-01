@@ -1,6 +1,6 @@
 name=dbus
 version=1.16.6
-release=1
+release=2
 summary="Message bus for desktop and system services"
 url="https://www.freedesktop.org/wiki/Software/dbus/"
 license="AFL-2.1 OR GPL-2.0-or-later"
@@ -25,5 +25,6 @@ package() {
 	# Run-time directories come from tmpfiles.d.
 	find "$PKG/run" "$PKG/var/run" -delete 2>/dev/null || :
 	install -Dm 644 "$RECIPE/dbus" "$PKG/usr/lib/dinit.d/dbus"
+	install -Dm 644 "$RECIPE/dbus-machine-id" "$PKG/usr/lib/dinit.d/dbus-machine-id"
 	install -Dm 644 "$RECIPE/dbus.tmpfiles" "$PKG/usr/lib/tmpfiles.d/dbus.conf"
 }

@@ -135,6 +135,7 @@ class BootScripts(unittest.TestCase):
         files = {f.name: f for f in (INIT / "services").iterdir()}
         files.update({name: top / path for name, path in {
             "andesited": "src/shell/daemon/andesited.dinit.in", "dbus": "packages/dbus/dbus",
+            "dbus-machine-id": "packages/dbus/dbus-machine-id",
             "dhcpcd": "packages/dhcpcd/dhcpcd.service", "greeter": "src/shell/greeter/greeter.service",
             "iwd": "packages/iwd/iwd.service", "seatd": "packages/seatd/seatd.service",
             "splash": "packages/andesite-splash/splash", "syslogd": "packages/sysklogd/syslogd",
@@ -146,7 +147,7 @@ class BootScripts(unittest.TestCase):
             waits |= set(found)
         early = set((INIT / "services/sysinit").read_text().split()) & set(files)
         self.assertEqual(waits - early, {"sysinit", "early-fs", "root-fs", "udevd", "udev-coldplug", "splash", "dbus",
-                                         "seatd", "andesited",
+                                         "dbus-machine-id", "seatd", "andesited",
                                          # andesited comes after these; dinit only starts them.
                                          "dhcpcd", "iwd"})
         # Decides about the automatic login of the live system, which the login screen reads.
