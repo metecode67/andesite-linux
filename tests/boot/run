@@ -781,13 +781,14 @@ def install_graphical(ctx, work):
 def first_start_page(vm, page, name, timeout):
     """Wait for this first-start page before sending input to its fields."""
     end = time.monotonic() + timeout * SLOW
+    previous = None
     while time.monotonic() < end:
         if vm.proc.poll() is not None:
             raise Failure(f"{vm.name}: the machine ended waiting for {name}")
         w, h, px = vm._screen("first-start-probe")
 
-        def pixel(x):
-            offset = (684 * h // 800 * w + x * w // 1280) * 3
+        def pixel(x, y):
+            offset = (y * h // 800 * w + x * w // 1280) * 3
             return px[offset:offset + 3]
 
         # The seven footer dots are filled through the current page. Check
@@ -795,13 +796,25 @@ def first_start_page(vm, page, name, timeout):
         # reference frame as the click coordinates. A colourful splash,
         # blank desktop or the previous page must not accept the next click.
         for i, x in enumerate(range(598, 683, 14), 1):
-            color = pixel(x)
+            color = pixel(x, 684)
             r, g, b = color
             accent = r > 190 and 80 < g < 150 and b < 70
-            if accent != (i <= page) or max(abs(a - b) for a, b in zip(color, pixel(x - 6))) < 20:
+            if accent != (i <= page) or max(abs(a - b) for a, b in zip(color, pixel(x - 6, 684))) < 20:
+                previous = None
                 break
         else:
-            return vm.screenshot(name)
+            # flow_go updates the footer while the GtkStack may still be
+            # sliding. Let the form settle across two probes; a blinking
+            # text caret may change one or two sample points.
+            body = [pixel(x, y) for y in range(272, 625, 16) for x in range(336, 945, 16)]
+            if previous is not None and sum(a != b for a, b in zip(previous, body)) <= 2:
+                path = vm.dir / f"{name}.ppm"
+                with path.open("wb") as image:
+                    image.write(f"P6\n{w} {h}\n255\n".encode("ascii"))
+                    image.write(px)
+                vm.log(f"{vm.name}: screenshot {path}")
+                return path
+            previous = body
         time.sleep(1)
     vm.screenshot(name + "-timeout")
     raise Failure(f"{vm.name}: did not reach the {name} setup page")

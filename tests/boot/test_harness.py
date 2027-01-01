@@ -676,8 +676,9 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
         # Build #21 saw a pre-wizard frame, then had a page of lag all the
         # way to Time zone. Space in "Grace Hopper" activated Next.
         w, h = 640, 400
-        def frame(page):
-            px = bytearray(w * h * 3)
+        def frame(page, sliding=False):
+            # The form moves even though the footer already names its destination.
+            px = bytearray([12 if sliding else 0]) * (w * h * 3)
             for i, x in enumerate(range(598, 683, 14), 1):
                 offset = (342 * w + x // 2) * 3
                 if page:
@@ -685,24 +686,38 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
             return w, h, px
 
         frames = {n: frame(n) for n in range(1, 6)}
-        requested, visible = 1, 0
         vm = Mock(name="guest")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        vm.dir = Path(tmp.name)
+        requested, visible, settled, stable_reads = 1, 0, False, 0
         vm.proc.poll.return_value = None
         def screen(_name):
-            nonlocal visible
-            old, visible = visible, requested
-            return frames[old] if old else frame(0)
+            nonlocal visible, settled, stable_reads
+            if visible != requested:
+                old, visible, settled, stable_reads = visible, requested, False, 0
+                return frames[old] if old else frame(0)
+            if not settled:
+                settled = True
+                return frame(visible, sliding=True)
+            stable_reads += 1
+            return frames[visible]
         vm._screen.side_effect = screen
 
         def next_page(x, y, *args, **kwargs):
             nonlocal requested
             self.assertEqual((x, y), (973, 684))
             self.assertEqual(visible, requested, "click before setup was ready")
+            self.assertGreaterEqual(stable_reads, 2, "form still sliding")
+            path = next(vm.dir.glob(f"{visible}-*.ppm"))
+            self.assertEqual(path.read_bytes().split(b"\n", 3)[-1], frames[visible][2],
+                             "unstable wizard frame accepted")
             requested += 1
 
         class ReachedAccount(Exception):
             pass
         def enter_name(value):
+            self.assertGreaterEqual(stable_reads, 2)
             self.assertEqual((value, visible), ("Grace Hopper", 5))
             raise ReachedAccount
         vm.type.side_effect = enter_name
@@ -713,9 +728,9 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
             "clicker": lambda _: next_page, "time": Mock(monotonic=Mock(side_effect=range(1000))),
         }), self.assertRaises(ReachedAccount):
             boot["first_start"](ctx, HERE)
-        self.assertEqual(vm.screenshot.call_args_list, [
-            call("1-language"), call("2-keyboard"), call("3-network"), call("4-time-zone"), call("5-account"),
-        ])
+        self.assertEqual(sorted(p.name for p in vm.dir.iterdir()),
+                         ["1-language.ppm", "2-keyboard.ppm", "3-network.ppm", "4-time-zone.ppm", "5-account.ppm"])
+        vm.screenshot.assert_not_called()  # the saved frame was the validated one
 
     def test_first_start_wrong_page_times_out_without_clicking(self):
         vm = Mock()
