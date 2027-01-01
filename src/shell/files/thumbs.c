@@ -174,14 +174,80 @@ static GdkPixbuf *load_cached(const char *cached, const char *uri, gint64 mtime)
   return g_steal_pointer(&p);
 }
 
+typedef struct { gboolean too_large; } SourceSize;
+
+static void source_size_prepared(GdkPixbufLoader *loader, int width, int height, gpointer data)
+{
+  SourceSize *limit = data;
+  if (width <= 0 || height <= 0 || (gint64)width * height > MAX_PIXELS) {
+    limit->too_large = TRUE;
+    gdk_pixbuf_loader_set_size(loader, 0, 0);
+    return;
+  }
+  if (width <= THUMB_SIZE && height <= THUMB_SIZE)
+    return;
+  double scale = MIN((double)THUMB_SIZE / width, (double)THUMB_SIZE / height);
+  gdk_pixbuf_loader_set_size(loader, MAX(1, (int)(width * scale + 0.5)),
+                             MAX(1, (int)(height * scale + 0.5)));
+}
+
+/* Read the source image through one regular fd and decode that same stream.
+ * Probing and decoding by pathname separately could be raced by another opener. */
+static GdkPixbuf *load_source(const char *path)
+{
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  if (fd < 0)
+    return NULL;
+  struct stat st;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > MAX_BYTES) {
+    close(fd);
+    return NULL;
+  }
+  g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
+  if (!loader) {
+    close(fd);
+    return NULL;
+  }
+  SourceSize limit = { FALSE };
+  g_signal_connect(loader, "size-prepared", G_CALLBACK(source_size_prepared), &limit);
+  g_autoptr(GError) error = NULL;
+  gboolean ok = TRUE;
+  guchar buf[64 * 1024];
+  gsize total = 0;
+  while (ok && !limit.too_large) {
+    ssize_t n = read(fd, buf, sizeof buf);
+    if (n < 0) {
+      if (errno == EINTR)
+        continue;
+      ok = FALSE;
+      break;
+    }
+    if (n == 0)
+      break;
+    total += (gsize)n;
+    if (total > MAX_BYTES) {
+      limit.too_large = TRUE;
+      break;
+    }
+    ok = gdk_pixbuf_loader_write(loader, buf, (gsize)n, &error);
+  }
+  close(fd);
+  if (ok && !limit.too_large)
+    ok = gdk_pixbuf_loader_close(loader, &error);
+  else
+    gdk_pixbuf_loader_close(loader, NULL);
+  if (!ok || limit.too_large)
+    return NULL;
+  GdkPixbuf *decoded = gdk_pixbuf_loader_get_pixbuf(loader);
+  if (!decoded || gdk_pixbuf_get_width(decoded) <= 0 || gdk_pixbuf_get_height(decoded) <= 0 ||
+      gdk_pixbuf_get_width(decoded) > THUMB_SIZE || gdk_pixbuf_get_height(decoded) > THUMB_SIZE)
+    return NULL;
+  return g_object_ref(decoded);
+}
+
 static GdkPixbuf *make(const char *path, const char *cached, const char *uri, gint64 mtime)
 {
-  int w = 0, h = 0;
-  if (!gdk_pixbuf_get_file_info(path, &w, &h) || (gint64)w * h > MAX_PIXELS)
-    return NULL;
-  g_autoptr(GdkPixbuf) raw = w > THUMB_SIZE || h > THUMB_SIZE || !w || !h
-    ? gdk_pixbuf_new_from_file_at_scale(path, THUMB_SIZE, THUMB_SIZE, TRUE, NULL)
-    : gdk_pixbuf_new_from_file(path, NULL);
+  g_autoptr(GdkPixbuf) raw = load_source(path);
   if (!raw)
     return NULL;
   g_autoptr(GdkPixbuf) p = gdk_pixbuf_apply_embedded_orientation(raw);
