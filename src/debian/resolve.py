@@ -15,7 +15,8 @@ pipewire-bin pipewire-pulse pkexec policykit-1 polkitd pulseaudio pulseaudio-uti
 systemd-sysv systemd-timesyncd systemd-resolved systemd-cryptsetup sysvinit-core sysvinit-utils tar tzdata ucf udev util-linux
 uuid-runtime wireplumber xdg-desktop-portal xdg-user-dirs xkb-data libpam-modules libpam-modules-bin libpam-runtime libpam-systemd
 default-logind logind dconf-cli
-""".split()) | {"openssl": "openssl", "procps": "procps-ng", "psmisc": "psmisc", "gawk": "gawk", "mawk": "gawk", "iproute2": "iproute2"}
+""".split()) | {"fontconfig": "fontconfig", "fontconfig-config": "fontconfig",
+               "openssl": "openssl", "procps": "procps-ng", "psmisc": "psmisc", "gawk": "gawk", "mawk": "gawk", "iproute2": "iproute2"}
 
 # Programs find these through a file in another package, or only say that they would be nice to have
 ALSO = {
