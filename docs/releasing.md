@@ -85,7 +85,9 @@ The new run should be named **Test build**. Check its commit and both
 image` and `Boot and install, the text image`). If a package failed and
 `image` was skipped, neither ISO has been boot-tested by that run. When the
 boot steps run, their logs and screenshots are collected under `desktop/`
-and `standard/` in the `boot-tests-ATTEMPT` artifact. A successful `image` job
+and `standard/` in the `boot-tests-ATTEMPT` artifact. If the desktop boot fails,
+look for `boot-tests-desktop-failed-ATTEMPT` while the text tests are still running;
+this early artifact contains only desktop diagnostics. A successful `image` job
 also uploads the `images` artifact (both ISO files and their `.sha256` checksum
 files) and `repo` (the signed package repository). A test build skips the
 `publish` job, so it creates no release or tag and does not update the package

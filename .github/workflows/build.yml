@@ -206,6 +206,29 @@ jobs:
       - name: Boot and install, the graphical image
         id: boot_desktop
         run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh desktop
+      # A failed desktop boot should be diagnosable while the text suite
+      # is still running. Upload only its saved logs/screenshots, not disks.
+      - name: Prepare failed desktop boot evidence for upload
+        if: ${{ failure() && !cancelled() && steps.boot_desktop.outcome == 'failure' }}
+        continue-on-error: true
+        run: |
+          if [ -d build/test/boot-results/desktop ]; then
+            sudo chown -R "$USER" build/test/boot-results/desktop
+          fi
+      - name: Save failed desktop boot evidence early
+        if: ${{ failure() && !cancelled() && steps.boot_desktop.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: boot-tests-desktop-failed-${{ github.run_attempt }}
+          path: |
+            build/test/boot-results/desktop/**/*.png
+            build/test/boot-results/desktop/**/*.ppm
+            build/test/boot-results/desktop/**/*.log
+            build/test/boot-results/desktop/**/qemu.err
+            build/test/boot-results/desktop/**/command
+          retention-days: 14
+          if-no-files-found: warn
       - name: Boot and install, the text image
         id: boot_standard
         # Even if graphical boot failed, collect independent text-boot evidence.
