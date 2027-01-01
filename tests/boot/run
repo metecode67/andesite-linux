@@ -106,6 +106,14 @@ def live_shell(vm):
     return prompt_time
 
 
+def check_serial_text(vm):
+    # A usable serial shell alone does not prove that tty1 stayed headless.
+    # Check after services have settled, using the actual booted kernel option.
+    vm.run("test \"$(tty)\" = /dev/ttyS0 && tr ' ' '\\n' </proc/cmdline | grep -qx text "
+           "&& test ! -S /run/andesite/sessiond "
+           "&& { pidof labwc andesite-shell; test \"$?\" -eq 1; }")
+
+
 def check_services(vm):
     end = time.time() + 60 * SLOW
     while True:
@@ -343,6 +351,7 @@ def live_bios(ctx, work):
             say(f"live_bios: QEMU launch to live serial prompt: {prompt_time - vm.launch_time:.3f} s")
         check("squashfs" in vm.run("cat /proc/mounts"), "the root is not the live system")
         check_services(vm)
+        check_serial_text(vm)
         check_network(vm, ctx.port)
         vm.run("quarry list | head -n 3 && command -v andesite-install")
         check_defaults(vm)
@@ -383,6 +392,7 @@ def live_uefi_usb(ctx, work):
         live_shell(vm)
         vm.run("test -d /sys/firmware/efi/efivars")
         check_services(vm)
+        check_serial_text(vm)
         check_network(vm, ctx.port)
         power_off(vm)
 
