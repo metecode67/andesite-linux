@@ -15,6 +15,14 @@ static void ok(const char *text, const char *want)
   if (g_strcmp0(got, want))
     g_error("%s: got %s, want %s", text, got, want);
 }
+static void near(const char *text, gboolean degrees, long double want)
+{
+  long double v = 0;
+  const char *e = NULL;
+  g_assert_true(calc_eval(text, degrees, 0, &v, &e));
+  g_assert_null(e);
+  g_assert_true(fabsl(v - want) <= fabsl(want) * 1e-9L + 1e-30L);
+}
 static void bad(const char *text)
 {
   long double v = 0;
@@ -27,7 +35,10 @@ static void test_values(void)
   ok("1+2*3", "7"); ok("(1+2)*3", "9"); ok("2×3−4÷8", "5.5"); ok("0.1+0.2", "0.3"); ok("1,5*2", "3");
   ok("2^3^2", "512"); ok("-2^2", "-4"); ok("2^-1", "0.5"); ok("(-2)^2", "4"); ok("--3", "3"); ok("5!", "120"); ok("3!!", "720");
   ok("10%", "0.1"); ok("200+10%", "220"); ok("200-10%", "180"); ok("50*10%", "5"); ok("7 % 3", "1"); ok("100+50%*2", "101");
-  ok("sin(90)", "1"); ok("sin 30", "0.5"); ok("sin(180)", "0"); ok("cos(90)", "0"); ok("atan(1)", "45"); ok("sqrt(16)+√9", "7");
+  ok("sin(90)", "1"); ok("sin 30", "0.5"); ok("sin(180)", "0"); ok("cos(90)", "0"); ok("cos(180)", "-1");
+  ok("cos(270)", "0"); ok("sin(270)", "-1"); ok("tan(180)", "0"); ok("cos(360)", "1"); ok("atan(1)", "45"); ok("sqrt(16)+√9", "7");
+  near("sin(1e-17)", FALSE, 1e-17L); near("sin(1e-18)", FALSE, 1e-18L); near("tan(1e-18)", FALSE, 1e-18L);
+  near("sin(1e-17)", TRUE, sinl(1e-17L * acosl(-1.0L) / 180)); near("tan(1e-18)", TRUE, tanl(1e-18L * acosl(-1.0L) / 180));
   ok("log(1000)", "3"); ok("ln(e)", "1"); ok("2π", "6.28318530717959"); ok("2(3+4)", "14"); ok("ans*2", "14"); ok("0x1F", "31");
   ok("0b101", "5"); ok("1e3", "1000"); ok("1.5e-3", "0.0015"); ok("2e", "5.43656365691809"); ok("(1+2", "3"); ok("=1+1", "2");
   ok("1/3", "0.333333333333333"); ok("999999999999999999", "999999999999999999"); ok("1_000+1", "1001"); ok("3²", "9"); ok("0-0", "0");
@@ -36,7 +47,7 @@ static void test_values(void)
 static void test_errors(void)
 {
   bad(""); bad("1/0"); bad("1/(2-2)"); bad("sqrt(-1)"); bad("2+"); bad("foo(1)"); bad("1)"); bad("10^10000"); bad("1700.5!"); bad("5000!");
-  bad("tan(90)"); bad("0^-1"); bad("hello world"); bad("$5"); bad("averyveryverylongname(1)"); bad(")("); bad("asin(2)"); bad("0b12");
+  bad("tan(90)"); bad("tan(270)"); bad("tan(-90)"); bad("0^-1"); bad("hello world"); bad("$5"); bad("averyveryverylongname(1)"); bad(")("); bad("asin(2)"); bad("0b12");
   g_autofree char *deep = g_strnfill(100000, '('), *minus = g_strnfill(100000, '-');
   bad(deep); bad(minus);
   g_autoptr(GString) roots = g_string_new(NULL);

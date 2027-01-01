@@ -81,17 +81,42 @@ static long double factorial(Parser *s, long double v)
   return r;
 }
 
-/* sin(180°) is 0, not 1e-19 */
-static long double clean(long double v) { return fabsl(v) < 1e-17L ? 0 : v; }
+/* Exact degree quadrants are 0 or ±1, not 1e-19; tiny angles keep their value. */
+static long double trig(Parser *s, const char *name, long double v)
+{
+  const long double pi = acosl(-1.0L);
+  if (s->degrees) {
+    long double d = fmodl(v, 360.0L);
+    if (d < 0)
+      d += 360.0L;
+    if (d == 0 || d == 180) {
+      if (!strcmp(name, "sin") || !strcmp(name, "tan"))
+        return 0;
+      return d == 0 ? 1 : -1;
+    }
+    if (d == 90 || d == 270) {
+      if (!strcmp(name, "cos"))
+        return 0;
+      if (!strcmp(name, "tan"))
+        return fail(s, "The tangent has no value here");
+      return d == 90 ? 1 : -1;
+    }
+  }
+  long double in = s->degrees ? v * pi / 180 : v;
+  if (!strcmp(name, "sin"))
+    return sinl(in);
+  if (!strcmp(name, "cos"))
+    return cosl(in);
+  return fabsl(cosl(in)) < 1e-17L ? fail(s, "The tangent has no value here") : tanl(in);
+}
 
 static long double call(Parser *s, const char *name, long double v)
 {
   const long double pi = acosl(-1.0L);
-  long double in = s->degrees ? v * pi / 180 : v, out = s->degrees ? 180 / pi : 1;
+  long double out = s->degrees ? 180 / pi : 1;
   s->expression = TRUE;
-  if (!strcmp(name, "sin")) return clean(sinl(in));
-  if (!strcmp(name, "cos")) return clean(cosl(in));
-  if (!strcmp(name, "tan")) return clean(cosl(in)) == 0 ? fail(s, "The tangent has no value here") : clean(tanl(in));
+  if (!strcmp(name, "sin") || !strcmp(name, "cos") || !strcmp(name, "tan"))
+    return trig(s, name, v);
   if (!strcmp(name, "asin")) return fabsl(v) > 1 ? fail(s, "The value must be between -1 and 1") : asinl(v) * out;
   if (!strcmp(name, "acos")) return fabsl(v) > 1 ? fail(s, "The value must be between -1 and 1") : acosl(v) * out;
   if (!strcmp(name, "atan")) return atanl(v) * out;
