@@ -28,9 +28,12 @@ chmod 0600 "$local_ca"
 # malformed file. An unrelated file with no certificate is ignored as before.
 { cat /tmp/public.pem; echo '-----BEGIN CERTIFICATE-----'; echo incomplete; } >/etc/ca-certificates/bad.crt
 echo 'no PEM here' >/etc/ca-certificates/empty.crt
+# OpenSSL's -trustout writes only a TRUSTED CERTIFICATE block; it is still a
+# valid local trust anchor without an ordinary CERTIFICATE beside it.
+cp /tmp/limited.pem /etc/ca-certificates/trusted-only.crt
 refresh() { sh /tmp/updater; }
 check_bundle() {
-	{ printf '%s\n\n' "$1"; cat /tmp/public.pem /tmp/limited.pem /tmp/public.pem; } >/tmp/expected
+	{ printf '%s\n\n' "$1"; cat /tmp/public.pem /tmp/limited.pem /tmp/public.pem; printf '\n'; cat /tmp/limited.pem; } >/tmp/expected
 	cmp /tmp/expected "$bundle"
 	[ "$(stat -c %a "$bundle")" = 644 ]
 }

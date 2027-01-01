@@ -2,19 +2,39 @@
 # desktop-open browser|FILE...: opens something with the program that fits it.
 [ $# -gt 0 ] || { echo "usage: desktop-open browser | FILE-OR-URL..." >&2; exit 2; }
 first() { for p; do command -v "$p" >/dev/null && { echo "$p"; return; }; done; return 1; }
+# A file URI path is percent-encoded bytes; keep only unreserved characters and slashes.
+url_path() {
+	printf '%s' "$1" | LC_ALL=C od -An -v -tu1 | LC_ALL=C awk '
+	BEGIN {
+		for (i = 48; i <= 57; i++) safe[i] = sprintf("%c", i)
+		for (i = 65; i <= 90; i++) safe[i] = sprintf("%c", i)
+		for (i = 97; i <= 122; i++) safe[i] = sprintf("%c", i)
+		safe[45] = "-"; safe[46] = "."; safe[47] = "/"; safe[95] = "_"; safe[126] = "~"
+	}
+	{ for (i = 1; i <= NF; i++) { n = $i + 0; if (n in safe) printf "%s", safe[n]; else printf "%%%02X", n } }'
+}
 if [ "$1" = browser ]; then
 	b=$(first "${BROWSER:-andesite-browser}" firefox chromium dillo) ||
 		exec notify-send "No web browser" "Install one with <b>quarry install andesite-browser</b>."
 	shift
 	exec "$b" "$@"
 fi
+rc=0
 for f; do
 	case $f in
 	http://*|https://*) desktop-open browser "$f" ;;
-	*.html|*.htm) desktop-open browser "file://$(realpath "$f")" ;;
+	*.html|*.htm)
+		if p=$(realpath -e -- "$f" 2>/dev/null); then
+			desktop-open browser "file://$(url_path "$p")"
+		else
+			echo "desktop-open: $f: no such file" >&2
+			notify-send -u critical "Cannot open $f" "The file does not exist."
+			rc=1
+		fi ;;
 	*.[pP][nN][gG]|*.[jJ][pP][gG]|*.[jJ][pP][eE][gG]|*.[wW][eE][bB][pP]) swayimg "$f" ;;
 	*) if [ -d "$f" ]; then ${TERMINAL:-foot} nnn "$f"
 	   elif [ -t 1 ]; then "${EDITOR:-nano}" "$f"
 	   else foot "${EDITOR:-nano}" "$f"; fi ;;
 	esac
 done
+exit "$rc"

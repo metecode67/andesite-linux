@@ -101,6 +101,40 @@ class TilingKeys(unittest.TestCase):
                 self.assert_row(out, "Home", "F11", "Super + F11")
                 self.assert_row(out, "Base", "F1", "Super + F1")
 
+    def test_legacy_sway_home_config_wins_over_xdg_config(self):
+        self.write(self.home / ".sway/config",
+                   "#: Custom | Legacy home\n"
+                   "bindsym $mod+F12 exec legacy\n")
+        xdg = self.root / "xdg"
+        self.write(xdg / "sway/config",
+                   "#: Custom | XDG config\n"
+                   "bindsym $mod+F11 exec xdg\n")
+        out = self.run_keys(xdg=xdg)
+        self.assert_row(out, "Custom", "Legacy home", "Super + F12")
+        self.assertNotIn("XDG config", out)
+        self.assertNotIn("Super + F11", out)
+
+    def test_legacy_sway_home_config_wins_when_xdg_config_home_is_empty(self):
+        self.write(self.home / ".sway/config",
+                   "#: Custom | Legacy home\n"
+                   "bindsym $mod+F12 exec legacy\n")
+        self.write(self.home / ".config/sway/config",
+                   "#: Custom | Fallback XDG\n"
+                   "bindsym $mod+F10 exec fallback\n")
+        for xdg in (None, ""):
+            with self.subTest(xdg=xdg):
+                out = self.run_keys(xdg=xdg)
+                self.assert_row(out, "Custom", "Legacy home", "Super + F12")
+                self.assertNotIn("Fallback XDG", out)
+                self.assertNotIn("Super + F10", out)
+
+    def test_i3_config_is_used_after_sway_configs(self):
+        self.write(self.home / ".i3/config",
+                   "#: Custom | Legacy i3\n"
+                   "bindsym $mod+F9 exec i3\n")
+        out = self.run_keys(xdg=self.root / "xdg")
+        self.assert_row(out, "Custom", "Legacy i3", "Super + F9")
+
     def test_unannotated_override_removes_previous_binding(self):
         xdg = self.root / "xdg"
         self.write(xdg / "sway/config",

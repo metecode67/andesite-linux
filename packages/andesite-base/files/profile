@@ -17,9 +17,14 @@ if [ -z "${EDITOR-}" ]; then
 fi
 export PAGER="${PAGER:-less}" EDITOR LESS="${LESS:--R}"
 
+# Load the interactive bash defaults first: profile.d/bash_completion.sh skips
+# when bash_completion is already loaded, so it is not read twice.
+if [ -n "${BASH_VERSION-}" ] && [ -n "${PS1-}" ] && [ -r /etc/bash/bashrc ]; then
+	. /etc/bash/bashrc
+fi
+
 for f in /etc/profile.d/*.sh; do
 	[ -r "$f" ] && . "$f"
 done
 unset f
-[ -n "${BASH_VERSION-}" ] && [ -n "${PS1-}" ] && [ -r /etc/bash/bashrc ] && . /etc/bash/bashrc
 :

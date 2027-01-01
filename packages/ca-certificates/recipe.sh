@@ -1,6 +1,6 @@
 name=ca-certificates
 version=20261203
-release=3
+release=4
 summary="Certificate authorities trusted by Mozilla"
 url="https://curl.se/docs/caextract.html"
 license="MPL-2.0"
