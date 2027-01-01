@@ -86,16 +86,26 @@ static void on_row_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data
         gtk_editable_set_text(GTK_EDITABLE(app.search), "");
 }
 
+static void add_matches(char *const *words, int score)
+{
+    for (const AndesiteSettingsEntry *e = andesite_settings_index(); e->page; e++) {
+        if (andesite_settings_match_score(e, words) != score)
+            continue;
+        const AndesiteSettingsEntry *page = entry_of(e->page);
+        gtk_list_box_append(app.results, side_row(e->page, e->title, e == page ? NULL : page->title, page->icon));
+    }
+}
+
 static void on_search(GtkSearchEntry *search, gpointer data)
 {
     const char *text = gtk_editable_get_text(GTK_EDITABLE(search));
     gtk_stack_set_visible_child(app.side, gtk_widget_get_ancestor(GTK_WIDGET(*text ? app.results : app.list), GTK_TYPE_SCROLLED_WINDOW));
     gtk_list_box_remove_all(app.results);
-    for (const AndesiteSettingsEntry *e = andesite_settings_index(); *text && e->page; e++)
-        if (andesite_settings_matches(e, text)) {
-            const AndesiteSettingsEntry *page = entry_of(e->page);
-            gtk_list_box_append(app.results, side_row(e->page, e->title, e == page ? NULL : page->title, page->icon));
-        }
+    if (!*text)
+        return;
+    g_auto(GStrv) words = g_str_tokenize_and_fold(text, NULL, NULL);
+    for (int score = 2; score >= 1; score--)
+        add_matches(words, score);
 }
 
 static void on_search_activate(GtkSearchEntry *search, gpointer data)
