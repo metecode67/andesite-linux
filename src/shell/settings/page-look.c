@@ -237,7 +237,18 @@ static void thumb_loaded(GObject *source, GAsyncResult *result, gpointer data)
         return;
     GtkWidget *button = GTK_WIDGET(held);
     if (pixbuf) {
-        g_autoptr(GdkTexture) texture = gdk_texture_new_for_pixbuf(pixbuf);
+        /* Compact only the tiny decoded preview. Use the explicit memory
+         * texture API, which also works with GTK 4.20 and later. */
+        int width = gdk_pixbuf_get_width(pixbuf), height = gdk_pixbuf_get_height(pixbuf);
+        int channels = gdk_pixbuf_get_n_channels(pixbuf), rowstride = gdk_pixbuf_get_rowstride(pixbuf);
+        gsize stride = (gsize)width * channels;
+        const guchar *pixels = gdk_pixbuf_read_pixels(pixbuf);
+        guchar *copy = g_malloc(stride * height);
+        for (int y = 0; y < height; y++)
+            memcpy(copy + y * stride, pixels + (gsize)y * rowstride, stride);
+        g_autoptr(GBytes) bytes = g_bytes_new_take(copy, stride * height);
+        g_autoptr(GdkTexture) texture = gdk_memory_texture_new(width, height,
+            channels == 4 ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8, bytes, stride);
         GtkWidget *stack = gtk_button_get_child(GTK_BUTTON(button));
         GtkWidget *picture = gtk_stack_get_child_by_name(GTK_STACK(stack), "picture");
         gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(texture));
