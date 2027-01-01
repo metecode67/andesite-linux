@@ -952,8 +952,11 @@ class Index(PackageNames):
                 raise Error(f"{path}: {n} has no version")
             self.add(n, i["version"][0], i.get("provide", []), n)
 
-    def closure(self, deps):
-        """(names in dependency-first order, [(missing, wanted by or None)])"""
+    def closure(self, deps, skip=()):
+        """(names in dependency-first order, [(missing, wanted by or None)])
+
+        Stop traversal at package names in skip.
+        """
         seen, order, missing = set(), [], []
 
         def visit(dep, by):
@@ -961,7 +964,7 @@ class Index(PackageNames):
             if n is None:
                 missing.append((dep, by))
                 return
-            if n in seen:
+            if n in seen or n in skip:
                 return
             seen.add(n)
             for d in self.pkgs[n].get("depend", []):
@@ -1909,9 +1912,15 @@ class Builder:
         idx = self.index
         own_all = {n: m["provides"] for n, m in made.items()}
         needs = made[name]["needs"] - own_all[name]
-        have, _ = idx.closure([d for d in depends if DEP_RE.match(d)])
+        if not needs:
+            return needs
+        # finish() replaces the old outputs of this recipe and removes retired
+        # subpackages. Neither their old SONAMEs nor dependencies describe the
+        # new packages; sibling providers come from made instead.
+        retiring = set(made) | {n for n, i in idx.pkgs.items()
+                                if i.get("base", [""])[0] == self.r.name}
+        have, _ = idx.closure([d for d in depends if DEP_RE.match(d)], skip=retiring)
         declared = {DEP_RE.match(d)[1] for d in depends}
-        have = [n for n in have if n not in made]
         for so in sorted(needs):
             sib = next((n for n in made if so in own_all[n]), None)
             if sib:
@@ -1922,13 +1931,13 @@ class Builder:
                 continue
             if any(so in idx.pkgs[n].get("soname", []) for n in have):
                 continue
-            prov = [n for n, i in idx.pkgs.items() if so in i.get("soname", [])]
+            prov = [n for n, i in idx.pkgs.items() if n not in retiring and so in i.get("soname", [])]
             if prov:
                 pick = next((n for n in prov if n in self.closure), sorted(prov)[0])
                 self.warn(f"{name} needs {so} from {pick}, which is not a declared dependency; added")
                 depends.append(pick)
                 declared.add(pick)
-                more, _ = idx.closure([pick])
+                more, _ = idx.closure([pick], skip=retiring)
                 have += more
             else:
                 self.warn(f"{name} needs {so}, which no package provides")
