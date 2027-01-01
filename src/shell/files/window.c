@@ -9,8 +9,12 @@ struct _FilesWindow {
   AdwApplicationWindow parent_instance;
   GtkWidget *split, *overlay, *sidebar, *drives_box, *tabs, *tab_bar, *path_stack, *crumbs, *crumb_scroll, *entry;
   GtkWidget *search_bar, *search, *status, *back, *forward, *up, *jobs_box, *jobs_revealer, *view_button;
-  GCancellable *cancel;
+  GCancellable *sidebar_cancel;
+  guint sidebar_serial, places_serial, entry_serial;
+  GPtrArray *places;
+  GVariant *volumes;
   guint jobs_timer, search_timer;
+  gboolean disposed;
 };
 G_DEFINE_FINAL_TYPE(FilesWindow, files_window, ADW_TYPE_APPLICATION_WINDOW)
 
@@ -102,6 +106,79 @@ static void show_path(FilesWindow *w, FilesView *v)
 
 static char *bookmarks_file(void) { return g_build_filename(g_get_user_config_dir(), "gtk-3.0", "bookmarks", NULL); }
 
+typedef struct {
+  char *path, *label, *icon, *section;
+  gboolean bookmark;
+} SidebarEntry;
+
+static void sidebar_entry_free(gpointer data)
+{
+  SidebarEntry *e = data;
+  g_free(e->path);
+  g_free(e->label);
+  g_free(e->icon);
+  g_free(e->section);
+  g_free(e);
+}
+
+static void sidebar_entry_add(GPtrArray *places, const char *path, const char *label,
+                              const char *icon, const char *section, gboolean bookmark)
+{
+  SidebarEntry *e = g_new0(SidebarEntry, 1);
+  e->path = g_strdup(path);
+  e->label = g_strdup(label);
+  e->icon = g_strdup(icon);
+  e->section = g_strdup(section);
+  e->bookmark = bookmark;
+  g_ptr_array_add(places, e);
+}
+
+static GPtrArray *sidebar_places_default(void)
+{
+  GPtrArray *places = g_ptr_array_new_with_free_func(sidebar_entry_free);
+  sidebar_entry_add(places, g_get_home_dir(), "Home", "user-home-symbolic", "", FALSE);
+  sidebar_entry_add(places, FILES_TRASH, "Trash", "user-trash-symbolic", "", FALSE);
+  return places;
+}
+
+/* Runs in a worker thread: checking user directories and reading bookmarks can
+ * block on a slow or hung home directory. */
+static GPtrArray *sidebar_places_load(void)
+{
+  static const struct { GUserDirectory dir; const char *icon; } dirs[] = {
+    { G_USER_DIRECTORY_DESKTOP, "user-desktop-symbolic" }, { G_USER_DIRECTORY_DOCUMENTS, "folder-documents-symbolic" },
+    { G_USER_DIRECTORY_DOWNLOAD, "folder-download-symbolic" }, { G_USER_DIRECTORY_MUSIC, "folder-music-symbolic" },
+    { G_USER_DIRECTORY_PICTURES, "folder-pictures-symbolic" }, { G_USER_DIRECTORY_VIDEOS, "folder-videos-symbolic" },
+  };
+  GPtrArray *places = g_ptr_array_new_with_free_func(sidebar_entry_free);
+  const char *home = g_get_home_dir();
+  sidebar_entry_add(places, home, "Home", "user-home-symbolic", "", FALSE);
+  for (guint i = 0; i < G_N_ELEMENTS(dirs); i++) {
+    const char *p = g_get_user_special_dir(dirs[i].dir);
+    if (!p || !strcmp(p, home) || !g_file_test(p, G_FILE_TEST_IS_DIR))
+      continue;
+    g_autofree char *label = g_filename_display_basename(p);
+    sidebar_entry_add(places, p, label, dirs[i].icon, "", FALSE);
+  }
+  sidebar_entry_add(places, FILES_TRASH, "Trash", "user-trash-symbolic", "", FALSE);
+
+  g_autofree char *file = bookmarks_file(), *text = NULL;
+  if (g_file_get_contents(file, &text, NULL, NULL)) {
+    g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+    for (int i = 0; lines[i]; i++) {
+      char *label = strchr(lines[i], ' ');
+      if (label)
+        *label++ = 0;
+      g_autofree char *p = g_filename_from_uri(lines[i], NULL, NULL);
+      if (!p)
+        continue;
+      g_autofree char *base = g_filename_display_basename(p);
+      sidebar_entry_add(places, p, label && *label ? label : base, "folder-symbolic", "Bookmarks", TRUE);
+    }
+  }
+  return places;
+}
+
 static const char *row_dest(GtkWidget *w) { return g_object_get_data(G_OBJECT(w), "path"); }
 
 static GtkWidget *place(const char *path, const char *label, const char *icon, const char *section)
@@ -116,7 +193,7 @@ static GtkWidget *place(const char *path, const char *label, const char *icon, c
   andesite_label(row, label);
   gtk_widget_set_tooltip_text(row, path && strcmp(path, FILES_TRASH) ? path : NULL);
   g_object_set_data_full(G_OBJECT(row), "path", g_strdup(path), g_free);
-  g_object_set_data(G_OBJECT(row), "section", (gpointer)section);
+  g_object_set_data_full(G_OBJECT(row), "section", g_strdup(section), g_free);
   gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(files_drop_target_new(row_dest)));
   return row;
 }
@@ -152,82 +229,144 @@ static void mark_current(FilesWindow *w)
   gtk_list_box_select_row(GTK_LIST_BOX(w->sidebar), found);
 }
 
-static void fill_sidebar(FilesWindow *w, GVariant *volumes)
+static void rebuild_sidebar(FilesWindow *w)
 {
-  static const struct { GUserDirectory dir; const char *icon; } dirs[] = {
-    { G_USER_DIRECTORY_DESKTOP, "user-desktop-symbolic" }, { G_USER_DIRECTORY_DOCUMENTS, "folder-documents-symbolic" },
-    { G_USER_DIRECTORY_DOWNLOAD, "folder-download-symbolic" }, { G_USER_DIRECTORY_MUSIC, "folder-music-symbolic" },
-    { G_USER_DIRECTORY_PICTURES, "folder-pictures-symbolic" }, { G_USER_DIRECTORY_VIDEOS, "folder-videos-symbolic" },
-  };
+  if (w->disposed || !w->sidebar)
+    return;
   GtkListBox *box = GTK_LIST_BOX(w->sidebar);
   gtk_list_box_remove_all(box);
-  gtk_list_box_append(box, place(g_get_home_dir(), "Home", "user-home-symbolic", ""));
-  for (guint i = 0; i < G_N_ELEMENTS(dirs); i++) {
-    const char *p = g_get_user_special_dir(dirs[i].dir);
-    if (!p || !strcmp(p, g_get_home_dir()) || !g_file_test(p, G_FILE_TEST_IS_DIR))
-      continue;
-    g_autofree char *label = g_filename_display_basename(p);
-    gtk_list_box_append(box, place(p, label, dirs[i].icon, ""));
-  }
-  gtk_list_box_append(box, place(FILES_TRASH, "Trash", "user-trash-symbolic", ""));
-
-  g_autofree char *file = bookmarks_file(), *text = NULL;
-  if (g_file_get_contents(file, &text, NULL, NULL)) {
-    g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
-    for (int i = 0; lines[i]; i++) {
-      char *label = strchr(lines[i], ' ');
-      if (label)
-        *label++ = 0;
-      g_autofree char *p = g_filename_from_uri(lines[i], NULL, NULL);
-      if (!p)
-        continue;
-      g_autofree char *base = g_filename_display_basename(p);
-      GtkWidget *row = place(p, label && *label ? label : base, "folder-symbolic", "Bookmarks");
+  for (guint i = 0; w->places && i < w->places->len; i++) {
+    SidebarEntry *e = g_ptr_array_index(w->places, i);
+    GtkWidget *row = place(e->path, e->label, e->icon, e->section);
+    if (e->bookmark)
       row_button(row, "list-remove-symbolic", "Remove the bookmark", G_CALLBACK(on_unbookmark), w);
+    gtk_list_box_append(box, row);
+  }
+  GtkWidget *sys = place("/", "System", "drive-harddisk-symbolic", "Drives");
+  gtk_list_box_append(box, sys);
+  if (w->volumes) {
+    GVariantIter it;
+    GVariant *vol;
+    g_variant_iter_init(&it, w->volumes);
+    while ((vol = g_variant_iter_next_value(&it))) {
+      g_autoptr(GVariant) own = vol;
+      const char *dev = andesite_dict_string(vol, "device"), *label = andesite_dict_string(vol, "label");
+      const char *mount = andesite_dict_string(vol, "mount_point");
+      gboolean removable = andesite_dict_bool(vol, "removable");
+      if (andesite_dict_bool(vol, "system") || !*andesite_dict_string(vol, "fstype"))
+        continue;
+      g_autofree char *size = g_format_size(andesite_dict_uint(vol, "size"));
+      g_autofree char *name = *label ? g_strdup(label) : g_strdup_printf("%s drive", size);
+      GtkWidget *row = place(*mount ? mount : NULL, name, removable ? "drive-removable-media-symbolic" : "drive-harddisk-symbolic", "Drives");
+      g_object_set_data_full(G_OBJECT(row), "device", g_strdup(dev), g_free);
+      g_object_set_data(G_OBJECT(row), "removable", GINT_TO_POINTER(removable));
+      if (*mount || removable)
+        row_button(row, "media-eject-symbolic", removable ? "Eject" : "Unmount", G_CALLBACK(on_eject), w);
       gtk_list_box_append(box, row);
     }
   }
+  mark_current(w);
+}
 
-  GtkWidget *sys = place("/", "System", "drive-harddisk-symbolic", "Drives");
-  gtk_list_box_append(box, sys);
-  if (!volumes)
+typedef struct { GWeakRef window; guint serial; } WindowCall;
+
+static void window_call_free(gpointer data)
+{
+  WindowCall *c = data;
+  g_weak_ref_clear(&c->window);
+  g_free(c);
+}
+
+static void on_places_loaded(GObject *source, GAsyncResult *res, gpointer data)
+{
+  (void)source;
+  (void)data;
+  GTask *task = G_TASK(res);
+  WindowCall *c = g_task_get_task_data(task);
+  g_autoptr(GError) e = NULL;
+  g_autoptr(GPtrArray) places = g_task_propagate_pointer(task, &e);
+  g_autoptr(GObject) owner = g_weak_ref_get(&c->window);
+  if (!places || !owner)
     return;
-  GVariantIter it;
-  GVariant *vol;
-  g_variant_iter_init(&it, volumes);
-  while ((vol = g_variant_iter_next_value(&it))) {
-    g_autoptr(GVariant) own = vol;
-    const char *dev = andesite_dict_string(vol, "device"), *label = andesite_dict_string(vol, "label");
-    const char *mount = andesite_dict_string(vol, "mount_point");
-    gboolean removable = andesite_dict_bool(vol, "removable");
-    if (andesite_dict_bool(vol, "system") || !*andesite_dict_string(vol, "fstype"))
-      continue;
-    g_autofree char *size = g_format_size(andesite_dict_uint(vol, "size"));
-    g_autofree char *name = *label ? g_strdup(label) : g_strdup_printf("%s drive", size);
-    GtkWidget *row = place(*mount ? mount : NULL, name, removable ? "drive-removable-media-symbolic" : "drive-harddisk-symbolic", "Drives");
-    g_object_set_data_full(G_OBJECT(row), "device", g_strdup(dev), g_free);
-    g_object_set_data(G_OBJECT(row), "removable", GINT_TO_POINTER(removable));
-    if (*mount || removable)
-      row_button(row, "media-eject-symbolic", removable ? "Eject" : "Unmount", G_CALLBACK(on_eject), w);
-    gtk_list_box_append(box, row);
-  }
+  FilesWindow *w = FILES_WINDOW(owner);
+  if (w->disposed || c->serial != w->places_serial)
+    return;
+  g_clear_pointer(&w->places, g_ptr_array_unref);
+  w->places = g_steal_pointer(&places);
+  rebuild_sidebar(w);
+}
+
+static void places_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+  (void)source;
+  (void)data;
+  (void)cancel;
+  g_task_return_pointer(task, sidebar_places_load(), (GDestroyNotify)g_ptr_array_unref);
+}
+
+static void refresh_places(FilesWindow *w)
+{
+  if (w->disposed)
+    return;
+  WindowCall *c = g_new0(WindowCall, 1);
+  g_weak_ref_init(&c->window, w);
+  c->serial = ++w->places_serial;
+  GTask *task = g_task_new(NULL, NULL, on_places_loaded, NULL);
+  g_task_set_task_data(task, c, window_call_free);
+  g_task_run_in_thread(task, places_thread);
+  g_object_unref(task);
+}
+
+static void refresh_places_all(void)
+{
+  for (GList *l = gtk_application_get_windows(GTK_APPLICATION(g_application_get_default())); l; l = l->next)
+    if (FILES_IS_WINDOW(l->data))
+      refresh_places(FILES_WINDOW(l->data));
 }
 
 static void on_volumes(GObject *source, GAsyncResult *res, gpointer data)
 {
+  (void)source;
+  WindowCall *c = data;
   g_autoptr(GError) e = NULL;
   g_autoptr(GVariant) v = andesite_call_finish(res, &e);
-  if (g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+  g_autoptr(GObject) owner = g_weak_ref_get(&c->window);
+  guint serial = c->serial;
+  g_weak_ref_clear(&c->window);
+  g_free(c);
+  if (!owner)
     return;
-  FilesWindow *w = data;
-  g_autoptr(GVariant) list = v ? g_variant_get_child_value(v, 0) : NULL;
-  fill_sidebar(w, list);
-  mark_current(w);
+  FilesWindow *w = FILES_WINDOW(owner);
+  if (w->disposed || serial != w->sidebar_serial || g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    return;
+  if (!v) {
+    if (w->volumes) {
+      g_clear_pointer(&w->volumes, g_variant_unref);
+      rebuild_sidebar(w);
+    }
+    return;
+  }
+  g_autoptr(GVariant) list = g_variant_get_child_value(v, 0);
+  if (w->volumes && g_variant_equal(w->volumes, list))
+    return;
+  g_clear_pointer(&w->volumes, g_variant_unref);
+  w->volumes = g_variant_ref(list);
+  rebuild_sidebar(w);
 }
 
 static void refresh_sidebar(FilesWindow *w)
 {
-  andesite_call("Storage", "ListVolumes", NULL, NULL, w->cancel, on_volumes, w);
+  if (w->disposed)
+    return;
+  guint serial = ++w->sidebar_serial;
+  if (w->sidebar_cancel)
+    g_cancellable_cancel(w->sidebar_cancel);
+  g_clear_object(&w->sidebar_cancel);
+  w->sidebar_cancel = g_cancellable_new();
+  WindowCall *c = g_new0(WindowCall, 1);
+  g_weak_ref_init(&c->window, w);
+  c->serial = serial;
+  andesite_call("Storage", "ListVolumes", NULL, NULL, w->sidebar_cancel, on_volumes, c);
 }
 
 /* A drive came or went, or was mounted: every window should know. */
@@ -240,48 +379,128 @@ static void refresh_all(void)
 
 static void on_volume_signal(GVariant *params, gpointer w) { refresh_sidebar(w); }
 
+typedef enum { BOOKMARK_UNCHANGED, BOOKMARK_WRITTEN, BOOKMARK_EXISTS, BOOKMARK_ERROR } BookmarkOutcome;
+
+typedef struct {
+  GWeakRef window;
+  gboolean add;
+  char *path, *uri;
+  BookmarkOutcome outcome;
+  char *message;
+} BookmarkJob;
+
+static void bookmark_job_free(gpointer data)
+{
+  BookmarkJob *j = data;
+  g_weak_ref_clear(&j->window);
+  g_free(j->path);
+  g_free(j->uri);
+  g_free(j->message);
+  g_free(j);
+}
+
+static void bookmark_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+  (void)source;
+  (void)cancel;
+  BookmarkJob *j = data;
+  g_autofree char *file = bookmarks_file(), *text = NULL;
+  if (!g_file_get_contents(file, &text, NULL, NULL) && !j->add) {
+    g_task_return_boolean(task, TRUE);
+    return;
+  }
+  g_auto(GStrv) lines = g_strsplit(text ? text : "", "\n", -1);
+  if (j->add) {
+    for (int i = 0; lines[i]; i++)
+      if (g_str_has_prefix(lines[i], j->uri) &&
+          (!lines[i][strlen(j->uri)] || lines[i][strlen(j->uri)] == ' ')) {
+        j->outcome = BOOKMARK_EXISTS;
+        g_task_return_boolean(task, TRUE);
+        return;
+      }
+    g_autofree char *dir = g_path_get_dirname(file);
+    g_autofree char *all = g_strconcat(text ? text : "", text && *text && !g_str_has_suffix(text, "\n") ? "\n" : "",
+                                       j->uri, "\n", NULL);
+    GError *e = NULL;
+    g_mkdir_with_parents(dir, 0700);
+    if (!g_file_set_contents(file, all, -1, &e)) {
+      j->outcome = BOOKMARK_ERROR;
+      j->message = g_strdup(e ? e->message : "Cannot save the bookmark");
+      g_clear_error(&e);
+    } else {
+      j->outcome = BOOKMARK_WRITTEN;
+    }
+  } else {
+    g_autoptr(GString) out = g_string_new(NULL);
+    for (int i = 0; lines[i]; i++) {
+      g_autofree char *uri = g_strndup(lines[i], strcspn(lines[i], " "));
+      g_autofree char *p = g_filename_from_uri(uri, NULL, NULL);
+      if (*lines[i] && g_strcmp0(p, j->path))
+        g_string_append_printf(out, "%s\n", lines[i]);
+    }
+    if (g_file_set_contents(file, out->str, out->len, NULL))
+      j->outcome = BOOKMARK_WRITTEN;
+  }
+  g_task_return_boolean(task, TRUE);
+}
+
+static void on_bookmark_done(GObject *source, GAsyncResult *res, gpointer data)
+{
+  (void)source;
+  (void)data;
+  GTask *task = G_TASK(res);
+  BookmarkJob *j = g_task_get_task_data(task);
+  g_autoptr(GError) e = NULL;
+  g_task_propagate_boolean(task, &e);
+  if (j->outcome == BOOKMARK_WRITTEN)
+    refresh_places_all();
+  g_autoptr(GObject) owner = g_weak_ref_get(&j->window);
+  if (!owner)
+    return;
+  FilesWindow *w = FILES_WINDOW(owner);
+  if (w->disposed)
+    return;
+  if (j->outcome == BOOKMARK_EXISTS)
+    andesite_toast(GTK_WIDGET(w), "This folder is bookmarked already");
+  else if (j->outcome == BOOKMARK_ERROR && j->message)
+    andesite_toast(GTK_WIDGET(w), "%s", j->message);
+}
+
+static void start_bookmark_job(FilesWindow *w, gboolean add, const char *path, const char *uri)
+{
+  if (w->disposed)
+    return;
+  BookmarkJob *j = g_new0(BookmarkJob, 1);
+  g_weak_ref_init(&j->window, w);
+  j->add = add;
+  j->path = g_strdup(path);
+  j->uri = g_strdup(uri);
+  GTask *task = g_task_new(NULL, NULL, on_bookmark_done, NULL);
+  g_task_set_task_data(task, j, bookmark_job_free);
+  g_task_run_in_thread(task, bookmark_thread);
+  g_object_unref(task);
+}
+
 static void on_unbookmark(GtkButton *b, gpointer data)
 {
   const char *path = g_object_get_data(g_object_get_data(G_OBJECT(b), "row"), "path");
-  g_autofree char *file = bookmarks_file(), *text = NULL;
-  if (!g_file_get_contents(file, &text, NULL, NULL))
-    return;
-  g_autoptr(GString) out = g_string_new(NULL);
-  g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
-  for (int i = 0; lines[i]; i++) {
-    g_autofree char *uri = g_strndup(lines[i], strcspn(lines[i], " ")), *p = g_filename_from_uri(uri, NULL, NULL);
-    if (*lines[i] && g_strcmp0(p, path))
-      g_string_append_printf(out, "%s\n", lines[i]);
-  }
-  g_file_set_contents(file, out->str, out->len, NULL);
-  refresh_all();
+  if (path)
+    start_bookmark_job(FILES_WINDOW(data), FALSE, path, NULL);
 }
 
 static void act_bookmark(GSimpleAction *a, GVariant *p, gpointer w)
 {
-  FilesView *v = current(w);
+  FilesWindow *win = w;
+  FilesView *v = current(win);
   const char *loc = v ? files_view_get_location(v) : FILES_TRASH;
   if (!strcmp(loc, FILES_TRASH))
     return;
-  g_autofree char *uri = g_filename_to_uri(loc, NULL, NULL), *file = bookmarks_file(), *text = NULL;
+  g_autofree char *uri = g_filename_to_uri(loc, NULL, NULL);
   if (!uri) {
-    andesite_toast(w, "This folder cannot be bookmarked because its name is not valid Unicode");
+    andesite_toast(GTK_WIDGET(win), "This folder cannot be bookmarked because its name is not valid Unicode");
     return;
   }
-  g_file_get_contents(file, &text, NULL, NULL);
-  g_auto(GStrv) lines = g_strsplit(text ? text : "", "\n", -1);
-  for (int i = 0; lines[i]; i++)
-    if (g_str_has_prefix(lines[i], uri) && (!lines[i][strlen(uri)] || lines[i][strlen(uri)] == ' ')) {
-      andesite_toast(w, "This folder is bookmarked already");
-      return;
-    }
-  g_autofree char *dir = g_path_get_dirname(file);
-  g_autofree char *all = g_strconcat(text ? text : "", text && *text && !g_str_has_suffix(text, "\n") ? "\n" : "", uri, "\n", NULL);
-  g_autoptr(GError) e = NULL;
-  g_mkdir_with_parents(dir, 0700);
-  if (!g_file_set_contents(file, all, -1, &e))
-    andesite_toast(w, "%s", e->message);
-  refresh_all();
+  start_bookmark_job(win, TRUE, NULL, uri);
 }
 
 typedef struct { FilesWindow *w; char *device; gboolean eject; } Drive;
@@ -477,6 +696,69 @@ static void on_search_mode(GObject *o, GParamSpec *ps, gpointer data)
   }
 }
 
+typedef enum { ENTRY_PATH_NONE, ENTRY_PATH_FILE, ENTRY_PATH_DIR } EntryPathKind;
+typedef struct {
+  GWeakRef window, view;
+  char *path;
+  guint serial;
+} EntryCheck;
+
+static void entry_check_free(gpointer data)
+{
+  EntryCheck *c = data;
+  g_weak_ref_clear(&c->window);
+  g_weak_ref_clear(&c->view);
+  g_free(c->path);
+  g_free(c);
+}
+
+static void entry_check_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+  (void)source;
+  (void)cancel;
+  EntryCheck *c = data;
+  EntryPathKind kind = ENTRY_PATH_NONE;
+  if (!strcmp(c->path, FILES_TRASH))
+    kind = ENTRY_PATH_DIR;
+  else if (g_file_test(c->path, G_FILE_TEST_IS_REGULAR))
+    kind = ENTRY_PATH_FILE;
+  else if (g_file_test(c->path, G_FILE_TEST_IS_DIR))
+    kind = ENTRY_PATH_DIR;
+  g_task_return_int(task, kind);
+}
+
+static void on_entry_checked(GObject *source, GAsyncResult *res, gpointer data)
+{
+  (void)source;
+  (void)data;
+  GTask *task = G_TASK(res);
+  EntryCheck *c = g_task_get_task_data(task);
+  g_autoptr(GError) e = NULL;
+  gssize kind = g_task_propagate_int(task, &e);
+  g_autoptr(GObject) owner = g_weak_ref_get(&c->window);
+  g_autoptr(GObject) view_owner = g_weak_ref_get(&c->view);
+  if (e || !owner || !view_owner)
+    return;
+  FilesWindow *w = FILES_WINDOW(owner);
+  FilesView *v = FILES_VIEW(view_owner);
+  if (w->disposed || c->serial != w->entry_serial)
+    return;
+  if (kind == ENTRY_PATH_FILE) {
+    g_autofree char *dir = g_path_get_dirname(c->path);
+    files_view_select(v, c->path);
+    files_view_go(v, dir);
+  } else if (kind == ENTRY_PATH_DIR) {
+    files_view_go(v, c->path);
+  } else {
+    gtk_widget_add_css_class(w->entry, "error");
+    andesite_toast(GTK_WIDGET(w), "There is no such folder");
+    return;
+  }
+  gtk_widget_remove_css_class(w->entry, "error");
+  gtk_stack_set_visible_child_name(GTK_STACK(w->path_stack), "crumbs");
+  files_view_focus(v);
+}
+
 static void on_entry(GtkEntry *e, gpointer data)
 {
   FilesWindow *w = data;
@@ -488,20 +770,20 @@ static void on_entry(GtkEntry *e, gpointer data)
   g_autofree char *path = *text == '~' && (text[1] == '/' || !text[1]) ? g_build_filename(g_get_home_dir(), text + 1, NULL)
     : g_str_has_prefix(text, "file:") ? g_filename_from_uri(text, NULL, NULL)
     : strcmp(text, FILES_TRASH) ? g_canonicalize_filename(text, here) : g_strdup(text);
-  if (path && strcmp(path, FILES_TRASH) && g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
-    g_autofree char *dir = g_path_get_dirname(path);
-    files_view_select(v, path);
-    files_view_go(v, dir);
-  } else if (path && (!strcmp(path, FILES_TRASH) || g_file_test(path, G_FILE_TEST_IS_DIR))) {
-    files_view_go(v, path);
-  } else {
+  if (!path) {
     gtk_widget_add_css_class(GTK_WIDGET(e), "error");
     andesite_toast(GTK_WIDGET(w), "There is no such folder");
     return;
   }
-  gtk_widget_remove_css_class(GTK_WIDGET(e), "error");
-  gtk_stack_set_visible_child_name(GTK_STACK(w->path_stack), "crumbs");
-  files_view_focus(v);
+  EntryCheck *c = g_new0(EntryCheck, 1);
+  g_weak_ref_init(&c->window, w);
+  g_weak_ref_init(&c->view, v);
+  c->path = g_steal_pointer(&path);
+  c->serial = ++w->entry_serial;
+  GTask *task = g_task_new(NULL, NULL, on_entry_checked, NULL);
+  g_task_set_task_data(task, c, entry_check_free);
+  g_task_run_in_thread(task, entry_check_thread);
+  g_object_unref(task);
 }
 
 static gboolean on_entry_key(GtkEventControllerKey *k, guint key, guint code, GdkModifierType m, gpointer data)
@@ -611,10 +893,12 @@ static void act_up(GSimpleAction *a, GVariant *p, gpointer w) { if (current(w)) 
 static void act_home(GSimpleAction *a, GVariant *p, gpointer w) { if (current(w)) files_view_go(current(w), g_get_home_dir()); }
 static void act_reload(GSimpleAction *a, GVariant *p, gpointer w)
 {
-  FilesView *v = current(w);
+  FilesWindow *win = w;
+  FilesView *v = current(win);
   if (v)
     files_view_go(v, files_view_get_location(v));
-  refresh_sidebar(w);
+  refresh_places(win);
+  refresh_sidebar(win);
 }
 static void act_new_tab(GSimpleAction *a, GVariant *p, gpointer w)
 {
@@ -791,11 +1075,14 @@ static gboolean on_close(GtkWindow *win, gpointer data)
 static void files_window_dispose(GObject *o)
 {
   FilesWindow *w = FILES_WINDOW(o);
+  w->disposed = TRUE;
   g_clear_handle_id(&w->jobs_timer, g_source_remove);
-  if (w->cancel) {
-    g_cancellable_cancel(w->cancel);
-    g_clear_object(&w->cancel);
+  if (w->sidebar_cancel) {
+    g_cancellable_cancel(w->sidebar_cancel);
+    g_clear_object(&w->sidebar_cancel);
   }
+  g_clear_pointer(&w->places, g_ptr_array_unref);
+  g_clear_pointer(&w->volumes, g_variant_unref);
   G_OBJECT_CLASS(files_window_parent_class)->dispose(o);
 }
 static void files_window_class_init(FilesWindowClass *c) { G_OBJECT_CLASS(c)->dispose = files_window_dispose; }
@@ -808,7 +1095,6 @@ static void files_window_init(FilesWindow *w)
     { "search", act_search }, { "toggle-list", act_toggle_list }, { "icons", act_icons }, { "details", act_details },
     { "zoom-in", act_zoom_in }, { "zoom-out", act_zoom_out }, { "bookmark", act_bookmark }, { "about", act_about }, { "tab", act_tab, "s" },
   };
-  w->cancel = g_cancellable_new();
   g_action_map_add_action_entries(G_ACTION_MAP(w), actions, G_N_ELEMENTS(actions), w);
   static const char *const toggles[] = { "list", "hidden", "descending" };
   for (int i = 0; i < 3; i++) {
@@ -957,7 +1243,9 @@ static void files_window_init(FilesWindow *w)
   g_signal_connect(w, "unmap", G_CALLBACK(on_jobs_unmap), w);
   g_signal_connect(w, "notify::visible", G_CALLBACK(on_jobs_visibility), w);
   on_jobs_changed(files_jobs(), 0, 0, 0, w);
-  fill_sidebar(w, NULL);
+  w->places = sidebar_places_default();
+  rebuild_sidebar(w);
+  refresh_places(w);
   andesite_watch("Storage", w, (AndesiteFunc)refresh_sidebar, w);
   andesite_on_signal("Storage", "VolumeAdded", w, on_volume_signal, w);
   andesite_on_signal("Storage", "VolumeRemoved", w, on_volume_signal, w);
