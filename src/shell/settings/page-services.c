@@ -3,18 +3,26 @@
 typedef struct {
     GCancellable *loads, *actions;
     guint serial;
+    gboolean mapped, dirty;
 } Services;
 
 typedef struct { GtkWidget *owner; char *name; } Ctx;
 typedef struct { GWeakRef group; } CallCtx;
 typedef struct { GWeakRef group; guint serial; } Load;
 
+static void cancel_loads(Services *s)
+{
+    if (!s->loads)
+        return;
+    g_cancellable_cancel(s->loads);
+    g_clear_object(&s->loads);
+}
+
 static void services_free(gpointer p)
 {
     Services *s = p;
-    g_cancellable_cancel(s->loads);
+    cancel_loads(s);
     g_cancellable_cancel(s->actions);
-    g_clear_object(&s->loads);
     g_clear_object(&s->actions);
     g_free(s);
 }
@@ -181,6 +189,8 @@ static void on_loaded(GObject *source, GAsyncResult *result, gpointer data)
         g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
         fill(group, list);
     } else {
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            return;
         g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_array(G_VARIANT_TYPE_VARDICT, NULL, 0));
         g_autofree char *text = andesite_error_text(error);
         if (text)
@@ -194,9 +204,13 @@ static void reload(GtkWidget *group)
     Services *s = services_of(group);
     if (!s)
         return;
+    if (!s->mapped) {
+        s->dirty = TRUE;
+        return;
+    }
+    s->dirty = FALSE;
     s->serial++;
-    g_cancellable_cancel(s->loads);
-    g_clear_object(&s->loads);
+    cancel_loads(s);
     s->loads = g_cancellable_new();
     Load *load = g_new0(Load, 1);
     g_weak_ref_init(&load->group, G_OBJECT(group));
@@ -204,17 +218,50 @@ static void reload(GtkWidget *group)
     andesite_call("Services", "ListServices", NULL, NULL, s->loads, on_loaded, load);
 }
 
-static void on_changed_signal(GVariant *params, gpointer group) { reload(group); }
+static void on_changed_signal(GVariant *params, gpointer group)
+{
+    Services *s = services_of(group);
+    if (!s)
+        return;
+    if (!s->mapped) {
+        s->dirty = TRUE;
+        return;
+    }
+    reload(group);
+}
+
+/* Hidden pages only remember a refresh is due; the next map loads once. */
+static void on_map(GtkWidget *page, gpointer group)
+{
+    Services *s = services_of(group);
+    if (!s)
+        return;
+    s->mapped = TRUE;
+    if (s->dirty)
+        reload(group);
+}
+
+static void on_unmap(GtkWidget *page, gpointer group)
+{
+    Services *s = services_of(group);
+    if (!s)
+        return;
+    s->mapped = FALSE;
+    s->dirty = TRUE;
+    s->serial++;
+    cancel_loads(s);
+}
 
 GtkWidget *page_services_new(void)
 {
     AdwPreferencesPage *page = page_new();
     AdwPreferencesGroup *group = group_new(page, NULL, "Programs that run in the background for the whole system.");
     Services *s = g_new0(Services, 1);
-    s->loads = g_cancellable_new();
     s->actions = g_cancellable_new();
+    s->dirty = TRUE;
     g_object_set_data_full(G_OBJECT(group), "services", s, services_free);
     andesite_on_signal("Services", "ServicesChanged", group, on_changed_signal, group);
-    reload(GTK_WIDGET(group));
+    g_signal_connect(page, "map", G_CALLBACK(on_map), group);
+    g_signal_connect(page, "unmap", G_CALLBACK(on_unmap), group);
     return GTK_WIDGET(page);
 }
