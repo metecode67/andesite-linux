@@ -13,6 +13,9 @@ if desktop_tests
   choice_test = executable('test-choice', 'test-choice.c', link_with: setup_common,
     dependencies: [andesite_dep], link_args: ['-Wl,--wrap=g_timeout_add'])
   test('setup choice', test_session, args: [choice_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
+  wifi_test = executable('test-assistant-wifi', 'test-assistant-wifi.c', '../greeter/client.c',
+    link_with: setup_common, dependencies: [andesite_dep], link_args: ['-Wl,--wrap=andesite_call'])
+  test('assistant wi-fi prompt', test_session, args: [wifi_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
 endif
 
 executable('andesite-setup', 'assistant.c', '../greeter/client.c',
