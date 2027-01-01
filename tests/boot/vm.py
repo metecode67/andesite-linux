@@ -213,6 +213,10 @@ class VM:
     def colors(self, name):
         """Number of different colours on the screen: a text console has few."""
         _, _, px = self._screen(name)
+        return self._sampled_colors(px)
+
+    @staticmethod
+    def _sampled_colors(px):
         return len({px[i:i + 3] for i in range(0, len(px), 3 * 97)})
 
     def _text_console_frame(self):
@@ -281,12 +285,19 @@ class VM:
         r, g, b = px[offset:offset + 3]
         return r > 190 and 80 < g < 150 and b < 70
 
+    def picture_ready(self, at_least=200, skip_splash=False):
+        # Apply both predicates to the same capture: a splash may disappear
+        # before a second probe, without the expected picture being ready.
+        w, h, px = self._screen("probe")
+        return self._sampled_colors(px) >= at_least and not (
+            skip_splash and self._splash_frame(w, h, px))
+
     def wait_picture(self, name, timeout, at_least=200, skip_splash=False):
         end = time.monotonic() + timeout * SLOW
         while time.monotonic() < end:
             if self.proc.poll() is not None:
                 raise Failure(f"{self.name}: the machine ended while waiting for {name}")
-            if self.colors("probe") >= at_least and not (skip_splash and self.is_splash()):
+            if self.picture_ready(at_least, skip_splash):
                 return self.screenshot(name)
             time.sleep(1)
         self.screenshot(name + "-timeout")

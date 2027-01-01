@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -103,9 +104,14 @@ class IdleProcess(unittest.TestCase):
                 target.terminate()
                 target.wait(timeout=5)
 
-            with mock.patch("time.sleep", side_effect=retire):
+            # Mock only the sampler's clock. Timed subprocess.wait() uses the
+            # real time.sleep() internally when a child has not yet exited.
+            clock = mock.Mock(wraps=time)
+            clock.sleep.side_effect = retire
+            with mock.patch.dict(sample.__globals__, {"time": clock}):
                 with self.assertRaises(OSError):
                     sample(f"/proc/{target.pid}", 1)
+            clock.sleep.assert_called_once_with(1)
             self.assertIsNotNone(target.returncode)  # the first snapshot succeeded
         finally:
             target.kill()
