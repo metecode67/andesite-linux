@@ -28,6 +28,7 @@ ITEM_XML = """<node><interface name="org.kde.StatusNotifierItem">
 <method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
 <method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
 <method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+<signal name="NewTitle"/>
 <property name="Id" type="s" access="read"/>
 <property name="Title" type="s" access="read"/>
 <property name="Status" type="s" access="read"/>
@@ -37,6 +38,7 @@ ITEM_XML = """<node><interface name="org.kde.StatusNotifierItem">
 
 CONTROL_XML = """<node><interface name="org.example.TrayTest">
 <method name="Rename"><arg type="s" direction="in"/></method>
+<method name="RenameStandard"><arg type="s" direction="in"/></method>
 </interface></node>"""
 
 def note(text):
@@ -71,6 +73,11 @@ def control_call(conn, sender, path, iface, method, params, invocation):
         invocation.return_value(None)
         conn.emit_signal(None, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "PropertiesChanged",
                          GLib.Variant("(sa{sv}as)", ("org.kde.StatusNotifierItem", {"Title": GLib.Variant("s", state["title"])}, [])))
+    elif method == "RenameStandard":
+        state["title"] = params.unpack()[0]
+        invocation.return_value(None)
+        conn.emit_signal(None, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "NewTitle",
+                         GLib.Variant("()", ()))
     else:
         invocation.return_value(None)
 
@@ -151,10 +158,16 @@ def driver(program, item_script, events):
         session.call_sync("org.kde.StatusNotifierItem.Test", "/Control", "org.example.TrayTest", "Rename",
                           GLib.Variant("(s)", ("Tray Test Updated",)), None, 0, 5000, None)
         shell.wait("the updated tray item", lambda: shell.shown("Tray Test Updated"))
+        # Qt emits NewTitle instead of PropertiesChanged. This path must update
+        # the same accessible button, without another item's registration.
+        session.call_sync("org.kde.StatusNotifierItem.Test", "/Control", "org.example.TrayTest", "RenameStandard",
+                          GLib.Variant("(s)", ("Tray Test Standard Signal",)), None, 0, 5000, None)
+        shell.wait("the standard-signal title", lambda: shell.shown("Tray Test Standard Signal"))
+        assert shell.shown("Tray Test Updated") is None
         item.terminate()
         item.wait(10)
         item = None
-        shell.wait("the tray item to go away", lambda: shell.shown("Tray Test Updated") is None)
+        shell.wait("the tray item to go away", lambda: shell.shown("Tray Test Standard Signal") is None)
         print("tray: the item appears, is pressed, changes its name and goes away", flush=True)
     finally:
         if item:

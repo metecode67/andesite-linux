@@ -33,7 +33,7 @@ struct TrayItem {
     GdkTexture *texture;
     GCancellable *cancel;
     gboolean fetching, refresh_again;
-    guint signal_id;
+    guint signal_id, sni_signal_id;
 };
 
 typedef struct {
@@ -256,6 +256,40 @@ static void on_item_props_changed(GDBusConnection *connection, const char *sende
     g_variant_get(params, "(&s@a{sv}@as)", &iface, &changed, &invalid);
     if (g_strcmp0(iface, "org.kde.StatusNotifierItem") == 0)
         item_refresh(item);
+}
+
+/* Qt and other StatusNotifierItem implementations emit interface-specific
+ * signals rather than (or in addition to) PropertiesChanged. The item refresh
+ * coalesces bursts and fetches the complete current property set. */
+static void on_item_signal(GDBusConnection *connection, const char *sender, const char *path,
+                           const char *interface, const char *signal, GVariant *params, gpointer data)
+{
+    TrayItem *item = data;
+    if (item->alive && (g_str_equal(signal, "NewTitle") || g_str_equal(signal, "NewIcon") ||
+                        g_str_equal(signal, "NewStatus")))
+        item_refresh(item);
+}
+
+static void item_unsubscribe(TrayItem *item)
+{
+    if (item->signal_id) {
+        g_dbus_connection_signal_unsubscribe(bus, item->signal_id);
+        item->signal_id = 0;
+    }
+    if (item->sni_signal_id) {
+        g_dbus_connection_signal_unsubscribe(bus, item->sni_signal_id);
+        item->sni_signal_id = 0;
+    }
+}
+
+static void item_subscribe(TrayItem *item)
+{
+    item->signal_id = g_dbus_connection_signal_subscribe(bus, item->sender, "org.freedesktop.DBus.Properties",
+                                                         "PropertiesChanged", item->path, "org.kde.StatusNotifierItem",
+                                                         G_DBUS_SIGNAL_FLAGS_NONE, on_item_props_changed, item, NULL);
+    item->sni_signal_id = g_dbus_connection_signal_subscribe(bus, item->sender, "org.kde.StatusNotifierItem",
+                                                             NULL, item->path, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+                                                             on_item_signal, item, NULL);
 }
 
 /* --- Menu from com.canonical.dbusmenu ------------------------------------- */
@@ -545,10 +579,7 @@ static void remove_item(TrayItem *item)
     if (!item || !item->alive)
         return;
     item->alive = FALSE;
-    if (item->signal_id) {
-        g_dbus_connection_signal_unsubscribe(bus, item->signal_id);
-        item->signal_id = 0;
-    }
+    item_unsubscribe(item);
     if (item->cancel)
         g_cancellable_cancel(item->cancel);
     g_ptr_array_remove(items, item);
@@ -592,13 +623,10 @@ static void add_item(const char *service, const char *path, const char *sender)
     TrayItem *item = find_item(service, path);
     if (item) {
         if (!g_str_equal(item->sender, sender)) {
-            if (item->signal_id)
-                g_dbus_connection_signal_unsubscribe(bus, item->signal_id);
+            item_unsubscribe(item);
             g_free(item->sender);
             item->sender = g_strdup(sender);
-            item->signal_id = g_dbus_connection_signal_subscribe(bus, sender, "org.freedesktop.DBus.Properties",
-                                                                 "PropertiesChanged", path, "org.kde.StatusNotifierItem",
-                                                                 G_DBUS_SIGNAL_FLAGS_NONE, on_item_props_changed, item, NULL);
+            item_subscribe(item);
         }
         item_refresh(item);
         return;
@@ -611,9 +639,7 @@ static void add_item(const char *service, const char *path, const char *sender)
     item->sender = g_strdup(sender);
     item->registered = g_str_equal(path, "/StatusNotifierItem") ? g_strdup(service) : g_strdup_printf("%s%s", service, path);
     g_ptr_array_add(items, item);
-    item->signal_id = g_dbus_connection_signal_subscribe(bus, sender, "org.freedesktop.DBus.Properties", "PropertiesChanged",
-                                                         path, "org.kde.StatusNotifierItem", G_DBUS_SIGNAL_FLAGS_NONE,
-                                                         on_item_props_changed, item, NULL);
+    item_subscribe(item);
     if (boxes)
         for (guint i = 0; i < boxes->len; i++)
             tray_button_new(boxes->pdata[i], item);
