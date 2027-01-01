@@ -165,8 +165,11 @@ helper = /usr/lib/quarry/debian/helper.py
   what the files are called;
 * `clean`, after an installation: packages that are installed are no longer needed.
 
-It is run only for a real installation on the running system: not with `--root`, and not for
-`--dry-run`. If it fails, nothing is installed; a `sync` goes on with the other repositories.
+It is run only on the running system: not with `--root`, and not for `--dry-run`. It also runs
+for `quarry sync` and the index refresh of `quarry upgrade`; `--repo` and `--repo-dir` skip
+`sync` and `prepare`. `prepare` runs with `--download-only` too, while `clean` waits for an
+actual installation. If `prepare` fails, nothing is installed; a failed `sync` still refreshes
+the other repositories.
 
 Quarry trusts such a repository less than others. Whatever its index or its packages say, they
 have no install script, no setuid or setgid file and nothing that others can write to; they cannot
