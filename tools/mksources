@@ -68,7 +68,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dir", type=Path, help="where the files go")
     a = ap.parse_args()
-    a.dir.mkdir(parents=True, exist_ok=True)
+    if a.dir.exists() and not a.dir.is_dir():
+        raise andesite.Error(f"{a.dir}: not a directory")
+    try:
+        a.dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise andesite.Error(f"cannot create {a.dir}: {e.strerror or e}") from None
 
     def sources(name):
         r = andesite.Recipe(name)

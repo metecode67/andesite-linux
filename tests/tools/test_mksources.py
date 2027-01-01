@@ -336,6 +336,18 @@ except OSError:
         self.assertEqual(sorted(p.name for p in self.out.iterdir()),
                          ["andesite-1.0-sources-1.tar", "andesite-1.0-sources.txt"])
 
+    def test_non_directory_output_path_is_a_clean_error(self):
+        existing = self.root / "outfile"
+        existing.write_text("not a directory\n")
+        parent_file = self.root / "parent-file"
+        parent_file.write_text("not a directory\n")
+        for path, problem in ((existing, str(existing)), (parent_file / "out", "parent-file/out")):
+            with self.subTest(path=path):
+                output = self.run_tool(path, status=1)
+                self.assertNotIn("Traceback", output)
+                self.assertIn(problem, output)
+                self.assertIn("directory", output)
+
 
 if __name__ == "__main__":
     unittest.main()
