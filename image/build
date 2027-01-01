@@ -56,6 +56,44 @@ def image_plan(index, requested, extra):
     raise Error(f"cannot build the {name} image; repository lacks: " + ", ".join(reasons))
 
 
+def zstd_level(text):
+    """The mksquashfs zstd level: an integer from 1 to 22."""
+    try:
+        level = int(text)
+    except (TypeError, ValueError):
+        level = 0
+    if not 1 <= level <= 22:
+        raise argparse.ArgumentTypeError("must be an integer from 1 to 22")
+    return level
+
+
+def check_output(path):
+    """Reject output paths that cannot hold the ISO pair before building."""
+    out = Path(path)
+    if not str(path) or out.name in ("", ".", ".."):
+        raise Error(f"--output must name an ISO file: {path}")
+    try:
+        out_abs, work_abs = Path(os.path.abspath(out)), Path(os.path.abspath(WORK))
+        work_resolved = work_abs.resolve(strict=False)
+        for candidate, work in ((out_abs, work_abs),
+                                (out_abs.resolve(strict=False), work_resolved)):
+            if candidate == work or candidate.is_relative_to(work):
+                raise Error(f"--output must be outside the image work tree {WORK}: {out}")
+        if out.is_dir():
+            raise Error(f"--output is a directory: {out}")
+        sidecar = out.with_name(out.name + ".sha256")
+        if sidecar.is_dir():
+            raise Error(f"checksum path is a directory: {sidecar}")
+        parent = out.parent
+        while not parent.exists() and parent != parent.parent:
+            parent = parent.parent
+        if not parent.is_dir():
+            raise Error(f"cannot write --output {out}: {parent} is not a directory")
+    except (OSError, RuntimeError) as e:
+        raise Error(f"cannot check --output {path}: {e}") from e
+    return out
+
+
 def local_tree(path):
     """Accept only a real, absolute work-tree path, without symlink ancestors."""
     path = Path(os.path.abspath(path))
@@ -244,37 +282,53 @@ class Image:
         (d / ".cache.json").unlink(missing_ok=True)
         say(f"{n} packages in the repository of the image")
 
+    def output_path(self):
+        name = f"andesite-{self.version}{'' if self.desktop else '-' + self.profile}-{self.conf['DISTRO_ARCH']}.iso"
+        return Path(self.a.output) if self.a.output else BUILD / "images" / name
+
     def pack(self):
+        out = check_output(self.output_path())
         ensure_unmounted(local_tree(self.root))
         say("compressing the root file system")
         sfs = self.iso / "andesite/rootfs.sfs"
-        sh("mksquashfs", self.root, sfs, "-comp", "zstd", "-Xcompression-level", self.a.level, "-b", "1M",
+        sh("mksquashfs", self.root, sfs, "-comp", "zstd", "-Xcompression-level", str(self.a.level), "-b", "1M",
            "-noappend", "-no-progress", "-quiet", "-wildcards",
            "-e", "proc/*", "sys/*", "dev/*", "run/*", "tmp/*", "var/tmp/*", env=self.env)
         # The root tree is not needed to write the ISO; freeing it here lowers
         # peak disk use while xorriso builds the image.
         if not self.a.keep:
             remove_tree(self.root)
-        name = f"andesite-{self.version}{'' if self.desktop else '-' + self.profile}-{self.conf['DISTRO_ARCH']}.iso"
-        out = Path(self.a.output) if self.a.output else BUILD / "images" / name
-        out.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise Error(f"cannot create output directory {out.parent}: {e}") from e
         say(f"writing {out}")
         tmp = out.with_name("." + out.name + ".new")
-        tmp.unlink(missing_ok=True)
+        ctmp = out.with_name("." + out.name + ".sha256.new")
+        sidecar = out.with_name(out.name + ".sha256")
         date = subprocess.run(["date", "-u", "-d", f"@{self.epoch}", "+%Y%m%d%H%M%S00"], capture_output=True, text=True).stdout.strip()
         try:
+            tmp.unlink(missing_ok=True)
+            ctmp.unlink(missing_ok=True)
             sh("xorriso", "-as", "mkisofs", "-quiet", "-iso-level", "3", "-r", "-J", "-joliet-long",
                "-V", self.label, "-A", self.conf["DISTRO_NAME"], "--modification-date=" + date,
                "-b", "boot/grub/bios.img", "-no-emul-boot", "-boot-load-size", "4", "-boot-info-table",
                "--grub2-boot-info", "--grub2-mbr", WORK / "boot_hybrid.img", "--protective-msdos-label",
                "--efi-boot", "boot/grub/efi.img", "-efi-boot-part", "--efi-boot-image",
                "-o", tmp, self.iso, env=self.env)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
+            digest = andesite.sha256_file(tmp)
+            ctmp.write_text(f"{digest}  {out.name}\n")
+            tmp.rename(out)
+            ctmp.rename(sidecar)
+        except BaseException as e:
+            for p in (tmp, ctmp):
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if isinstance(e, OSError):
+                raise Error(f"cannot write {out}: {e}") from e
             raise
-        tmp.rename(out)
-        digest = andesite.sha256_file(out)
-        out.with_name(out.name + ".sha256").write_text(f"{digest}  {out.name}\n")
         say(f"{out} ({out.stat().st_size >> 20} MiB)")
 
     def clean_work(self):
@@ -291,6 +345,7 @@ class Image:
         remove_tree(work)
 
     def build(self):
+        check_output(self.output_path())
         self.clean_work()
         WORK.mkdir(parents=True)
         try:
@@ -316,7 +371,8 @@ def main():
     ap.add_argument("--profile", choices=PROFILE_ORDER,
                     help="what the image has and can install; default: the largest that build/repo has packages for")
     ap.add_argument("--add", action="append", default=[], metavar="PACKAGE", help="one more package (repeatable)")
-    ap.add_argument("--level", default="19", help="zstd level of the root file system (default 19)")
+    ap.add_argument("--level", type=zstd_level, default=19,
+                    help="zstd level 1-22 of the root file system (default 19)")
     ap.add_argument("-o", "--output", help="default: build/images/andesite-VERSION-ARCH.iso")
     ap.add_argument("--keep", action="store_true", help="keep build/work/image")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -329,6 +385,8 @@ def main():
         print("live targets:", *live)
         print("offline packages:", *packages)
         return
+    if a.output:
+        check_output(a.output)
     if os.geteuid() != 0:
         raise Error("image/build must run as root")
     for t in ("xorriso", "mksquashfs", "mkfs.fat", "mcopy"):

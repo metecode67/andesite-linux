@@ -1,4 +1,5 @@
 """End-to-end checks for image/build planning and failure cleanup."""
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -76,6 +77,31 @@ class ImagePlanTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 1)
                 self.assertIn(f"{missing} (for the image)", run.stderr)
                 self.assertFalse(run.stdout)
+
+    def test_invalid_level_and_output_are_rejected_before_building(self):
+        for level in ("0", "23", "fast", "19x"):
+            with self.subTest(level=level):
+                run = self.plan("--level", level)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn("1 to 22", run.stderr)
+        run = self.plan("--level", "22")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("profile: desktop", run.stdout)
+
+        env = dict(os.environ, ANDESITE_BUILD=str(self.build))
+        target = self.build / "a-directory"
+        target.mkdir()
+        run = subprocess.run([TOP / "image/build", "--output", str(target)],
+                             capture_output=True, text=True, env=env)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("is a directory", run.stderr)
+        inside = self.build / "work/image/out.iso"
+        run = subprocess.run([TOP / "image/build", "--output", str(inside)],
+                             capture_output=True, text=True, env=env)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("outside the image work tree", run.stderr)
+        self.assertFalse((self.build / "work").exists())
+        self.assertFalse((self.build / "host").exists())
 
 
 class ImageBuildTests(unittest.TestCase):
@@ -524,6 +550,125 @@ class ImageBuildTests(unittest.TestCase):
                 self.assertEqual(sh.call_args.args[0], "mksquashfs")
                 delete.assert_not_called()
             self.assertTrue((img.root / "keep").exists())
+
+    def test_invalid_output_rejected_before_build_work(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            img = self.image(tmp)
+            work = tmp / "work/image"
+            target = tmp / "out-dir"
+            target.mkdir()
+            img.a.output = str(target)
+            with mock.patch.object(self.mod, "WORK", work), \
+                    mock.patch.object(self.mod.Image, "clean_work") as clean, \
+                    mock.patch.object(self.mod, "sh") as sh, \
+                    mock.patch.object(self.mod, "say"):
+                with self.assertRaisesRegex(self.mod.Error, "is a directory"):
+                    img.build()
+                clean.assert_not_called()
+                sh.assert_not_called()
+
+            img.root.mkdir(parents=True)
+            (img.root / "keep").write_text("root")
+            img.a.output = str(work / "out.iso")
+            with mock.patch.object(self.mod, "WORK", work), \
+                    mock.patch.object(self.mod.Image, "clean_work") as clean, \
+                    mock.patch.object(self.mod, "sh") as sh:
+                with self.assertRaisesRegex(self.mod.Error, "outside the image work tree"):
+                    img.build()
+                clean.assert_not_called()
+                sh.assert_not_called()
+            self.assertTrue((img.root / "keep").exists())
+
+            parent_file = tmp / "a-file"
+            parent_file.write_text("x")
+            img.a.output = str(parent_file / "out.iso")
+            with mock.patch.object(self.mod, "WORK", work), \
+                    mock.patch.object(self.mod.Image, "clean_work") as clean:
+                with self.assertRaisesRegex(self.mod.Error, "not a directory"):
+                    img.build()
+                clean.assert_not_called()
+
+    def test_pack_publishes_iso_and_checksum(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            img = self.image(tmp, keep=True)
+            out = tmp / "out/andesite.iso"
+            img.a.output = str(out)
+            (img.iso / "andesite").mkdir(parents=True)
+            img.root.mkdir(parents=True)
+            def fake_sh(*cmd, **kw):
+                name = Path(str(cmd[0])).name
+                if name == "mksquashfs":
+                    Path(cmd[2]).write_bytes(b"squashfs")
+                elif name == "xorriso":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"new iso")
+                return None
+            with mock.patch.object(self.mod, "sh", fake_sh), \
+                    mock.patch.object(self.mod, "say"), \
+                    mock.patch.object(self.mod, "WORK", tmp / "work/image"):
+                img.pack()
+            self.assertEqual(out.read_bytes(), b"new iso")
+            digest = hashlib.sha256(b"new iso").hexdigest()
+            self.assertEqual(out.with_name("andesite.iso.sha256").read_text(),
+                             f"{digest}  andesite.iso\n")
+            self.assertFalse((tmp / "out/.andesite.iso.new").exists())
+            self.assertFalse((tmp / "out/.andesite.iso.sha256.new").exists())
+
+    def test_pack_rename_failure_removes_staged_outputs(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            img = self.image(tmp, keep=True)
+            out = tmp / "out/andesite.iso"
+            img.a.output = str(out)
+            (img.iso / "andesite").mkdir(parents=True)
+            img.root.mkdir(parents=True)
+            def fake_sh(*cmd, **kw):
+                name = Path(str(cmd[0])).name
+                if name == "mksquashfs":
+                    Path(cmd[2]).write_bytes(b"squashfs")
+                elif name == "xorriso":
+                    out.mkdir()  # The target becomes a directory after validation.
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"iso")
+                return None
+            with mock.patch.object(self.mod, "sh", fake_sh), \
+                    mock.patch.object(self.mod, "say"), \
+                    mock.patch.object(self.mod, "WORK", tmp / "work/image"):
+                with self.assertRaisesRegex(self.mod.Error, "cannot write"):
+                    img.pack()
+            self.assertTrue(out.is_dir())
+            self.assertFalse((tmp / "out/.andesite.iso.new").exists())
+            self.assertFalse((tmp / "out/.andesite.iso.sha256.new").exists())
+            self.assertFalse((tmp / "out/andesite.iso.sha256").exists())
+
+    def test_pack_checksum_failure_keeps_existing_output_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            img = self.image(tmp, keep=True)
+            out = tmp / "out/andesite.iso"
+            img.a.output = str(out)
+            out.parent.mkdir()
+            out.write_bytes(b"old iso")
+            sidecar = out.with_name(out.name + ".sha256")
+            sidecar.write_text("old checksum\n")
+            (img.iso / "andesite").mkdir(parents=True)
+            img.root.mkdir(parents=True)
+            def fake_sh(*cmd, **kw):
+                name = Path(str(cmd[0])).name
+                if name == "mksquashfs":
+                    Path(cmd[2]).write_bytes(b"squashfs")
+                elif name == "xorriso":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"new iso")
+                return None
+            with mock.patch.object(self.mod, "sh", fake_sh), \
+                    mock.patch.object(self.mod, "say"), \
+                    mock.patch.object(self.mod.andesite, "sha256_file", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(self.mod.Error, "cannot write .*disk full"):
+                    img.pack()
+            self.assertEqual(out.read_bytes(), b"old iso")
+            self.assertEqual(sidecar.read_text(), "old checksum\n")
+            self.assertFalse((tmp / "out/.andesite.iso.new").exists())
+            self.assertFalse((tmp / "out/.andesite.iso.sha256.new").exists())
 
     def test_recursive_cleanup_rejects_symlink_ancestors(self):
         with tempfile.TemporaryDirectory() as t:
