@@ -1,6 +1,17 @@
 #include "name-sort.h"
 #include <string.h>
 
+#define NAME_FOLDED_KEY "andesite::name-folded"
+#define NAME_CASE_KEY "andesite::name-case"
+
+/* Let a GFileInfo without the standard::display-name attribute behave like a
+ * missing name instead of GIO's own critical in g_file_info_get_display_name().
+ * The code under test must still fall back to "" without a critical. */
+const char *g_file_info_get_display_name(GFileInfo *info)
+{
+  return g_file_info_get_attribute_string(info, "standard::display-name");
+}
+
 /* The order this replaced, kept to check that caching changed only the speed. */
 static int old_compare(GFileInfo *a, GFileInfo *b)
 {
@@ -84,11 +95,67 @@ static void test_attribute_mask(void)
   g_object_unref(b);
 }
 
+static void test_missing_display_name(void)
+{
+  GFileInfo *missing = g_file_info_new(), *blank = g_file_info_new(), *named = g_file_info_new();
+  g_assert_null(g_file_info_get_display_name(missing));
+  g_file_info_set_display_name(blank, "");
+  g_file_info_set_display_name(named, "alpha");
+  g_assert_cmpint(files_name_compare(missing, named, NULL), <, 0);
+  g_assert_cmpint(files_name_compare(named, missing, NULL), >, 0);
+  g_assert_cmpint(files_name_compare(blank, named, NULL), <, 0);
+  g_assert_cmpint(files_name_compare(missing, blank, NULL), ==, 0);
+  g_object_unref(missing);
+  g_object_unref(blank);
+  g_object_unref(named);
+}
+
+static void test_key_cache_and_lazy_exact_keys(void)
+{
+  GFileInfo *a = g_file_info_new(), *b = g_file_info_new();
+  g_file_info_set_display_name(a, "alpha");
+  g_file_info_set_display_name(b, "beta");
+  g_assert_cmpint(files_name_compare(a, b, NULL), <, 0);
+  gpointer af = g_object_get_data(G_OBJECT(a), NAME_FOLDED_KEY);
+  gpointer bf = g_object_get_data(G_OBJECT(b), NAME_FOLDED_KEY);
+  g_assert_nonnull(af);
+  g_assert_nonnull(bf);
+  g_assert_null(g_object_get_data(G_OBJECT(a), NAME_CASE_KEY));
+  g_assert_null(g_object_get_data(G_OBJECT(b), NAME_CASE_KEY));
+  g_assert_cmpint(files_name_compare(a, b, NULL), <, 0);
+  g_assert_true(g_object_get_data(G_OBJECT(a), NAME_FOLDED_KEY) == af);
+  g_assert_true(g_object_get_data(G_OBJECT(b), NAME_FOLDED_KEY) == bf);
+
+  /* Equal folded keys fall through to the exact case-sensitive keys. */
+  GFileInfo *c = g_file_info_new(), *d = g_file_info_new();
+  g_file_info_set_display_name(c, "readme");
+  g_file_info_set_display_name(d, "README");
+  g_assert_cmpint(files_name_compare(c, d, NULL), ==, old_compare(c, d));
+  gpointer cf = g_object_get_data(G_OBJECT(c), NAME_FOLDED_KEY);
+  gpointer cc = g_object_get_data(G_OBJECT(c), NAME_CASE_KEY);
+  g_assert_nonnull(cf);
+  g_assert_nonnull(cc);
+  g_assert_nonnull(g_object_get_data(G_OBJECT(d), NAME_FOLDED_KEY));
+  g_assert_nonnull(g_object_get_data(G_OBJECT(d), NAME_CASE_KEY));
+  g_assert_cmpint(files_name_compare(c, d, NULL), ==, old_compare(c, d));
+  g_assert_true(g_object_get_data(G_OBJECT(c), NAME_FOLDED_KEY) == cf);
+  g_assert_true(g_object_get_data(G_OBJECT(c), NAME_CASE_KEY) == cc);
+  g_object_unref(a);
+  g_object_unref(b);
+  g_object_unref(c);
+  g_object_unref(d);
+}
+
 int main(int argc, char **argv)
 {
+  /* A missing display name must sort as "", never reach a GLib critical
+   * through g_utf8_casefold/collate_key. */
+  g_log_set_always_fatal((GLogLevelFlags)(G_LOG_LEVEL_ERROR | G_LOG_LEVEL_CRITICAL));
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/name-sort/order", test_matches_old_order);
   g_test_add_func("/name-sort/tie-break", test_tie_break);
   g_test_add_func("/name-sort/attribute-mask", test_attribute_mask);
+  g_test_add_func("/name-sort/missing-display-name", test_missing_display_name);
+  g_test_add_func("/name-sort/key-cache", test_key_cache_and_lazy_exact_keys);
   return g_test_run();
 }
