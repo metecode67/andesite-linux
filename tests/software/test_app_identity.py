@@ -19,6 +19,61 @@ PACKAGE = "debian-fixture-suite"
 ALPHA, ZETA = "Alpha Fixture Suite", "Zeta Fixture Suite"
 
 
+def mock_key(key):
+    # Only send a key to tests/mock/run's own headless compositor, never to an
+    # inherited desktop. The driver can be invoked separately, so check here.
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+    display = os.environ.get("WAYLAND_DISPLAY", "")
+    assert (key in ("Tab", "Return") and os.environ.get("WLR_BACKENDS") == "headless"
+            and runtime.name == "run" and runtime.parent.parent == Path("/tmp")
+            and runtime.parent.name.startswith("andesite-mock.")
+            and display.startswith("wayland-") and Path(display).name == display
+            and (runtime / display).is_socket()
+            and not os.environ.get("WAYLAND_SOCKET")
+            and os.environ.get("DBUS_SESSION_BUS_ADDRESS") == f"unix:path={runtime}/session"
+            and os.environ.get("DBUS_SYSTEM_BUS_ADDRESS") == f"unix:path={runtime}/system"), \
+        "row activation requires the private mock compositor"
+    subprocess.run(["wtype", "-k", key], check=True, timeout=8)
+
+
+def selected_installed_row(nodes):
+    matches = [n for n in nodes if n.role in ("list item", "row")
+               and (ZETA in n.name or any(c.name == ZETA for c in n.walk()))
+               and any(c.name == "Open" and c.role == "button" for c in n.walk())]
+    assert len(matches) <= 1, ("ambiguous installed row", [str(n) for n in matches])
+    return matches[0] if matches else None
+
+
+def activate_installed_row(bus, pid, atspi, row, launches, expected):
+    # A GtkListBoxRow is keyboard-activatable, but GTK's AT-SPI Component
+    # GrabFocus and Action index 0 are not supported for this row. Walk the
+    # actual Tab order, proving focus is on the row itself rather than its
+    # Open button; the latter would launch an app without opening details.
+    target = row.ref
+    tree = bus.tree(pid, seconds=3)
+    focusable = {n.ref for n in tree.walk() if n.has(atspi.FOCUSABLE)}
+    assert target in focusable, "selected installed row is not focusable"
+    visited = set()
+    trail = []
+    while True:
+        nodes = [n for n in tree.walk() if n.has(atspi.SHOWING)]
+        assert any(n.ref == target for n in nodes), "selected installed row disappeared"
+        focused = [n for n in nodes if n.has(atspi.FOCUSED)]
+        state = tuple(n.ref for n in focused)
+        trail.append([(n.role, n.name) for n in focused])
+        assert launches() == expected, "focus traversal must not launch an app"
+        assert len(focused) <= 1, ("ambiguous focused object", trail)
+        if state == (target,):
+            assert focused[0].role in ("list item", "row"), ("wrong focused widget", trail)
+            mock_key("Return")
+            return
+        assert state not in visited and len(visited) <= len(focusable), \
+            ("selected row not reached in the Tab order", trail)
+        visited.add(state)
+        mock_key("Tab")
+        tree = bus.tree(pid, seconds=3)
+
+
 def driver(result):
     sys.path.insert(0, str(TOP / "tests/accessibility"))
     import atspi
@@ -96,15 +151,13 @@ def driver(result):
         while time.monotonic() < end and row is None:
             try:
                 nodes = [n for n in bus.tree(pid, seconds=3).walk() if n.has(atspi.SHOWING)]
-                row = next((n for n in nodes if n.role in ("list item", "row", "button")
-                            and (ZETA in n.name or any(c.name == ZETA for c in n.walk()))
-                            and any(c.name == "Open" and c.role == "button" for c in n.walk())), None)
+                row = selected_installed_row(nodes)
             except (TimeoutError, GLib.Error):
                 pass
             if row is None:
                 time.sleep(0.1)
         assert row is not None, (phase, [str(n) for n in nodes])
-        bus.press(row)
+        activate_installed_row(bus, pid, atspi, row, launches, expected)
         activate(ZETA, "zeta")
         Path(result).write_text(json.dumps({"ok": True, "launches": expected}))
     except Exception as error:
