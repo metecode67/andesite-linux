@@ -104,7 +104,8 @@ mount() {
                 changed-repo) printf 'changed repo' >"$T/live/medium/andesite/repo.marker" ;;
                 extra-file) printf 'extra' >"$T/live/medium/andesite/extra" ;;
                 hidden-extra) printf 'extra' >"$T/live/medium/andesite/.hidden" ;;
-                wrong-mode) command chmod 0600 "$T/live/medium/andesite/repo.marker" ;;
+                # A redirected file can already be 0600 under umask 077, but never executable.
+                wrong-mode) command chmod u+x "$T/live/medium/andesite/repo.marker" ;;
                 fifo-repo)
                     command rm -f "$T/live/medium/andesite/repo.marker"
                     command mkfifo "$T/live/medium/andesite/repo.marker" ;;

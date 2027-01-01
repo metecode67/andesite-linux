@@ -159,27 +159,35 @@ class PackageSlice(unittest.TestCase):
         self.assertTrue(condition.startswith(prefix) and condition.endswith(suffix), condition)
         return condition[len(prefix):-len(suffix)].split(" || ")
 
+    def save_needed(self, terms, *, ready="true", matched="repo-123-2-1",
+                    outcome="success", failed=False, cancelled=False,
+                    key="repo-123", attempt=1):
+        # Model the documented Actions status/string predicates used by the
+        # parsed expression. No action or repository cache is invoked.
+        values = {
+            "failure()": failed,
+            "cancelled()": cancelled,
+            "steps.repo_cache.outcome != 'success'": outcome.casefold() != "success",
+            "steps.plan.outputs.ready != 'true'": ready.casefold() != "true",
+            "!startsWith(steps.repo_cache.outputs.cache-matched-key, format('{0}-', env.KEY))":
+                not matched.casefold().startswith((key + "-").casefold()),
+            "!endsWith(steps.repo_cache.outputs.cache-matched-key, format('-{0}', github.run_attempt))":
+                not matched.casefold().endswith(f"-{attempt}"),
+        }
+        self.assertTrue(set(terms) <= values.keys(), terms)
+        return any(values[term] for term in terms)
+
     def test_save_only_when_needed_for_current_run_handoff(self):
         terms = self.cache_save_condition()
 
-        def save(ready="true", matched="repo-123-2-1", outcome="success",
-                 failed=False, cancelled=False, key="repo-123"):
-            # Model the documented Actions status/string predicates used by
-            # the parsed expression. No action or repository cache is invoked.
-            values = {
-                "failure()": failed,
-                "cancelled()": cancelled,
-                "steps.repo_cache.outcome != 'success'": outcome.casefold() != "success",
-                "steps.plan.outputs.ready != 'true'": ready.casefold() != "true",
-                "!startsWith(steps.repo_cache.outputs.cache-matched-key, format('{0}-', env.KEY))":
-                    not matched.casefold().startswith((key + "-").casefold()),
-            }
-            self.assertTrue(set(terms) <= values.keys(), terms)
-            return any(values[term] for term in terms)
+        def save(**kw):
+            return self.save_needed(terms, **kw)
 
         cases = (
             ("ready-current", {}, False),
-            ("ready-current-earlier-attempt", {"matched": "repo-123-2-7"}, False),
+            ("ready-current-attempt-two", {"matched": "repo-123-2-2", "attempt": 2}, False),
+            ("ready-earlier-attempt", {"matched": "repo-123-2-1", "attempt": 2}, True),
+            ("similar-attempt-number", {"matched": "repo-123-2-12", "attempt": 2}, True),
             ("historic-fallback", {"matched": "repo-122-8-1"}, True),
             ("similar-run-id", {"matched": "repo-1234-8-1"}, True),
             ("no-separator", {"matched": "repo-123"}, True),
@@ -199,7 +207,7 @@ class PackageSlice(unittest.TestCase):
         # Model prefix restores choosing the most recent matching entry.
         # A historical complete cache must first be saved under this run's
         # key; after that the same complete cache serves remaining slices
-        # and the image, including a later attempt under the same run ID.
+        # and the image within this attempt.
         caches = ["repo-122-8-1"]
         saves = []
         for part in range(1, 9):
@@ -210,6 +218,52 @@ class PackageSlice(unittest.TestCase):
                 saves.append(key)
         self.assertEqual(saves, ["repo-123-1-1"])
         self.assertEqual(next(k for k in reversed(caches) if k.startswith("repo-123-")), saves[-1])
+
+    def test_retry_promotes_older_complete_cache_over_newer_partial(self):
+        terms = self.cache_save_condition()
+        self.build_cache()
+        complete = self.build
+        partial = self.root / "partial"
+        shutil.copytree(complete / "repo", partial / "repo")
+        sub, = (partial / "repo").glob("app-data-*.qpk")
+        sub.unlink()
+        self.ready(True)
+        self.ready(False, env=dict(self.env, ANDESITE_BUILD=str(partial)))
+
+        # Model actual cache matching: exact primary key, then primary
+        # prefix, then the ordered restore-key prefixes (newest creation
+        # first within a prefix). A rerun can restore an older complete
+        # part-specific cache even after newer partial saves.
+        caches = [(f"repo-123-{part}-1", partial if part < 8 else complete)
+                  for part in range(1, 9)]
+
+        def restore(primary, fallbacks):
+            for prefix in [primary, *fallbacks]:
+                exact = next((entry for entry in reversed(caches) if entry[0] == prefix), None)
+                if exact is not None:
+                    return exact
+                match = next((entry for entry in reversed(caches) if entry[0].startswith(prefix)), None)
+                if match is not None:
+                    return match
+            self.fail(f"no cache for {primary}")
+
+        # Attempt two: parts 1–7 restore earlier partial part-specific
+        # entries, do not finish within their build budget, and save newer
+        # partial entries. Part 8 restores its older complete cache.
+        for part in range(1, 9):
+            matched, snapshot = restore(f"repo-123-{part}", ["repo-123-", "repo-"])
+            self.assertEqual(matched, f"repo-123-{part}-1")
+            ready = snapshot == complete
+            self.ready(ready, env=dict(self.env, ANDESITE_BUILD=str(snapshot)))
+            if self.save_needed(terms, ready="true" if ready else "false",
+                                matched=matched, attempt=2):
+                caches.append((f"repo-123-{part}-2", snapshot))
+
+        # The image has no part-specific primary match. It must receive
+        # the promoted complete cache, not the latest partial part 7.
+        matched, snapshot = restore("repo-123-image", ["repo-123-"])
+        self.ready(True, env=dict(self.env, ANDESITE_BUILD=str(snapshot)))
+        self.assertEqual(matched, "repo-123-8-2")
 
     def test_unrecognised_mode_fails_closed(self):
         p = subprocess.run(["bash", str(PROBE), "--require"], cwd=TOP, env=self.env,
