@@ -1,4 +1,5 @@
 """Check package releases against real committed PR previews and main pushes."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -49,16 +50,88 @@ class ReleaseGuard(unittest.TestCase):
         self.git("commit", "-qm", "fixture")
         return self.git("rev-parse", "HEAD")
 
-    def guard(self, base=True, status=0):
+    def guard(self, base=True, status=0, env=None):
         args = [sys.executable, "-B", str(self.root / "tools/check-releases")]
         if base:
             args.append(self.base)
-        result = subprocess.run(args, cwd=self.root, text=True, capture_output=True,
+        result = subprocess.run(args, cwd=self.root, env=env, text=True, capture_output=True,
                                 timeout=20)
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, status, output)
         self.assertNotIn("Traceback", output)
         return output
+
+    def wrap_tool(self, name, script):
+        bindir = self.root / "test-bin"
+        bindir.mkdir(exist_ok=True)
+        wrapper = bindir / name
+        wrapper.write_text("#!/bin/sh\nset -eu\n" + script)
+        wrapper.chmod(0o755)
+        tmp = self.root / "scratch"
+        tmp.mkdir(exist_ok=True)
+        return dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"],
+                    REAL_TOOL=shutil.which(name), TMPDIR=str(tmp))
+
+    def test_snapshots_use_one_tree_and_no_staged_archive(self):
+        env = self.wrap_tool("tar", """
+            test -z "$(find "$TMPDIR" -type f -print -quit)" || exit 22
+            echo extract >> "$LOG"
+            exec "$REAL_TOOL" "$@"
+        """)
+        log = self.root / "calls"
+        env["LOG"] = str(log)
+        self.guard(env=env)
+        self.assertEqual(log.read_text().splitlines(), ["extract", "extract"])
+        self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
+
+    def test_archive_and_extractor_failures_are_not_swallowed(self):
+        # A producer can send a complete valid tar, then exit unsuccessfully.
+        env = self.wrap_tool("git", """
+            if [ "$3" = archive ]; then "$REAL_TOOL" "$@"; exit 23; fi
+            exec "$REAL_TOOL" "$@"
+        """)
+        self.assertIn("git archive failed (exit 23)", self.guard(status=1, env=env))
+        self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
+        # A failed producer's empty stream must not add misleading tar errors.
+        env = self.wrap_tool("git", """
+            if [ "$3" = archive ]; then echo "fixture git error" >&2; exit 23; fi
+            exec "$REAL_TOOL" "$@"
+        """)
+        output = self.guard(status=1, env=env)
+        self.assertIn("fixture git error", output)
+        self.assertIn("git archive failed (exit 23)", output)
+        self.assertNotIn("tar:", output)
+        # Leave the real git unwrapped and reject the stream without reading it.
+        (self.root / "test-bin/git").unlink()
+        env = self.wrap_tool("tar", "echo 'fixture tar error' >&2; exit 24\n")
+        output = self.guard(status=1, env=env)
+        self.assertIn("fixture tar error", output)
+        self.assertIn("cannot extract", output)
+        self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
+
+    def test_archive_attributes_are_applied_to_committed_sources(self):
+        self.write(".gitattributes", "src/app/ignored export-ignore\nsrc/config export-subst\n")
+        self.write("src/app/ignored", "old")
+        self.write("src/config", "$Format:%H$\n")
+        self.base = self.commit()
+        self.write("src/app/ignored", "new")
+        self.commit()
+        # The ignored bytes do not change app, but the expanded commit ID changes config.
+        output = self.guard(status=1)
+        self.assertNotIn("app:", output)
+        self.assertIn("config: 1.0-7 -> 1.0-7", output)
+
+    def test_archive_preserves_link_targets_and_executable_bits(self):
+        link = self.root / "src/app/link"
+        link.symlink_to("data")
+        self.base = self.commit()
+        link.unlink()
+        link.symlink_to("other")  # targets have identical bytes
+        (self.root / "src/config").chmod(0o755)
+        self.commit()
+        output = self.guard(status=1)
+        self.assertIn("app: 1.0-7 -> 1.0-7", output)
+        self.assertIn("config: 1.0-7 -> 1.0-7", output)
 
     def test_unrelated_docs_and_untracked_output(self):
         self.write("docs/notes.md", "unrelated")

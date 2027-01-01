@@ -6,6 +6,8 @@ An explicit base commit is useful when checking a local branch.
 """
 import argparse
 from pathlib import Path
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,17 +24,29 @@ def git(*args):
         raise andesite.Error(f"git {args[0]} failed (exit {e.returncode})") from None
 
 
-def snapshot(commit, root):
-    """Read committed files only; untracked build output is not a recipe input."""
-    root.mkdir()
-    # git archive is small here and avoids changing the caller's worktree.
-    archive = root.parent / (root.name + ".tar")
-    git("archive", "--format=tar", "-o", str(archive), commit)
-    try:
-        subprocess.run(["tar", "-xf", str(archive), "-C", str(root)], check=True)
-    except subprocess.CalledProcessError:
-        raise andesite.Error(f"cannot extract {commit}") from None
-    archive.unlink()
+def snapshot(commit):
+    """Only the version/hash table survives until the next comparison tree."""
+    with tempfile.TemporaryDirectory(prefix="andesite-release-") as tmp:
+        return read_snapshot(commit, Path(tmp))
+
+
+def read_snapshot(commit, root):
+    """Read committed files only, without staging the complete tar on disk."""
+    cmd = ["git", "-C", str(andesite.TOP), "archive", "--format=tar", commit]
+    # If git itself fails there was never an archive to check. Keep tar's
+    # secondary diagnostics out of that failure without buffering them in RAM.
+    with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(cmd, stdout=subprocess.PIPE) as archive:
+        with archive.stdout:
+            extract = subprocess.run(["tar", "-xf", "-", "-C", str(root)], stdin=archive.stdout,
+                                     stderr=diagnostics)
+        # Close our pipe end before waiting: tar can fail before reading everything.
+        status = archive.wait()
+        if status and not (extract.returncode and status == -signal.SIGPIPE):
+            raise andesite.Error(f"git archive failed (exit {status})")
+        diagnostics.seek(0)
+        shutil.copyfileobj(diagnostics, sys.stderr.buffer)
+        if extract.returncode:
+            raise andesite.Error(f"cannot extract {commit}")
 
     # Use the same current Recipe loader/hash on both trees. A change to the
     # implementation of recipe hashing must not mark every package changed.
@@ -64,9 +78,8 @@ def main():
         base = parents[1]
     else:
         base = git("rev-parse", "--verify", "--end-of-options", args.base + "^{commit}")
-    with tempfile.TemporaryDirectory(prefix="andesite-release-") as tmp:
-        before = snapshot(base, Path(tmp) / "base")
-        after = snapshot(head, Path(tmp) / "head")
+    before = snapshot(base)
+    after = snapshot(head)
 
     errors = 0
     for name in sorted(before.keys() & after.keys()):
