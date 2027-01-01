@@ -1,76 +1,153 @@
-/* The decoder and scaler run without a display. Exercise cancellation before a
- * deferred raster allocation and before any obsolete scale rows are written. */
+/* The decoder and scaler run without a display. Observe the actual decoder
+ * API calls, cancelling just before closing a TIFF's buffered stream. */
+#include "andesite.h"
+#include <glib/gstdio.h>
+
+typedef struct {
+  GCancellable *cancel_at_close;
+  guint closes, zero_size_hints, prepared;
+} DecodeObservation;
+
+/* Set by the test around one synchronous worker invocation. Interpose only
+ * viewer.c's own calls and always delegate to the actual library. */
+static DecodeObservation *observation;
+
+static void prepared(GdkPixbufLoader *loader, DecodeObservation *o) { o->prepared++; }
+
+static void observe_set_size(GdkPixbufLoader *loader, int width, int height)
+{
+  if (observation && width == 0 && height == 0)
+    observation->zero_size_hints++;
+  gdk_pixbuf_loader_set_size(loader, width, height);
+}
+
+static gboolean observe_close(GdkPixbufLoader *loader, GError **error)
+{
+  if (observation) {
+    observation->closes++;
+    g_signal_connect(loader, "area-prepared", G_CALLBACK(prepared), observation);
+    if (observation->cancel_at_close)
+      g_cancellable_cancel(observation->cancel_at_close);
+  }
+  return gdk_pixbuf_loader_close(loader, error);
+}
+
+#define gdk_pixbuf_loader_set_size observe_set_size
+#define gdk_pixbuf_loader_close observe_close
 #define main viewer_main
 #include "viewer.c"
 #undef main
+#undef gdk_pixbuf_loader_close
+#undef gdk_pixbuf_loader_set_size
 
-static GdkPixbufLoader *tiff_loader(void)
+static char *make_tiff(const char *dir)
 {
   /* A synthetic 2x3 RGB TIFF, with all six pixels (10, 20, 30).
-   * Its incremental loader does not allocate a raster until close. */
+   * Both native TIFF and Glycin buffer it until close. */
   static const char image[] =
     "SUkqAAgAAAAKAAABBAABAAAAAgAAAAEBBAABAAAAAwAAAAIBAwADAAAAhgAAAAMBAwABAAAAAQAAAAYBAwABAAAAAgAAABEB"
     "BAABAAAAjAAAABUBAwABAAAAAwAAABYBBAABAAAAAwAAABcBBAABAAAAEgAAABwBAwABAAAAAQAAAAAAAAAIAAgACAAKFB4K"
     "FB4KFB4KFB4KFB4KFB4=";
-  g_autoptr(GError) error = NULL;
-  GdkPixbufLoader *loader = gdk_pixbuf_loader_new_with_type("tiff", &error);
-  if (!loader) {
-    g_assert_error(error, GDK_PIXBUF_ERROR, GDK_PIXBUF_ERROR_UNKNOWN_TYPE);
-    g_test_skip("TIFF loader not installed on the development host");
-    return NULL;
-  }
   gsize size;
   g_autofree guchar *bytes = g_base64_decode(image, &size);
-  g_assert_true(gdk_pixbuf_loader_write(loader, bytes, size, &error));
-  g_assert_no_error(error);
-  g_assert_null(gdk_pixbuf_loader_get_pixbuf(loader));
-  return loader;
+  char *path = g_build_filename(dir, "late.tiff", NULL);
+  g_assert_true(g_file_set_contents(path, (const char *)bytes, size, NULL));
+  return path;
 }
 
-static void prepared(GdkPixbufLoader *loader, guint *count) { (*count)++; }
+static void assert_cancelled_decode(DecodeObservation *o)
+{
+  g_assert_cmpuint(o->closes, ==, 1);
+  g_assert_cmpuint(o->zero_size_hints, ==, 1);
+  /* Native TIFF honours the documented zero-size hint and avoids allocating
+   * the raster. Glycin (including Ubuntu's CI build) still prepares a frame.
+   * Cancellation must discard the result regardless of the decoder. */
+  g_test_message("Cancelled TIFF raster preparations: %u (backend-dependent)", o->prepared);
+}
 
 static void test_tiff_late_cancel(void)
 {
-  g_autoptr(GdkPixbufLoader) loader = tiff_loader();
-  if (!loader)
-    return;
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-load-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = make_tiff(dir);
+  g_autoptr(GFile) file = g_file_new_for_path(path);
   g_autoptr(GCancellable) cancel = g_cancellable_new();
-  g_signal_connect(loader, "size-prepared", G_CALLBACK(cancel_before_pixels), cancel);
-  guint count = 0;
-  g_signal_connect(loader, "area-prepared", G_CALLBACK(prepared), &count);
-  /* Simulate a new picture arriving after the previous TIFF was read but
-   * before its close has allocated the raster. Closing is still required. */
-  g_cancellable_cancel(cancel);
-  gdk_pixbuf_loader_close(loader, NULL);
-  g_assert_cmpuint(count, ==, 0);
-  g_assert_null(gdk_pixbuf_loader_get_pixbuf(loader));
+  DecodeObservation o = { .cancel_at_close = cancel };
+  g_autoptr(GError) error = NULL;
+  Loaded partial = {0};
+
+  observation = &o;
+  gboolean ok = load_with_loader(file, path, &partial, &error, cancel);
+  observation = NULL;
+  g_assert_false(ok);
+  g_assert_true(g_cancellable_is_cancelled(cancel));
+  g_assert_nonnull(error);
+  g_assert_null(partial.texture);
+  g_assert_null(partial.animation);
+  assert_cancelled_decode(&o);
+
+  /* Also test the worker's actual cancellation result. Disable GTask's
+   * automatic masking of a successful result so it cannot hide a mistake
+   * in load_thread's own cancellation/fallback handling. */
+  g_clear_error(&error);
+  g_clear_object(&cancel);
+  cancel = g_cancellable_new();
+  o = (DecodeObservation){ .cancel_at_close = cancel };
+  g_autoptr(GTask) task = g_task_new(NULL, cancel, NULL, NULL);
+  g_task_set_check_cancellable(task, FALSE);
+  g_task_set_task_data(task, g_object_ref(file), g_object_unref);
+  observation = &o;
+  g_task_run_in_thread_sync(task, load_thread);
+  observation = NULL;
+  g_assert_null(g_task_propagate_pointer(task, &error));
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  assert_cancelled_decode(&o);
+
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 static void test_tiff_active(void)
 {
-  g_autoptr(GdkPixbufLoader) loader = tiff_loader();
-  if (!loader)
-    return;
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-load-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = make_tiff(dir);
+  g_autoptr(GFile) file = g_file_new_for_path(path);
   g_autoptr(GCancellable) cancel = g_cancellable_new();
-  g_signal_connect(loader, "size-prepared", G_CALLBACK(cancel_before_pixels), cancel);
-  guint count = 0;
-  g_signal_connect(loader, "area-prepared", G_CALLBACK(prepared), &count);
+  DecodeObservation o = {0};
   g_autoptr(GError) error = NULL;
-  g_assert_true(gdk_pixbuf_loader_close(loader, &error));
+  Loaded l = {0};
+
+  observation = &o;
+  gboolean ok = load_with_loader(file, path, &l, &error, cancel);
+  observation = NULL;
+  g_assert_true(ok);
   g_assert_no_error(error);
-  GdkPixbuf *pix = gdk_pixbuf_loader_get_pixbuf(loader);
-  g_assert_nonnull(pix);
-  g_assert_cmpuint(count, ==, 1);
-  g_assert_cmpint(gdk_pixbuf_get_width(pix), ==, 2);
-  g_assert_cmpint(gdk_pixbuf_get_height(pix), ==, 3);
+  g_assert_cmpuint(o.closes, ==, 1);
+  g_assert_cmpuint(o.zero_size_hints, ==, 0);
+  g_assert_cmpuint(o.prepared, ==, 1);
+  g_assert_nonnull(l.texture);
+  g_assert_null(l.animation);
+  g_assert_cmpint(gdk_texture_get_width(l.texture), ==, 2);
+  g_assert_cmpint(gdk_texture_get_height(l.texture), ==, 3);
+  g_autoptr(GdkTextureDownloader) downloader = gdk_texture_downloader_new(l.texture);
+  gdk_texture_downloader_set_format(downloader, GDK_MEMORY_R8G8B8A8);
+  gsize stride;
+  g_autoptr(GBytes) pixels = gdk_texture_downloader_download_bytes(downloader, &stride);
+  gsize size;
+  const guchar *data = g_bytes_get_data(pixels, &size);
+  g_assert_cmpuint(size, >=, 2 * stride + 8);
   for (int y = 0; y < 3; y++)
     for (int x = 0; x < 2; x++) {
-      const guchar *p = gdk_pixbuf_read_pixels(pix) + y * gdk_pixbuf_get_rowstride(pix) +
-                        x * gdk_pixbuf_get_n_channels(pix);
-      g_assert_cmpint(p[0], ==, 10);
-      g_assert_cmpint(p[1], ==, 20);
-      g_assert_cmpint(p[2], ==, 30);
+      const guchar *pixel = data + y * stride + x * 4;
+      g_assert_cmpint(pixel[0], ==, 10);
+      g_assert_cmpint(pixel[1], ==, 20);
+      g_assert_cmpint(pixel[2], ==, 30);
+      g_assert_cmpint(pixel[3], ==, 255);
     }
+  g_clear_object(&l.texture);
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 static void test_cancelled_scale_rows(void)
