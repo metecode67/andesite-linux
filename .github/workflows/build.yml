@@ -171,14 +171,16 @@ jobs:
           [ $rc = 0 ] || [ $rc = 3 ] || exit $rc
       - if: always()
         run: sudo chown -R "$USER" build/repo build/logs
-      # A verified complete repository restored from this run already has a
-      # key the next slice and image can restore. Save incomplete/failing
-      # slices and the first ready slice restored from an older run as before.
+      # A verified complete repository restored in this attempt already has
+      # a key the next slice and image can restore. Promote a ready cache from
+      # an earlier attempt: a newer partial cache may otherwise outrank it
+      # when the image restores by the run-wide prefix. Keep failure saves.
       - if: >-
           ${{ always() &&
               (failure() || cancelled() || steps.repo_cache.outcome != 'success' ||
                steps.plan.outputs.ready != 'true' ||
-               !startsWith(steps.repo_cache.outputs.cache-matched-key, format('{0}-', env.KEY))) }}
+               !startsWith(steps.repo_cache.outputs.cache-matched-key, format('{0}-', env.KEY)) ||
+               !endsWith(steps.repo_cache.outputs.cache-matched-key, format('-{0}', github.run_attempt))) }}
         uses: actions/cache/save@v6
         with:
           path: build/repo
