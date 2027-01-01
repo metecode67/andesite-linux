@@ -26,18 +26,28 @@ if [ -z "$d" ]; then
 	exit 0
 fi
 
-max=$(cat "$d/max_brightness" 2>/dev/null) || max=
-now=$(cat "$d/brightness" 2>/dev/null) || now=
-case $max in
-''|*[!0-9]*|0)
+# Read the two decimal sysfs attributes in this shell, not in a child per file.
+read_number() {
+	value=
+	IFS= read -r value || [ -n "$value" ] || return 1
+	case $value in ''|*[!0-9]*) return 1 ;; esac
+	# Never act on just the first line of a malformed value.
+	while IFS= read -r extra || [ -n "$extra" ]; do
+		[ -z "$extra" ] || return 1
+	done
+	return 0
+}
+
+if ! read_number 2>/dev/null <"$d/max_brightness" || [ "$value" = 0 ]; then
 	notify-send -a desktop-level -r 9101 "Cannot read the backlight settings"
-	exit 1 ;;
-esac
-case $now in
-''|*[!0-9]*)
+	exit 1
+fi
+max=$value
+if ! read_number 2>/dev/null <"$d/brightness"; then
 	notify-send -a desktop-level -r 9101 "Cannot read the brightness"
-	exit 1 ;;
-esac
+	exit 1
+fi
+now=$value
 
 step=$((max / 20)); [ "$step" -gt 0 ] || step=1
 case $action in

@@ -147,10 +147,27 @@ static guint cpu_profiles(GPtrArray *paths, const char *target, const char **now
 		g_autofree char *path = g_strconcat(dir, "/" EPP, NULL);
 		g_autofree char *choicepath = g_strconcat(dir, "/" EPP_CHOICES, NULL);
 		g_autofree char *cur = read_text(path), *choices = read_text(choicepath);
+		gboolean performance_only = FALSE;
+		if (cur && choices) {
+			g_autofree char *driverpath = g_strconcat(dir, "/scaling_driver", NULL);
+			g_autofree char *driver = read_text(driverpath);
+			/* Active intel_pstate advertises all EPP strings even when its
+			 * performance governor rejects every nonzero hint (EBUSY).
+			 * Do not change governors, and do not apply this restriction
+			 * to the passive intel_cpufreq driver or other EPP drivers.
+			 * An unreadable active-mode governor is not known to allow
+			 * nonzero hints either. */
+			if (!g_strcmp0(driver, "intel_pstate")) {
+				g_autofree char *governorpath = g_strconcat(dir, "/scaling_governor", NULL);
+				g_autofree char *governor = read_text(governorpath);
+				performance_only = g_strcmp0(governor, "powersave") != 0;
+			}
+		}
 		const char *mode = "";
 		guint supported = 0;
 		for (gsize i = 0; cur && choices && i < G_N_ELEMENTS(profiles); i++) {
-			if (!has_word(choices, profiles[i].epp))
+			if ((performance_only && strcmp(profiles[i].epp, "performance")) ||
+			    !has_word(choices, profiles[i].epp))
 				continue;
 			supported |= 1u << i;
 			if (!strcmp(cur, profiles[i].epp))

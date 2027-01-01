@@ -67,9 +67,10 @@ def driver(result):
             except TimeoutError:
                 nodes = []
             names = [n.name for n in nodes if n.name]
-            if nodes and all(any(w in n for n in names) for w in wanted):
+            match = next((n for n in nodes if wanted[-1] in n.name and role in (None, n.role)), None)
+            if match is not None and all(any(w in n for n in names) for w in wanted):
                 steps.append(wanted[-1])
-                return next(n for n in nodes if wanted[-1] in n.name and role in (None, n.role))
+                return match
             time.sleep(0.15)
         raise AssertionError(f"{wanted} did not appear; there is {names}")
 
@@ -83,14 +84,17 @@ def driver(result):
         software("--details", "debian-harbor")
         bus.press(see("From Debian 13", "Other Packages It Needs", "Install", role="button"))
         see("Cancel", role="button")
+        # Let the preceding mock job settle before opening another page.
+        see("From Debian 13", "Install", role="button")
         software("--details", "debian-broken")
         node = see("This program cannot be installed", "broken needs systemd")
         assert node is not None
         software(str(state / "Sail.AppImage"))
         button = see("Only open programs you trust", "It needs libraries that are not here yet", "Add to Start", role="button")
-        (state / "runtime").touch()  # the mock daemon installs the libraries, and the page goes on
+        assert not (state / "runtime").exists()
         bus.press(button)
         see("Sail", "Remove", role="button", seconds=20)
+        assert (state / "runtime").exists()  # set by successful mock runtime installation
         assert (state / "added").exists()
         assert (state / "adds").read_text() == "x\n"  # once, although the page was read again in between
         software("--installed")
@@ -117,6 +121,7 @@ def main():
         (temp / "Sail.AppImage").write_bytes(b"test fixture\n")
         result = temp / "result"
         env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", STATE=str(temp), MOCK_LIVE="1", NO_AT_BRIDGE="0",
+                   MOCK_APPIMAGE_RUNTIME_MARKER=str(temp / "runtime"),
                    SHELL_CMD=f"{sys.executable} -B {Path(__file__).resolve()} --driver {result}")
         run = subprocess.run([str(TOP / "tests/mock/run"), str(build), str(build / "software/andesite-software")],
                              cwd=TOP, env=env, text=True, capture_output=True, timeout=120)

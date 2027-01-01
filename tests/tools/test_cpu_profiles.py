@@ -53,6 +53,17 @@ static gboolean write_sysfs(const char *path, const char *value, GError **error)
     ++writes;
     if (rejected && !strcmp(rejected, path))
         return FALSE;
+    /* Model the active Intel driver's EBUSY rule: the advertised list itself
+     * is not sufficient to assume a nonzero EPP write can succeed. */
+    if (g_str_has_suffix(path, "/energy_performance_preference")) {
+        g_autofree char *dir = g_path_get_dirname(path);
+        g_autofree char *driverpath = g_strconcat(dir, "/scaling_driver", NULL);
+        g_autofree char *governorpath = g_strconcat(dir, "/scaling_governor", NULL);
+        g_autofree char *driver = read_text(driverpath), *governor = read_text(governorpath);
+        if (!g_strcmp0(driver, "intel_pstate") && !g_strcmp0(governor, "performance") &&
+            strcmp(value, "performance"))
+            return FALSE;
+    }
     g_autofree char *old = read_text(path);
     if (!old)
         return FALSE;
@@ -163,6 +174,37 @@ int main(int argc, char **argv)
         rejected = NULL;
         g_assert_cmpint(select_mode("performance"), ==, -1);
         check_profile("performance", 3, TRUE);
+    } else if (!strcmp(argv[2], "active-intel") ||
+               !strcmp(argv[2], "passive-intel") ||
+               !strcmp(argv[2], "intel-powersave") ||
+               !strcmp(argv[2], "intel-unknown-governor")) {
+        gboolean passive = !strcmp(argv[2], "passive-intel");
+        gboolean powersave = !strcmp(argv[2], "intel-powersave");
+        gboolean unknown = !strcmp(argv[2], "intel-unknown-governor");
+        const char *driver = passive ? "intel_cpufreq" : "intel_pstate";
+        policy("policy0", "0", "performance", MODES);
+        policy("policy4", "4", "performance", MODES);
+        put(ROOT "policy0/scaling_driver", driver);
+        put(ROOT "policy4/scaling_driver", driver);
+        if (!unknown)
+            put(ROOT "policy0/scaling_governor", powersave ? "powersave" : "performance");
+        put(ROOT "policy4/scaling_governor", "powersave");
+        refresh_profile();
+        check_profile("performance", passive || powersave ? 3 : 1, TRUE);
+        if (passive || powersave) {
+            g_assert_cmpint(select_mode("power-saver"), ==, -1);
+            check_profile("power-saver", 3, TRUE);
+            check_value(ROOT "policy0" PREF, "power");
+            check_value(ROOT "policy4" PREF, "power");
+            g_assert_cmpuint(writes, ==, 2);
+        } else {
+            g_assert_cmpint(select_mode("power-saver"), ==, ERR_UNAVAILABLE);
+            g_assert_cmpuint(writes, ==, 0);
+            check_value(ROOT "policy0" PREF, "performance");
+            check_value(ROOT "policy4" PREF, "performance");
+        }
+        check_value(ROOT "policy0/scaling_governor", unknown ? NULL : powersave ? "powersave" : "performance");
+        check_value(ROOT "policy4/scaling_governor", "powersave");
     } else if (!strcmp(argv[2], "missing")) {
         policy("policy0", "0", "power", MODES);
         policy("policy4", "4", NULL, NULL);
@@ -218,7 +260,8 @@ class CpuProfiles(unittest.TestCase):
             cls.tmp.cleanup()
 
     def test_policy_modes(self):
-        for case in ("nonzero", "mixed", "unsupported", "failed-write", "missing", "firmware", "default"):
+        for case in ("nonzero", "mixed", "unsupported", "failed-write", "missing", "firmware", "default",
+                     "active-intel", "passive-intel", "intel-powersave", "intel-unknown-governor"):
             with self.subTest(case=case), tempfile.TemporaryDirectory(dir=self.tmp.name) as root:
                 result = subprocess.run([str(self.binary), root, case], capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
