@@ -129,8 +129,12 @@ since then. The others:
 * BleachBit and GParted start through `pkexec`, which Andesite does not have.
 * SuperTux looks for its files in the wrong place, and Yakuake crashes without Plasma.
 * Flameshot only has an icon in the tray, which the taskbar does not show.
-* GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
-  a graphics card or a system service that the test does not have. They were not tried elsewhere.
+* GNOME Disks found no UDisks, EasyEffects found no PipeWire, and Frozen Bubble and Extreme Tux
+  Racer found no sound. Warzone 2100 stopped in its start script (`bwrap: execvp /sys`).
+* GNU Radio opened a window once, then crashed; the reason is not known.
+
+These are observations from the survey, not from a normally started system with its services,
+sound and graphics. None of these entries establishes that the program works on that system.
 
 Programs from their projects' own pages were tried too: of 11 `.deb` files and 5 AppImages, all but
 Cura opened (it needs OpenGL through X11, which the test does not have). Those made with Electron go
