@@ -31,13 +31,20 @@ On Debian 13, 242 of 253 programs opened, all 11 `.deb` files and 4 of 5 AppImag
 
 ## Tests
 
+Follow the [disposable test VM requirements](foreign.md#tests) before using either
+of the privileged `ROOT` commands below. Run only inside a disposable test VM;
+they change an expendable unpacked root and start real foreign programs. Never
+use `/`, a live or personal root, or shared/mounted host storage. Treat these as
+smoke tests, not native hardware or full app compatibility evidence; do not
+weaken normal trust or sandbox settings.
+
 ```sh
 make test-debian                          # no network, no root
 python3 -B tests/debian/test_NAME.py      # a new test file of your piece
 tests/quarry/run.sh Foreign               # what Quarry refuses
 # As root, on an unpacked Andesite (docs/building.md), with the network. Both need #524:
-tests/debian/survey.sh ROOT LIST          # installs the programs of a list; does each open a window?
-tests/debian/trial.sh ROOT                # the whole way: install, start, verify, remove
+bash tests/debian/survey.sh ROOT LIST     # installs the programs of a list; does each open a window?
+bash tests/debian/trial.sh ROOT           # the whole way: install, start, verify, remove
 ```
 
 A line of a list is `package`, or `package: command`. A command that begins with `sh` needs no window.
