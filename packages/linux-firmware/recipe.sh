@@ -1,6 +1,6 @@
 name=linux-firmware
 version=20261224
-release=6
+release=7
 summary="Firmware for wireless, Bluetooth, network, sound and storage devices"
 url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
 license="custom: redistributable, see WHENCE"
@@ -58,7 +58,7 @@ class() {
 }
 
 package() {
-	local fw="$PKG/usr/lib/firmware" kind path target f c work="$SRC/list"
+	local fw="$PKG/usr/lib/firmware" kind path target resolved suffix f c work="$SRC/list"
 	mkdir -p "$fw"
 	: >"$work"
 	# WHENCE describes every file: "File: name", "RawFile: name" and
@@ -69,14 +69,18 @@ package() {
 	while IFS=$'\t' read -r kind path; do
 		if [ "$kind" = Link ]; then
 			target=${path#* -> } path=${path%% -> *}
-			[ "$(class "$(resolve_link "$path" "$target")")" != skip ] || continue
+			resolved=$(resolve_link "$path" "$target")
+			[ "$(class "$resolved")" != skip ] || continue
 		fi
 		c=$(class "$path")
 		[ "$c" != skip ] || continue
 		[ "$kind" = Link ] || [ -f "$path" ] || continue
 		mkdir -p "$fw/$(dirname "$path")"
 		case $kind in
-		Link)	ln -sf "$target.zst" "$fw/$path.zst" ;;
+		Link)	# Only the payload files are compressed, not their directories.
+			suffix=.zst
+			[ ! -d "$resolved" ] || suffix=
+			ln -sf "$target$suffix" "$fw/$path$suffix" ;;
 		RawFile) install -m 644 "$path" "$fw/$path" ;;
 		File)	case $path in
 			amd-ucode/*) install -m 644 "$path" "$fw/$path" ;;

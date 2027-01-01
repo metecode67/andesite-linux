@@ -80,6 +80,37 @@ class Firmware(unittest.TestCase):
                         subprocess.check_output(["zstd", "-qdc", str(link.resolve(strict=True))]),
                         source.read_bytes())
 
+    def test_nvidia_directory_aliases_are_not_compressed_names(self):
+        # WHENCE has aliases for a whole chipset or only its gsp/ directory.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src, pkg, subpkg = (root / p for p in ("src", "pkg", "nvidia"))
+            paths = {
+                "nvidia/ga104/gsp": ("../ga102/gsp", "booter_load-535.113.01.bin"),
+                "nvidia/ad103": ("ad102", "gsp/booter_load-535.113.01.bin"),
+            }
+            lines = []
+            for link, (target, child) in paths.items():
+                payload = ((src / link).parent / target / child).resolve()
+                payload.parent.mkdir(parents=True, exist_ok=True)
+                payload.write_bytes(link.encode())
+                lines.extend([f"File: {payload.relative_to(src)}", f"Link: {link} -> {target}"])
+            (src / "WHENCE").write_text("\n".join(lines) + "\n")
+            (src / "LICENSE").touch()
+            (src / "LICENSES").mkdir()
+            (src / "LICENSES/fixture").touch()
+            env = dict(os.environ, SRC=str(src), PKG=str(pkg), SUBPKG=str(subpkg), JOBS="2")
+            subprocess.run(["bash", "-ec", '. "$1"; package; package_linux_firmware_nvidia',
+                            "firmware", str(RECIPE)], env=env, cwd=src, check=True, timeout=15)
+            for link, (target, child) in paths.items():
+                with self.subTest(link=link):
+                    alias = subpkg / "usr/lib/firmware" / link
+                    self.assertTrue(alias.is_symlink())
+                    self.assertEqual(os.readlink(alias), target)
+                    self.assertFalse(os.path.lexists(str(alias) + ".zst"))
+                    self.assertEqual(subprocess.check_output(["zstd", "-qdc", alias / (child + ".zst")]),
+                                     link.encode())
+
     def test_oem_sensor_hub_aliases_survive_split(self):
         # WHENCE 20261224: the kernel requests intel/ish/... names, but the
         # actual ThinkPad and Dell payloads live in separate vendor trees.
