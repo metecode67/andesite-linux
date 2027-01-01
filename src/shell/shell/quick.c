@@ -1,5 +1,6 @@
 /* Quick settings: switches, sound, brightness, Wi-Fi and output lists. */
 #include "shell.h"
+#include "quick-grid.h"
 
 static Panel *panel;
 static GtkWidget *stack, *grid;
@@ -178,17 +179,7 @@ static void on_saver(GtkToggleButton *b, gpointer data)
 static void arrange(void)
 {
     GtkWidget *all[] = { wifi_tile, wired_tile, dark_tile, night_tile, dnd_tile, saver_tile };
-    int n = 0;
-    for (gsize i = 0; i < G_N_ELEMENTS(all); i++) {
-        g_object_ref(all[i]);
-        if (gtk_widget_get_parent(all[i]))
-            gtk_grid_remove(GTK_GRID(grid), all[i]);
-        if (gtk_widget_get_visible(all[i])) {
-            gtk_grid_attach(GTK_GRID(grid), all[i], n % 2, n / 2, 1, 1);
-            n++;
-        }
-        g_object_unref(all[i]);
-    }
+    quick_arrange_tiles(GTK_GRID(grid), all, G_N_ELEMENTS(all));
 }
 
 static void update_settings(void)
@@ -568,7 +559,7 @@ static void on_opened(gpointer p)
     leave_wifi();
     gtk_stack_set_visible_child_name(GTK_STACK(stack), "main");
     GtkWidget *first = gtk_grid_get_child_at(GTK_GRID(grid), 0, 0);
-    if (first)
+    if (first && gtk_widget_get_visible(first))
         gtk_widget_grab_focus(tile_of(first)->toggle);
 }
 
