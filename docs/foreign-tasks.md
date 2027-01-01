@@ -36,8 +36,8 @@ make test-debian                          # no network, no root
 python3 -B tests/debian/test_NAME.py      # a new test file of your piece
 tests/quarry/run.sh Foreign               # what Quarry refuses
 # As root, on an unpacked Andesite (docs/building.md), with the network. Both need #524:
-tests/debian/survey.sh ROOT LIST          # installs the programs of a list; does each open a window?
-tests/debian/trial.sh ROOT                # the whole way: install, start, verify, remove
+bash tests/debian/survey.sh ROOT LIST     # installs the programs of a list; does each open a window?
+bash tests/debian/trial.sh ROOT           # the whole way: install, start, verify, remove
 ```
 
 A line of a list is `package`, or `package: command`. A command that begins with `sh` needs no window.
