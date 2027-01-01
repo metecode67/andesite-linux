@@ -29,5 +29,12 @@ if webkit.found() and sqlite.found()
          args: ['python3', meson.current_source_dir() / 'test-open-file.py', browser_exe],
          env: ['GSETTINGS_SCHEMA_DIR=' + (meson.project_build_root() / 'data')],
          timeout: 60)
+    library_test = executable('test-library', 'test-library.c', 'address.c', 'library.c', 'store.c', 'tab.c',
+      include_directories: include_directories('../lib'),
+      dependencies: [gio, gtk, adw, webkit, sqlite],
+      link_args: ['-Wl,--wrap=store_bookmarks'])
+    test('browser library load', test_session, args: [library_test],
+      env: ['G_DEBUG=fatal-criticals', 'GSETTINGS_SCHEMA_DIR=' + (meson.project_build_root() / 'data')],
+      timeout: 60)
   endif
 endif

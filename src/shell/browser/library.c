@@ -1,12 +1,17 @@
 /* History and bookmarks in one dialog. */
 #include "browser.h"
 
+#define ROW_BATCH_US 4000
+#define ROW_BATCH_MAX 10
+
 typedef struct {
     BrowserWindow *window;
     AdwDialog *dialog;
     GtkWidget *stack, *entry, *lists[2];
     GCancellable *search_cancel[2];
     guint search_generation[2];
+    GPtrArray *pending_rows[2];
+    guint next_row[2], row_idle[2];
     gboolean closed;
 } Library;
 
@@ -106,29 +111,73 @@ static void header(GtkListBoxRow *row, GtkListBoxRow *before, gpointer data)
     gtk_list_box_row_set_header(row, label);
 }
 
+static void stop_rows(Library *l, int which)
+{
+    g_clear_handle_id(&l->row_idle[which], g_source_remove);
+    g_clear_pointer(&l->pending_rows[which], g_ptr_array_unref);
+    l->next_row[which] = 0;
+}
+
+static void add_row(Library *l, int which, Entry *e)
+{
+    GtkWidget *row = adw_action_row_new(), *remove = gtk_button_new_from_icon_name("user-trash-symbolic");
+    g_autofree char *shown = address_for_display(e->uri);
+    adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), *e->title ? e->title : shown);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), shown);
+    adw_action_row_set_title_lines(ADW_ACTION_ROW(row), 1);
+    adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(row), 1);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+    gtk_widget_add_css_class(remove, "flat");
+    gtk_widget_set_valign(remove, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(remove, "Remove");
+    g_signal_connect(remove, "clicked", G_CALLBACK(on_remove), l);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), remove);
+    g_object_set_data_full(G_OBJECT(row), "uri", g_strdup(e->uri), g_free);
+    if (!which)
+        g_object_set_data_full(G_OBJECT(row), "day", day(e->time), g_free);
+    gtk_list_box_append(GTK_LIST_BOX(l->lists[which]), row);
+}
+
+/* Build one screenful now and the rest from idle callbacks, so a large list
+ * never holds the main loop while its rows are created. */
+static gboolean add_rows(Library *l, int which)
+{
+    if (l->closed || !l->pending_rows[which]) {
+        g_clear_pointer(&l->pending_rows[which], g_ptr_array_unref);
+        l->row_idle[which] = 0;
+        return G_SOURCE_REMOVE;
+    }
+    gint64 until = g_get_monotonic_time() + ROW_BATCH_US;
+    guint added = 0;
+    do {
+        Entry *e = l->pending_rows[which]->pdata[l->next_row[which]++];
+        add_row(l, which, e);
+        added++;
+    } while (l->next_row[which] < l->pending_rows[which]->len && added < ROW_BATCH_MAX &&
+             g_get_monotonic_time() < until);
+    if (l->next_row[which] >= l->pending_rows[which]->len) {
+        g_clear_pointer(&l->pending_rows[which], g_ptr_array_unref);
+        l->row_idle[which] = 0;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean add_history_rows(gpointer data) { return add_rows(data, 0); }
+static gboolean add_bookmarks_rows(gpointer data) { return add_rows(data, 1); }
+
 static void show_items(Library *l, int which, GPtrArray *items)
 {
+    stop_rows(l, which);
     gtk_list_box_remove_all(GTK_LIST_BOX(l->lists[which]));
-    for (guint i = 0; i < items->len; i++) {
-        Entry *e = items->pdata[i];
-        GtkWidget *row = adw_action_row_new(), *remove = gtk_button_new_from_icon_name("user-trash-symbolic");
-        g_autofree char *shown = address_for_display(e->uri);
-        adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
-        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), *e->title ? e->title : shown);
-        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), shown);
-        adw_action_row_set_title_lines(ADW_ACTION_ROW(row), 1);
-        adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(row), 1);
-        gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
-        gtk_widget_add_css_class(remove, "flat");
-        gtk_widget_set_valign(remove, GTK_ALIGN_CENTER);
-        gtk_widget_set_tooltip_text(remove, "Remove");
-        g_signal_connect(remove, "clicked", G_CALLBACK(on_remove), l);
-        adw_action_row_add_suffix(ADW_ACTION_ROW(row), remove);
-        g_object_set_data_full(G_OBJECT(row), "uri", g_strdup(e->uri), g_free);
-        if (!which)
-            g_object_set_data_full(G_OBJECT(row), "day", day(e->time), g_free);
-        gtk_list_box_append(GTK_LIST_BOX(l->lists[which]), row);
-    }
+    if (!items->len)
+        return;
+    l->pending_rows[which] = g_ptr_array_ref(items);
+    l->next_row[which] = 0;
+    if (add_rows(l, which))
+        l->row_idle[which] = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+            which ? add_bookmarks_rows : add_history_rows, l, NULL);
 }
 
 static void on_library_search(GObject *source, GAsyncResult *result, gpointer data)
@@ -154,6 +203,7 @@ static void start_search(Library *l, int which)
 {
     if (l->closed)
         return;
+    stop_rows(l, which);
     if (l->search_cancel[which]) {
         g_cancellable_cancel(l->search_cancel[which]);
         g_clear_object(&l->search_cancel[which]);
@@ -170,7 +220,7 @@ static void start_search(Library *l, int which)
     if (which)
         store_bookmarks_async(text, req->cancel, on_library_search, req);
     else
-        store_history_async(text, 400, req->cancel, on_library_search, req);
+        store_history_async(text, STORE_BOOKMARK_LIMIT, req->cancel, on_library_search, req);
 }
 
 static void on_search(GtkEditable *e, Library *l) { start_search(l, 0); start_search(l, 1); }
@@ -207,6 +257,7 @@ static void library_free(gpointer data)
         if (l->search_cancel[i])
             g_cancellable_cancel(l->search_cancel[i]);
         g_clear_object(&l->search_cancel[i]);
+        stop_rows(l, i);
     }
     g_free(l);
 }
@@ -218,6 +269,7 @@ static void on_closed(AdwDialog *d, Library *l)
         if (l->search_cancel[i])
             g_cancellable_cancel(l->search_cancel[i]);
         g_clear_object(&l->search_cancel[i]);
+        stop_rows(l, i);
     }
 }
 

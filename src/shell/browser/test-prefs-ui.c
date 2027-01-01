@@ -40,7 +40,7 @@ WebKitSettings *browser_settings(void) { return NULL; }
 char *origin_of(const char *uri) { (void)uri; return NULL; }
 char *store_site(const char *origin, const char *key) { (void)origin; (void)key; return g_strdup(""); }
 void store_set_site(const char *origin, const char *key, const char *value) { (void)origin; (void)key; (void)value; }
-GPtrArray *store_bookmarks(const char *text) { (void)text; return g_ptr_array_new(); }
+GPtrArray *store_bookmarks(const char *text, int limit) { (void)text; (void)limit; return g_ptr_array_new(); }
 GPtrArray *store_top(int limit) { (void)limit; return g_ptr_array_new(); }
 gboolean store_is_bookmark(const char *uri) { (void)uri; return FALSE; }
 SiteDecision store_site_decision(const char *origin, const char **keys) { (void)origin; (void)keys; return SITE_ASK; }

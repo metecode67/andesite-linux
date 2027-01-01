@@ -74,9 +74,7 @@ static void fill_start(BrowserTab *self)
     GtkWidget *c;
     while ((c = gtk_widget_get_first_child(self->start_grid)))
         gtk_flow_box_remove(GTK_FLOW_BOX(self->start_grid), c);
-    g_autoptr(GPtrArray) sites = store_bookmarks("");
-    if (sites->len > 12)
-        g_ptr_array_set_size(sites, 12);
+    g_autoptr(GPtrArray) sites = store_bookmarks("", 12);
     if (!self->private) {
         g_autoptr(GPtrArray) top = store_top(12);
         for (guint i = 0; i < top->len && sites->len < 12; i++) {

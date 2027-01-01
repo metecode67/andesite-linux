@@ -17,6 +17,7 @@ void store_suggest_async(const char *text, int limit, gboolean include_history, 
 GPtrArray *store_suggest_finish(GAsyncResult *result, GError **error);
 void store_history_async(const char *text, int limit, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data);
 GPtrArray *store_history_finish(GAsyncResult *result, GError **error);
+#define STORE_BOOKMARK_LIMIT 400
 void store_bookmarks_async(const char *text, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data);
 GPtrArray *store_bookmarks_finish(GAsyncResult *result, GError **error);
 void store_forget(const char *uri);
@@ -26,7 +27,7 @@ void store_forget_async(const char *uri, GCancellable *cancellable, GAsyncReadyC
 gboolean store_forget_finish(GAsyncResult *result, GError **error);
 void store_forget_since_async(gint64 since, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data);
 gboolean store_forget_since_finish(GAsyncResult *result, GError **error);
-GPtrArray *store_bookmarks(const char *text);
+GPtrArray *store_bookmarks(const char *text, int limit);  /* title order, at most limit */
 gboolean store_is_bookmark(const char *uri);
 void store_set_bookmark(const char *uri, const char *title, gboolean on);
 void store_set_bookmark_async(const char *uri, const char *title, gboolean on, GCancellable *cancellable,

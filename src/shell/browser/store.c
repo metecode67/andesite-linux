@@ -176,17 +176,18 @@ static GPtrArray *history_on(sqlite3 *conn, const char *t, int limit)
     return out;
 }
 
-static GPtrArray *bookmarks_on(sqlite3 *conn, const char *t)
+static GPtrArray *bookmarks_on(sqlite3 *conn, const char *t, int limit)
 {
     GPtrArray *empty = entries_empty();
-    if (!conn || !t)
+    if (!conn || !t || limit <= 0)
         return empty;
     g_autofree char *p = pattern(t);
     sqlite3_stmt *s = NULL;
     if (sqlite3_prepare_v2(conn, "SELECT uri, title, added FROM bookmarks WHERE uri LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' "
-                           "ORDER BY title COLLATE NOCASE", -1, &s, NULL) != SQLITE_OK)
+                           "ORDER BY title COLLATE NOCASE LIMIT ?2", -1, &s, NULL) != SQLITE_OK)
         return empty;
     text(s, 1, p);
+    sqlite3_bind_int(s, 2, limit);
     GPtrArray *out = collect(s);
     g_ptr_array_unref(empty);
     return out;
@@ -197,9 +198,9 @@ GPtrArray *store_history(const char *t, int limit)
     return history_on(db, t, limit);
 }
 
-GPtrArray *store_bookmarks(const char *t)
+GPtrArray *store_bookmarks(const char *t, int limit)
 {
-    return bookmarks_on(db, t);
+    return bookmarks_on(db, t, limit);
 }
 
 GPtrArray *store_top(int limit)
@@ -272,7 +273,7 @@ static void query_thread(GTask *task, gpointer source, gpointer data, GCancellab
         if (j->kind == QUERY_HISTORY)
             out = history_on(conn, j->text, j->limit);
         else if (j->kind == QUERY_BOOKMARKS)
-            out = bookmarks_on(conn, j->text);
+            out = bookmarks_on(conn, j->text, j->limit);
         else
             out = suggest_on(conn, j->text, j->limit, j->include_history);
     }
@@ -326,7 +327,7 @@ GPtrArray *store_history_finish(GAsyncResult *result, GError **error)
 
 void store_bookmarks_async(const char *text, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data)
 {
-    start_query(QUERY_BOOKMARKS, text, 0, TRUE, cancellable, callback, data);
+    start_query(QUERY_BOOKMARKS, text, STORE_BOOKMARK_LIMIT, TRUE, cancellable, callback, data);
 }
 
 GPtrArray *store_bookmarks_finish(GAsyncResult *result, GError **error)
