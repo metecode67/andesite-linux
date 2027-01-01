@@ -12,7 +12,6 @@ typedef struct {
   guint64 ticks;       /* user + system */
   guint64 start;       /* since boot, in ticks: tells recycled pids apart */
   guint64 memory;      /* bytes that belong to this process alone, roughly */
-  double  cpu;         /* percent of the whole machine, filled in by procs_diff */
 } Proc;
 
 void       proc_free(Proc *p);
@@ -31,7 +30,5 @@ typedef struct {
   double  mhz;
 } Machine;
 void       machine_read(Machine *m);
-/* Fill `cpu` from two readings and the ticks the machine counted between them. */
-void       procs_diff(GPtrArray *now, GHashTable *old_ticks /* pid -> Proc */, guint64 machine_ticks);
 /* "State" of a process as a word. */
 const char *proc_state_text(char state);
