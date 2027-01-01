@@ -169,6 +169,17 @@ jobs:
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           raise SystemExit(0 if result.wasSuccessful() and result.testsRun > 0 and not result.skipped else 1)
           PYTEST
+      - name: Test Files cached thumbnails
+        run: |
+          pkg-config --exists gtk4
+          # The decoder regression may skip on lean tools-only hosts, never here.
+          python3 -B - <<'PYTEST'
+          import runpy, unittest
+          ns = runpy.run_path("tests/tools/test_files_thumbs.py")
+          suite = unittest.defaultTestLoader.loadTestsFromTestCase(ns["FilesThumbs"])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun > 0 and not result.skipped else 1)
+          PYTEST
       - name: Test Software file installation recovery
         run: python3 -B tests/software/test_file_install.py /tmp/shell
       - name: Test programs from Debian and AppImages in Software
