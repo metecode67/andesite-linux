@@ -179,12 +179,13 @@ update-alternatives --install /usr/lib/x86_64-linux-gnu/libblas.so.3 libblas.so.
 ln -sf /usr/share/code/bin/code /usr/bin/code
 ln -s "$DIR/x" /usr/bin/y
 ln -s $(which code) /usr/bin/z
+ln -f -s /usr/share/code/bin/code /usr/bin/vscode
 ln -s /usr/share/code/bin/code /etc/profile.d/x.sh
 update-alternatives --install /usr/bin/$NAME x /usr/share/code/bin/code 5
 """)
         links = {p: f[5] for p, f in lines.items() if f[0] == "l"}
         self.assertEqual(links, {"usr/lib/x86_64-linux-gnu/libblas.so.3": "/usr/lib/x86_64-linux-gnu/blas/libblas.so.3",
-                                 "usr/bin/code": "/usr/share/code/bin/code"})
+                                 "usr/bin/code": "/usr/share/code/bin/code", "usr/bin/vscode": "/usr/share/code/bin/code"})
 
     def test_variables_and_loops_in_the_install_script(self):
         lines, info, content = self.make({
@@ -218,6 +219,14 @@ fi
         lines, _, _ = self.make({"usr/libexec/gcc/x86_64-linux-gnu/14/collect2": (b"", 0o755)})
         self.assertEqual({p.rpartition("/")[2]: f[5] for p, f in lines.items() if f[0] == "l"}, {
             "as": "/usr/bin/x86_64-linux-gnu-as", "ld": "/usr/bin/x86_64-linux-gnu-ld"})
+
+    def test_electron(self):
+        entry = b"[Desktop Entry]\nType=Application\nName=X\nExec=/opt/X/x %U\n[Desktop Action New]\nExec=/opt/X/x --new\n"
+        path = "usr/share/applications/x.desktop"
+        _, info, content = self.make({path: entry, "opt/X/x": (b"", 0o755), "opt/X/chrome_100_percent.pak": b"", "usr/share/z": b"z"})
+        self.assertEqual(content[path], entry.replace(b"Exec=", b"Exec=andesite-electron "))
+        self.assertEqual((content["usr/share/z"], len(info["app"])), (b"z", 1))
+        self.assertEqual(self.make({path: entry, "opt/X/x": (b"", 0o755)})[2][path], entry)
 
     def test_first_lines(self):
         _, _, content = self.make({
@@ -551,6 +560,14 @@ class Choosing(Archive):
         self.assertEqual(chosen, {"app", "two", "real", "self", "libc6"})
         self.assertEqual(set(needs["app"]), {"two", "real", "self", "libc6"})
         self.assertEqual(native, {"app": {"procps-ng"}})
+
+    def test_old_names(self):
+        self.add("app", Depends="libgdk-pixbuf2.0-0, gconf2, libappindicator3-1 | libappindicator1")
+        self.add("libgdk-pixbuf-2.0-0")
+        self.add("libayatana-appindicator3-1")
+        chosen, needs, _ = self.names("app")
+        self.assertEqual(chosen, {"app", "libgdk-pixbuf-2.0-0", "libayatana-appindicator3-1"})
+        self.assertEqual(set(needs["app"]), chosen - {"app"})
 
     def test_menu_entry_in_a_package_of_its_own(self):
         self.add("other-data")

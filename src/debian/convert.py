@@ -92,8 +92,10 @@ def links(script):
                 if len(words) > 2 and whole(*words[-2:]):
                     copies.append((words[-1], words[-2]))
                 continue
-            if words[:1] == ["ln"] and len(words) == 4 and re.fullmatch(r"-[sfnT]+", words[1]) and "s" in words[1]:
-                words = ["--slave", words[3], "", words[2]]
+            if words[:1] == ["ln"]:
+                flags, rest = "".join(w for w in words[1:] if w[:1] == "-"), [w for w in words[1:] if w[:1] != "-"]
+                if len(rest) == 2 and "s" in flags and re.fullmatch("[-sfnTv]+", flags):
+                    words = ["--slave", rest[1], "", rest[0]]
             for i, w in enumerate(words):
                 if w in ("--install", "--slave") and len(words) > i + 3 and whole(words[i + 1], words[i + 3]):
                     made.append((words[i + 1], words[i + 3]))
@@ -194,6 +196,14 @@ def unpack(deb, system, work, libs=LIBS):
             # LibreOffice's install script copies these where its own links point to
             if path.startswith("usr/lib/libreoffice/share/.registry/"):
                 entries["etc/libreoffice/registry/" + posixpath.basename(path)] = ("f", 0o644, data, None)
+
+    if any(p.endswith("/chrome_100_percent.pak") for p in entries):  # Electron
+        for path, _ in app:
+            at, size, _ = entries[path][2]
+            blob.seek(at)
+            text = re.sub(rb"(?m)^(Exec *= *)(?=\S)", rb"\1andesite-electron ", blob.read(size))
+            blob.seek(0, os.SEEK_END)
+            entries[path] = ("f", 0o644, store(io.BytesIO(text)), None)
 
     for path, e in entries.items():  # data that the package keeps in /var, where only links would lead to it
         if e[0] == "l":

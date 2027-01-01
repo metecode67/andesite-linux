@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts a program made with Electron. Where there is no 3D, some of its versions wait for the
+# graphics card for ever instead of drawing without it. The session sets the variable then.
+[ -z "$LIBGL_ALWAYS_SOFTWARE" ] || set -- "$@" --disable-gpu
+exec "$@"
