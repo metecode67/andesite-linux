@@ -1,15 +1,72 @@
 /* Exercise the real Image Viewer loading, folder navigation and canvas state
  * under the private display used by the desktop tests. */
+#include <gio/gio.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#include <glib/gstdio.h>
+
+static char *test_delay_trash_path;
+static GTask *test_pending_trash;
+static GFile *test_pending_trash_file;
+static guint test_trash_async_calls;
+static char test_trash_tag;
+
+static void test_trash_async(GFile *file, int priority, GCancellable *cancellable,
+                             GAsyncReadyCallback callback, gpointer data);
+static gboolean test_trash_finish(GFile *file, GAsyncResult *result, GError **error);
+
+#define g_file_trash_async test_trash_async
+#define g_file_trash_finish test_trash_finish
 #define main viewer_main
 #include "viewer.c"
 #undef main
-#include <gdk-pixbuf/gdk-pixbuf.h>
-#include <glib/gstdio.h>
+#undef g_file_trash_finish
+#undef g_file_trash_async
+
+static void test_trash_async(GFile *file, int priority, GCancellable *cancellable,
+                             GAsyncReadyCallback callback, gpointer data)
+{
+  test_trash_async_calls++;
+  g_autofree char *path = g_file_get_path(file);
+  if (test_delay_trash_path && g_strcmp0(path, test_delay_trash_path) == 0) {
+    g_assert_null(test_pending_trash);
+    test_pending_trash = g_task_new(file, cancellable, callback, data);
+    g_task_set_source_tag(test_pending_trash, &test_trash_tag);
+    test_pending_trash_file = g_object_ref(file);
+    return;
+  }
+  g_file_trash_async(file, priority, cancellable, callback, data);
+}
+
+static gboolean test_trash_finish(GFile *file, GAsyncResult *result, GError **error)
+{
+  if (g_async_result_is_tagged(result, &test_trash_tag))
+    return g_task_propagate_boolean(G_TASK(result), error);
+  return g_file_trash_finish(file, result, error);
+}
+
+static void complete_delayed_trash(gboolean fail)
+{
+  g_assert_nonnull(test_pending_trash);
+  GTask *task = g_steal_pointer(&test_pending_trash);
+  GFile *file = g_steal_pointer(&test_pending_trash_file);
+  g_autoptr(GError) error = NULL;
+  gboolean ok = FALSE;
+  if (fail)
+    g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "The trash is busy");
+  else
+    ok = g_file_trash(file, NULL, &error);
+  g_object_unref(file);
+  if (ok)
+    g_task_return_boolean(task, TRUE);
+  else
+    g_task_return_error(task, g_steal_pointer(&error));
+  g_object_unref(task);
+}
 
 static void wait_load(Viewer *v)
 {
   gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
-  while (v->loading || v->listing) {
+  while (v->loading || v->listing || v->trashing) {
     if (!g_main_context_iteration(NULL, FALSE)) {
       g_assert_cmpint(g_get_monotonic_time(), <, deadline);
       g_usleep(1000);
@@ -256,6 +313,7 @@ static void test_broken_image(void)
   g_assert_true(g_action_group_get_action_enabled(actions, "trash"));
   g_action_group_activate_action(actions, "trash", NULL);
   g_assert_false(g_action_group_get_action_enabled(actions, "trash"));
+  wait_load(v);
   g_assert_null(v->file);
   g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
   g_assert_cmpstr(adw_status_page_get_title(ADW_STATUS_PAGE(v->status)), ==, "No picture open");
@@ -269,6 +327,118 @@ static void test_broken_image(void)
   while (g_main_context_iteration(NULL, FALSE))
     ;
   g_assert_cmpint(g_unlink(path), !=, 0); /* already in the trash */
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+static gboolean tick(gpointer data)
+{
+  *(gboolean *)data = TRUE;
+  return G_SOURCE_REMOVE;
+}
+
+static void test_async_trash(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerTrash", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-trash-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *a = g_build_filename(dir, "a.png", NULL);
+  g_autofree char *b = g_build_filename(dir, "b.png", NULL);
+  g_assert_true(make_png(a, 2, 3));
+  g_assert_true(make_png(b, 4, 5));
+  g_autoptr(GFile) fa = g_file_new_for_path(a);
+  g_autoptr(GFile) fb = g_file_new_for_path(b);
+
+  Viewer *v = viewer_new(GTK_APPLICATION(app));
+  gtk_window_present(GTK_WINDOW(v->window));
+  GActionGroup *actions = G_ACTION_GROUP(v->window);
+  open_file(v, fa);
+  wait_load(v);
+  g_assert_true(g_action_group_get_action_enabled(actions, "trash"));
+
+  test_delay_trash_path = g_strdup(a);
+  guint calls = test_trash_async_calls;
+  gboolean ticked = FALSE;
+  g_timeout_add(10, tick, &ticked);
+  gint64 start = g_get_monotonic_time();
+  g_action_group_activate_action(actions, "trash", NULL);
+  gint64 elapsed_us = g_get_monotonic_time() - start;
+
+  /* Starting the trash must not block the GTK main loop on slow storage. */
+  g_assert_cmpfloat(elapsed_us / 1000.0, <, 50.0);
+  g_assert_cmpuint(test_trash_async_calls, ==, calls + 1);
+  g_assert_true(g_file_test(a, G_FILE_TEST_EXISTS));
+  g_assert_false(g_action_group_get_action_enabled(actions, "trash"));
+  g_assert_nonnull(v->trashing);
+  g_assert_true(g_file_equal(v->file, fa));
+
+  /* A second activation while the first is pending must be ignored. */
+  act_trash(NULL, NULL, v);
+  g_assert_cmpuint(test_trash_async_calls, ==, calls + 1);
+
+  /* Timers and redraws keep running while the trash operation is delayed. */
+  gint64 deadline = g_get_monotonic_time() + 200 * G_USEC_PER_SEC;
+  while (!ticked && g_get_monotonic_time() < deadline) {
+    while (g_main_context_iteration(NULL, FALSE))
+      ;
+    g_usleep(1000);
+  }
+  g_assert_true(ticked);
+  g_assert_true(g_file_test(a, G_FILE_TEST_EXISTS));
+  g_assert_nonnull(v->trashing);
+
+  complete_delayed_trash(FALSE);
+  wait_load(v);
+  g_assert_null(v->trashing);
+  g_assert_false(g_file_test(a, G_FILE_TEST_EXISTS));
+  g_assert_true(g_file_equal(v->file, fb));
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "b.png");
+  g_assert_true(g_action_group_get_action_enabled(actions, "trash"));
+
+  g_clear_pointer(&test_delay_trash_path, g_free);
+  gtk_window_close(GTK_WINDOW(v->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_cmpint(g_unlink(b), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+static void test_async_trash_error(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerTrashError", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-trash-error-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *a = g_build_filename(dir, "a.png", NULL);
+  g_assert_true(make_png(a, 2, 3));
+  g_autoptr(GFile) fa = g_file_new_for_path(a);
+
+  Viewer *v = viewer_new(GTK_APPLICATION(app));
+  gtk_window_present(GTK_WINDOW(v->window));
+  GActionGroup *actions = G_ACTION_GROUP(v->window);
+  open_file(v, fa);
+  wait_load(v);
+
+  test_delay_trash_path = g_strdup(a);
+  g_action_group_activate_action(actions, "trash", NULL);
+  g_assert_false(g_action_group_get_action_enabled(actions, "trash"));
+  g_assert_nonnull(v->trashing);
+  g_assert_true(g_file_test(a, G_FILE_TEST_EXISTS));
+
+  complete_delayed_trash(TRUE);
+  wait_load(v);
+  g_assert_null(v->trashing);
+  g_assert_true(g_file_test(a, G_FILE_TEST_EXISTS));
+  g_assert_true(g_file_equal(v->file, fa));
+  g_assert_cmpstr(adw_window_title_get_title(ADW_WINDOW_TITLE(v->title)), ==, "a.png");
+  g_assert_cmpstr(gtk_stack_get_visible_child_name(GTK_STACK(v->stack)), ==, "picture");
+  g_assert_true(g_action_group_get_action_enabled(actions, "trash"));
+
+  g_clear_pointer(&test_delay_trash_path, g_free);
+  gtk_window_close(GTK_WINDOW(v->window));
+  while (g_main_context_iteration(NULL, FALSE))
+    ;
+  g_assert_cmpint(g_unlink(a), ==, 0);
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
@@ -496,6 +666,8 @@ int main(int argc, char **argv)
   g_test_add_func("/viewer/oversized-header", test_oversized_header);
   g_test_add_func("/viewer/rapid-navigation", test_rapid_navigation);
   g_test_add_func("/viewer/animation-visibility", test_animation_visibility);
+  g_test_add_func("/viewer/async-trash", test_async_trash);
+  g_test_add_func("/viewer/async-trash-error", test_async_trash_error);
   g_test_add_func("/viewer/display-size", test_display_size);
   g_test_add_func("/viewer/scale", test_scale_for_display);
   return g_test_run();
