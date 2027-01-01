@@ -35,6 +35,21 @@ class Recipes(unittest.TestCase):
         self.assertNotIn("Traceback", output)
         return output
 
+    def test_continued_dependency_array_has_no_phantom_entries(self):
+        self.recipe("core")
+        self.recipe("helper")
+        self.recipe("app", "depends=(\\\n"
+                           "  co\\\nre \\\n"
+                           "  # selected helpers\n"
+                           "  helper \\\n"
+                           ")")
+        self.assertEqual(self.tool("buildall", "--dry-run", "app"),
+                         "build core 1-1\nbuild helper 1-1\nbuild app 1-1\n")
+        self.tool("lint")
+        # An explicitly quoted empty element is a real (invalid) dependency.
+        self.recipe("app", "depends=(core '' helper)")
+        self.assertIn("bad dependency ''", self.tool("buildall", "--dry-run", "app", status=1))
+
     def test_versioned_subpackage_provider(self):
         self.recipe("old", "provides=(backend)", version="9")
         self.recipe("suite", "subpackages=(driver-lib)\nprovides_driver_lib=(backend=2)\npackage_driver_lib() { :; }")
