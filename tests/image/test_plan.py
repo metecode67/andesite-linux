@@ -4,6 +4,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import types
@@ -176,6 +177,175 @@ class ImageBuildTests(unittest.TestCase):
             copied = [a for c in cp_calls for a in c if a.endswith(".qpk")]
             self.assertEqual(len(copied), 450)
             self.assertTrue(all(Path(c[0]).name == "cp" and c[1] == "--reflink=auto" and c[2] == "-t" for c in cp_calls))
+
+    def test_make_live_creates_user_rule_and_removes_live_state(self):
+        motd = "\n  This is the live system.\n\n    andesite-install\n    iwctl                connect\n    doas <command>\n"
+        for has_iwctl in (False, True):
+            with self.subTest(has_iwctl=has_iwctl), tempfile.TemporaryDirectory() as t:
+                tmp = Path(t)
+                img = self.image(tmp)
+                r = img.root
+                (r / "etc/andesite").mkdir(parents=True)
+                (r / "etc/ssh").mkdir(parents=True)
+                (r / "var/cache/quarry/sub").mkdir(parents=True)
+                (r / "var/lib/quarry/repos").mkdir(parents=True)
+                (r / "var/lib/andesite").mkdir(parents=True)
+                (r / "usr/bin").mkdir(parents=True)
+                (r / "etc/group").write_text(
+                    "root:x:0:\nwheel:x:998:\nadm:x:4:\naudio:x:29:\nvideo:x:44:\n"
+                    "render:x:105:\nseat:x:106:\nwheel2:x:500:\n")
+                (r / "etc/doas.conf").write_text("# existing rule\n")
+                (r / "etc/machine-id").write_text("machine\n")
+                (r / "var/lib/andesite/random-seed").write_text("seed\n")
+                (r / "etc/ssh/ssh_host_rsa_key").write_text("key\n")
+                (r / "etc/ssh/ssh_host_rsa_key.pub").write_text("pub\n")
+                (r / "etc/ssh/sshd_config").write_text("config\n")
+                (r / "var/cache/quarry/sub/entry").write_text("cached\n")
+                (r / "var/lib/quarry/repos/cmdline.db").write_text("db\n")
+                if has_iwctl:
+                    (r / "usr/bin/iwctl").write_text("fake command\n")
+                fake_here = tmp / "source-image"
+                (fake_here / "live/etc").mkdir(parents=True)
+                (fake_here / "live/etc/motd").write_text(motd)
+                (fake_here / "live/marker").write_text("copied live file\n")
+                sh_calls = []
+                def fake_sh(*cmd, **kw):
+                    sh_calls.append((tuple(str(c) for c in cmd), kw))
+                    if Path(str(cmd[0])).name == "cp":
+                        shutil.copytree(Path(str(cmd[-2])), Path(str(cmd[-1])), dirs_exist_ok=True, symlinks=True)
+                    return None
+                chroot = mock.Mock()
+                with mock.patch.object(self.mod, "HERE", fake_here), \
+                        mock.patch.object(self.mod, "sh", side_effect=fake_sh), \
+                        mock.patch.object(self.mod, "say"), \
+                        mock.patch.object(img, "chroot", chroot):
+                    img.make_live()
+
+                self.assertEqual(sh_calls, [
+                    (("cp", "-a", "--no-preserve=ownership", f"{fake_here}/live/.", str(r)), {}),
+                ])
+                self.assertEqual([c.args for c in chroot.call_args_list], [
+                    ("useradd", "-m", "-u", "1000", "-s", "/bin/bash", "-c", "Live user",
+                     "-G", "wheel,adm,audio,video,render,seat", "live"),
+                    ("passwd", "-d", "live"),
+                    ("service", "enable", "live-setup"),
+                ])
+                self.assertIs(chroot.call_args_list[1].kwargs.get("stdout"), subprocess.DEVNULL)
+                self.assertEqual((r / "marker").read_text(), "copied live file\n")
+                self.assertEqual((r / "etc/andesite/live").read_text(),
+                                 "This file tells programs that they run in the live system.\n")
+                self.assertEqual((r / "etc/hostname").read_text(), "andesite-live\n")
+                self.assertEqual((r / "etc/doas.conf").read_text(),
+                                 "# existing rule\n\n# Live system: no password.\npermit nopass keepenv :wheel\n")
+                expected_motd = motd if has_iwctl else (
+                    "\n  This is the live system.\n\n    andesite-install\n    doas <command>\n")
+                self.assertEqual((r / "etc/motd").read_text(), expected_motd)
+                self.assertFalse((r / "etc/machine-id").exists())
+                self.assertFalse((r / "var/lib/andesite/random-seed").exists())
+                self.assertFalse((r / "etc/ssh/ssh_host_rsa_key").exists())
+                self.assertFalse((r / "etc/ssh/ssh_host_rsa_key.pub").exists())
+                self.assertEqual((r / "etc/ssh/sshd_config").read_text(), "config\n")
+                self.assertFalse((r / "var/cache/quarry").exists())
+                self.assertFalse((r / "var/lib/quarry/repos/cmdline.db").exists())
+
+    def test_make_boot_installs_kernel_initramfs_grub_and_firmware(self):
+        template = "label=@LABEL@\nname=@NAME@\nentry=@DESKTOP@\narg=@DESKTOPARG@\n"
+        for desktop in (False, True):
+            with self.subTest(desktop=desktop), tempfile.TemporaryDirectory() as t:
+                tmp = Path(t)
+                img = self.image(tmp)
+                img.desktop = desktop
+                r, iso, work = img.root, img.iso, img.root.parent
+                (r / "boot").mkdir(parents=True)
+                (r / "usr/lib/modules/6.1-test").mkdir(parents=True)
+                (r / "usr/lib/modules/6.1-test/vmlinuz").write_bytes(b"kernel-image")
+                (r / "usr/lib/modules/6.2-no-kernel").mkdir(parents=True)
+                (r / "usr/share/grub/themes/andesite").mkdir(parents=True)
+                (r / "usr/share/grub/unicode.pf2").write_bytes(b"unicode-font")
+                (r / "usr/share/grub/themes/andesite/theme.txt").write_text("theme")
+                (r / "usr/share/grub/themes/andesite/inter-17.pf2").write_bytes(b"theme-font")
+                for arch, mods in (
+                    ("i386-pc", {"cdboot.img": b"cdboot", "boot_hybrid.img": b"hybrid",
+                                 "iso9660.mod": b"iso-mod", "biosdisk.mod": b"bios-mod",
+                                 "normal.lst": b"normal-lst", "ignored.txt": b"ignore"}),
+                    ("x86_64-efi", {"iso9660.mod": b"efi-iso-mod", "fat.mod": b"efi-fat-mod",
+                                    "normal.lst": b"efi-normal-lst"}),
+                ):
+                    (r / "usr/lib/grub" / arch).mkdir(parents=True)
+                    for name, data in mods.items():
+                        (r / "usr/lib/grub" / arch / name).write_bytes(data)
+                fake_here = tmp / "source-image"
+                (fake_here / "grub").mkdir(parents=True)
+                (fake_here / "grub/grub.cfg").write_text(template)
+                chroot_calls, early_cfg, sh_calls = [], [], []
+                def fake_chroot(*cmd, **kw):
+                    chroot_calls.append((tuple(str(c) for c in cmd), kw))
+                    if cmd[0] == "mkinitramfs":
+                        (r / "boot/initramfs.img").write_bytes(b"initramfs-image")
+                    elif cmd[0] == "grub-mkimage":
+                        dest = cmd[cmd.index("-o") + 1]
+                        target = r / str(dest).lstrip("/")
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        if str(dest).endswith("core.img"):
+                            target.write_bytes(b"core-image")
+                        else:
+                            early_cfg.append((r / "boot/image/early.cfg").read_text())
+                            target.write_bytes(b"efi-loader")
+                    return None
+                def fake_sh(*cmd, **kw):
+                    sh_calls.append((tuple(str(c) for c in cmd), kw))
+                    return None
+                with mock.patch.object(self.mod, "HERE", fake_here), \
+                        mock.patch.object(self.mod, "WORK", work), \
+                        mock.patch.object(self.mod, "sh", side_effect=fake_sh), \
+                        mock.patch.object(self.mod, "say"), \
+                        mock.patch.object(img, "chroot", side_effect=fake_chroot):
+                    img.make_boot()
+
+                self.assertEqual([c[0] for c in chroot_calls], [
+                    ("mkinitramfs", "-k", "6.1-test", "-o", "/boot/initramfs.img"),
+                    ("grub-mkimage", "-O", "i386-pc", "-p", "/boot/grub", "-o", "/boot/image/core.img",
+                     "biosdisk", "iso9660", "part_msdos", "part_gpt"),
+                    ("grub-mkimage", "-O", "x86_64-efi", "-p", "/boot/grub", "-c", "/boot/image/early.cfg",
+                     "-o", "/boot/image/bootx64.efi", "iso9660", "part_msdos", "part_gpt", "fat", "search",
+                     "search_label", "normal", "linux", "configfile", "all_video", "efi_gop", "efi_uga", "gfxterm"),
+                ])
+                self.assertTrue(all(c[1] == {} for c in chroot_calls))
+                self.assertEqual(early_cfg, [
+                    "search --no-floppy --set=root --label ANDESITE_1\nset prefix=($root)/boot/grub\n",
+                ])
+                self.assertEqual((iso / "boot/vmlinuz").read_bytes(), b"kernel-image")
+                initramfs = iso / "boot/initramfs.img"
+                self.assertEqual(initramfs.read_bytes(), b"initramfs-image")
+                self.assertEqual(initramfs.stat().st_mode & 0o777, 0o644)
+                self.assertFalse((r / "boot/initramfs.img").exists())
+                self.assertEqual(list((r / "boot").iterdir()), [])
+                self.assertEqual((iso / "boot/grub/unicode.pf2").read_bytes(), b"unicode-font")
+                self.assertEqual((iso / "boot/grub/themes/andesite/theme.txt").read_text(), "theme")
+                self.assertEqual((iso / "boot/grub/themes/andesite/inter-17.pf2").read_bytes(), b"theme-font")
+                self.assertEqual(sorted(p.name for p in (iso / "boot/grub/i386-pc").iterdir()),
+                                 ["biosdisk.mod", "iso9660.mod", "normal.lst"])
+                self.assertEqual((iso / "boot/grub/i386-pc/iso9660.mod").read_bytes(), b"iso-mod")
+                self.assertEqual(sorted(p.name for p in (iso / "boot/grub/x86_64-efi").iterdir()),
+                                 ["fat.mod", "iso9660.mod", "normal.lst"])
+                self.assertEqual((iso / "boot/grub/x86_64-efi/fat.mod").read_bytes(), b"efi-fat-mod")
+                self.assertEqual((iso / "boot/grub/bios.img").read_bytes(), b"cdbootcore-image")
+                self.assertEqual((work / "boot_hybrid.img").read_bytes(), b"hybrid")
+                efi = iso / "EFI/BOOT/BOOTX64.EFI"
+                self.assertEqual(efi.read_bytes(), b"efi-loader")
+                fat = iso / "boot/grub/efi.img"
+                self.assertEqual(fat.stat().st_size, 2880 * 1024)
+                menv = img.env | {"MTOOLS_SKIP_CHECK": "1"}
+                self.assertEqual(sh_calls, [
+                    (("mkfs.fat", "-n", "ANDESITEEFI", "-i", "a4de517e", "--invariant", str(fat)),
+                     {"stdout": subprocess.DEVNULL}),
+                    (("mmd", "-i", str(fat), "::/EFI", "::/EFI/BOOT"), {"env": menv}),
+                    (("mcopy", "-i", str(fat), str(efi), "::/EFI/BOOT/BOOTX64.EFI"), {"env": menv}),
+                ])
+                entry = ('menuentry "Andesite 1" --hotkey=d --class andesite {\n'
+                         '\tstart quiet splash loglevel=3\n}') if desktop else ""
+                self.assertEqual((iso / "boot/grub/grub.cfg").read_text(),
+                                 f"label=ANDESITE_1\nname=Andesite 1\nentry={entry}\narg={'' if desktop else 'text'}\n")
 
     def test_unmount_handles_escaped_paths_and_order(self):
         mounts = ("a /run/x/one proc rw 0 0\n"
