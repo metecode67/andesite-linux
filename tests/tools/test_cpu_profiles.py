@@ -1,0 +1,228 @@
+"""Power modes use every online CPUFreq policy, never policy0 alone."""
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+TOP = Path(__file__).resolve().parents[2]
+POWER = TOP / "src/shell/daemon/power.c"
+
+# Compile and exercise the real daemon profile section. Directory and file
+# access stays inside a disposable sysfs-shaped tree; writes model sysfs
+# replacement semantics and a rejected policy write without touching hardware.
+STUBS = r"""
+#include <gio/gio.h>
+#include <string.h>
+
+typedef enum { ERR_INVALID, ERR_UNAVAILABLE, ERR_FAILED } ErrorKind;
+typedef struct {
+    GVariant *args;
+    int error;
+} Call;
+
+static const char *root;
+static GVariant *values[2];
+static const char *rejected;
+static guint writes;
+
+static char *root_path(const char *path)
+{
+    return g_build_filename(root, path + 1, NULL);
+}
+
+static char *read_text(const char *path)
+{
+    g_autofree char *full = root_path(path);
+    char *value = NULL;
+    return g_file_get_contents(full, &value, NULL, NULL) ? g_strchomp(value) : NULL;
+}
+
+static void put(const char *path, const char *value)
+{
+    g_autofree char *full = root_path(path);
+    g_autofree char *dir = g_path_get_dirname(full);
+    g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
+    g_assert_true(g_file_set_contents(full, value, -1, NULL));
+}
+
+static gboolean write_sysfs(const char *path, const char *value, GError **error)
+{
+    ++writes;
+    if (rejected && !strcmp(rejected, path))
+        return FALSE;
+    g_autofree char *old = read_text(path);
+    if (!old)
+        return FALSE;
+    put(path, value);
+    return TRUE;
+}
+
+static void prop_set(const char *iface, const char *name, GVariant *value)
+{
+    guint i = !strcmp(name, "Profiles") ? 0 : 1;
+    g_clear_pointer(&values[i], g_variant_unref);
+    values[i] = g_variant_ref_sink(value);
+}
+
+static void call_fail(Call *c, ErrorKind error, const char *message)
+{
+    c->error = error;
+}
+
+static void call_return(Call *c, GVariant *reply)
+{
+    c->error = -1;
+}
+"""
+
+MAIN = r"""
+#define ROOT "/sys/devices/system/cpu/cpufreq/"
+#define PREF "/energy_performance_preference"
+#define CHOICES "/energy_performance_available_preferences"
+#define MODES "power balance_performance performance"
+
+static void policy(const char *name, const char *cpu, const char *value, const char *choices)
+{
+    g_autofree char *base = g_strconcat(ROOT, name, NULL);
+    g_autofree char *affected = g_strconcat(base, "/affected_cpus", NULL);
+    g_autofree char *pref = g_strconcat(base, PREF, NULL);
+    g_autofree char *available = g_strconcat(base, CHOICES, NULL);
+    put(affected, cpu);
+    if (value)
+        put(pref, value);
+    if (choices)
+        put(available, choices);
+}
+
+static void check_value(const char *path, const char *expected)
+{
+    g_autofree char *actual = read_text(path);
+    g_assert_cmpstr(actual, ==, expected);
+}
+
+static void check_profile(const char *expected, guint count, gboolean performance)
+{
+    g_assert_cmpstr(g_variant_get_string(values[1], NULL), ==, expected);
+    g_assert_cmpuint(g_variant_n_children(values[0]), ==, count);
+    g_auto(GStrv) modes = g_variant_dup_strv(values[0], NULL);
+    g_assert_cmpint(g_strv_contains((const char *const *)modes, "performance"), ==, performance);
+}
+
+static int select_mode(const char *name)
+{
+    g_autoptr(GVariant) args = g_variant_ref_sink(g_variant_new("(s)", name));
+    Call c = {args, -2};
+    set_profile(&c);
+    return c.error;
+}
+
+int main(int argc, char **argv)
+{
+    g_assert_cmpint(argc, ==, 3);
+    root = argv[1];
+    if (!strcmp(argv[2], "nonzero")) {
+        policy("policy4", "4 5", "power", MODES);
+        policy("policy8", "", NULL, NULL); /* all CPUs offline */
+        policy("policy-invalid", "6", "power", NULL);
+        refresh_profile();
+        check_profile("power-saver", 3, TRUE);
+        g_assert_cmpint(select_mode("performance"), ==, -1);
+        check_profile("performance", 3, TRUE);
+        check_value(ROOT "policy4" PREF, "performance");
+        g_assert_cmpuint(writes, ==, 1);
+        g_assert_cmpint(select_mode("performance"), ==, -1);
+        g_assert_cmpuint(writes, ==, 1);
+    } else if (!strcmp(argv[2], "mixed")) {
+        policy("policy0", "0", "power", MODES);
+        policy("policy4", "4 5", "performance", MODES);
+        refresh_profile();
+        check_profile("", 3, TRUE);
+        g_assert_cmpint(select_mode("performance"), ==, -1);
+        check_profile("performance", 3, TRUE);
+        g_assert_cmpuint(writes, ==, 1);
+    } else if (!strcmp(argv[2], "unsupported")) {
+        policy("policy0", "0", "power", MODES);
+        policy("policy4", "4", "power", "power\tbalance_performance\n");
+        refresh_profile();
+        check_profile("power-saver", 2, FALSE);
+        g_assert_cmpint(select_mode("performance"), ==, ERR_UNAVAILABLE);
+        g_assert_cmpuint(writes, ==, 0);
+        check_value(ROOT "policy0" PREF, "power");
+        check_value(ROOT "policy4" PREF, "power");
+    } else if (!strcmp(argv[2], "failed-write")) {
+        policy("policy0", "0", "power", MODES);
+        policy("policy4", "4", "power", MODES);
+        rejected = ROOT "policy4" PREF;
+        g_assert_cmpint(select_mode("performance"), ==, ERR_FAILED);
+        check_profile("", 3, TRUE);
+        check_value(ROOT "policy0" PREF, "performance");
+        check_value(ROOT "policy4" PREF, "power");
+        rejected = NULL;
+        g_assert_cmpint(select_mode("performance"), ==, -1);
+        check_profile("performance", 3, TRUE);
+    } else if (!strcmp(argv[2], "missing")) {
+        policy("policy0", "0", "power", MODES);
+        policy("policy4", "4", NULL, NULL);
+        refresh_profile();
+        check_profile("", 0, FALSE);
+        g_assert_cmpint(select_mode("performance"), ==, ERR_UNAVAILABLE);
+        g_assert_cmpuint(writes, ==, 0);
+    } else if (!strcmp(argv[2], "firmware")) {
+        policy("policy0", "0", "performance", MODES);
+        put(PLATFORM "_choices", "low-power quiet balanced");
+        put(PLATFORM, "quiet");
+        refresh_profile();
+        check_profile("power-saver", 2, FALSE);
+        g_assert_cmpint(select_mode("balanced"), ==, -1);
+        check_profile("balanced", 2, FALSE);
+        check_value(ROOT "policy0" PREF, "performance");
+        g_assert_cmpuint(writes, ==, 1);
+    } else if (!strcmp(argv[2], "default")) {
+        policy("policy0", "0", "default", "default " MODES);
+        refresh_profile();
+        check_profile("", 3, TRUE);
+    } else {
+        g_assert_not_reached();
+    }
+    g_clear_pointer(&values[0], g_variant_unref);
+    g_clear_pointer(&values[1], g_variant_unref);
+    return 0;
+}
+"""
+
+
+class CpuProfiles(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not (shutil.which("cc") and shutil.which("pkg-config")):
+            raise unittest.SkipTest("needs cc and pkg-config")
+        if subprocess.run(["pkg-config", "--exists", "gio-2.0"]).returncode:
+            raise unittest.SkipTest("needs the GIO development files")
+        source = POWER.read_text()
+        start = source.index("#define PLATFORM")
+        end = source.index("/* --- sleep and power off")
+        cls.tmp = tempfile.TemporaryDirectory()
+        harness = Path(cls.tmp.name) / "cpu-profiles.c"
+        cls.binary = Path(cls.tmp.name) / "cpu-profiles"
+        harness.write_text(STUBS + source[start:end] + MAIN)
+        flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", "gio-2.0"], text=True))
+        subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function", "-Werror",
+                        "-o", str(cls.binary), str(harness), *flags], check=True, timeout=30)
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "tmp"):
+            cls.tmp.cleanup()
+
+    def test_policy_modes(self):
+        for case in ("nonzero", "mixed", "unsupported", "failed-write", "missing", "firmware", "default"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(dir=self.tmp.name) as root:
+                result = subprocess.run([str(self.binary), root, case], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

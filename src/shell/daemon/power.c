@@ -92,7 +92,9 @@ static gboolean power_tick(gpointer unused)
 /* --- profiles: the firmware's, or the processor's energy preference --- */
 
 #define PLATFORM "/sys/firmware/acpi/platform_profile"
-#define EPP "/sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference"
+#define CPUFREQ "/sys/devices/system/cpu/cpufreq"
+#define EPP "energy_performance_preference"
+#define EPP_CHOICES "energy_performance_available_preferences"
 
 static const struct { const char *name, *platform[3], *epp; } profiles[] = {
 	{ "power-saver", { "low-power", "quiet", "cool" }, "power" },
@@ -102,7 +104,7 @@ static const struct { const char *name, *platform[3], *epp; } profiles[] = {
 
 static gboolean has_word(const char *list, const char *word)
 {
-	g_auto(GStrv) w = g_strsplit(list ? list : "", " ", -1);
+	g_auto(GStrv) w = g_strsplit_set(list ? list : "", " \t\n\r", -1);
 	return word && g_strv_contains((const char *const *)w, word);
 }
 
@@ -114,22 +116,89 @@ static const char *platform_choice(gsize i, const char *choices)
 	return NULL;
 }
 
-static void refresh_profile(void)
+static gboolean policy_name(const char *name)
 {
-	g_autofree char *choices = read_text(PLATFORM "_choices"), *cur = read_text(choices ? PLATFORM : EPP);
-	GVariantBuilder b;
-	const char *now = "";
-	g_variant_builder_init(&b, G_VARIANT_TYPE_STRING_ARRAY);
-	for (gsize i = 0; cur && i < G_N_ELEMENTS(profiles); i++) {
-		const char *raw = choices ? platform_choice(i, choices) : profiles[i].epp;
-		if (!raw)
+	if (!g_str_has_prefix(name, "policy") || !name[6])
+		return FALSE;
+	for (const char *p = name + 6; *p; p++)
+		if (!g_ascii_isdigit(*p))
+			return FALSE;
+	return TRUE;
+}
+
+/* Each CPUFreq policy may cover one CPU or many. Offer only the preferences
+ * every online policy supports, and report a selected mode only if they agree.
+ * Neither EPP nor its available choices is guaranteed to exist. */
+static guint cpu_profiles(GPtrArray *paths, const char *target, const char **now)
+{
+	g_autofree char *base = root_path(CPUFREQ);
+	g_autoptr(GDir) d = g_dir_open(base, 0, NULL);
+	guint common = (1u << G_N_ELEMENTS(profiles)) - 1;
+	gboolean found = FALSE;
+	*now = "";
+	for (const char *e; d && (e = g_dir_read_name(d));) {
+		if (!policy_name(e))
 			continue;
-		g_variant_builder_add(&b, "s", profiles[i].name);
-		if (!strcmp(raw, cur) || (!choices && i == 1 && !strcmp(cur, "default")))
-			now = profiles[i].name;
+		g_autofree char *dir = g_strdup_printf(CPUFREQ "/%s", e);
+		g_autofree char *affected = g_strconcat(dir, "/affected_cpus", NULL);
+		g_autofree char *online = read_text(affected);
+		if (online && !*online)
+			continue;
+		g_autofree char *path = g_strconcat(dir, "/" EPP, NULL);
+		g_autofree char *choicepath = g_strconcat(dir, "/" EPP_CHOICES, NULL);
+		g_autofree char *cur = read_text(path), *choices = read_text(choicepath);
+		const char *mode = "";
+		guint supported = 0;
+		for (gsize i = 0; cur && choices && i < G_N_ELEMENTS(profiles); i++) {
+			if (!has_word(choices, profiles[i].epp))
+				continue;
+			supported |= 1u << i;
+			if (!strcmp(cur, profiles[i].epp))
+				mode = profiles[i].name;
+		}
+		common &= supported;
+		if (!found)
+			*now = mode;
+		else if (strcmp(*now, mode))
+			*now = "";
+		found = TRUE;
+		if (paths && g_strcmp0(cur, target))
+			g_ptr_array_add(paths, g_steal_pointer(&path));
 	}
+	return found ? common : 0;
+}
+
+static void publish_profile(guint supported, const char *now)
+{
+	GVariantBuilder b;
+	g_variant_builder_init(&b, G_VARIANT_TYPE_STRING_ARRAY);
+	for (gsize i = 0; i < G_N_ELEMENTS(profiles); i++)
+		if (supported & (1u << i))
+			g_variant_builder_add(&b, "s", profiles[i].name);
 	prop_set("Power", "Profiles", g_variant_builder_end(&b));
 	prop_set("Power", "Profile", g_variant_new_string(now));
+}
+
+static const char *refresh_profile(void)
+{
+	g_autofree char *choices = read_text(PLATFORM "_choices");
+	const char *now = "";
+	guint supported = 0;
+	if (choices) {
+		g_autofree char *cur = read_text(PLATFORM);
+		for (gsize i = 0; cur && i < G_N_ELEMENTS(profiles); i++) {
+			if (!platform_choice(i, choices))
+				continue;
+			supported |= 1u << i;
+			for (gsize j = 0; j < 3; j++)
+				if (profiles[i].platform[j] && !strcmp(cur, profiles[i].platform[j]))
+					now = profiles[i].name;
+		}
+	} else {
+		supported = cpu_profiles(NULL, NULL, &now);
+	}
+	publish_profile(supported, now);
+	return now;
 }
 
 static void set_profile(Call *c)
@@ -138,26 +207,44 @@ static void set_profile(Call *c)
 	g_variant_get(c->args, "(&s)", &p);
 	g_autofree char *choices = read_text(PLATFORM "_choices");
 	for (gsize i = 0; i < G_N_ELEMENTS(profiles); i++) {
-		g_autoptr(GError) error = NULL;
 		if (strcmp(p, profiles[i].name))
 			continue;
-		const char *raw = choices ? platform_choice(i, choices) : profiles[i].epp;
-		gboolean ok = FALSE;
-		if (raw && choices)
-			ok = write_sysfs(PLATFORM, raw, &error);
-		else if (raw) {
-			g_autofree char *base = root_path("/sys/devices/system/cpu/cpufreq");
-			g_autoptr(GDir) d = g_dir_open(base, 0, NULL);
-			for (const char *e; d && (e = g_dir_read_name(d));) {
-				g_autofree char *f = g_strdup_printf("/sys/devices/system/cpu/cpufreq/%s/energy_performance_preference", e);
-				ok |= g_str_has_prefix(e, "policy") && write_sysfs(f, raw, NULL);
+		if (choices) {
+			const char *raw = platform_choice(i, choices);
+			if (!raw || !write_sysfs(PLATFORM, raw, NULL)) {
+				refresh_profile();
+				call_fail(c, ERR_UNAVAILABLE, "This computer has no such power mode");
+				return;
 			}
-		}
-		if (!ok) {
-			call_fail(c, ERR_UNAVAILABLE, "This computer has no such power mode");
+		} else {
+			g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
+			const char *now;
+			guint supported = cpu_profiles(paths, profiles[i].epp, &now);
+			if (!(supported & (1u << i))) {
+				publish_profile(supported, now);
+				call_fail(c, ERR_UNAVAILABLE, "This computer has no such power mode");
+				return;
+			}
+			/* Validate all choices before the first write, then check whether
+			 * every policy actually accepted the mode. */
+			gboolean ok = TRUE;
+			for (guint j = 0; j < paths->len; j++) {
+				const char *path = g_ptr_array_index(paths, j);
+				if (!write_sysfs(path, profiles[i].epp, NULL))
+					ok = FALSE;
+			}
+			now = refresh_profile();
+			if (!ok || strcmp(now, p)) {
+				call_fail(c, ERR_FAILED, "Could not set the power mode on every CPU");
+				return;
+			}
+			call_return(c, NULL);
 			return;
 		}
-		refresh_profile();
+		if (strcmp(refresh_profile(), p)) {
+			call_fail(c, ERR_FAILED, "Could not set the requested power mode");
+			return;
+		}
 		call_return(c, NULL);
 		return;
 	}
