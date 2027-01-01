@@ -6,7 +6,8 @@ url="https://github.com/intel/media-driver"
 license="MIT AND BSD-3-Clause"
 sources=("media-driver-$version.tar.gz::https://github.com/intel/media-driver/archive/refs/tags/intel-media-$version.tar.gz")
 sha256=("76f41c06cefc91d57e0b7d366b7a91b8420ec77939326491795f9fb26afca7e7")
-depends=(gcc-libs intel-gmmlib libva libdrm)
+# iHD's VA init symbol is API 1.24; use the upstream-matched GMMLib baseline.
+depends=(gcc-libs "intel-gmmlib>=22.10.2" "libva>=2.24.1" libdrm)
 makedepends=(cmake ninja)
 
 build() {
