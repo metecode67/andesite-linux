@@ -32,7 +32,8 @@ struct _FilesView {
   GCancellable *fs_cancel;        /* free space and writability for location */
   char *free_room;                /* ", 12 MB free", or NULL until fetched */
   gboolean writable;
-  guint fs_gen;
+  guint fs_gen, open_nav_gen;
+  GCancellable *open_cancel;      /* pending Open lookups for this rooted tab */
   gboolean searching;
   GPtrArray *monitors;            /* of the folder, or of the trash directories */
   guint reload_id, status_id;
@@ -690,6 +691,7 @@ static void load_folder(FilesView *v)
 
 static void load(FilesView *v)
 {
+  v->open_nav_gen++; /* a pending folder lookup must not undo later navigation */
   stop_work(v);
   start_status_query(v);
   g_ptr_array_set_size(v->monitors, 0);
@@ -851,14 +853,16 @@ void files_view_focus(FilesView *v)
 
 /* --- Opening ------------------------------------------------------------- */
 
-/* The type/default-app lookup and app launch can wait on desktop files, D-Bus
- * or a slow home directory. Keep them off the main loop and only deliver a
- * toast or the launch when the view still exists. */
+/* Resolve the target kind (following links) together with the MIME type. A
+ * separate synchronous is-directory stat would still block row activation.
+ * Resolve a bounded multi-selection in order, without waiting for a later
+ * slow item before dispatching an earlier one. */
 typedef struct {
   GWeakRef view;
-  GFile *file;
-  char *path;
-  char *type;
+  GCancellable *cancel;
+  GPtrArray *files;               /* GFile, in selection order */
+  guint next, nav_gen;
+  gboolean folders_in_tabs, directory;
   GAppInfo *app;
 } OpenRequest;
 
@@ -866,128 +870,145 @@ typedef struct {
   GWeakRef view;
   GAppInfo *app;
   GList *uris;
-  char *uri;
   GdkAppLaunchContext *context;
 } OpenLaunch;
 
 static void open_request_free(OpenRequest *r)
 {
   g_weak_ref_clear(&r->view);
-  g_clear_object(&r->file);
+  g_object_unref(r->cancel);
+  g_ptr_array_unref(r->files);
   g_clear_object(&r->app);
-  g_free(r->path);
-  g_free(r->type);
   g_free(r);
-}
-
-static void open_launch_free(OpenLaunch *l)
-{
-  g_weak_ref_clear(&l->view);
-  g_clear_object(&l->app);
-  g_clear_object(&l->context);
-  g_list_free_full(l->uris, g_free);
-  g_free(l->uri);
-  g_free(l);
 }
 
 static void open_query_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
-  (void)source;
-  (void)cancel;
   OpenRequest *r = data;
-  GError *error = NULL;
-  g_autoptr(GFileInfo) real = g_file_query_info(r->file, "standard::content-type", G_FILE_QUERY_INFO_NONE, NULL, &error);
+  if (g_task_return_error_if_cancelled(task))
+    return;
+  GFile *f = r->files->pdata[r->next];
+  g_autoptr(GError) error = NULL;
+  g_autoptr(GFileInfo) real = g_file_query_info(f, "standard::type,standard::content-type",
+                                                G_FILE_QUERY_INFO_NONE, cancel, &error);
   if (!real) {
-    g_task_return_error(task, error ? error : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "cannot read the file type"));
+    g_task_return_error(task, g_steal_pointer(&error));
     return;
   }
-  const char *type = g_file_info_get_attribute_string(real, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE);
-  r->type = g_strdup(type ? type : "application/octet-stream");
-  r->app = g_app_info_get_default_for_type(r->type, FALSE);
+  if (g_task_return_error_if_cancelled(task))
+    return;
+  r->directory = info_is_dir(real);
+  if (!r->directory)
+    r->app = g_app_info_get_default_for_type(info_type(real), FALSE);
   g_task_return_boolean(task, TRUE);
 }
 
 static void on_open_launched(GObject *source, GAsyncResult *result, gpointer data)
 {
   OpenLaunch *l = data;
-  GError *error = NULL;
+  g_autoptr(GError) error = NULL;
   if (!g_app_info_launch_uris_finish(l->app, result, &error)) {
-    FilesView *v = g_weak_ref_get(&l->view);
-    if (v) {
+    g_autoptr(FilesView) v = g_weak_ref_get(&l->view);
+    if (v && gtk_widget_get_root(GTK_WIDGET(v)))
       andesite_toast(GTK_WIDGET(v), "%s", error ? error->message : "Cannot open the file");
-      g_object_unref(v);
-    }
   } else {
     GtkRecentManager *recent = gtk_recent_manager_get_default();
     if (recent)
-      gtk_recent_manager_add_item(recent, l->uri);
+      gtk_recent_manager_add_item(recent, l->uris->data);
   }
-  g_clear_error(&error);
-  open_launch_free(l);
+  g_weak_ref_clear(&l->view);
+  g_object_unref(l->app);
+  g_clear_object(&l->context);
+  g_list_free_full(l->uris, g_free);
+  g_free(l);
 }
+
+static void open_next(OpenRequest *r);
 
 static void on_open_queried(GObject *source, GAsyncResult *result, gpointer data)
 {
-  (void)source;
-  (void)data;
-  GTask *task = G_TASK(result);
-  OpenRequest *r = g_task_get_task_data(task);
-  GError *error = NULL;
-  gboolean ok = g_task_propagate_boolean(task, &error);
-  FilesView *v = g_weak_ref_get(&r->view);
-  if (!v) {
-    g_clear_error(&error);
+  OpenRequest *r = data;
+  g_autoptr(GError) error = NULL;
+  gboolean ok = g_task_propagate_boolean(G_TASK(result), &error);
+  g_autoptr(FilesView) v = g_weak_ref_get(&r->view);
+  if (!v || g_cancellable_is_cancelled(r->cancel)) {
+    open_request_free(r);
     return;
   }
+
+  GFile *f = r->files->pdata[r->next];
   if (!ok) {
     andesite_toast(GTK_WIDGET(v), "The target of this link does not exist");
-    g_clear_error(&error);
-    g_object_unref(v);
+  } else if (r->directory) {
+    g_autofree char *path = g_file_get_path(f);
+    if (r->folders_in_tabs)
+      g_signal_emit(v, signals[OPEN_TAB], 0, path);
+    else if (r->nav_gen == v->open_nav_gen)
+      files_view_go(v, path);
+  } else if (!r->app) {
+    g_autofree char *path = g_file_get_path(f);
+    files_open_with(GTK_WIDGET(v), path);
+  } else {
+    OpenLaunch *l = g_new0(OpenLaunch, 1);
+    g_weak_ref_init(&l->view, v);
+    l->app = g_steal_pointer(&r->app);
+    l->uris = g_list_append(NULL, g_file_get_uri(f));
+    l->context = gdk_display_get_app_launch_context(gtk_widget_get_display(GTK_WIDGET(v)));
+    /* Once dispatched, a launch was requested; closing the tab need not kill it. */
+    g_app_info_launch_uris_async(l->app, l->uris, G_APP_LAUNCH_CONTEXT(l->context),
+                                 NULL, on_open_launched, l);
+  }
+
+  if (++r->next < r->files->len && !g_cancellable_is_cancelled(r->cancel))
+    open_next(r);
+  else
+    open_request_free(r);
+}
+
+static void open_next(OpenRequest *r)
+{
+  /* The completion owns r until the next task is started or the queue ends. */
+  g_autoptr(GTask) t = g_task_new(NULL, r->cancel, on_open_queried, r);
+  g_task_set_task_data(t, r, NULL);
+  g_task_run_in_thread(t, open_query_thread);
+}
+
+static void open_items(FilesView *v, GPtrArray *items)
+{
+  if (!items->len)
+    return;
+  if (in_trash(v)) {
+    andesite_toast(GTK_WIDGET(v), "Restore this first, to open it");
     return;
   }
-  if (!r->app) {
-    files_open_with(GTK_WIDGET(v), r->path);
-    g_object_unref(v);
+  if (items->len > 20) {
+    andesite_toast(GTK_WIDGET(v), "Select at most 20 items to open them together");
     return;
   }
-  g_autoptr(GFile) file = g_object_ref(r->file);
-  g_autofree char *uri = g_file_get_uri(file);
-  if (!uri) {
-    files_open_with(GTK_WIDGET(v), r->path);
-    g_object_unref(v);
-    return;
+  g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_object_unref);
+  for (guint i = 0; i < items->len; i++) {
+    g_autofree char *path = info_path(items->pdata[i]);
+    if (path)
+      g_ptr_array_add(files, g_file_new_for_path(path));
   }
-  OpenLaunch *l = g_new0(OpenLaunch, 1);
-  g_weak_ref_init(&l->view, v);
-  l->app = g_steal_pointer(&r->app);
-  l->uri = g_strdup(uri);
-  l->uris = g_list_append(NULL, g_strdup(uri));
-  GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(v));
-  l->context = display ? gdk_display_get_app_launch_context(display) : NULL;
-  g_object_unref(v);
-  g_app_info_launch_uris_async(l->app, l->uris, G_APP_LAUNCH_CONTEXT(l->context), NULL, on_open_launched, l);
+  if (!files->len)
+    return;
+  if (!v->open_cancel)
+    v->open_cancel = g_cancellable_new();
+  OpenRequest *r = g_new0(OpenRequest, 1);
+  g_weak_ref_init(&r->view, v);
+  r->cancel = g_object_ref(v->open_cancel);
+  r->files = g_steal_pointer(&files);
+  r->folders_in_tabs = items->len > 1;
+  r->nav_gen = ++v->open_nav_gen;
+  open_next(r);
 }
 
 static void open_info(FilesView *v, GFileInfo *info)
 {
-  g_autofree char *path = info_path(info);
-  if (!path || in_trash(v)) {
-    if (path)
-      andesite_toast(GTK_WIDGET(v), "Restore this first, to open it");
-    return;
-  }
-  if (g_file_test(path, G_FILE_TEST_IS_DIR)) {
-    files_view_go(v, path);
-    return;
-  }
-  OpenRequest *r = g_new0(OpenRequest, 1);
-  g_weak_ref_init(&r->view, v);
-  r->path = g_strdup(path);
-  r->file = g_file_new_for_path(path);
-  GTask *task = g_task_new(NULL, NULL, on_open_queried, NULL);
-  g_task_set_task_data(task, r, (GDestroyNotify)open_request_free);
-  g_task_run_in_thread(task, open_query_thread);
-  g_object_unref(task);
+  g_autoptr(GPtrArray) items = g_ptr_array_new();
+  g_ptr_array_add(items, info);
+  open_items(v, items);
 }
 
 static void on_activate(GtkWidget *w, guint pos, gpointer data)
@@ -1002,22 +1023,7 @@ static void act_open(GSimpleAction *a, GVariant *p, gpointer data)
 {
   FilesView *v = data;
   g_autoptr(GPtrArray) items = selected(v);
-  if (items->len == 1) {
-    open_info(v, items->pdata[0]);
-    return;
-  }
-  /* Files of several kinds open in their own programs, folders in tabs. */
-  if (items->len > 20) {
-    andesite_toast(GTK_WIDGET(v), "Select at most 20 items to open them together");
-    return;
-  }
-  for (guint i = 0; i < items->len; i++) {
-    g_autofree char *path = info_path(items->pdata[i]);
-    if (path && g_file_test(path, G_FILE_TEST_IS_DIR))
-      g_signal_emit(v, signals[OPEN_TAB], 0, path);
-    else
-      open_info(v, items->pdata[i]);
-  }
+  open_items(v, items);
 }
 
 static void act_open_tab(GSimpleAction *a, GVariant *p, gpointer data)
@@ -1855,9 +1861,25 @@ static gboolean on_scroll(GtkEventControllerScroll *s, double dx, double dy, gpo
   return TRUE;
 }
 
+static void cancel_open_queries(FilesView *v)
+{
+  if (v->open_cancel) {
+    g_cancellable_cancel(v->open_cancel);
+    g_clear_object(&v->open_cancel);
+  }
+}
+
+static void files_view_unroot(GtkWidget *widget)
+{
+  /* The folder/listing workers can keep an already closed tab alive. */
+  cancel_open_queries(FILES_VIEW(widget));
+  GTK_WIDGET_CLASS(files_view_parent_class)->unroot(widget);
+}
+
 static void files_view_dispose(GObject *o)
 {
   FilesView *v = FILES_VIEW(o);
+  cancel_open_queries(v);
   if (v->busy)
     stop_work(v);
   stop_status_query(v);
@@ -1890,6 +1912,7 @@ static void files_view_finalize(GObject *o)
 
 static void files_view_class_init(FilesViewClass *c)
 {
+  GTK_WIDGET_CLASS(c)->unroot = files_view_unroot;
   G_OBJECT_CLASS(c)->dispose = files_view_dispose;
   G_OBJECT_CLASS(c)->finalize = files_view_finalize;
   signals[CHANGED] = g_signal_new("changed", FILES_TYPE_VIEW, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
