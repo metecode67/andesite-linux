@@ -221,10 +221,12 @@ static void on_started(GObject *source, GAsyncResult *result, gpointer data)
         const char *path;
         g_variant_get(reply, "(&o)", &path);
         AndesiteJob *job = andesite_job_new(path);
-        g_hash_table_remove(results, s->key); /* not the result of an older operation */
         g_hash_table_insert(jobs, g_strdup(s->key), job);
         g_signal_connect_data(job, "finished", G_CALLBACK(on_finished), s, start_free, 0);
     } else {
+        /* A refused or cancelled start ends this operation, too. */
+        if (results)
+            g_hash_table_replace(results, g_strdup(s->key), GINT_TO_POINTER(-1));
         g_autofree char *text = andesite_error_text(error);
         if (text && widget)
             andesite_toast(widget, "%s", text);
@@ -240,6 +242,10 @@ void store_start(GtkWidget *widget, const char *method, const char *const *packa
     if (store_job(key) || g_hash_table_contains(pending, key))
         return;
     g_hash_table_add(pending, g_strdup(key));
+    /* A new accepted request must not expose an earlier result while it
+     * waits for the service (possibly for administrator confirmation). */
+    if (results)
+        g_hash_table_remove(results, key);
     Start *s = g_new0(Start, 1);
     /* The page may be gone when the answer comes; its window is not. */
     g_weak_ref_init(&s->widget, widget);
