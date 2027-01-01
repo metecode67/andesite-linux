@@ -569,8 +569,15 @@ static void on_action(GSimpleAction *action, GVariant *param, gpointer data)
             g_autofree char *uri = g_strdup(browser_tab_uri(tab));
             browser_tab_open(tab, uri);
         }
-    } else if (g_str_equal(name, "reload-all")) { if (v) webkit_web_view_reload_bypass_cache(v); }
-    else if (g_str_equal(name, "bookmark")) {
+    } else if (g_str_equal(name, "reload-all")) {
+        for (int i = 0; i < adw_tab_view_get_n_pages(self->tabs); i++) {
+            AdwTabPage *page = adw_tab_view_get_nth_page(self->tabs, i);
+            BrowserTab *other = BROWSER_TAB(adw_tab_page_get_child(page));
+            WebKitWebView *view = browser_tab_view(other);
+            if (view && !browser_tab_is_start(other))
+                webkit_web_view_reload_bypass_cache(view);
+        }
+    } else if (g_str_equal(name, "bookmark")) {
         const char *uri = browser_tab_uri(tab);
         if (g_str_has_prefix(uri, "http")) {
             gboolean on = !store_is_bookmark(uri);

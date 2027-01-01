@@ -29,5 +29,9 @@ if webkit.found() and sqlite.found()
          args: ['python3', meson.current_source_dir() / 'test-open-file.py', browser_exe],
          env: ['GSETTINGS_SCHEMA_DIR=' + (meson.project_build_root() / 'data')],
          timeout: 60)
+    test('reload all tabs', test_session,
+         args: ['python3', meson.current_source_dir() / 'test-reload-all.py', browser_exe],
+         env: ['GSETTINGS_SCHEMA_DIR=' + (meson.project_build_root() / 'data')],
+         timeout: 60)
   endif
 endif
