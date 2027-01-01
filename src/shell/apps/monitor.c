@@ -73,6 +73,10 @@ typedef struct {
   GtkWidget *cores_box;
   double cores[256];
   guint timer, initial;
+  gboolean active;
+  gboolean sample_pending;
+  GTask *sample_task;
+  GCancellable *sample_cancel;
   gboolean all_users, at_top;
   guint gen;
   GtkColumnViewColumn *columns[5];
@@ -220,9 +224,8 @@ static gboolean list_should_follow_top(const Monitor *m, GtkAdjustment *a, gbool
   return !a || gtk_adjustment_get_value(a) < 1 || first_list || m->at_top;
 }
 
-static void refresh_list(Monitor *m, guint64 ticks)
+static void refresh_list(Monitor *m, GPtrArray *now, guint64 ticks)
 {
-  g_autoptr(GPtrArray) now = procs_read();
   g_autoptr(GPtrArray) added = g_ptr_array_new_with_free_func(g_object_unref);
   /* A rate baseline also resets after a pause; only the first list
    * population should force the initial scroll position. */
@@ -317,12 +320,12 @@ static void refresh_list(Monitor *m, guint64 ticks)
 /* The process list is not refreshed while it is hidden. When it becomes visible
  * again, compare the new snapshot with the previous one over the whole time that
  * passed, not over one second, or every busy process looks stuck at 100%. */
-static void refresh_processes(Monitor *m, gboolean visible, const Machine *now)
+static void refresh_processes(Monitor *m, gboolean visible, const Machine *now, GPtrArray *procs)
 {
-  if (!visible && m->gen)
+  if ((!visible && m->gen) || !procs)
     return;
   guint64 ticks = m->old_total && now->all_total > m->old_total ? now->all_total - m->old_total : 0;
-  refresh_list(m, ticks);
+  refresh_list(m, procs, ticks);
   m->old_total = now->all_total;
 }
 
@@ -355,47 +358,43 @@ static void draw_cores(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer
   }
 }
 
-static gboolean refresh(gpointer data)
+static void apply_sample(Monitor *m, const Machine *now, GPtrArray *procs, gint64 t)
 {
-  Monitor *m = data;
-  Machine now;
-  gint64 t = g_get_monotonic_time();
   double secs = m->last_time ? (t - m->last_time) / 1e6 : 0;
-  machine_read(&now);
-  guint64 ticks = now.all_total - m->last.all_total;
-  double cpu = m->last_time && ticks ? 100.0 * (now.all_busy - m->last.all_busy) / ticks : 0;
-  for (guint i = 0; i < now.cpus; i++) {
-    guint64 d = now.total[i] - m->last.total[i];
-    m->cores[i] = m->last_time && d ? 100.0 * (now.busy[i] - m->last.busy[i]) / d : 0;
+  guint64 ticks = now->all_total - m->last.all_total;
+  double cpu = m->last_time && ticks ? 100.0 * (now->all_busy - m->last.all_busy) / ticks : 0;
+  for (guint i = 0; i < now->cpus; i++) {
+    guint64 d = now->total[i] - m->last.total[i];
+    m->cores[i] = m->last_time && d ? 100.0 * (now->busy[i] - m->last.busy[i]) / d : 0;
   }
-  refresh_processes(m, gtk_widget_get_mapped(m->list), &now);
+  refresh_processes(m, m->list && gtk_widget_get_mapped(m->list), now, procs);
   if (m->last_time) {
-    double rd = per_second(now.disk_read, m->last.disk_read, secs), wr = per_second(now.disk_written, m->last.disk_written, secs);
-    double rx = per_second(now.net_received, m->last.net_received, secs), tx = per_second(now.net_sent, m->last.net_sent, secs);
-    guint64 used = now.mem_total - MIN(now.mem_available, now.mem_total);
-    double mem = now.mem_total ? 100.0 * used / now.mem_total : 0;
+    double rd = per_second(now->disk_read, m->last.disk_read, secs), wr = per_second(now->disk_written, m->last.disk_written, secs);
+    double rx = per_second(now->net_received, m->last.net_received, secs), tx = per_second(now->net_sent, m->last.net_sent, secs);
+    guint64 used = now->mem_total - MIN(now->mem_available, now->mem_total);
+    double mem = now->mem_total ? 100.0 * used / now->mem_total : 0;
     push(&m->cpu, cpu, 0);
-    push(&m->memory, mem, now.swap_total ? 100.0 * (now.swap_total - now.swap_free) / now.swap_total : 0);
+    push(&m->memory, mem, now->swap_total ? 100.0 * (now->swap_total - now->swap_free) / now->swap_total : 0);
     push(&m->disk, rd, wr);
     push(&m->net, rx, tx);
 
     g_autofree char *v = g_strdup_printf("%.0f %%", cpu);
     gtk_label_set_label(GTK_LABEL(m->cpu.value), v);
     g_autoptr(GString) d = g_string_new(NULL);
-    g_string_append_printf(d, "%u threads, load %.2f", now.cpus, now.load);
-    if (now.mhz > 0)
-      g_string_append_printf(d, ", %.1f GHz", now.mhz / 1000);
-    if (now.temperature > 0)
-      g_string_append_printf(d, ", %.0f °C", now.temperature);
-    g_autofree char *up = andesite_format_duration((gint64)now.uptime);
+    g_string_append_printf(d, "%u threads, load %.2f", now->cpus, now->load);
+    if (now->mhz > 0)
+      g_string_append_printf(d, ", %.1f GHz", now->mhz / 1000);
+    if (now->temperature > 0)
+      g_string_append_printf(d, ", %.0f °C", now->temperature);
+    g_autofree char *up = andesite_format_duration((gint64)now->uptime);
     g_string_append_printf(d, ", running for %s", up);
     gtk_label_set_label(GTK_LABEL(m->cpu.detail), d->str);
 
-    g_autofree char *mu = g_format_size_full(used, G_FORMAT_SIZE_IEC_UNITS), *mt = g_format_size_full(now.mem_total, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *mu = g_format_size_full(used, G_FORMAT_SIZE_IEC_UNITS), *mt = g_format_size_full(now->mem_total, G_FORMAT_SIZE_IEC_UNITS);
     g_autofree char *mv = g_strdup_printf("%s of %s", mu, mt);
     gtk_label_set_label(GTK_LABEL(m->memory.value), mv);
-    if (now.swap_total) {
-      g_autofree char *su = g_format_size_full(now.swap_total - now.swap_free, G_FORMAT_SIZE_IEC_UNITS), *st = g_format_size_full(now.swap_total, G_FORMAT_SIZE_IEC_UNITS);
+    if (now->swap_total) {
+      g_autofree char *su = g_format_size_full(now->swap_total - now->swap_free, G_FORMAT_SIZE_IEC_UNITS), *st = g_format_size_full(now->swap_total, G_FORMAT_SIZE_IEC_UNITS);
       g_autofree char *sv = g_strdup_printf("%.0f %% used; swap (dashed): %s of %s", mem, su, st);
       gtk_label_set_label(GTK_LABEL(m->memory.detail), sv);
     } else {
@@ -406,16 +405,110 @@ static gboolean refresh(gpointer data)
     g_autofree char *dv = g_strdup_printf("%s read, %s written", r1, w1), *nv = g_strdup_printf("%s received, %s sent", r2, w2);
     gtk_label_set_label(GTK_LABEL(m->disk.value), dv);
     gtk_label_set_label(GTK_LABEL(m->net.value), nv);
-    g_autofree char *dr = g_format_size(now.disk_read), *dw = g_format_size(now.disk_written);
-    g_autofree char *nr = g_format_size(now.net_received), *ns = g_format_size(now.net_sent);
+    g_autofree char *dr = g_format_size(now->disk_read), *dw = g_format_size(now->disk_written);
+    g_autofree char *nr = g_format_size(now->net_received), *ns = g_format_size(now->net_sent);
     g_autofree char *dd = g_strdup_printf("Since start: %s read, %s written (dashed)", dr, dw);
     g_autofree char *nd = g_strdup_printf("Since start: %s received, %s sent (dashed)", nr, ns);
     gtk_label_set_label(GTK_LABEL(m->disk.detail), dd);
     gtk_label_set_label(GTK_LABEL(m->net.detail), nd);
     gtk_widget_queue_draw(m->cores_box);
   }
-  m->last = now;
+  m->last = *now;
   m->last_time = t;
+}
+
+/* /proc and sysfs scans can take milliseconds with many processes and storage
+ * devices. Keep them out of the GTK main loop, allow only one sample at a time
+ * and discard a sample that finishes after the window was hidden. */
+typedef struct {
+  GWeakRef window;
+  Machine machine;
+  gint64 sampled_at;
+  GPtrArray *procs;
+  gboolean want_procs;
+} Sample;
+
+static void start_sample(Monitor *m);
+
+static void sample_free(gpointer data)
+{
+  Sample *s = data;
+  g_weak_ref_clear(&s->window);
+  g_clear_pointer(&s->procs, g_ptr_array_unref);
+  g_free(s);
+}
+
+static void sample_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+  (void)source;
+  (void)cancel;
+  Sample *s = data;
+  if (g_task_return_error_if_cancelled(task))
+    return;
+  /* Rate intervals belong to the counter reads, not to GUI delivery after
+   * a variable-length process scan or a delayed main-context callback. */
+  s->sampled_at = g_get_monotonic_time();
+  machine_read(&s->machine);
+  if (g_task_return_error_if_cancelled(task))
+    return;
+  if (s->want_procs) {
+    s->procs = procs_read();
+    if (g_task_return_error_if_cancelled(task))
+      return;
+  }
+  g_task_return_boolean(task, TRUE);
+}
+
+static void on_sample_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+  (void)source;
+  (void)data;
+  GTask *task = G_TASK(result);
+  Sample *s = g_task_get_task_data(task);
+  g_autoptr(GError) error = NULL;
+  gboolean ok = g_task_propagate_boolean(task, &error);
+  g_autoptr(GObject) owner = g_weak_ref_get(&s->window);
+  if (!owner)
+    return;
+  Monitor *m = g_object_get_data(owner, "monitor");
+  if (!m || m->sample_task != task)
+    return;
+  if (ok && m->active && m->sample_cancel && !g_cancellable_is_cancelled(m->sample_cancel))
+    apply_sample(m, &s->machine, s->procs, s->sampled_at);
+  gboolean restart = m->active && m->sample_pending;
+  m->sample_pending = FALSE;
+  g_clear_object(&m->sample_task);
+  g_clear_object(&m->sample_cancel);
+  if (restart)
+    start_sample(m);
+}
+
+static void start_sample(Monitor *m)
+{
+  if (!m->active)
+    return;
+  if (m->sample_task) {
+    m->sample_pending = TRUE;
+    return;
+  }
+  m->sample_pending = FALSE;
+  Sample *s = g_new0(Sample, 1);
+  g_weak_ref_init(&s->window, m->window);
+  s->want_procs = !m->gen || (m->list && gtk_widget_get_mapped(m->list));
+  g_clear_object(&m->sample_cancel);
+  m->sample_cancel = g_cancellable_new();
+  GTask *task = g_task_new(NULL, m->sample_cancel, on_sample_done, NULL);
+  g_task_set_task_data(task, s, sample_free);
+  m->sample_task = g_object_ref(task);
+  g_task_run_in_thread(task, sample_thread);
+  g_object_unref(task);
+}
+
+static gboolean refresh(gpointer data)
+{
+  Monitor *m = data;
+  if (!m->sample_task)
+    start_sample(m);
   return G_SOURCE_CONTINUE;
 }
 
@@ -728,6 +821,10 @@ static void pause_sampling(Monitor *m)
 {
   g_clear_handle_id(&m->initial, g_source_remove);
   g_clear_handle_id(&m->timer, g_source_remove);
+  if (m->sample_cancel)
+    g_cancellable_cancel(m->sample_cancel);
+  m->active = FALSE;
+  m->sample_pending = FALSE;
   /* Never turn time spent hidden into a one-second throughput sample. */
   m->last_time = 0;
   m->old_total = 0;
@@ -736,6 +833,9 @@ static void pause_sampling(Monitor *m)
 static void monitor_free(gpointer data)
 {
   Monitor *m = data;
+  pause_sampling(m);
+  g_clear_object(&m->sample_task);
+  g_clear_object(&m->sample_cancel);
   g_hash_table_unref(m->items);
   g_hash_table_unref(m->apps);
   g_hash_table_unref(m->users);
@@ -755,7 +855,7 @@ static gboolean initial_refresh(gpointer data)
   Monitor *m = data;
   m->initial = 0;
   m->timer = g_timeout_add_seconds(1, refresh, m);
-  refresh(m);
+  start_sample(m);
   return G_SOURCE_REMOVE;
 }
 
@@ -766,8 +866,11 @@ static void set_sampling(Monitor *m, gboolean active)
 {
   if (!active)
     pause_sampling(m);
-  else if (!m->initial && !m->timer)
-    m->initial = g_idle_add(initial_refresh, m);
+  else {
+    m->active = TRUE;
+    if (!m->initial && !m->timer)
+      m->initial = g_idle_add(initial_refresh, m);
+  }
 }
 
 static void sync_sampling(Monitor *m)
