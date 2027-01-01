@@ -175,7 +175,7 @@ static gboolean on_key(GtkEventControllerKey *k, guint key, guint code, GdkModif
   }
   const char *text = NULL;
   switch (key) {
-  case GDK_KEY_Return: case GDK_KEY_KP_Enter: case GDK_KEY_equal: equals(c); return TRUE;
+  case GDK_KEY_Return: case GDK_KEY_KP_Enter: case GDK_KEY_equal: case GDK_KEY_KP_Equal: equals(c); return TRUE;
   case GDK_KEY_Escape: set_text(c, ""); update(c); return TRUE;
   case GDK_KEY_asterisk: case GDK_KEY_KP_Multiply: text = "×"; break;
   case GDK_KEY_slash: case GDK_KEY_KP_Divide: text = "÷"; break;
