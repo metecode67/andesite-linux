@@ -165,6 +165,34 @@ and a package the guest does not already have (default `bc`). Use `--package`
 to select a different one. The runner checks for these files before starting
 the guests. Other tests can run with just the ISO.
 
+To rerun the tests from a CI trial, use a checkout of that run's commit.
+Take the `images` and `repo` artifacts from the same successful `image`
+job attempt, not just the same run number: reruns can replace artifacts.
+Check both artifact upload steps in that attempt's job log.
+A nonpublishing trial generates its own signing key and builds Quarry with its
+public key, so an image may not trust another trial's repository.
+
+Use a fresh output directory. Extract the contents of the `images` artifact
+into its `images/` subdirectory (the ISO files), and the `repo` artifact into
+its `repo/` subdirectory (the `.qpk` files, `andesite.db` and
+`andesite.db.sig` directly inside it). Set `ANDESITE_BUILD` to that absolute
+output directory. Use the direct runner with the actual ISO path, rather than
+the CI wrapper which uses `build/` paths. For example, for the desktop image
+of a 1.0 trial:
+
+```sh
+export ANDESITE_BUILD=/path/to/trial-output
+tests/boot/run --expect-profile desktop --require-all \
+  "$ANDESITE_BUILD/images/andesite-1.0-x86_64.iso"
+```
+
+For the text image, use `--expect-profile standard`, omit `--require-all` and
+supply its standard ISO filename. Retain the first test's results before
+running another; record the commit, run and attempt, and the ISO's checksum
+with the results. If a failed trial only saved `unverified-images-ATTEMPT`,
+it is not a matching image/repository pair: do not substitute a repository
+from another attempt for `install_bios`.
+
 See [packaging](packaging.md) for recipe changes, [installation](installation.md)
 for the live medium and installer and [releasing](releasing.md) for the
 separate publishing workflow.
