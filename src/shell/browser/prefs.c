@@ -25,19 +25,163 @@ static gboolean is_default(void)
     return TRUE;
 }
 
-static void on_default(GtkButton *b, GtkWidget *row)
+typedef struct {
+    GWeakRef row, button;
+    GCancellable *cancel;
+} DefaultTask;
+
+typedef struct {
+    gboolean ours;
+    char *failure;
+} DefaultResult;
+
+static void default_result_free(gpointer data)
 {
+    DefaultResult *r = data;
+    if (!r)
+        return;
+    g_free(r->failure);
+    g_free(r);
+}
+
+static void default_task_free(DefaultTask *t)
+{
+    g_weak_ref_clear(&t->row);
+    g_weak_ref_clear(&t->button);
+    g_clear_object(&t->cancel);
+    g_free(t);
+}
+
+static void cancel_task(gpointer data)
+{
+    GCancellable *cancel = data;
+    g_cancellable_cancel(cancel);
+    g_object_unref(cancel);
+}
+
+static DefaultTask *default_task_new(GtkWidget *row, GtkWidget *button)
+{
+    DefaultTask *t = g_new0(DefaultTask, 1);
+    g_weak_ref_init(&t->row, row);
+    g_weak_ref_init(&t->button, button);
+    GCancellable *cancel = g_cancellable_new();
+    t->cancel = g_object_ref(cancel);
+    g_object_set_data_full(G_OBJECT(row), "default-cancel", cancel, cancel_task);
+    return t;
+}
+
+static void set_default_row(GtkWidget *row, GtkWidget *button, gboolean ours)
+{
+    gtk_widget_set_visible(button, !ours);
+    gtk_widget_set_sensitive(button, TRUE);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), ours ? "Links open here" : "Another browser opens links");
+}
+
+static void default_check_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+    (void)source;
+    (void)data;
+    (void)cancellable;
+    if (g_task_return_error_if_cancelled(task))
+        return;
+    gboolean ours = is_default();
+    if (g_task_return_error_if_cancelled(task))
+        return;
+    g_task_return_boolean(task, ours);
+}
+
+static void on_default_checked(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    DefaultTask *t = data;
+    g_autoptr(GError) error = NULL;
+    gboolean ours = g_task_propagate_boolean(G_TASK(result), &error);
+    if (!error) {
+        GtkWidget *row = g_weak_ref_get(&t->row);
+        GtkWidget *button = g_weak_ref_get(&t->button);
+        if (row && button && !g_cancellable_is_cancelled(t->cancel) &&
+            g_object_get_data(G_OBJECT(row), "default-cancel") == t->cancel) {
+            g_object_set_data(G_OBJECT(row), "default-cancel", NULL);
+            g_object_set_data(G_OBJECT(row), "default-busy", NULL);
+            set_default_row(row, button, ours);
+        }
+        g_clear_object(&row);
+        g_clear_object(&button);
+    }
+    default_task_free(t);
+}
+
+static void check_default_status(GtkWidget *row)
+{
+    GtkWidget *button = g_object_get_data(G_OBJECT(row), "button");
+    g_object_set_data(G_OBJECT(row), "default-busy", GINT_TO_POINTER(1));
+    gtk_widget_set_visible(button, FALSE);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Checking…");
+    DefaultTask *t = default_task_new(row, button);
+    g_autoptr(GTask) task = g_task_new(NULL, t->cancel, on_default_checked, t);
+    g_task_run_in_thread(task, default_check_worker);
+}
+
+static void default_write_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+    (void)source;
+    (void)data;
+    (void)cancellable;
+    if (g_task_return_error_if_cancelled(task))
+        return;
+    DefaultResult *r = g_new0(DefaultResult, 1);
     g_autoptr(GDesktopAppInfo) app = g_desktop_app_info_new("org.andesite.Browser.desktop");
-    g_autofree char *failure = NULL;
     for (gsize i = 0; app && i < G_N_ELEMENTS(web_types); i++) {
         g_autoptr(GError) error = NULL;
-        if (!g_app_info_set_as_default_for_type(G_APP_INFO(app), web_types[i], &error) && !failure)
-            failure = g_strdup(error->message);
+        if (!g_app_info_set_as_default_for_type(G_APP_INFO(app), web_types[i], &error) && !r->failure)
+            r->failure = g_strdup(error ? error->message : "Could not make Andesite Browser the default");
     }
-    if (failure)
-        andesite_toast(GTK_WIDGET(b), "%s", failure);
-    gtk_widget_set_visible(GTK_WIDGET(b), !is_default());
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), is_default() ? "Links open here" : "Another browser opens links");
+    if (g_task_return_error_if_cancelled(task)) {
+        default_result_free(r);
+        return;
+    }
+    r->ours = is_default();
+    if (g_task_return_error_if_cancelled(task)) {
+        default_result_free(r);
+        return;
+    }
+    g_task_return_pointer(task, r, default_result_free);
+}
+
+static void on_default_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    DefaultTask *t = data;
+    g_autoptr(GError) error = NULL;
+    DefaultResult *r = g_task_propagate_pointer(G_TASK(result), &error);
+    if (!error && r) {
+        GtkWidget *row = g_weak_ref_get(&t->row);
+        GtkWidget *button = g_weak_ref_get(&t->button);
+        if (row && button && !g_cancellable_is_cancelled(t->cancel) &&
+            g_object_get_data(G_OBJECT(row), "default-cancel") == t->cancel) {
+            g_object_set_data(G_OBJECT(row), "default-cancel", NULL);
+            g_object_set_data(G_OBJECT(row), "default-busy", NULL);
+            if (r->failure)
+                andesite_toast(button, "%s", r->failure);
+            set_default_row(row, button, r->ours);
+        }
+        g_clear_object(&row);
+        g_clear_object(&button);
+    }
+    default_result_free(r);
+    default_task_free(t);
+}
+
+static void on_default(GtkButton *b, GtkWidget *row)
+{
+    if (g_object_get_data(G_OBJECT(row), "default-busy"))
+        return;
+    g_object_set_data(G_OBJECT(row), "default-busy", GINT_TO_POINTER(1));
+    gtk_widget_set_sensitive(GTK_WIDGET(b), FALSE);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Making default…");
+    DefaultTask *t = default_task_new(row, GTK_WIDGET(b));
+    g_autoptr(GTask) task = g_task_new(NULL, t->cancel, on_default_done, t);
+    g_task_run_in_thread(task, default_write_worker);
 }
 
 static void on_engine(AdwComboRow *row, GParamSpec *spec, gpointer data) { pref_set("search", search_engines[adw_combo_row_get_selected(row)].id); }
@@ -89,8 +233,8 @@ void prefs_show(BrowserWindow *window)
     AdwPreferencesPage *page = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
     AdwPreferencesGroup *general = ADW_PREFERENCES_GROUP(adw_preferences_group_new()), *privacy = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
     adw_preferences_group_set_title(privacy, "Privacy");
-    GtkWidget *standard = button_row("Default browser", is_default() ? "Links open here" : "Another browser opens links", "Make default", G_CALLBACK(on_default));
-    gtk_widget_set_visible(g_object_get_data(G_OBJECT(standard), "button"), !is_default());
+    GtkWidget *standard = button_row("Default browser", "Checking…", "Make default", G_CALLBACK(on_default));
+    check_default_status(standard);
     adw_preferences_group_add(general, standard);
 
     GtkWidget *engine = adw_combo_row_new();
