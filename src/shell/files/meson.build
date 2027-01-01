@@ -11,3 +11,5 @@ test('file operations', executable('test-ops', 'test-ops.c', 'ops.c', dependenci
     link_args: ['-Wl,--wrap=g_cancellable_set_error_if_cancelled', '-Wl,--wrap=fsync', '-Wl,--wrap=dup', '-Wl,--wrap=utimensat']),
   protocol: 'tap', timeout: 300)
 test('name sorting', executable('test-name-sort', 'test-name-sort.c', 'name-sort.c', dependencies: gio), protocol: 'tap')
+test('archive operations', executable('test-archive', 'test-archive.c', 'archive.c', 'ops.c', dependencies: gio),
+  protocol: 'tap')

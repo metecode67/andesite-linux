@@ -66,9 +66,7 @@ static gboolean run(const char *const *argv, const char *cwd, GCancellable *c, G
   }
   if (g_subprocess_get_successful(p))
     return TRUE;
-  /* unzip returns 1 for harmless warnings */
-  if (!strcmp(argv[0], "unzip") && g_subprocess_get_if_exited(p) && g_subprocess_get_exit_status(p) == 1)
-    return TRUE;
+  /* The packaged libarchive unzip uses status 1 for fatal errors. */
   char *line = err ? g_strstrip(err) : NULL;
   if (line)
     line[strcspn(line, "\n")] = 0;
