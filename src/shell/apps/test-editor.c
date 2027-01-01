@@ -172,6 +172,45 @@ static void test_save_as(void)
   gtk_window_close(GTK_WINDOW(e->window));
 }
 
+static void set_query(Editor *e, const char *text)
+{
+  gtk_editable_set_text(GTK_EDITABLE(e->search), text);
+  const char *want = *text ? text : NULL;
+  gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+  while (g_strcmp0(gtk_source_search_settings_get_search_text(e->search_settings), want)) {
+    g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+    if (!g_main_context_iteration(NULL, FALSE))
+      g_usleep(1000);
+  }
+}
+
+static void wait_search(Doc *d)
+{
+  gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+  while (d->search && (gtk_source_search_context_get_occurrences_count(d->search) < 0 ||
+         !g_queue_is_empty(&d->search_actions) || d->search_idle)) {
+    g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+    if (!g_main_context_iteration(NULL, FALSE))
+      g_usleep(1000);
+  }
+}
+
+static void wait_focus(Editor *e, GtkWidget *wanted)
+{
+  GtkWidget *focus;
+  gint64 deadline = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+  do {
+    focus = gtk_root_get_focus(GTK_ROOT(e->window));
+    if (focus && (focus == wanted || gtk_widget_is_ancestor(focus, wanted)))
+      return;
+    while (g_main_context_iteration(NULL, FALSE))
+      ;
+    g_usleep(1000);
+  } while (g_get_monotonic_time() < deadline);
+  g_assert_nonnull(focus);
+  g_assert_true(focus == wanted || gtk_widget_is_ancestor(focus, wanted));
+}
+
 static void test_replace(void)
 {
   g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorReplace", G_APPLICATION_NON_UNIQUE);
@@ -180,12 +219,13 @@ static void test_replace(void)
   Doc *d = doc_new(e);
   gtk_window_present(GTK_WINDOW(e->window));
   gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "one two one two", -1);
-  gtk_editable_set_text(GTK_EDITABLE(e->search), "one");
-  on_search_text(GTK_SEARCH_ENTRY(e->search), e);
+  set_query(e, "one");
   gtk_editable_set_text(GTK_EDITABLE(e->replace), "1");
   act_replace_one(NULL, NULL, e);
+  wait_search(d);
   check_text(d, "1 two one two");
   act_replace_all(NULL, NULL, e);
+  wait_search(d);
   check_text(d, "1 two 1 two");
   AdwDialog *toast = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
   (void)toast;
@@ -194,14 +234,8 @@ static void test_replace(void)
 
 static void wait_matches(Doc *d, int expected)
 {
+  wait_search(d);
   g_assert_nonnull(d->search);
-  gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
-  while (gtk_source_search_context_get_occurrences_count(d->search) < 0) {
-    while (g_main_context_iteration(NULL, FALSE))
-      ;
-    g_assert_cmpint(g_get_monotonic_time(), <, deadline);
-    g_usleep(1000);
-  }
   g_assert_cmpint(gtk_source_search_context_get_occurrences_count(d->search), ==, expected);
 }
 
@@ -233,29 +267,15 @@ static void test_search_tabs(void)
 
   open_search(e, FALSE);
   g_assert_true(gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(e->search_bar)));
-  gtk_editable_set_text(GTK_EDITABLE(e->search), "one");
-  on_search_text(GTK_SEARCH_ENTRY(e->search), e);
+  set_query(e, "one");
   wait_matches(first, 2);
   g_assert_null(second->search);
-  /* The search bar may still be completing its reveal transition. */
-  GtkWidget *focus;
-  gint64 focus_deadline = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
-  do {
-    while (g_main_context_iteration(NULL, FALSE))
-      ;
-    focus = gtk_root_get_focus(GTK_ROOT(e->window));
-    if (focus && (focus == e->search || gtk_widget_is_ancestor(focus, e->search)))
-      break;
-    g_usleep(1000);
-  } while (g_get_monotonic_time() < focus_deadline);
-  g_assert_nonnull(focus);
-  g_assert_true(focus == e->search || gtk_widget_is_ancestor(focus, e->search));
+  wait_focus(e, e->search);
   g_assert_true(gtk_source_search_context_get_highlight(first->search));
 
   /* Switch before idle work for the new query has been delivered; the old
    * context must be disposed, not merely have its highlights disabled. */
-  gtk_editable_set_text(GTK_EDITABLE(e->search), "three");
-  on_search_text(GTK_SEARCH_ENTRY(e->search), e);
+  set_query(e, "three");
   GWeakRef old;
   g_weak_ref_init(&old, G_OBJECT(first->search));
   adw_tab_view_set_selected_page(tabs, second->page);
@@ -265,10 +285,19 @@ static void test_search_tabs(void)
   wait_matches(second, 1);
   g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "three");
 
-  gtk_editable_set_text(GTK_EDITABLE(e->search), "one");
-  on_search_text(GTK_SEARCH_ENTRY(e->search), e);
-  wait_matches(second, 3);
   GtkTextIter it;
+  gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(second->buffer), &it);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(second->buffer), &it);
+  set_query(e, "one");
+  if (gtk_source_search_context_get_occurrences_count(second->search) < 0)
+    g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(e->count)), ==, "…");
+  /* First match, next twice, previous: preserve the same final selection
+   * whether GTK has finished its scan yet or these actions are queued. */
+  act_find_next(NULL, NULL, e);
+  act_find_next(NULL, NULL, e);
+  act_find_previous(NULL, NULL, e);
+  wait_matches(second, 3);
+  assert_match(second, 10, "one");
   gtk_text_buffer_get_end_iter(GTK_TEXT_BUFFER(second->buffer), &it);
   gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(second->buffer), &it);
   act_find_next(NULL, NULL, e);
@@ -277,9 +306,27 @@ static void test_search_tabs(void)
   gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(second->buffer), &it);
   act_find_previous(NULL, NULL, e);
   assert_match(second, 14, "one"); /* wrap backward */
+  /* GTK closes its search bar by clearing the connected entry, exactly as
+   * before the optimization. No hidden empty-query context, no F3 jump. */
   gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(e->search_bar), FALSE);
-  g_assert_false(gtk_source_search_context_get_highlight(second->search));
-  act_find_next(NULL, NULL, e); /* F3 still uses the retained query */
+  g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(e->search)), ==, "");
+  g_assert_null(gtk_source_search_settings_get_search_text(e->search_settings));
+  g_assert_null(second->search);
+  g_assert_true(g_queue_is_empty(&second->search_actions));
+  wait_focus(e, second->view);
+  act_find_next(NULL, NULL, e);
+  g_assert_null(second->search);
+  assert_match(second, 14, "one");
+  /* Reopening Find uses the selected text, and focuses the entry again. */
+  open_search(e, TRUE);
+  g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(e->search)), ==, "one");
+  set_query(e, "one");
+  wait_matches(second, 3);
+  wait_focus(e, e->search);
+  g_assert_true(gtk_source_search_context_get_highlight(second->search));
+  gtk_text_buffer_get_end_iter(GTK_TEXT_BUFFER(second->buffer), &it);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(second->buffer), &it);
+  act_find_next(NULL, NULL, e);
   assert_match(second, 0, "one");
   gtk_editable_set_text(GTK_EDITABLE(e->replace), "X");
   act_replace_one(NULL, NULL, e);
@@ -291,8 +338,7 @@ static void test_search_tabs(void)
 
   /* A background load must not reattach a search; returning to that
    * document uses the current query and its new buffer. */
-  gtk_editable_set_text(GTK_EDITABLE(e->search), "two");
-  on_search_text(GTK_SEARCH_ENTRY(e->search), e);
+  set_query(e, "two");
   g_autofree char *dir = g_dir_make_tmp("andesite-editor-search-tabs-XXXXXX", NULL);
   g_assert_nonnull(dir);
   g_autofree char *path = g_build_filename(dir, "search.txt", NULL);
@@ -320,8 +366,7 @@ static void test_search_tabs(void)
   g_weak_ref_clear(&old);
   g_assert_true(current(e) == second);
   wait_matches(second, 0);
-  gtk_editable_set_text(GTK_EDITABLE(e->search), "");
-  on_search_text(GTK_SEARCH_ENTRY(e->search), e);
+  set_query(e, "");
   g_assert_null(second->search);
   act_find_next(NULL, NULL, e); /* empty query is still a no-op */
   g_assert_null(second->search);
