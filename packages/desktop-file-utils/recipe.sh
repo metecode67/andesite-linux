@@ -1,6 +1,6 @@
 name=desktop-file-utils
 version=0.28
-release=1
+release=2
 summary="Tools for .desktop files"
 url="https://www.freedesktop.org/wiki/Software/desktop-file-utils/"
 license="GPL-2.0-or-later"
@@ -12,6 +12,11 @@ makedepends=(meson)
 build() {
 	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --localstatedir=/var --sbindir=bin --buildtype=plain --wrap-mode=nodownload
 	ninja -C build -j"$JOBS"
+}
+
+check() {
+	# Meson only creates the desktop-file-edit alias at install time.
+	sh "$RECIPE/test-validated-write.sh" "$PWD/build/src"
 }
 
 package() {

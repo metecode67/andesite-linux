@@ -80,6 +80,37 @@ class Firmware(unittest.TestCase):
                         subprocess.check_output(["zstd", "-qdc", str(link.resolve(strict=True))]),
                         source.read_bytes())
 
+    def test_nvidia_directory_aliases_are_not_compressed_names(self):
+        # WHENCE has aliases for a whole chipset or only its gsp/ directory.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src, pkg, subpkg = (root / p for p in ("src", "pkg", "nvidia"))
+            paths = {
+                "nvidia/ga104/gsp": ("../ga102/gsp", "booter_load-535.113.01.bin"),
+                "nvidia/ad103": ("ad102", "gsp/booter_load-535.113.01.bin"),
+            }
+            lines = []
+            for link, (target, child) in paths.items():
+                payload = ((src / link).parent / target / child).resolve()
+                payload.parent.mkdir(parents=True, exist_ok=True)
+                payload.write_bytes(link.encode())
+                lines.extend([f"File: {payload.relative_to(src)}", f"Link: {link} -> {target}"])
+            (src / "WHENCE").write_text("\n".join(lines) + "\n")
+            (src / "LICENSE").touch()
+            (src / "LICENSES").mkdir()
+            (src / "LICENSES/fixture").touch()
+            env = dict(os.environ, SRC=str(src), PKG=str(pkg), SUBPKG=str(subpkg), JOBS="2")
+            subprocess.run(["bash", "-ec", '. "$1"; package; package_linux_firmware_nvidia',
+                            "firmware", str(RECIPE)], env=env, cwd=src, check=True, timeout=15)
+            for link, (target, child) in paths.items():
+                with self.subTest(link=link):
+                    alias = subpkg / "usr/lib/firmware" / link
+                    self.assertTrue(alias.is_symlink())
+                    self.assertEqual(os.readlink(alias), target)
+                    self.assertFalse(os.path.lexists(str(alias) + ".zst"))
+                    self.assertEqual(subprocess.check_output(["zstd", "-qdc", alias / (child + ".zst")]),
+                                     link.encode())
+
     def test_oem_sensor_hub_aliases_survive_split(self):
         # WHENCE 20261224: the kernel requests intel/ish/... names, but the
         # actual ThinkPad and Dell payloads live in separate vendor trees.
@@ -119,6 +150,48 @@ class Firmware(unittest.TestCase):
                                      (src / target).read_bytes())
             self.assertFalse((fw / "dell/other.bin.zst").exists())
             self.assertTrue((subpkg / "usr/lib/firmware/i915/fixture.bin.zst").is_file())
+
+    def test_intel_ipu_aliases_follow_their_target_package(self):
+        # WHENCE 20261224: both aliases live directly under intel/, but point
+        # at payloads under intel/ipu/, which belongs to linux-firmware-intel.
+        target = "intel/ipu/irci_irci_ecr-master_20161208_0213_20170112_1500.bin"
+        links = {
+            "intel/ipu3-fw.bin": "ipu/irci_irci_ecr-master_20161208_0213_20170112_1500.bin",
+            "intel/irci_irci_ecr-master_20161208_0213_20170112_1500.bin":
+                "ipu/irci_irci_ecr-master_20161208_0213_20170112_1500.bin",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src, pkg, subpkg = (root / p for p in ("src", "pkg", "intel"))
+            payload = src / target
+            payload.parent.mkdir(parents=True)
+            payload.write_bytes(b"camera firmware fixture")
+            lines = [f"File: {target}"]
+            for link, target_path in links.items():
+                lines.append(f"Link: {link} -> {target_path}")
+            (src / "WHENCE").write_text("\n".join(lines) + "\n")
+            (src / "LICENSE").touch()
+            (src / "LICENSES").mkdir()
+            (src / "LICENSES/fixture").touch()
+            env = dict(os.environ, SRC=str(src), PKG=str(pkg),
+                       SUBPKG=str(subpkg), JOBS="2")
+            subprocess.run(
+                ["bash", "-ec", '. "$1"; package; package_linux_firmware_intel',
+                 "firmware", str(RECIPE)], env=env, cwd=src, check=True, timeout=15)
+            main_fw = pkg / "usr/lib/firmware"
+            intel_fw = subpkg / "usr/lib/firmware"
+            target_zst = intel_fw / (target + ".zst")
+            self.assertTrue(target_zst.is_file(), "the IPU payload must be in linux-firmware-intel")
+            for link in links:
+                with self.subTest(link=link):
+                    self.assertFalse((main_fw / (link + ".zst")).exists(),
+                                     "main must not keep a dangling IPU alias")
+                    self.assertFalse((main_fw / (link + ".zst")).is_symlink())
+                    alias = intel_fw / (link + ".zst")
+                    self.assertTrue(alias.is_symlink())
+                    self.assertEqual(alias.resolve(strict=True), target_zst)
+                    self.assertEqual(subprocess.check_output(["zstd", "-qdc", str(alias.resolve(strict=True))]),
+                                     payload.read_bytes())
 
     def test_ti_audio_firmware_kept(self):
         with tempfile.TemporaryDirectory() as d:
