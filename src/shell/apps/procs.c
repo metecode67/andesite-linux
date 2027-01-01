@@ -20,20 +20,55 @@ static char *slurp(const char *path, gsize *len)
   return g_file_get_contents(path, &text, len, NULL) ? text : NULL;
 }
 
-/* Names go into labels and tooltips: make invalid bytes printable and keep
- * control characters from breaking the row. */
+/* Keep a one-line label. Joining controls are not printable by themselves,
+ * but are part of ordinary names in many scripts and emoji sequences. */
 static char *clean_name(const char *text)
 {
-  g_autofree char *valid = g_utf8_validate(text, -1, NULL) ? g_strdup(text) : g_utf8_make_valid(text, -1);
-  GString *out = g_string_new(NULL);
-  for (const char *p = valid; *p;) {
-    gunichar c = g_utf8_get_char(p);
-    g_string_append_unichar(out, g_unichar_isprint(c) ? c : ' ');
-    p = g_utf8_next_char(p);
+  if (g_str_is_ascii(text)) {
+    char *s = g_strdup(text);
+    for (char *p = s; *p; p++)
+      if (g_ascii_iscntrl(*p))
+        *p = ' ';
+    return g_strstrip(s);
   }
-  char *clean = g_string_free(out, FALSE);
-  g_strstrip(clean);
-  return clean;
+  g_autofree char *repaired = g_utf8_validate(text, -1, NULL) ? NULL : g_utf8_make_valid(text, -1);
+  const char *s = repaired ? repaired : text;
+  GString *out = g_string_sized_new(strlen(s));
+  gsize end = 0;
+  gboolean visible = FALSE;
+  for (const char *p = s; *p; p = g_utf8_next_char(p)) {
+    gunichar c = g_utf8_get_char(p);
+    gboolean joiner = c == 0x200c || c == 0x200d;
+    if ((!joiner && !g_unichar_isprint(c)) || c == 0x2028 || c == 0x2029)
+      c = ' ';
+    gboolean space = g_unichar_isspace(c);
+    if (!out->len && space)
+      continue;
+    g_string_append_unichar(out, c);
+    if (!space) {
+      end = out->len;
+      visible |= !joiner;
+    }
+  }
+  g_string_truncate(out, visible ? end : 0);
+  return g_string_free(out, FALSE);
+}
+
+char *proc_display_name(const char *comm, const char *arg0, int pid)
+{
+  g_autofree char *name = clean_name(comm);
+  /* A truncated comm is only extended if argv[0] agrees. An empty name
+   * can use any nonempty basename. Do not scan argv[0] on the common path. */
+  if (arg0 && (!*name || strlen(comm) == 15)) {
+    const char *slash = strrchr(arg0, '/');
+    const char *base = slash ? slash + 1 : arg0;
+    if (*base && (!*name || g_str_has_prefix(base, comm))) {
+      g_autofree char *full = clean_name(base);
+      if (*full)
+        return g_steal_pointer(&full);
+    }
+  }
+  return *name ? g_steal_pointer(&name) : g_strdup_printf("%d", pid);
 }
 
 /* Read a small /proc file into a stack buffer without allocating. */
@@ -90,7 +125,6 @@ Proc *proc_read(int pid)
   size_t clen = MIN((size_t)(close - open - 1), sizeof comm - 1);
   memcpy(comm, open + 1, clen);
   comm[clen] = 0;
-  p->name = clean_name(comm);
 
   g_snprintf(path, sizeof path, "/proc/%d/statm", pid);
   char statm[256];
@@ -102,33 +136,7 @@ Proc *proc_read(int pid)
   g_snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
   char cmd[4096];
   ssize_t len = read_small(path, cmd, sizeof cmd);
-  if (len > 0) {
-    /* comm is cut after 15 bytes; the first argument has the rest. An empty
-     * comm has no useful label either, so use the first argument there too. */
-    size_t arglen = 0;
-    while (arglen < (size_t)len && cmd[arglen])
-      arglen++;
-    const char *base = cmd;
-    for (size_t i = 0; i < arglen; i++)
-      if (cmd[i] == '/')
-        base = cmd + i + 1;
-    size_t baselen = (size_t)(cmd + arglen - base);
-    size_t commlen = strlen(comm);
-    if (baselen && (!*p->name || (commlen == 15 && baselen >= commlen && !strncmp(base, comm, commlen)))) {
-      g_autofree char *part = g_strndup(base, baselen);
-      char *name = clean_name(part);
-      if (*name) {
-        g_free(p->name);
-        p->name = name;
-      } else {
-        g_free(name);
-      }
-    }
-  }
-  if (!*p->name) {
-    g_free(p->name);
-    p->name = g_strdup_printf("%d", pid);
-  }
+  p->name = proc_display_name(comm, len > 0 ? cmd : NULL, pid);
   if (len > 0) {
     for (ssize_t i = 0; i + 1 < len; i++)
       if (!cmd[i] || cmd[i] == '\n')

@@ -97,6 +97,29 @@ static void test_comm_names(void)
   helper_stop(pid);
 }
 
+static void test_display_names(void)
+{
+  static const struct { const char *comm, *arg0, *want; } cases[] = {
+    { "هم\u200cکار", "/opt/هم\u200cکار", "هم\u200cکار" },           /* Persian ZWNJ */
+    { "👩\u200d💻", NULL, "👩\u200d💻" },                            /* emoji ZWJ */
+    { "", "/opt/👩\u200d💻", "👩\u200d💻" },
+    { "Photo\u2028raw", NULL, "Photo raw" },                       /* line separator */
+    { "Photo\u2029raw", NULL, "Photo raw" },                       /* paragraph separator */
+    { "\u3000", "/opt/绘图", "绘图" },                               /* blank comm */
+    { "\u3000", "/opt/\u00a0", "7000" },                          /* blank basename */
+    { "\u200d", NULL, "7000" },
+    { "\u3000Desk\u00a0Note\u3000", NULL, "Desk\u00a0Note" },  /* keep internal NBSP */
+    { "worker\n1", NULL, "worker 1" },
+    { "123456789012345", "/opt/123456789012345é", "123456789012345é" },
+    { "123456789012345", "/opt/different-name", "123456789012345" },
+    { "worker", "/opt/other", "worker" },
+  };
+  for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+    g_autofree char *name = proc_display_name(cases[i].comm, cases[i].arg0, 7000);
+    g_assert_cmpstr(name, ==, cases[i].want);
+  }
+}
+
 static void test_machine(void)
 {
   Machine m;
@@ -121,6 +144,7 @@ int main(int argc, char **argv)
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/procs/live", test_live);
   g_test_add_func("/procs/comm-names", test_comm_names);
+  g_test_add_func("/procs/display-names", test_display_names);
   g_test_add_func("/procs/machine", test_machine);
   return g_test_run();
 }

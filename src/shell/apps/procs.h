@@ -14,6 +14,8 @@ typedef struct {
   guint64 memory;      /* bytes that belong to this process alone, roughly */
 } Proc;
 
+/* Format a single-line process name from the kernel comm and optional argv[0]. */
+char      *proc_display_name(const char *comm, const char *arg0, int pid);
 void       proc_free(Proc *p);
 GPtrArray *procs_read(void);
 Proc      *proc_read(int pid);
