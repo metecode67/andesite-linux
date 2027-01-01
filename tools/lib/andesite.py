@@ -1381,8 +1381,7 @@ def layer_for(info):
                 raise Error(f"cannot unpack {archive.name}: {r.stderr.strip()}")
             tmp.chmod(0o755)
             tmp.rename(d)
-        else:
-            os.utime(d)
+    # Collection tracks current repository digests and use locks, not age.
     return lid
 
 

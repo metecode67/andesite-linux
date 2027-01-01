@@ -2,9 +2,9 @@
 
 ## Measure a desktop process at idle
 
-`idle-process` reads a Linux process's CPU time and proportional resident
-memory (PSS) twice, sleeping between readings. It is a manual test: nothing
-is installed or left running. Use the same script on the base and candidate,
+`idle-process` takes two readings of a Linux process's CPU time, proportional
+resident memory (PSS), and proportional logical swap where reported. It sleeps
+between readings. It is a manual test: nothing is installed or left running. Use the same script on the base and candidate,
 in the **tested session** (not on the QEMU host). It needs Python 3 and access
 to that process's `stat` and `smaps_rollup` under `/proc`; don't run as root
 or change access controls to obtain a sample.
@@ -24,11 +24,19 @@ Each successful invocation prints one JSON line:
 - `cpu_seconds` is the sum of the two tick deltas divided by
   `ticks_per_second`. `elapsed_ns` is the actual monotonic wall interval;
   CPU time may exceed wall time for multithreaded work.
-- `pss_kib` gives **before, after** readings in KiB, counting shared pages
-  proportionately. Neither reading measures peak memory. Reading page tables
-  has a cost: the script does this only twice, outside the CPU interval.
-  If the process exits or PSS cannot be read, the command fails without a
-  partial JSON line. See the [kernel procfs guide](https://docs.kernel.org/filesystems/proc.html).
+- `pss_kib` gives **before, after** resident readings in KiB, counting
+  shared pages proportionately. A lower PSS can coincide with pages moving
+  to swap rather than an application using less memory.
+- `swap_pss_kib` gives **before, after** proportional logical swapped pages
+  in KiB from `SwapPss` in the same rollup. An unavailable field is `null`,
+  not zero. It excludes swapped pages of underlying shared-memory objects
+  counted by `Swap`, and is neither compressed RAM use nor disk I/O. Do not
+  treat the sum as the application's complete allocation or use it to infer
+  which compression backend was used. Neither reading measures peak usage.
+  Both fields come from the same two page-table walks, outside the CPU
+  interval. If the process exits, a required field is missing, or a reported
+  value is invalid, the command fails without a partial JSON line. See the
+  [kernel procfs guide](https://docs.kernel.org/6.18/filesystems/proc.html).
 
 Record both commits, the machine and session, visible windows and background
 apps. Close activity monitors for the idle test, wait the same settling time,
@@ -92,7 +100,7 @@ numeric samples. Record both commits or ISO checksums and the test procedure:
 | Measurement (where applicable) | Base | Candidate |
 | --- | --- | --- |
 | Trials: completed / failed / skipped, total elapsed | | |
-| [Idle process](#measure-a-desktop-process-at-idle): CPU s / actual interval, PSS KiB before / after | | |
+| [Idle process](#measure-a-desktop-process-at-idle): CPU s / actual interval, resident PSS and SwapPss KiB before / after | | |
 | [Desktop responsiveness](../../docs/desktop.md#comparing-responsiveness): first open, warm idle/loaded median and slowest, stalls; CPU % and RAM/swap where observed | | |
 | [Graphics](../../docs/desktop.md#checking-graphics-performance): probe renderer/driver (not utilization), actual decoder (incl. fallback), output drops, user + system CPU s | | |
 | Reported CPU frequency and temperature (GHz, °C, when shown; idle / loaded) | | |

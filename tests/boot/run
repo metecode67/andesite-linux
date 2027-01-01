@@ -254,8 +254,8 @@ def wait_desktop(vm, name, timeout):
     while time.time() < end:
         time.sleep(2 * SLOW)
         vm._read(0.1)
-        # The pointer of the compositor and windows make a picture that stays the same twice.
-        if vm.colors("probe") >= 200 and not vm.is_splash():
+        # Check colour richness and the absence of the splash on one frame.
+        if vm.picture_ready(at_least=200, skip_splash=True):
             time.sleep(4 * SLOW)
             return vm.screenshot(name)
     vm.screenshot(name + "-timeout")

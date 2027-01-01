@@ -309,6 +309,38 @@ runpy.run_path("tools/buildall", run_name="__main__")
         self.assertEqual(self.tool("buildall", "-n"),
                          "ok    another 1-1\nok    cached 1-1\nok    unrelated 1-1\n")
 
+    def test_warm_layer_reuse_does_not_touch_cached_directory(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c",
+                         "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        script = """
+import os
+import sys
+from unittest.mock import patch
+sys.path.insert(0, "tools/lib")
+import andesite as a
+info = a.Index().pkgs["app"]
+with a.lock("repo", shared=True):
+    lid = a.layer_for(info)  # cold: real archive validation and unpack
+    layer = a.LAYERS / lid
+    os.utime(layer, ns=(1_000_000_000, 1_000_000_000))
+    before = layer.stat()
+    with (patch.object(a, "sha256_file", side_effect=AssertionError("hashed warm layer")),
+          patch.object(a.subprocess, "run", side_effect=AssertionError("unpacked warm layer"))):
+        for _ in range(3):
+            assert a.layer_for(info) == lid
+    after = layer.stat()
+    assert (after.st_atime_ns, after.st_mtime_ns, after.st_ctime_ns) == (
+        before.st_atime_ns, before.st_mtime_ns, before.st_ctime_ns), "warm layer timestamps changed"
+# Recency is not a collection policy: this old, still-indexed layer stays.
+with a.lock("repo"):
+    a.collect_layers()
+assert layer.is_dir()
+print("reused without a timestamp write")
+"""
+        self.assertEqual(self.run_command(sys.executable, "-B", "-c", script),
+                         "reused without a timestamp write\n")
+
     def test_layer_cache_verifies_archive(self):
         for name in ("alpha", "beta"):
             self.recipe(name)
