@@ -133,6 +133,32 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
             self.assertIn("PASS  first_start ", result.stdout)
             self.assertNotIn("skip (", result.stdout)
 
+            # A standard release slot must not accept the desktop image twice,
+            # or silently downgrade a missing standard repository to minimal.
+            standard.write_bytes(desktop.read_bytes())
+            result = run(wrapper, "standard")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("expected standard", result.stderr)
+            self.assertNotIn("PASS", result.stdout)
+            standard.write_text("'/andesite/repo/musl-1.2.6-1.x86_64.qpk'\n")
+            result = run(wrapper, "standard")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("expected standard", result.stderr)
+            self.assertNotIn("PASS", result.stdout)
+
+            # In an ad hoc run against minimal media, ordinary optional skips
+            # still apply. The developer didn't ask for a specific profile.
+            result = run(runner, "-k", "live_bios", standard)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("PASS  live_bios ", result.stdout)
+
+            # Both release profiles carry the standard text install target.
+            desktop.write_text("'/andesite/repo/andesite-shell-1.0-82.x86_64.qpk'\n")
+            result = run(wrapper, "desktop")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("expected desktop", result.stderr)
+            self.assertNotIn("PASS", result.stdout)
+
     def test_unreadable_repository(self):
         with patch("subprocess.run", return_value=SimpleNamespace(returncode=1, stderr="bad image")):
             with self.assertRaisesRegex(Failure, "bad image"):

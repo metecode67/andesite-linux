@@ -12,8 +12,7 @@ unprivileged user namespaces are restricted.
 ## Check a change
 
 ```sh
-make host
-build/host/bin/quarry --version
+make host && "${ANDESITE_BUILD:-build}/host/bin/quarry" --version
 make lint
 make test-tools
 tools/buildall --dry-run
@@ -41,10 +40,12 @@ chroot and OverlayFS. The host needs network access to download source
 archives into `build/sources` unless they are already cached there; package
 builds run offline inside the chroot by default (only a recipe with
 `options=(net)` gets the network). To put the build tree outside the checkout,
-set `ANDESITE_BUILD` to the same absolute directory for all steps, including
-under sudo (pass it on sudo's command line, for example
+export `ANDESITE_BUILD` in your shell, for example
+`export ANDESITE_BUILD=/srv/andesite-build`. Choose an absolute path without
+spaces: the host Makefile splits it even if you quote the shell argument.
+Use the same directory under sudo. Pass it on sudo's command line, for example
 `sudo ANDESITE_BUILD=/srv/andesite-build make bootstrap`, or use
-`--preserve-env`; plain `sudo` drops it). The paths beginning `build/` below
+`--preserve-env`; plain `sudo` drops it. The paths beginning `build/` below
 are then under that directory. The bootstrap uses `ANDESITE_JOBS` for
 parallelism unless `MAKEFLAGS` is already set; pass `ANDESITE_JOBS` through
 sudo the same way. On a container filesystem that cannot host an OverlayFS

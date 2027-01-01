@@ -1,6 +1,6 @@
 name=scdoc
 version=1.11.5
-release=1
+release=2
 summary="Man page generator"
 url="https://sr.ht/~sircmpwn/scdoc/"
 license="MIT"
@@ -10,6 +10,9 @@ depends=(musl)
 
 build() { make PREFIX=/usr LDFLAGS="$LDFLAGS"; }
 
-check() { make check; }
+check() {
+	make check
+	sh "$RECIPE/test-output.sh" ./scdoc
+}
 
 package() { make PREFIX=/usr DESTDIR="$PKG" install; }

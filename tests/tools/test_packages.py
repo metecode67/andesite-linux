@@ -144,6 +144,34 @@ class Recipes(unittest.TestCase):
                 out = self.tool("lint", status=1)
                 self.assertIn("bad license expression", out)
 
+    def test_metapackage_shell_does_not_build_or_modify_repository(self):
+        self.recipe("base")
+        # Run the actual CLI. Only the root check is mocked: a metapackage
+        # has no mount or seed and its normal build is already rootless.
+        script = """
+import os, runpy, sys
+from unittest.mock import patch
+sys.argv = ["tools/mkpkg", *sys.argv[1:]]
+with patch.object(os, "geteuid", return_value=0):
+    runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        repo = self.build / "repo"
+        for args in ((), ("--if-needed",)):
+            with self.subTest(cached=False, args=args):
+                output = self.run_command(sys.executable, "-B", "-c", script,
+                                          "--shell", *args, "base", status=1)
+                self.assertIn("base: metapackage has no build root", output)
+                self.assertFalse(list(repo.iterdir()))
+        self.run_command(sys.executable, "-B", "-c", script, "base")
+        before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in repo.iterdir()}
+        for args in ((), ("--if-needed",)):
+            with self.subTest(cached=True, args=args):
+                output = self.run_command(sys.executable, "-B", "-c", script,
+                                          "--shell", *args, "base", status=1)
+                self.assertIn("base: metapackage has no build root", output)
+                after = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in repo.iterdir()}
+                self.assertEqual(before, after)
+
     def test_metapackage_needs_no_seed_rebuild(self):
         self.recipe("base", "depends=(runtime)")
         self.recipe("runtime")

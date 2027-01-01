@@ -131,7 +131,7 @@ under `ANDESITE_BUILD`. The default uses the regular work directory.
 | `-v`, `--verbose` | show the build output (it is always logged to `build/logs/<name>.log`) |
 | `--check` | run `check()` (unless `options=(nocheck)`) |
 | `--keep` | keep the work directory and any separate overlay directory |
-| `--shell` | a shell in the build root; `bash /build/meta/driver.sh` runs the build |
+| `--shell` | a shell in the build root; `bash /build/meta/driver.sh` runs the build (not available for metapackages) |
 | `--seed` | build on the stage1 seed even if `base-devel` is packaged |
 | `--if-needed` | do nothing if the recipe is already built |
 | `--ignore-missing` | go on without dependencies that are not built yet |
