@@ -73,3 +73,40 @@ measurement of physical desktop responsiveness or boot speed.
 
 There is no timing pass/fail limit: CI tests correctness, not the speed
 of whichever shared runner was assigned.
+
+## Report a comparison
+
+Use one copy of this summary per workload and condition, alongside the raw
+numeric samples. Record both commits or ISO checksums and the test procedure:
+
+- Physical: make/model, CPU, RAM, storage, GPU and renderer/driver; or VM:
+  host, QEMU/accelerator, vCPU/RAM allocation and virtual graphics. Do not use
+  VM results as physical GPU or laptop performance.
+- Live/installed session, display resolution/refresh, AC/battery and power
+  mode as reported by Settings > Power (if shown), cooling conditions,
+  background work and monitor visibility. A Quick Settings switch alone does
+  not confirm the selected mode. Mark absent, mixed/default (if known), or
+  unknown separately from Balanced. A mode is a preference, not a clock speed.
+  Record differences rather than changing CPU/GPU policies or thermal limits.
+
+| Measurement (where applicable) | Base | Candidate |
+| --- | --- | --- |
+| Trials: completed / failed / skipped, total elapsed | | |
+| [Idle process](#measure-a-desktop-process-at-idle): CPU s / actual interval, PSS KiB before / after | | |
+| [Desktop responsiveness](../../docs/desktop.md#comparing-responsiveness): first open, warm idle/loaded median and slowest, stalls; CPU % and RAM/swap where observed | | |
+| [Graphics](../../docs/desktop.md#checking-graphics-performance): probe renderer/driver (not utilization), actual decoder (incl. fallback), output drops, user + system CPU s | | |
+| Reported CPU frequency and temperature (GHz, °C, when shown; idle / loaded) | | |
+| [VM boot](../../docs/building.md#compare-guest-resource-sizes): launch-to-serial-prompt and complete test elapsed separately | | |
+| [Build-order planning](#measure-build-order-planning): graph size/edges, wall and CPU time | | |
+
+Use paired conditions, report each sample count and failures, and use the
+median and range for small samples. Only calculate p95 from enough comparable
+trials and state the method; five trials or repeated touches within one
+synthetic worker do not establish desktop p95. Mark unavailable or untested
+values, not zero. Actual workload completion matters more than utilization.
+For optional disposable-guest memory-policy experiments, distinguish configured
+compression from evidence that the backend actually stored pages. Logical swap
+occupancy is not compressed RAM allocation; report observed backend use and its
+RAM cost separately, or mark unavailable. Without observed use, do not attribute
+a timing difference to compression.
+Share only relevant redacted measurements, never personal files or full logs.
