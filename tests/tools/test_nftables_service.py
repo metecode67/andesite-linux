@@ -88,6 +88,11 @@ if command -v "$2" >/dev/null 2>&1; then "$2" "$3"; fi
         recipe = (PACKAGE / "recipe.sh").read_text()
         self.assertIn("conffiles=(/etc/nftables.conf)", recipe)
 
+    def test_stock_rules_allow_dhcpv4_broadcast_replies(self):
+        rules = (PACKAGE / "nftables.conf").read_text()
+        input_chain = rules.split("chain input {", 1)[1].split("chain forward {", 1)[0]
+        self.assertRegex(input_chain, r"(?m)^\s*udp sport 67 udp dport 68 accept\b")
+
     def test_service_loads_the_existing_admin_conffile(self):
         service = (PACKAGE / "nftables.service").read_text()
         self.assertIn("command = /usr/bin/nft -f /etc/nftables.conf\n", service)
