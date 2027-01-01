@@ -192,7 +192,10 @@ copy_live_to_ram() {
 		return 0
 	fi
 	size=${size%%[[:space:]]*}
-	free=$(sed -n 's/^MemAvailable: *\([0-9]*\).*/\1/p' /proc/meminfo)
+	if ! free=$(sed -n 's/^MemAvailable: *\([0-9]*\).*/\1/p' /proc/meminfo); then
+		warn "cannot measure available memory, going on without copytoram"
+		return 0
+	fi
 	case $size in ''|*[!0-9]*)
 		warn "cannot measure the live medium, going on without copytoram"; return 0 ;;
 	esac
