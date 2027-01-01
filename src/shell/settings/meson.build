@@ -7,3 +7,11 @@ executable('andesite-settings',
   install: true)
 
 test('settings local time', executable('test-local-time', 'test-local-time.c', dependencies: gio), protocol: 'tap')
+
+if desktop_tests
+  about_focus_test = executable('test-about-focus', 'test-about-focus.c', 'page-about.c', 'rows.c',
+    c_args: ['-Dandesite_watch=fixture_watch', '-Dandesite_get_string=fixture_string',
+             '-Dandesite_get_int=fixture_int'],
+    dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
+  test('settings device name focus', test_session, args: [about_focus_test], timeout: 45)
+endif

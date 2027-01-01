@@ -55,7 +55,7 @@ typedef void (*AndesiteFunc)(gpointer user_data);
 typedef struct { const char *key; gpointer value; } Data;
 struct Row {
     char *text;
-    gboolean focus;
+    gboolean focus_within; /* Keyboard focus belongs to the row's GtkText child. */
     const char *title;
     gboolean show_apply;
     gboolean sensitive;
@@ -144,7 +144,13 @@ static void gtk_editable_set_text(GtkEditable *editable, const char *text)
     editable->text = g_strdup(text ? text : "");
 }
 static const char *gtk_editable_get_text(GtkEditable *editable) { return editable->text ? editable->text : ""; }
-static gboolean gtk_widget_has_focus(GtkWidget *widget) { return widget->focus; }
+typedef guint GtkStateFlags;
+#define GTK_STATE_FLAG_FOCUS_WITHIN (1U << 14)
+static gboolean gtk_widget_has_focus(GtkWidget *widget) { (void)widget; return FALSE; }
+static GtkStateFlags gtk_widget_get_state_flags(GtkWidget *row)
+{
+    return row->focus_within ? GTK_STATE_FLAG_FOCUS_WITHIN : 0;
+}
 static GdkClipboard *gtk_widget_get_clipboard(GtkWidget *widget) { (void)widget; return NULL; }
 static void gdk_clipboard_set_text(GdkClipboard *clipboard, const char *text) { (void)clipboard; (void)text; }
 static GtkWidget *row_info(AdwPreferencesGroup *group, const char *title, const char *value)
@@ -250,7 +256,7 @@ static gulong test_connect(Row *row, const char *signal, GCallback callback, gpo
     if (!strcmp(signal, "apply")) {
         row->apply_cb = callback;
         row->apply_data = data;
-    } else if (!strcmp(signal, "notify::has-focus")) {
+    } else if (!strcmp(signal, "state-flags-changed")) {
         row->focus_cb = callback;
         row->focus_data = data;
     } else if (!strcmp(signal, "clicked")) {
@@ -266,7 +272,7 @@ static gulong test_connect(Row *row, const char *signal, GCallback callback, gpo
 
 MAIN = r"""
 typedef void (*ApplyFunc)(AdwEntryRow *, gpointer);
-typedef void (*FocusFunc)(GObject *, GParamSpec *, gpointer);
+typedef void (*FocusFunc)(GtkWidget *, GtkStateFlags, gpointer);
 
 static Row *find_entry(Row *page)
 {
@@ -293,17 +299,18 @@ static int scenario_focus(void)
     if (!check(!strcmp(gtk_editable_get_text((GtkEditable *)row), "andesite"), "initial name is wrong"))
         return 1;
 
-    row->focus = TRUE;
+    row->focus_within = TRUE;
     if (!check(row->focus_cb != NULL, "no focus handler is connected"))
         return 1;
+    gtk_editable_set_text((GtkEditable *)row, "unsaved-name");
     g_free(host_name);
     host_name = g_strdup("granite");
     fire_host();
-    if (!check(!strcmp(gtk_editable_get_text((GtkEditable *)row), "andesite"), "focused field was overwritten"))
+    if (!check(!strcmp(gtk_editable_get_text((GtkEditable *)row), "unsaved-name"), "focused field was overwritten"))
         return 1;
 
-    row->focus = FALSE;
-    ((FocusFunc)row->focus_cb)((GObject *)row, NULL, row->focus_data);
+    row->focus_within = FALSE;
+    ((FocusFunc)row->focus_cb)((GtkWidget *)row, GTK_STATE_FLAG_FOCUS_WITHIN, row->focus_data);
     while (g_main_context_iteration(NULL, FALSE))
         ;
     if (!check(!strcmp(gtk_editable_get_text((GtkEditable *)row), "granite"), "focus-out did not show the real name"))
@@ -320,7 +327,7 @@ static int scenario_failed_apply(void)
         return 1;
 
     gtk_editable_set_text((GtkEditable *)row, "bad name");
-    row->focus = TRUE;
+    row->focus_within = TRUE;
     ((ApplyFunc)row->apply_cb)((AdwEntryRow *)row, row->apply_data);
     if (!check(call_issued && call_method && !strcmp(call_method, "SetHostname"), "apply did not call SetHostname"))
         return 1;

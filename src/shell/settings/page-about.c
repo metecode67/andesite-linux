@@ -15,10 +15,16 @@ static void set_title(gpointer label)
     gtk_label_set_label(label, text);
 }
 
+/* AdwEntryRow delegates keyboard focus to its child GtkText. */
+static gboolean name_has_focus(GtkWidget *row)
+{
+    return (gtk_widget_get_state_flags(row) & GTK_STATE_FLAG_FOCUS_WITHIN) != 0;
+}
+
 static void show_name(GtkWidget *row, gboolean force)
 {
     g_autofree char *name = andesite_get_string("Host", "Hostname", "");
-    if (force || !gtk_widget_has_focus(row))
+    if (force || !name_has_focus(row))
         gtk_editable_set_text(GTK_EDITABLE(row), name);
 }
 
@@ -30,14 +36,14 @@ static void set_name(gpointer row)
 static gboolean resync_name(gpointer data)
 {
     GtkWidget *row = data;
-    if (!g_object_get_data(G_OBJECT(row), "sending") && !gtk_widget_has_focus(row))
+    if (!g_object_get_data(G_OBJECT(row), "sending") && !name_has_focus(row))
         show_name(row, TRUE);
     return G_SOURCE_REMOVE;
 }
 
-static void on_name_focus(GObject *row, GParamSpec *pspec, gpointer data)
+static void on_name_state(GtkWidget *row, GtkStateFlags previous, gpointer data)
 {
-    if (!gtk_widget_has_focus(GTK_WIDGET(row)))
+    if ((previous & GTK_STATE_FLAG_FOCUS_WITHIN) && !name_has_focus(row))
         g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, resync_name, g_object_ref(row), g_object_unref);
 }
 
@@ -97,7 +103,7 @@ GtkWidget *page_about_new(void)
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(name), "Device name");
     adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(name), TRUE);
     g_signal_connect(name, "apply", G_CALLBACK(on_name), NULL);
-    g_signal_connect(name, "notify::has-focus", G_CALLBACK(on_name_focus), NULL);
+    g_signal_connect(name, "state-flags-changed", G_CALLBACK(on_name_state), NULL);
     adw_preferences_group_add(device, name);
     andesite_watch("Host", name, set_name, name);
     row_system_info(device, "Model", "Host", "Model");
