@@ -1,0 +1,218 @@
+# DO NOT MERGE. Reviewer-coordinated, one-time existing-ISO diagnostic.
+# Native cue acceptance remains authoritative; no build or publish.
+name: Diagnostic - exact build 19 versus 21 Orca cue
+on:
+  pull_request:
+    types: [opened]
+    paths: [.github/workflows/diagnostic-build21-orca-cue.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: diagnostic-build21-orca-cue
+  cancel-in-progress: false
+jobs:
+  compare-orca-cue:
+    if: >
+      github.repository == 'metecode67/andesite-linux' &&
+      github.event.action == 'opened' && github.run_attempt == 1 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.head_ref == 'codex/diagnostic-build21-orca-cue' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 67
+    steps:
+      - name: Check out original build 21 harness
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 as in #736
+        with:
+          ref: 45e9b972ffda8c655db21bcb6851741f8530a75e
+          path: harness
+          persist-credentials: false
+      - name: Check out only exact diagnostic source from draft PR
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 as in #736
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: diagnostic-input
+          persist-credentials: false
+          sparse-checkout: .github/diagnostics/build21-orca-cue
+      - name: Verify completed run attempts and both original artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIAGNOSTIC_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C harness rev-parse HEAD)" = 45e9b972ffda8c655db21bcb6851741f8530a75e
+          test "$(git -C diagnostic-input rev-parse HEAD)" = "$DIAGNOSTIC_HEAD"
+          verify() {
+            local run="$1" src="$2" artifact="$3" digest="$4" size="$5" number="$6"
+            gh api "repos/metecode67/andesite-linux/actions/runs/$run/attempts/1" |
+              jq -e --argjson run "$run" --arg src "$src" --argjson number "$number" '.id == $run and .workflow_id == 469178547 and .run_number == $number and .run_attempt == 1 and .head_sha == $src and .status == "completed" and .conclusion == "failure"' >/dev/null
+            gh api "repos/metecode67/andesite-linux/actions/runs/$run/artifacts" |
+              jq -e --argjson run "$run" --arg src "$src" --argjson artifact "$artifact" --arg digest "$digest" --argjson size "$size" '[.artifacts[] | select(.id == $artifact and .name == "unverified-images-1" and .expired == false and .size_in_bytes == $size and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $src)] | length == 1' >/dev/null
+          }
+          verify 53110431187 e7b97743f84362de1711e499f1c044b9a8f2e577 18403665525 sha256:6d507966673095a4e14ab0ddd3ebf3d269a652dc74f7c1a894a556f4e80c0402 2352173372 19
+          verify 53147248247 45e9b972ffda8c655db21bcb6851741f8530a75e 18417485399 sha256:96aff739a27e580ef56e8ae4b194868ae8159a1e44d0966d6fa3e94f57340d10 2354534716 21
+          root="$RUNNER_TEMP/andesite-orca-cue"
+          umask 077
+          mkdir -p "$root/results"
+          printf '%s\n' 'Diagnostic only; original results remain authoritative. This is not ISO acceptance.' \
+            'Build19 source e7b97743f84362de1711e499f1c044b9a8f2e577 run 53110431187 attempt 1 artifact 18403665525 sha256:6d507966673095a4e14ab0ddd3ebf3d269a652dc74f7c1a894a556f4e80c0402' \
+            'Build21 source 45e9b972ffda8c655db21bcb6851741f8530a75e run 53147248247 attempt 1 artifact 18417485399 sha256:96aff739a27e580ef56e8ae4b194868ae8159a1e44d0966d6fa3e94f57340d10' \
+            "diagnostic head: $DIAGNOSTIC_HEAD" > "$root/results/provenance.txt"
+      - name: Verify exact source and run inert gate/observer fixtures
+        run: |
+          set -euo pipefail
+          d="$GITHUB_WORKSPACE/diagnostic-input/.github/diagnostics/build21-orca-cue"
+          printf '%s  %s\n' \
+            'd2dc196415d40d775f0331adb12a3e722dacc780c3b6cde050db2f9e0b39906b' "$d/cue_driver.py" \
+            '3063dd4674b6b2306982acb40f9d3ca77a47cb907197538bd0fb6fdbcfe53a71' "$d/guest_observer.py" \
+            '6d4a1140fddb762c131ec2e140cd7954a1aa53c7fb0d8ff18c763eeee22e1ec1' "$d/host_observer.py" \
+            '538ec6012ba122645140642a49ec8e77d15d6a147af99e6571241beb2e92df86' "$d/native_gate.py" \
+            '859ed7a74efe48add362e101e36e5b7a273890f336a669891b571d88fa416121' "$d/test_observer.py" \
+            '792360730e33cb30bc68ef8b1401cbeac596ad4bddef6fef3a9b45355b1f6e15' "$d/README.md" \
+            '0d4d652a437a5e094b55b89a206a107d2095c279c1a9256682c72e859f0980d4' 'harness/tests/boot/run' \
+            'a1863ee5e2b873c0a5359e9fd34cf58bb93fe816f2afcba47929a4a486d35809' 'harness/tests/boot/vm.py' |
+            sha256sum --check --strict
+          /usr/bin/python3 -B "$d/test_observer.py"
+          /usr/bin/python3 -B "$d/cue_driver.py" --help >/dev/null
+      - name: Download exact original build 19 artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8 as in #736
+        with:
+          artifact-ids: '18403665525'
+          run-id: '53110431187'
+          repository: metecode67/andesite-linux
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/andesite-orca-cue/build19
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Download exact original build 21 artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8 as in #736
+        with:
+          artifact-ids: '18417485399'
+          run-id: '53147248247'
+          repository: metecode67/andesite-linux
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/andesite-orca-cue/build21
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Install QEMU and ISO reader
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86 qemu-utils xorriso python3-pil
+      - name: Verify both original known ISO file hashes and record host
+        id: inputs
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/andesite-orca-cue"
+          cd "$root"
+          for profile in build19 build21; do
+            for name in andesite-1.0-x86_64.iso andesite-1.0-standard-x86_64.iso; do
+              [[ -f "$profile/$name" && ! -L "$profile/$name" && -s "$profile/$name" ]]
+            done
+            test "$(find "$profile" -type f -name '*.iso' | wc -l)" -eq 2
+          done
+          printf '%s\n' \
+            '62f9c69b8b001a4202a4dffa76a5dd7ff9c070e7f8134b80c17055df49dd8d2c  build19/andesite-1.0-x86_64.iso' \
+            '7f1559298cefc7ae4c1a5a36df41fb021a34c3b7a29dcdb046ae3b7d49689c5c  build19/andesite-1.0-standard-x86_64.iso' \
+            'e90412e23023f7ee297071665870f9b60e166905ab0a632817e7bb4c70ee29a3  build21/andesite-1.0-x86_64.iso' \
+            '437f92fabd6f66175c214fa0b26e80beb5b0d90e8d735f9d2b40598498f28a0b  build21/andesite-1.0-standard-x86_64.iso' |
+            tee "$root/results/iso-sha256sums.txt" | sha256sum --check --strict
+          { qemu-system-x86_64 --version; uname -m; nproc; } | tee "$root/results/host.txt"
+      - name: Build 19 - pristine original live cue
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/andesite-orca-cue"
+          scratch=$(mktemp -d "$root/private-XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          d="$GITHUB_WORKSPACE/diagnostic-input/.github/diagnostics/build21-orca-cue"
+          report="$root/results/19-pristine.json"
+          rc=0
+          TMPDIR="$scratch" ANDESITE_NO_KVM=1 timeout --signal=TERM --kill-after=20s 870s \
+            /usr/bin/python3 -B "$d/cue_driver.py" --repo "$GITHUB_WORKSPACE/harness" \
+            --iso "$root/build19/andesite-1.0-x86_64.iso" --image '19' --mode 'pristine' --output "$report" || rc=$?
+          if [[ ! -f "$report" ]]; then
+            printf '%s\n' '{"diagnostic_only":true,"not_release_acceptance":true,"image":"19","mode":"pristine","native_case":"not-completed","reason":"outer-timeout-or-driver-failed"}' > "$report"
+            if [[ "$rc" == 0 ]]; then rc=1; fi
+          fi
+          exit "$rc"
+      - name: Build 21 - pristine original live cue
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/andesite-orca-cue"
+          scratch=$(mktemp -d "$root/private-XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          d="$GITHUB_WORKSPACE/diagnostic-input/.github/diagnostics/build21-orca-cue"
+          report="$root/results/21-pristine.json"
+          rc=0
+          TMPDIR="$scratch" ANDESITE_NO_KVM=1 timeout --signal=TERM --kill-after=20s 870s \
+            /usr/bin/python3 -B "$d/cue_driver.py" --repo "$GITHUB_WORKSPACE/harness" \
+            --iso "$root/build21/andesite-1.0-x86_64.iso" --image '21' --mode 'pristine' --output "$report" || rc=$?
+          if [[ ! -f "$report" ]]; then
+            printf '%s\n' '{"diagnostic_only":true,"not_release_acceptance":true,"image":"21","mode":"pristine","native_case":"not-completed","reason":"outer-timeout-or-driver-failed"}' > "$report"
+            if [[ "$rc" == 0 ]]; then rc=1; fi
+          fi
+          exit "$rc"
+      - name: Build 19 - observed original live cue
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/andesite-orca-cue"
+          scratch=$(mktemp -d "$root/private-XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          d="$GITHUB_WORKSPACE/diagnostic-input/.github/diagnostics/build21-orca-cue"
+          report="$root/results/19-observed.json"
+          rc=0
+          TMPDIR="$scratch" ANDESITE_NO_KVM=1 timeout --signal=TERM --kill-after=20s 870s \
+            /usr/bin/python3 -B "$d/cue_driver.py" --repo "$GITHUB_WORKSPACE/harness" \
+            --iso "$root/build19/andesite-1.0-x86_64.iso" --image '19' --mode 'observed' --output "$report" || rc=$?
+          if [[ ! -f "$report" ]]; then
+            printf '%s\n' '{"diagnostic_only":true,"not_release_acceptance":true,"image":"19","mode":"observed","native_case":"not-completed","reason":"outer-timeout-or-driver-failed"}' > "$report"
+            if [[ "$rc" == 0 ]]; then rc=1; fi
+          fi
+          exit "$rc"
+      - name: Build 21 - observed original live cue
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/andesite-orca-cue"
+          scratch=$(mktemp -d "$root/private-XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          d="$GITHUB_WORKSPACE/diagnostic-input/.github/diagnostics/build21-orca-cue"
+          report="$root/results/21-observed.json"
+          rc=0
+          TMPDIR="$scratch" ANDESITE_NO_KVM=1 timeout --signal=TERM --kill-after=20s 870s \
+            /usr/bin/python3 -B "$d/cue_driver.py" --repo "$GITHUB_WORKSPACE/harness" \
+            --iso "$root/build21/andesite-1.0-x86_64.iso" --image '21' --mode 'observed' --output "$report" || rc=$?
+          if [[ ! -f "$report" ]]; then
+            printf '%s\n' '{"diagnostic_only":true,"not_release_acceptance":true,"image":"21","mode":"observed","native_case":"not-completed","reason":"outer-timeout-or-driver-failed"}' > "$report"
+            if [[ "$rc" == 0 ]]; then rc=1; fi
+          fi
+          exit "$rc"
+      - name: Upload only allowlisted structured evidence and fixed provenance
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7 as in #736
+        with:
+          name: build19-build21-orca-cue-evidence
+          path: |
+            ${{ runner.temp }}/andesite-orca-cue/results/provenance.txt
+            ${{ runner.temp }}/andesite-orca-cue/results/iso-sha256sums.txt
+            ${{ runner.temp }}/andesite-orca-cue/results/host.txt
+            ${{ runner.temp }}/andesite-orca-cue/results/19-pristine.json
+            ${{ runner.temp }}/andesite-orca-cue/results/21-pristine.json
+            ${{ runner.temp }}/andesite-orca-cue/results/19-observed.json
+            ${{ runner.temp }}/andesite-orca-cue/results/21-observed.json
+          retention-days: 3
+          if-no-files-found: error
+
