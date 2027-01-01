@@ -1,0 +1,90 @@
+--- a/tests/boot/run
++++ b/tests/boot/run
+@@ -10,6 +10,7 @@
+ import argparse
+ import array
+ import concurrent.futures
++import hashlib
+ import http.server
+ import json
+ import os
+@@ -631,7 +632,42 @@
+             say(f"{vm.name}: stopping reader capture also failed: {e}")
+
+
+-def live_reader_probe(vm, wav):
++# Exact, independently reviewed bytes. This endpoint serves the one program only.
++READER_STATUS_SHA = "2bf51a02bd581acb7dd68557a6d3c04a90df6ba59e7a061af5b56e5c20c611a1"
++READER_STATUS_URL = "/reader-status-" + READER_STATUS_SHA
++READER_STATUS_FIELDS = r"samples=\d{1,3} errors=\d{1,3} sources=\d{1,6} running=\d{1,6} links=\d{1,6} active=\d{1,6} active_alsa=\d{1,6} pcm_running=\d{1,3}"
++
++
++def reader_route_status(vm, port):
++    # The original failure has already happened. Never speak (or send a cue)
++    # while capture is active or its status is unavailable. QEMU 8.2.2's
++    # 'info capture' emits exactly zero bytes when its capture list is empty.
++    if vm.name != "screen-reader" or vm.command("human-monitor-command", **{"command-line": "info capture"}) != "":
++        say(f"{vm.name}: routing diagnostic skipped; no confirmed empty capture list")
++        return
++    url = f"http://10.0.2.2:{port}{READER_STATUS_URL}"
++    # The disposable live session's open terminal is already focused. A fixed
++    # hash is verified *before* execution, in memory, without proxy, redirects
++    # or user configuration. Only this VM's non-interactive serial tee uses doas.
++    cmd = (f"curl -qfsS --noproxy '*' --max-time 8 {url} 2>/dev/null | "
++           f"python3 -I -c 'import hashlib,sys;b=sys.stdin.buffer.read(16385);"
++           f"len(b)<=16384 and hashlib.sha256(b).hexdigest()==\"{READER_STATUS_SHA}\" and exec(b)' "
++           "2>/dev/null | doas -n tee /dev/ttyS0 >/dev/null\n")
++    vm.type(cmd)
++    ready = vm.expect(r"^reader-v2 ready manager=(yes|no|unknown) client=(yes|no|unknown) baseline=(quiet|busy|unknown)$", 20)
++    say(f"{vm.name}: reader keyboard manager={ready[1]} client={ready[2]} cue baseline={ready[3]}")
++    vm.key("insert", "t")  # harmless timestamp request on the disposable live desktop only
++    for phase in ("orca", "direct"):
++        if phase == "direct":
++            base = vm.expect(r"^reader-v2 direct-base=(quiet|busy|unknown)$", 15)
++            say(f"{vm.name}: direct speech baseline={base[1]}")
++        m = vm.expect(rf"^reader-v2 {phase} ({READER_STATUS_FIELDS})$", 35)
++        say(f"{vm.name}: {phase} routing {m[1]}")
++    end = vm.expect(r"^reader-v2 end request=(ok|failed|pending|unavailable)$", 12)
++    say(f"{vm.name}: direct speech control status={end[1]}")
++
++
++def live_reader_probe(vm, wav, port):
+     """Diagnostic overlay only. Never turn silence into a pass."""
+     action_offset = last_visible = None
+
+@@ -687,6 +723,8 @@
+             vm.type("(" + "; ".join(commands) + ") >/tmp/reader-state 2>/dev/null; doas cp /tmp/reader-state /dev/ttyS0\n")
+             m = vm.expect(r"(?ms)^reader-state-begin\n(.*?)^reader-state-end$", 12)
+             say(f"{vm.name}: diagnostic status only:\n{m[1][:2048]}")
++            if reason == "no sound after the reader action":
++                reader_route_status(vm, port)
+         except Exception as e:
+             say(f"{vm.name}: post-failure status unavailable ({type(e).__name__})")
+         raise
+@@ -704,7 +742,7 @@
+         vm.wait_picture("grub", 60)
+         vm.key("ret")
+         wait_desktop(vm, "welcome", 90)
+-        live_reader_probe(vm, Path(work) / "speech.wav")
++        live_reader_probe(vm, Path(work) / "speech.wav", ctx.port)
+         vm.screenshot("spoken-to")
+         vm.key("meta_l", "ret")
+         time.sleep(4 * SLOW)
+@@ -905,6 +943,17 @@
+
+ class Handler(http.server.SimpleHTTPRequestHandler):
+     def do_GET(self):
++        if self.path == READER_STATUS_URL:
++            body = Path(__file__).with_name("reader-graph-status.py").read_bytes()
++            if len(body) > 16384 or hashlib.sha256(body).hexdigest() != READER_STATUS_SHA:
++                self.send_error(404)
++                return
++            self.send_response(200)
++            self.send_header("Content-Type", "application/octet-stream")
++            self.send_header("Content-Length", str(len(body)))
++            self.end_headers()
++            self.wfile.write(body)
++            return
+         if self.path == "/hello":
+             body = b"andesite test server\n"
+             self.send_response(200)

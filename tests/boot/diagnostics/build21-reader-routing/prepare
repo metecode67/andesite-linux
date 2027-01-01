@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Apply only to an already byte-pinned #724 live harness, never run it."""
+import hashlib
+import subprocess as sp
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+BASE = "45e9b972ffda8c655db21bcb6851741f8530a75e"
+OLD = "59fbc9ed30948348a31b9dbca9704163decebaa77a38a686131df4c24e955963"
+NEW = "c113ee1b4c29918d1333403887511e25ca634983d586f3fe514f411b689cfa67"
+PATCH = "dc1377716020cfb1e38b81094c21e8b1ae8e115683ec1937e02df8a6453265c4"
+GUEST = "2bf51a02bd581acb7dd68557a6d3c04a90df6ba59e7a061af5b56e5c20c611a1"
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: prepare PATH_TO_DISPOSABLE_PREPARED_724_READER_HARNESS")
+    root = Path(sys.argv[1]).resolve()
+    run = root / "tests/boot/run"
+    dst = run.with_name("reader-graph-status.py")
+    patch = HERE / "after-live.patch"
+    guest = HERE / "guest.py"
+    if (sp.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip() != BASE
+            or run.is_symlink() or digest(run) != OLD or dst.is_symlink() or dst.exists()
+            or digest(patch) != PATCH or digest(guest) != GUEST):
+        sys.exit("wrong or already prepared harness, existing helper, or unexpected reviewer bytes")
+    for args in (["--check"], []):
+        sp.run(["git", "-C", root, "apply", *args, patch], check=True)
+    with dst.open("xb") as f:
+        f.write(guest.read_bytes())
+    if digest(run) != NEW or digest(dst) != GUEST:
+        sys.exit("discard this checkout: prepared hashes did not match")
+    print("Prepared exact follow-on diagnostics; no workflow, VM or capture was started.")
+
+
+if __name__ == "__main__":
+    main()
