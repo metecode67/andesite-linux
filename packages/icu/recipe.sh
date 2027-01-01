@@ -1,6 +1,6 @@
 name=icu
 version=79.1
-release=2
+release=3
 summary="Unicode and internationalization library"
 url="https://icu.unicode.org/"
 license="Unicode-3.0"
