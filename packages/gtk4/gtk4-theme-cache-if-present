@@ -1,0 +1,11 @@
+#!/bin/sh
+# The trigger can run when GTK4 is installed alone or an optional theme is removed.
+# Skip only an absent path; propagate updater failures for anything still present.
+set -eu
+[ "$#" -eq 2 ] || exit 2
+updater=$1
+theme=$2
+case $updater in /*) ;; *) exit 2 ;; esac
+case $theme in /*) ;; *) exit 2 ;; esac
+[ -e "$theme" ] || [ -L "$theme" ] || exit 0
+exec "$updater" -q -t -f "$theme"
