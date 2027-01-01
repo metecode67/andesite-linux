@@ -144,11 +144,12 @@ static void test_deferred_actions(void)
   g_assert_cmpint(gtk_source_search_context_get_occurrences_count(a.search), ==, -1);
   gboolean responsive = FALSE;
   g_idle_add_full(G_PRIORITY_HIGH, heartbeat, &responsive, NULL);
-  request_search_action(&a, FIND_FROM_START, NULL);
-  request_search_action(&a, FIND_NEXT, NULL);
-  request_search_action(&a, FIND_NEXT, NULL);
-  request_search_action(&a, FIND_PREVIOUS, NULL);
+  request_search_action(&a, FIND_FROM_START);
+  request_search_action(&a, FIND_NEXT);
+  request_search_action(&a, FIND_NEXT);
+  request_search_action(&a, FIND_PREVIOUS);
   g_assert_cmpuint(g_queue_get_length(&a.search_actions), ==, 3); /* repeated next compacted */
+  g_assert_cmpuint(a.search_steps, ==, 4);
   g_assert_false(gtk_text_buffer_get_has_selection(GTK_TEXT_BUFFER(first)));
   g_assert_cmpint(gtk_source_search_context_get_occurrences_count(a.search), ==, -1);
   g_assert_false(responsive);
@@ -157,27 +158,32 @@ static void test_deferred_actions(void)
   g_assert_false(g_queue_is_empty(&a.search_actions));
   wait_actions(&a);
   expect_selection(&a, 8, "one");
-  request_search_action(&a, FIND_NEXT, NULL); /* a warm search is immediate */
+  request_search_action(&a, FIND_NEXT); /* a warm search is immediate */
   expect_selection(&a, 16, "one");
   g_assert_true(g_queue_is_empty(&a.search_actions));
 
   /* A cursor move or edit cancels obsolete navigation rather than jumping
    * back after a slow query has finished. */
   set_search_query(&e, &a, "two");
+  g_assert_true(start_doc_search(&a, FALSE));
   for (guint i = 0; i <= MAX_SEARCH_ACTIONS; i++)
-    request_search_action(&a, FIND_NEXT, NULL);
+    request_search_action(&a, FIND_NEXT);
   g_assert_cmpuint(g_queue_get_length(&a.search_actions), ==, 1);
-  g_assert_cmpuint(((SearchAction *)g_queue_peek_head(&a.search_actions))->repeats, ==, MAX_SEARCH_ACTIONS + 1);
+  g_assert_cmpuint(((SearchAction *)g_queue_peek_head(&a.search_actions))->repeats, ==, MAX_SEARCH_ACTIONS);
+  g_assert_cmpuint(a.search_steps, ==, MAX_SEARCH_ACTIONS);
+  g_assert_true(a.search_queue_full);
   set_search_query(&e, &a, "one");
+  g_assert_true(start_doc_search(&a, FALSE));
   g_assert_true(g_queue_is_empty(&a.search_actions)); /* a new query supersedes old navigation */
-  request_search_action(&a, FIND_NEXT, NULL);
+  request_search_action(&a, FIND_NEXT);
   g_assert_false(g_queue_is_empty(&a.search_actions));
   cursor_at(&a, 2);
   g_assert_true(g_queue_is_empty(&a.search_actions));
   wait_actions(&a);
   g_assert_false(gtk_text_buffer_get_has_selection(GTK_TEXT_BUFFER(first)));
   set_search_query(&e, &a, "two");
-  request_search_action(&a, FIND_NEXT, NULL);
+  g_assert_true(start_doc_search(&a, FALSE));
+  request_search_action(&a, FIND_NEXT);
   g_assert_false(g_queue_is_empty(&a.search_actions));
   gtk_text_buffer_insert_at_cursor(GTK_TEXT_BUFFER(first), "!", -1);
   g_assert_true(g_queue_is_empty(&a.search_actions));
@@ -186,8 +192,9 @@ static void test_deferred_actions(void)
 
   /* Closing/switching while queued leaves no task or context alive. */
   set_search_query(&e, &a, "one");
+  g_assert_true(start_doc_search(&a, FALSE));
   for (guint i = 0; i < MAX_SEARCH_ACTIONS + 4; i++)
-    request_search_action(&a, i % 2 ? FIND_NEXT : FIND_PREVIOUS, NULL);
+    request_search_action(&a, i % 2 ? FIND_NEXT : FIND_PREVIOUS);
   g_assert_cmpuint(g_queue_get_length(&a.search_actions), ==, MAX_SEARCH_ACTIONS);
   g_assert_true(a.search_queue_full);
   GWeakRef old;
@@ -197,16 +204,22 @@ static void test_deferred_actions(void)
   g_weak_ref_clear(&old);
   g_assert_true(g_queue_is_empty(&a.search_actions));
   g_assert_false(a.search_queue_full);
+  g_assert_cmpuint(a.search_steps, ==, 0);
   g_assert_cmpuint(a.search_idle, ==, 0);
 
   cursor_at(&b, 0);
   gtk_source_search_settings_set_search_text(settings, "one");
   g_assert_true(start_doc_search(&b, FALSE));
-  request_search_action(&b, FIND_FROM_START, NULL);
-  char replacement[] = "X";
-  request_search_action(&b, REPLACE_ONE, replacement);
-  replacement[0] = 'Z'; /* a queued action owns its requested replacement */
-  request_search_action(&b, REPLACE_ALL, "Y");
+  request_search_action(&b, FIND_FROM_START);
+  g_assert_false(g_queue_is_empty(&b.search_actions));
+  g_assert_cmpuint(replace_matches(&b, "X", FALSE), ==, 1);
+  /* The accepted edit is complete immediately (a following find may wait).
+   * A save now cannot capture the original bytes or lose a queued mutation. */
+  GtkTextIter before, after;
+  gtk_text_buffer_get_bounds(GTK_TEXT_BUFFER(second), &before, &after);
+  g_autofree char *after_one = gtk_text_buffer_get_text(GTK_TEXT_BUFFER(second), &before, &after, FALSE);
+  g_assert_cmpstr(after_one, ==, "X one one");
+  g_assert_cmpuint(replace_matches(&b, "Y", TRUE), ==, 2);
   wait_actions(&b);
   GtkTextIter start, end;
   gtk_text_buffer_get_bounds(GTK_TEXT_BUFFER(second), &start, &end);
@@ -215,7 +228,7 @@ static void test_deferred_actions(void)
   g_assert_cmpstr(result, ==, baseline);
   g_assert_cmpstr(result, ==, "X Y Y");
   g_assert_cmpint(gtk_source_search_context_get_occurrences_count(b.search), ==, 0);
-  request_search_action(&b, FIND_NEXT, NULL); /* no matches, no pending work */
+  request_search_action(&b, FIND_NEXT); /* no matches, no pending work */
   g_assert_true(g_queue_is_empty(&b.search_actions));
   clear_doc_search(&b);
 
@@ -223,13 +236,66 @@ static void test_deferred_actions(void)
   gtk_source_search_settings_set_search_text(settings, "target");
   cursor_at(&b, -1);
   g_assert_true(start_doc_search(&b, FALSE));
-  request_search_action(&b, FIND_NEXT, NULL);
-  request_search_action(&b, FIND_PREVIOUS, NULL);
+  request_search_action(&b, FIND_NEXT);
+  request_search_action(&b, FIND_PREVIOUS);
   wait_actions(&b);
   expect_selection(&b, 7, "target"); /* one match, wrap in either direction */
   clear_doc_search(&b);
   g_signal_handlers_disconnect_by_data(first, &a);
   g_signal_handlers_disconnect_by_data(second, &b);
+}
+
+static void test_stale_generation(void)
+{
+  g_autoptr(GtkSourceSearchSettings) settings = gtk_source_search_settings_new();
+  gtk_source_search_settings_set_wrap_around(settings, TRUE);
+  Editor e = { .search_settings = settings };
+  g_autoptr(GtkSourceBuffer) buffer = gtk_source_buffer_new(NULL);
+  Doc d = { .editor = &e, .buffer = buffer };
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(buffer), "one two one two", -1);
+  cursor_at(&d, 0);
+  set_search_query(&e, &d, "one");
+  g_assert_true(start_doc_search(&d, FALSE));
+  request_search_action(&d, FIND_FROM_START);
+  g_assert_false(g_queue_is_empty(&d.search_actions));
+  GWeakRef old;
+  g_weak_ref_init(&old, G_OBJECT(d.search));
+  /* Nonempty GtkSearchEntry edits don't emit search-changed immediately.
+   * The old context and work must disappear before the delayed commit. */
+  note_search_entry(&e, &d, "two");
+  g_assert_true(e.query_pending);
+  g_assert_cmpstr(gtk_source_search_settings_get_search_text(settings), ==, "one");
+  g_assert_null(d.search);
+  g_assert_null(g_weak_ref_get(&old));
+  g_weak_ref_clear(&old);
+  g_assert_true(g_queue_is_empty(&d.search_actions));
+  request_search_action(&d, FIND_NEXT);
+  g_assert_true(g_queue_is_empty(&d.search_actions));
+  g_assert_false(gtk_text_buffer_get_has_selection(GTK_TEXT_BUFFER(buffer)));
+
+  set_search_query(&e, &d, "two");
+  g_assert_false(e.query_pending);
+  g_assert_true(start_doc_search(&d, FALSE));
+  request_search_action(&d, FIND_FROM_START);
+  request_search_action(&d, FIND_NEXT);
+  wait_actions(&d);
+  expect_selection(&d, 12, "two");
+
+  /* A queued old-buffer find is forbidden once a load starts, even if a
+   * source was already ready to dispatch. New requests are also gated. */
+  set_search_query(&e, &d, "one");
+  g_assert_true(start_doc_search(&d, FALSE));
+  cursor_at(&d, 0);
+  request_search_action(&d, FIND_NEXT);
+  g_assert_false(g_queue_is_empty(&d.search_actions));
+  d.loading = TRUE;
+  process_search_action(&d);
+  g_assert_true(g_queue_is_empty(&d.search_actions));
+  request_search_action(&d, FIND_NEXT);
+  g_assert_true(g_queue_is_empty(&d.search_actions));
+  g_assert_false(gtk_text_buffer_get_has_selection(GTK_TEXT_BUFFER(buffer)));
+  d.loading = FALSE;
+  clear_doc_search(&d);
 }
 
 int main(int argc, char **argv)
@@ -238,5 +304,6 @@ int main(int argc, char **argv)
   gtk_source_init();
   g_test_add_func("/editor/search-scope", test_selected_search);
   g_test_add_func("/editor/deferred-actions", test_deferred_actions);
+  g_test_add_func("/editor/stale-generation", test_stale_generation);
   return g_test_run();
 }

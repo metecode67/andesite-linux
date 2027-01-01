@@ -222,11 +222,23 @@ static void test_replace(void)
   set_query(e, "one");
   gtk_editable_set_text(GTK_EDITABLE(e->replace), "1");
   act_replace_one(NULL, NULL, e);
-  wait_search(d);
-  check_text(d, "1 two one two");
+  check_text(d, "1 two one two"); /* mutation is complete before a save */
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-replace-save-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "replace.txt", NULL);
+  g_autoptr(GFile) file = g_file_new_for_path(path);
+  write_file(d, file, GTK_SOURCE_FILE_SAVER_FLAGS_NONE);
+  g_assert_true(g_queue_is_empty(&d->search_actions));
+  wait_for_io(d);
+  g_autofree char *saved = NULL;
+  g_assert_true(g_file_get_contents(path, &saved, NULL, NULL));
+  g_assert_cmpstr(saved, ==, "1 two one two\n");
   act_replace_all(NULL, NULL, e);
-  wait_search(d);
   check_text(d, "1 two 1 two");
+  wait_search(d);
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
   AdwDialog *toast = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
   (void)toast;
   gtk_window_close(GTK_WINDOW(e->window));
@@ -360,6 +372,22 @@ static void test_search_tabs(void)
   g_weak_ref_clear(&old);
   wait_matches(first, 3);
   g_assert_true(gtk_source_search_context_get_buffer(first->search) == first->buffer);
+  gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(first->buffer), &it);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(first->buffer), &it);
+  act_find_next(NULL, NULL, e);
+  assert_match(first, 0, "two");
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  on_reload_answer(NULL, "reload", first->root);
+  g_assert_true(g_queue_is_empty(&first->search_actions));
+  wait_for_io(first);
+  wait_matches(first, 3);
+  assert_match(first, 0, "two");
+  g_assert_true(gtk_source_search_context_get_highlight(first->search));
+  AdwDialog *error = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  g_assert_true(ADW_IS_ALERT_DIALOG(error));
+  adw_dialog_force_close(error);
+  g_assert_true(g_file_set_contents(path, "two one two two\n", -1, NULL));
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(first->buffer), FALSE);
   g_weak_ref_init(&old, G_OBJECT(first->search));
   adw_tab_view_close_page(tabs, first->page);
   g_assert_null(g_weak_ref_get(&old));
@@ -374,6 +402,65 @@ static void test_search_tabs(void)
   gtk_window_close(GTK_WINDOW(e->window));
   g_assert_cmpint(g_unlink(path), ==, 0);
   g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+static void test_search_debounce(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorDebounce", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  open_search(e, TRUE);
+  gtk_search_entry_set_search_delay(GTK_SEARCH_ENTRY(e->search), 400);
+
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "one two one two", -1);
+  GtkTextIter it;
+  gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &it);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
+  set_query(e, "one");
+  wait_matches(d, 2);
+
+  /* The entry changes immediately; the old query is still committed until
+   * its GtkSearchEntry delay expires. Replace must use what the user sees. */
+  gtk_editable_set_text(GTK_EDITABLE(e->search), "two");
+  g_assert_true(e->query_pending);
+  g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "one");
+  g_assert_null(d->search);
+  g_assert_true(g_queue_is_empty(&d->search_actions));
+  g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(e->count)), ==, "…");
+  gtk_editable_set_text(GTK_EDITABLE(e->replace), "X");
+  act_replace_all(NULL, NULL, e);
+  check_text(d, "one X one X");
+  g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "two");
+  g_assert_false(e->query_pending);
+  wait_matches(d, 0);
+
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(d->buffer), "one two one two", -1);
+  gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &it);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
+  gtk_editable_set_text(GTK_EDITABLE(e->search), "one");
+  g_assert_true(e->query_pending);
+  g_signal_emit_by_name(e->search, "activate"); /* Enter before debounce */
+  wait_matches(d, 2);
+  assert_match(d, 8, "one"); /* automatic first result, then explicit Next */
+  gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(d->buffer), &it);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(d->buffer), &it);
+  /* The delayed search-changed must not reselect a match after the user
+   * moved the cursor. Its already committed query is not a new search. */
+  gint64 deadline = g_get_monotonic_time() + 500 * 1000;
+  do {
+    while (g_main_context_iteration(NULL, FALSE))
+      ;
+    g_usleep(1000);
+  } while (g_get_monotonic_time() < deadline);
+  g_assert_false(gtk_text_buffer_get_has_selection(GTK_TEXT_BUFFER(d->buffer)));
+  g_assert_true(g_queue_is_empty(&d->search_actions));
+  g_assert_cmpstr(gtk_source_search_settings_get_search_text(e->search_settings), ==, "one");
+  act_find_next(NULL, NULL, e);
+  assert_match(d, 0, "one"); /* later warm F3 still works */
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(d->buffer), FALSE);
+  gtk_window_close(GTK_WINDOW(e->window));
 }
 
 static void test_language(void)
@@ -535,6 +622,7 @@ int main(int argc, char **argv)
   g_test_add_func("/editor/long-line", test_long_line);
   g_test_add_func("/editor/replace", test_replace);
   g_test_add_func("/editor/search-tabs", test_search_tabs);
+  g_test_add_func("/editor/search-debounce", test_search_debounce);
   g_test_add_func("/editor/save-as", test_save_as);
   return g_test_run();
 }
