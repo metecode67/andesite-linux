@@ -35,6 +35,11 @@ if get_option('desktop')
   session_config_test = executable('test-session-config', 'shell/test-session-config.c', 'shell/session-config.c', dependencies: gio)
   test('session-config', session_config_test,
        env: ['GSETTINGS_SCHEMA_DIR=' + meson.current_build_dir() / 'data'])
+  session_theme_test = executable('test-session-theme', 'shell/test-session-theme.c', dependencies: gio)
+  test('session-theme', session_theme_test,
+       env: ['GSETTINGS_SCHEMA_DIR=' + meson.current_build_dir() / 'data'])
+  test('session-theme automatic startup', session_theme_test, args: ['--auto'],
+       env: ['GSETTINGS_SCHEMA_DIR=' + meson.current_build_dir() / 'data'])
   subdir('lib')
   foreach d : get_option('parts')
     if fs.exists(d / 'meson.build')

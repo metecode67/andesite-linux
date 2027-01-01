@@ -28,7 +28,8 @@
 
 static GMainLoop *loop;
 static GSettings *gnome, *gnome_windows, *applications;
-static guint reconfigure_id;
+static guint reconfigure_id, scheme_timer_id;
+static int configured_dark = -1;
 
 GSettings *session_settings(void)
 {
@@ -277,18 +278,36 @@ static void tell_terminals(void)
 
 static gboolean reconfigure(gpointer data)
 {
-    static int dark = -1;
     reconfigure_id = 0;
     config_write_labwc();
     config_write_foot();
     mirror();
-    if (dark != -1 && dark != session_is_dark())
+    gboolean dark = session_is_dark();
+    if (configured_dark != -1 && configured_dark != dark)
         tell_terminals();
-    if (dark != -1) {
+    if (configured_dark != -1) {
         g_autoptr(GSubprocess) p = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, NULL, "labwc", "--reconfigure", NULL);
     }
-    dark = session_is_dark();
+    configured_dark = dark;
     return G_SOURCE_REMOVE;
+}
+
+/* Only the automatic scheme is time-dependent. Keep the minute check in
+ * automatic mode so local clock changes and resume are reflected as before. */
+static gboolean on_scheme_tick(gpointer data)
+{
+    /* A queued settings refresh also applies the current automatic scheme. */
+    if (!reconfigure_id && configured_dark != session_is_dark())
+        reconfigure(NULL);
+    return G_SOURCE_CONTINUE;
+}
+
+static void update_scheme_timer(void)
+{
+    g_clear_handle_id(&scheme_timer_id, g_source_remove);
+    g_autofree char *scheme = g_settings_get_string(session_settings(), "color-scheme");
+    if (g_str_equal(scheme, "auto"))
+        scheme_timer_id = g_timeout_add_seconds(60, on_scheme_tick, NULL);
 }
 
 static void on_setting(GSettings *s, const char *key, gpointer data)
@@ -301,18 +320,11 @@ static void on_setting(GSettings *s, const char *key, gpointer data)
     }
     if (g_str_equal(key, "screen-reader"))
         on_reader();
+    if (g_str_equal(key, "color-scheme"))
+        update_scheme_timer();
     for (gsize i = 0; i < G_N_ELEMENTS(relevant); i++)
         if (g_str_has_prefix(key, relevant[i]) && !reconfigure_id)
             reconfigure_id = g_timeout_add(120, reconfigure, NULL); /* a slider sends many */
-}
-
-static gboolean on_quarter(gpointer data)
-{
-    static int dark = -1;
-    if (dark != -1 && dark != session_is_dark())
-        reconfigure(NULL); /* "auto" switched */
-    dark = session_is_dark();
-    return G_SOURCE_CONTINUE;
 }
 
 static gboolean on_term(gpointer data)
@@ -362,7 +374,7 @@ static int inside(void)
         portal_start(session_bus, gnome);
     config_apply_displays();
     g_signal_connect(session_settings(), "changed", G_CALLBACK(on_setting), NULL);
-    g_timeout_add_seconds(60, on_quarter, NULL);
+    update_scheme_timer();
 
     static Service services[] = { { "pipewire", pipewire }, { "wireplumber", wireplumber, pipewire_answers },
         { "pipewire-pulse", pulse, pipewire_answers }, { "andesite-shell", shell } };
@@ -374,6 +386,8 @@ static int inside(void)
     g_unix_signal_add(SIGTERM, on_term, NULL);
     g_unix_signal_add(SIGINT, on_term, NULL);
     g_main_loop_run(loop);
+    g_clear_handle_id(&scheme_timer_id, g_source_remove);
+    g_clear_handle_id(&reconfigure_id, g_source_remove);
     return 0;
 }
 
