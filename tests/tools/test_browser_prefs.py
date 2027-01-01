@@ -44,6 +44,7 @@ typedef GObject BrowserWindow;
 #define ADW_SWITCH_ROW(w) ((AdwSwitchRow *)(w))
 #define G_LIST_MODEL(w) ((GObject *)(w))
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkStringList, g_object_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkWidget, g_object_unref)
 
 struct SearchEngine { const char *id, *name, *url; };
 const struct SearchEngine search_engines[] = {
@@ -108,6 +109,7 @@ static guint adw_combo_row_get_selected(AdwComboRow *r) { (void)r; return 0; }
 static GtkStringList *gtk_string_list_new(const char *const *s) { (void)s; return (GtkStringList *)g_object_new(G_TYPE_OBJECT, NULL); }
 static void gtk_string_list_append(GtkStringList *l, const char *s) { (void)l; (void)s; }
 static void gtk_widget_set_valign(GtkWidget *w, int a) { (void)w; (void)a; }
+static gboolean gtk_widget_get_visible(GtkWidget *w) { return GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "visible")); }
 static void gtk_widget_set_visible(GtkWidget *w, gboolean v) { g_object_set_data(G_OBJECT(w), "visible", GINT_TO_POINTER(v)); }
 static void gtk_widget_set_sensitive(GtkWidget *w, gboolean v) G_GNUC_UNUSED;
 static void gtk_widget_set_sensitive(GtkWidget *w, gboolean v) { g_object_set_data(G_OBJECT(w), "sensitive", GINT_TO_POINTER(v)); }
@@ -115,6 +117,13 @@ static char *pref_get(const char *key, const char *fallback) { (void)key; return
 static gboolean pref_bool(const char *key, gboolean fallback) { (void)key; return fallback; }
 static void pref_set(const char *key, const char *value) { (void)key; (void)value; }
 static void session_changed(void) {}
+static GApplication *browser_app(void)
+{
+    static GApplication *app;
+    if (!app)
+        app = g_application_new(NULL, G_APPLICATION_NON_UNIQUE);
+    return app;
+}
 static void browser_clear_website_data(GtkWidget *w) { (void)w; }
 static void store_forget_sites(void) {}
 static void andesite_toast(GtkWidget *w, const char *format, ...)
