@@ -232,7 +232,66 @@ AdwNavigationPage *category_page_new(const Category *c)
 
 /* --- search --- */
 
-typedef struct { GtkWidget *box, *own, *foreign; char *text; GCancellable *cancel; guint later, waiting; } Search;
+typedef struct {
+    GtkWidget *box, *own, *foreign;
+    char *text;
+    GCancellable *cancel;
+    guint later, waiting, generation, refs;
+} Search;
+
+typedef struct {
+    Search *search;
+    guint generation;
+} SearchJob;
+
+static void search_clear(Search *s)
+{
+    s->generation++;
+    if (s->cancel)
+        g_cancellable_cancel(s->cancel);
+    g_clear_object(&s->cancel);
+    s->own = NULL;
+    s->foreign = NULL;
+    s->waiting = 0;
+}
+
+static void search_unref(Search *s)
+{
+    if (--s->refs)
+        return;
+    search_clear(s);
+    g_free(s->text);
+    g_free(s);
+}
+
+static SearchJob *search_job_new(Search *s)
+{
+    SearchJob *job = g_new(SearchJob, 1);
+    job->search = s;
+    job->generation = s->generation;
+    s->refs++;
+    return job;
+}
+
+static void search_job_free(SearchJob *job)
+{
+    search_unref(job->search);
+    g_free(job);
+}
+
+static gboolean search_job_current(SearchJob *job)
+{
+    return job->generation == job->search->generation;
+}
+
+static void search_owner_free(gpointer data)
+{
+    Search *s = data;
+    g_clear_handle_id(&s->later, g_source_remove);
+    search_clear(s);
+    s->box = NULL;
+    search_unref(s);
+}
 
 static gboolean app_matches(const App *a, gconstpointer data)
 {
@@ -285,11 +344,14 @@ static void search_got(Search *s, GtkWidget *where, GtkWidget *group, guint n)
 
 static void on_packages(GObject *source, GAsyncResult *result, gpointer data)
 {
+    SearchJob *job = data;
+    Search *s = job->search;
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) /* a newer search has replaced this one */
+    if (!search_job_current(job) || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        search_job_free(job);
         return;
-    Search *s = data;
+    }
     GtkWidget *group = adw_preferences_group_new();
     guint n = 0;
     adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Other Software");
@@ -308,16 +370,21 @@ static void on_packages(GObject *source, GAsyncResult *result, gpointer data)
         }
     }
     search_got(s, s->own, group, n);
+    search_job_free(job);
 }
 
 static void on_foreign_packages(GObject *source, GAsyncResult *result, gpointer data)
 {
+    SearchJob *job = data;
+    Search *s = job->search;
     g_autoptr(GError) error = NULL;
-    g_autofree char *out = NULL, *title = g_strdup_printf("Other Software from %s", foreign_title());
+    g_autofree char *out = NULL;
     g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &out, NULL, &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    if (!search_job_current(job) || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        search_job_free(job);
         return;
-    Search *s = data;
+    }
+    g_autofree char *title = g_strdup_printf("Other Software from %s", foreign_title());
     GtkWidget *group = adw_preferences_group_new();
     guint n = 0;
     adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), title);
@@ -331,16 +398,18 @@ static void on_foreign_packages(GObject *source, GAsyncResult *result, gpointer 
         n++;
     }
     search_got(s, s->foreign, group, n);
+    search_job_free(job);
 }
 
 static void search_fill(gpointer data)
 {
     Search *s = data;
-    if (s->cancel)
-        g_cancellable_cancel(s->cancel);
-    g_clear_object(&s->cancel);
+    search_clear(s);
+    /* Drop grids that borrowed the previous catalogue's App objects at once.
+     * A store notification must not run an unfinished edit ahead of its timer;
+     * search_later clears later before rendering the final text. */
     widget_clear(s->box);
-    if (!s->text || !*s->text)
+    if (s->later || !s->text || !*s->text)
         return;
     g_autofree char *folded = g_utf8_casefold(s->text, -1);
     g_auto(GStrv) words = g_strsplit_set(folded, " \t", -1);
@@ -351,9 +420,14 @@ static void search_fill(gpointer data)
     gtk_box_append(GTK_BOX(s->box), s->foreign);
     s->cancel = g_cancellable_new();
     s->waiting = 1;
-    andesite_call("Packages", "Search", g_variant_new("(s)", s->text), NULL, s->cancel, on_packages, s);
-    if (foreign_apps() && foreign_run("quarry-debian", "search", (const char *const *)words, s->cancel, on_foreign_packages, s, NULL))
-        s->waiting++;
+    andesite_call("Packages", "Search", g_variant_new("(s)", s->text), NULL, s->cancel, on_packages, search_job_new(s));
+    if (foreign_apps()) {
+        SearchJob *job = search_job_new(s);
+        if (foreign_run("quarry-debian", "search", (const char *const *)words, s->cancel, on_foreign_packages, job, NULL))
+            s->waiting++;
+        else
+            search_job_free(job);
+    }
 }
 
 static gboolean search_later(gpointer data)
@@ -363,32 +437,29 @@ static gboolean search_later(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-static void search_free(gpointer data)
-{
-    Search *s = data;
-    g_clear_handle_id(&s->later, g_source_remove);
-    if (s->cancel)
-        g_cancellable_cancel(s->cancel);
-    g_clear_object(&s->cancel);
-    g_free(s->text);
-    g_free(s);
-}
-
 GtkWidget *search_new(void)
 {
     Search *s = g_new0(Search, 1);
+    s->refs = 1;
     s->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     GtkWidget *scroll = page_scroller(s->box, 1000);
-    g_object_set_data_full(G_OBJECT(scroll), "search", s, search_free);
-    store_watch(s->box, search_fill, s);
+    g_object_set_data_full(G_OBJECT(scroll), "search", s, search_owner_free);
+    /* The scroller owns Search. A toolkit-held reference can keep its
+     * child box alive after the scroller and Search have gone away. */
+    store_watch(scroll, search_fill, s);
     return scroll;
 }
 
 void search_set_text(GtkWidget *page, const char *text)
 {
     Search *s = g_object_get_data(G_OBJECT(page), "search");
-    if (!g_strcmp0(s->text, text))
+    if (!s || !g_strcmp0(s->text, text))
         return;
+    s->generation++;
+    if (s->cancel) {
+        g_cancellable_cancel(s->cancel);
+        g_clear_object(&s->cancel);
+    }
     g_free(s->text);
     s->text = g_strdup(text);
     g_clear_handle_id(&s->later, g_source_remove);

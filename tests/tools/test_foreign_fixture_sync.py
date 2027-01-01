@@ -43,7 +43,7 @@ class Node:
 class RedrawingBus:
     # Model an accessible widget invalidated by a pending store notification.
     def __init__(self, state):
-        self.state, self.page = state, "explore"
+        self.state, self.page, self.retried = state, "explore", False
         self.harbor_pending = self.harbor_seen = False
 
     def programs(self):
@@ -52,10 +52,15 @@ class RedrawingBus:
     def tree(self, pid, seconds=3):
         assert pid == 999999
         if self.page == "explore":
-            nodes = [Node("Programs from Debian 13"), Node("2 programs are in the categories")]
+            nodes = ([Node("Programs from Debian 13"), Node("2 programs are in the categories")]
+                     if self.retried else
+                     [Node("Programs from Debian"), Node("The list of programs is not here yet")])
         elif self.page == "search":
-            nodes = [Node(x) for x in ("Apps from Debian 13", "Harbor Paint",
-                                      "Other Software from Debian 13", "debian-libharbor1")]
+            if (self.state / "quarry-debian").exists():
+                nodes = [Node(x) for x in ("Apps from Debian 13", "Harbor Paint",
+                                          "Other Software from Debian 13", "debian-libharbor1")]
+            else:
+                nodes = [Node("Nothing Found")]
         elif self.page == "harbor":
             if self.harbor_pending and not self.harbor_seen:
                 self.harbor_seen = True
@@ -96,11 +101,15 @@ class RedrawingBus:
 
     def software(self, argv):
         assert argv[0] == "andesite-software"
+        if argv[1:] == []:
+            self.retried = True
+            return
         pages = {
             ("--search", "harbor"): "search",
             ("--details", "debian-harbor"): "harbor",
             ("--details", "debian-broken"): "broken",
             (str(self.state / "Sail.AppImage"),): "sail",
+            ("andesite-software:installed",): "installed",
             ("--installed",): "installed",
         }
         self.page = pages[tuple(argv[1:])]
@@ -152,6 +161,7 @@ class ForeignFixtureSync(unittest.TestCase):
     def test_driver_does_not_get_ahead_of_mock_runtime_completion(self):
         with tempfile.TemporaryDirectory() as temp:
             state = Path(temp)
+            (state / "quarry-debian").write_text("fixture")
             bus = RedrawingBus(state)
             atspi = ModuleType("atspi")
             atspi.Bus, atspi.SHOWING = lambda _: bus, 25

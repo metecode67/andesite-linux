@@ -9,7 +9,8 @@
 static GPtrArray *programs, *images; /* NULL until there is a list */
 static char *title;
 static gint64 read_at = -1; /* the catalogue's time when it was last read */
-static gboolean reading;
+typedef struct { gboolean image; gint64 when; GCancellable *cancel; } ListRun;
+static ListRun *program_run, *image_run;
 
 gboolean foreign_package(const char *package) { return g_str_has_prefix(package, "debian-"); }
 const char *foreign_title(void) { return title ? title : "Debian"; }
@@ -97,27 +98,62 @@ static GPtrArray *parse_apps(char *out, gboolean images)
     return list;
 }
 
-static void on_list(GObject *source, GAsyncResult *result, gpointer is_images)
+static void on_list(GObject *source, GAsyncResult *result, gpointer data)
 {
+    g_autofree ListRun *run = data;
+    g_autoptr(GCancellable) cancel = run->cancel;
     g_autofree char *out = NULL;
-    GPtrArray **list = is_images ? &images : &programs;
-    if (!is_images)
-        reading = FALSE;
-    if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &out, NULL, NULL) || !g_subprocess_get_successful(G_SUBPROCESS(source)))
+    ListRun **active = run->image ? &image_run : &program_run;
+    gboolean ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &out, NULL, NULL);
+    if (*active != run)
+        return; /* replaced or invalidated, even if the helper is installed again */
+    *active = NULL;
+    if (!ok || !g_subprocess_get_successful(G_SUBPROCESS(source)) || !foreign_on())
         return;
+    GPtrArray **list = run->image ? &images : &programs;
     GPtrArray *old = *list;
-    *list = parse_apps(out, is_images != NULL);
+    *list = parse_apps(out, run->image);
+    if (!run->image)
+        read_at = run->when;
     store_merge();
     if (old)
         g_ptr_array_unref(old);
+}
+
+/* Invalidate before cancelling: the asynchronous callback owns the request
+ * until it finishes, and cannot clear or replace the newer request. */
+static void stop_list(ListRun **active)
+{
+    ListRun *run = *active;
+    *active = NULL;
+    if (run)
+        g_cancellable_cancel(run->cancel);
+}
+
+static void start_list(gboolean image, gint64 when)
+{
+    ListRun **active = image ? &image_run : &program_run;
+    ListRun *run = g_new0(ListRun, 1);
+    run->image = image;
+    run->when = when;
+    run->cancel = g_cancellable_new();
+    if (foreign_run(image ? "andesite-appimage" : PACKAGE, image ? "list" : "apps",
+                    NULL, run->cancel, on_list, run, NULL))
+        *active = run;
+    else {
+        g_object_unref(run->cancel);
+        g_free(run);
+    }
 }
 
 GPtrArray *foreign_images(void) { return images; }
 
 void foreign_images_changed(void)
 {
-    if (foreign_on())
-        foreign_run("andesite-appimage", "list", NULL, NULL, on_list, &images, NULL);
+    if (foreign_on()) {
+        stop_list(&image_run);
+        start_list(TRUE, 0);
+    }
 }
 
 /* Reads the list if it is new. Called when the window opens and when packages have changed. */
@@ -127,16 +163,23 @@ void foreign_load(void)
     gint64 now = g_stat(CATALOGUE, &st) ? 0 : st.st_mtime;
     if (!foreign_on()) {
         read_at = -1;
-        g_clear_pointer(&programs, g_ptr_array_unref);
-        g_clear_pointer(&images, g_ptr_array_unref);
+        stop_list(&program_run);
+        stop_list(&image_run);
+        /* Keep the old App objects alive through watcher redraws, just as
+         * when a replacement list is accepted. */
+        GPtrArray *old_programs = g_steal_pointer(&programs), *old_images = g_steal_pointer(&images);
+        if ((old_programs || old_images) && store_apps())
+            store_merge();
+        g_clear_pointer(&old_programs, g_ptr_array_unref);
+        g_clear_pointer(&old_images, g_ptr_array_unref);
         return;
     }
-    if (!images)
+    if (!images && !image_run)
         foreign_images_changed();
-    if (now != read_at && !reading) {
-        read_at = now;
-        reading = foreign_run(PACKAGE, "apps", NULL, NULL, on_list, NULL, NULL);
-    }
+    if (program_run && now != program_run->when)
+        stop_list(&program_run);
+    if (now != read_at && !program_run)
+        start_list(FALSE, now);
 }
 
 /* --- turning it on: install the package, then get the list --- */
