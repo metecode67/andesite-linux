@@ -194,6 +194,9 @@ class ImageBuildTests(unittest.TestCase):
                 (r / "etc/group").write_text(
                     "root:x:0:\nwheel:x:998:\nadm:x:4:\naudio:x:29:\nvideo:x:44:\n"
                     "render:x:105:\nseat:x:106:\nwheel2:x:500:\n")
+                (r / "etc/hosts").write_text(
+                    "127.0.0.1\tlocalhost\n::1\t\tlocalhost ip6-localhost ip6-loopback\n"
+                    "127.0.1.1\tstale-live\nff02::1\t\tip6-allnodes\n")
                 (r / "etc/doas.conf").write_text("# existing rule\n")
                 (r / "etc/machine-id").write_text("machine\n")
                 (r / "var/lib/andesite/random-seed").write_text("seed\n")
@@ -235,6 +238,10 @@ class ImageBuildTests(unittest.TestCase):
                 self.assertEqual((r / "etc/andesite/live").read_text(),
                                  "This file tells programs that they run in the live system.\n")
                 self.assertEqual((r / "etc/hostname").read_text(), "andesite-live\n")
+                self.assertEqual(
+                    (r / "etc/hosts").read_text(),
+                    "127.0.0.1\tlocalhost\n::1\t\tlocalhost ip6-localhost ip6-loopback\n"
+                    "ff02::1\t\tip6-allnodes\n127.0.1.1\tandesite-live\n")
                 self.assertEqual((r / "etc/doas.conf").read_text(),
                                  "# existing rule\n\n# Live system: no password.\npermit nopass keepenv :wheel\n")
                 expected_motd = motd if has_iwctl else (

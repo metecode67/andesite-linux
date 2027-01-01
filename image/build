@@ -150,6 +150,11 @@ class Image:
         sh("cp", "-a", "--no-preserve=ownership", f"{HERE}/live/.", r)
         (r / "etc/andesite/live").write_text("This file tells programs that they run in the live system.\n")
         (r / "etc/hostname").write_text("andesite-live\n")
+        hosts = r / "etc/hosts"
+        lines = [line for line in hosts.read_text().splitlines()
+                 if not re.match(r"^127\.0\.1\.1(?:\s|$)", line)]
+        lines.append("127.0.1.1\tandesite-live")
+        hosts.write_text("\n".join(lines) + "\n")
         groups = [g for g in ("wheel", "adm", "audio", "video", "render", "seat")
                   if re.search(rf"^{g}:", (r / "etc/group").read_text(), re.M)]
         self.chroot("useradd", "-m", "-u", "1000", "-s", "/bin/bash", "-c", "Live user", "-G", ",".join(groups), "live")
