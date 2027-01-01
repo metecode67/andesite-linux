@@ -63,10 +63,10 @@ static void back(Flow *f)
 		flow_go(f, f->at - 1);
 }
 
-static gboolean close_request(GtkWindow *w, Flow *f)
+gboolean flow_close_request(GtkWindow *w, Flow *f)
 {
 	/* Not while the disk is being written, and never on the first start. */
-	return f->assistant || (f->pages[f->at].next && !*f->pages[f->at].next);
+	return f->assistant || f->pages[f->at].block_close;
 }
 
 static void destroyed(GtkWidget *w, Flow *f) { g_cancellable_cancel(f->cancel); }
@@ -81,7 +81,7 @@ Flow *flow_new(GtkApplication *app, const FlowPage *pages, guint n, gboolean ass
 	f->a.style = g_settings_get_string(andesite_settings(), "desktop-style");
 	f->window = GTK_WINDOW(adw_application_window_new(app));
 	gtk_window_set_default_size(f->window, 880, 680);
-	g_signal_connect(f->window, "close-request", G_CALLBACK(close_request), f);
+	g_signal_connect(f->window, "close-request", G_CALLBACK(flow_close_request), f);
 	g_signal_connect(f->window, "destroy", G_CALLBACK(destroyed), f);
 
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
