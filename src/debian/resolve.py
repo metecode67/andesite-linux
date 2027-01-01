@@ -98,6 +98,20 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
         text = " | ".join(f"{n} ({o} {v})" if o else n for n, o, v in choice)
         raise Unavailable(f"{by} needs {text}, which {title} does not have")
 
+    def beside(name):
+        # These menu packages contain a launcher, but only a backend contains
+        # the executable. Defer the choice so a requested/required backend
+        # wins and we don't install two incompatible toolkit variants.
+        if name == "doublecmd-common":
+            # The common package is shared with a 32-bit backend too.
+            backends = ("doublecmd-gtk", "doublecmd-qt")
+            return (*backends, *(I386 + n for n in backends))
+        plain = name.removeprefix(I386)
+        if plain.startswith("lazarus-ide-") and re.fullmatch(r"lazarus-ide-[0-9]+(?:\.[0-9]+)*", plain):
+            suffix = plain.removeprefix("lazarus-ide-")
+            return tuple(f"lazarus-ide-{toolkit}-{suffix}" for toolkit in ("gtk2", "qt5", "qt6"))
+        return ()
+
     def take(rec):
         name = rec["name"]
         if name in chosen:
@@ -105,6 +119,9 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
         chosen[name], needs[name] = rec, []
         for group in dependencies(rec["predepends"]) + dependencies(rec["depends"]):
             (later if len(group) > 1 else queue).append((name, group))
+        if name == "doublecmd-common" or name.startswith(("lazarus-ide-", I386 + "lazarus-ide-")):
+            if backends := beside(name):
+                later.append((name, [(b, None, None) for b in backends]))
         for extra in ALSO.get(name.removeprefix(I386), ()) + (tuple(also) if name == "libc6" else ()):
             extra = variant(extra, name)
             if catalogue.get(extra) is not None:
