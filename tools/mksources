@@ -32,7 +32,7 @@ def pack_part(out, names, files, pins):
     digests, content = {}, []
     with tarfile.open(out, "w", copybufsize=256 << 10) as t:
         for n in names:
-            with files[n].open("rb") as f:
+            with andesite.open_archive(files[n]) as f:
                 # Pack the opened archive, not the path of a cache symlink.
                 info = t.gettarinfo(arcname=f"sources/{n}", fileobj=f)
                 info.uid = info.gid = 0

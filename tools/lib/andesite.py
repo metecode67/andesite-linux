@@ -98,6 +98,25 @@ def lock(name, shared=False, wait_msg=None):
         yield
 
 
+@contextlib.contextmanager
+def open_archive(path):
+    """Pin a regular archive before opening it, including a linked cache file."""
+    try:
+        fd = os.open(path, os.O_PATH)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Error(f"{path}: not a regular file")
+            # O_PATH never opens a device or waits on a FIFO. Reopen exactly
+            # the checked inode, not a path that may have been replaced.
+            archive = open(f"/proc/self/fd/{fd}", "rb")
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise Error(f"cannot read {path}: {e}") from None
+    with archive:
+        yield archive
+
+
 def sha256_file(path):
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -598,7 +617,10 @@ def content_hash(archive=None, *, fileobj=None):
 
 def source_hash(path, content):
     """What a recipe's sha256 entry is compared with: of the file, or with "content:" of what is in it."""
-    return CONTENT + (content_hash(path) or "unreadable") if content else sha256_file(path)
+    with open_archive(path) as archive:
+        if content:
+            return CONTENT + (content_hash(fileobj=archive) or "unreadable")
+        return hashlib.file_digest(archive, "sha256").hexdigest()
 
 
 def download(url, dest, want=None):
@@ -846,29 +868,10 @@ def parse_info(text):
     return info
 
 
-@contextlib.contextmanager
-def open_package_archive(qpk):
-    """Pin a regular archive before opening it, including a linked cache file."""
-    try:
-        fd = os.open(qpk, os.O_PATH)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise Error(f"{qpk}: not a regular file")
-            # O_PATH never opens a device or waits on a FIFO. Reopen exactly
-            # the checked inode, not a path that may have been replaced.
-            archive = open(f"/proc/self/fd/{fd}", "rb")
-        finally:
-            os.close(fd)
-    except OSError as e:
-        raise Error(f"cannot read {qpk}: {e}") from None
-    with archive:
-        yield archive
-
-
 def read_meta(qpk, member, archive=None):
     """The text of .PKGINFO or .FILES, without unpacking the rest of the package."""
     if archive is None:
-        with open_package_archive(qpk) as archive:
+        with open_archive(qpk) as archive:
             return read_meta(qpk, member, archive)
     archive.seek(0)
     p = subprocess.Popen(["zstd", "-dcq"], stdin=archive, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -1099,7 +1102,7 @@ def update_index(repo=None, published=None):
         stamp = archive_stamp(st)
         was, text = stamps.get(q.name, [None, None]) if q.name in old else (None, None)
         if was != stamp:
-            with open_package_archive(q) as archive:
+            with open_archive(q) as archive:
                 if archive_stamp(os.fstat(archive.fileno())) != stamp:
                     raise Error(f"{q.name}: archive changed while indexing")
                 checksum = hashlib.file_digest(archive, "sha256").hexdigest()

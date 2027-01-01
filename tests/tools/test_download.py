@@ -62,9 +62,9 @@ sha256=("{sha256(GOOD).hexdigest()}")
         self.dest = self.path / "build/sources" / SOURCE
         self.mismatch = self.dest.with_name(SOURCE + ".mismatch")
 
-    def fetch(self, *args):
+    def fetch(self, *args, timeout=20):
         return subprocess.run([TOP / "tools/fetch", *args, "package"], env=self.env,
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=timeout)
 
     def rename_source(self, alias):
         self.recipe.write_text(self.recipe.read_text().replace('sources=("', f'sources=("{alias}::'))
@@ -149,6 +149,33 @@ sha256=("{sha256(GOOD).hexdigest()}")
         self.assertEqual(self.requests, ["/upstream/" + SOURCE])
         self.assertEqual(self.dest.read_bytes(), GOOD)
         self.assertEqual(self.mismatch.read_bytes(), b"bad cache")
+
+    def test_cached_pipe_does_not_wait_for_a_writer(self):
+        self.dest.parent.mkdir(parents=True)
+        pipe = self.path / "pipe"
+        os.mkfifo(pipe)
+        self.dest.symlink_to(pipe)
+        result = self.fetch("--hash", timeout=5)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{self.dest}: not a regular file", result.stderr)
+        self.assertTrue(self.dest.is_symlink())
+        self.assertTrue(pipe.is_fifo())
+        self.assertFalse(self.requests)
+
+    def test_cache_directory_is_never_quarantined_or_replaced(self):
+        self.dest.mkdir(parents=True)
+        keep = self.dest / "notes"
+        keep.write_text("local files")
+        for prefix in ("", "content:"):
+            with self.subTest(prefix=prefix):
+                self.pin(prefix + sha256(GOOD).hexdigest())
+                result = self.fetch()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"{self.dest}: not a regular file", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(keep.read_text(), "local files")
+                self.assertFalse(self.mismatch.exists())
+                self.assertFalse(self.requests)
 
     def archive(self, kind, top, files, mode=0o644):
         out = io.BytesIO()

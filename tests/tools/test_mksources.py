@@ -149,6 +149,20 @@ class MkSources(unittest.TestCase):
                 self.assertEqual(old_list.read_bytes(), b"previous listing")
                 self.assertEqual(set(self.out.iterdir()), {old_tar, old_list})
 
+    def test_source_replaced_by_a_directory_between_fetch_and_pack(self):
+        digest = self.source("alpha.tar", b"upstream")
+        src = self.sources / "alpha.tar"
+        recipe = SimpleNamespace(name="alpha", version="1.0")
+        found = [(recipe, [(src, digest)])]
+        src.unlink()
+        src.mkdir()
+        self.out.mkdir()
+        pack = runpy.run_path(str(TOP / "tools/mksources"))["pack_sources"]
+        with self.assertRaisesRegex(andesite.Error, "alpha.tar: not a regular file"):
+            pack(self.out, found)
+        self.assertTrue(src.is_dir())
+        self.assertFalse(list(self.out.iterdir()))
+
     def test_failed_pack_keeps_the_old_release_and_cleans_up(self):
         alpha = self.source("alpha.tar.zst", b"alpha archive\n")
         self.recipe("alpha", "https://example.invalid/alpha.tar.zst", alpha)
