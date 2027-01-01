@@ -179,8 +179,8 @@ under `ANDESITE_BUILD`. The default uses the regular work directory.
 | `--seed` | build on the stage1 seed even if `base-devel` is packaged |
 | `--if-needed` | do nothing if the recipe is already built |
 | `--ignore-missing` | go on without dependencies that are not built yet |
-| `-j N`, `--jobs N` | build jobs (default `$ANDESITE_JOBS`, or min(4, CPUs)) |
-| `-l N`, `--load N` | make's load-average limit (default `$ANDESITE_LOAD`, or 1.5 × CPUs) |
+| `-j N`, `--jobs N` | positive integer number of build jobs (default `$ANDESITE_JOBS`, or min(4, CPUs)) |
+| `-l N`, `--load N` | make's finite load-average limit; a negative value disables this limit (default `$ANDESITE_LOAD`, or 1.5 × CPUs) |
 
 ## Building many
 

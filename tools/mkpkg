@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build Andesite packages, each in a clean and offline chroot."""
 import argparse
+import math
 import os
 import sys
 sys.dont_write_bytecode = True
@@ -26,11 +27,15 @@ def main():
             a.jobs = int(os.environ.get("ANDESITE_JOBS", min(4, os.cpu_count() or 1)))
         except ValueError:
             ap.error("ANDESITE_JOBS must be an integer")
+    if a.jobs < 1:
+        ap.error("--jobs/ANDESITE_JOBS must be at least 1")
     if a.load is None:
         try:
             a.load = float(os.environ.get("ANDESITE_LOAD", (os.cpu_count() or 1) * 1.5))
         except ValueError:
             ap.error("ANDESITE_LOAD must be a number")
+    if not math.isfinite(a.load):
+        ap.error("--load/ANDESITE_LOAD must be a finite number")
     if os.geteuid() != 0:
         raise andesite.Error("mkpkg must run as root (it uses chroot and overlay mounts)")
     andesite.make_dirs()

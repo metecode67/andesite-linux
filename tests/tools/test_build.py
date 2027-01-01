@@ -305,6 +305,42 @@ class MkpkgEnvironment(unittest.TestCase):
                 self.assertIn(message, rejected.stderr)
                 self.assertNotIn("Traceback", rejected.stderr)
 
+    def test_invalid_budgets_stop_before_build_setup(self):
+        cases = (
+            ("ANDESITE_JOBS", "-j", ("0", "-2"), "must be at least 1"),
+            ("ANDESITE_LOAD", "-l", ("nan", "+inf", "-inf", "1e309"), "must be a finite number"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "build"
+            for var, flag, values, message in cases:
+                for value in values:
+                    for source in ("env", "argv"):
+                        with self.subTest(var=var, value=value, source=source):
+                            env = dict(ANDESITE_JOBS="2", ANDESITE_LOAD="1.25",
+                                       ANDESITE_BUILD=str(build), ANDESITE_PACKAGES=tmp)
+                            args = ["absent-fixture"]
+                            if source == "env":
+                                env[var] = value
+                            else:
+                                args.append(flag + value)
+                            p = self.run_mkpkg(*args, **env)
+                            self.assertEqual(p.returncode, 2, p.stderr)
+                            self.assertIn(message, p.stderr)
+                            self.assertNotIn("Traceback", p.stderr)
+                            self.assertFalse(build.exists())
+
+    def test_valid_cli_overrides_invalid_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # The ordinary privilege/recipe check is reached, never a build.
+            env = dict(ANDESITE_JOBS="0", ANDESITE_LOAD="nan", ANDESITE_PACKAGES=tmp,
+                       ANDESITE_BUILD=str(Path(tmp) / "build"))
+            for load in ("-1", "0", "1.25"):
+                with self.subTest(load=load):
+                    p = self.run_mkpkg("--jobs=3", "--load=" + load, "absent-fixture", **env)
+                    self.assertEqual(p.returncode, 1, p.stderr)
+                    self.assertRegex(p.stderr, "mkpkg must run as root|no recipe packages/absent-fixture")
+                    self.assertNotIn("Traceback", p.stderr)
+
 
 @unittest.skipUnless(os.geteuid() == 0 and (a.STAGE1 / "usr/bin/gcc").is_file(),
                      "native build test needs root and a stage1 seed")
