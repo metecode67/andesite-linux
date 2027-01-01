@@ -285,6 +285,9 @@ def _fast_array(text, i, raw, env):
             c = text[i]
             if c in " \t\r\n":
                 i += 1
+            elif c == "\\" and text[i + 1:i + 2] == "\n":
+                # Bash removes an unquoted line continuation before a word starts.
+                i += 2
             elif c == "#":
                 j = text.find("\n", i)
                 i = n if j < 0 else j + 1

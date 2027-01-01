@@ -1,0 +1,55 @@
+--- a/src/file.h
++++ b/src/file.h
+@@ -11,9 +11,19 @@
+
+ #include <fstream>
+ #include <iterator>
++#include <string>
+
+ namespace woff2 {
+
++// Derive the output from the last path component. A dot in a directory or
++// the leading dot of a hidden, extensionless filename is not a suffix.
++inline std::string OutputFilename(const std::string& path, const char* suffix) {
++  const size_t dot = path.find_last_of("./");
++  const bool has_suffix = dot != std::string::npos && dot > 0 &&
++                          path[dot] == '.' && path[dot - 1] != '/';
++  return path.substr(0, has_suffix ? dot : std::string::npos) + suffix;
++}
++
+ inline std::string GetFileContent(std::string filename) {
+   std::ifstream ifs(filename.c_str(), std::ios::binary);
+   return std::string(std::istreambuf_iterator<char>(ifs.rdbuf()),
+--- a/src/woff2_compress.cc
++++ b/src/woff2_compress.cc
+@@ -19,7 +19,7 @@
+   }
+
+   std::string filename(argv[1]);
+-  std::string outfilename = filename.substr(0, filename.find_last_of(".")) + ".woff2";
++  std::string outfilename = woff2::OutputFilename(filename, ".woff2");
+   fprintf(stdout, "Processing %s => %s\n",
+     filename.c_str(), outfilename.c_str());
+   std::string input = woff2::GetFileContent(filename);
+--- a/src/woff2_decompress.cc
++++ b/src/woff2_decompress.cc
+@@ -20,7 +20,7 @@
+   }
+
+   std::string filename(argv[1]);
+-  std::string outfilename = filename.substr(0, filename.find_last_of(".")) + ".ttf";
++  std::string outfilename = woff2::OutputFilename(filename, ".ttf");
+
+   // Note: update woff2_dec_fuzzer_new_entry.cc if this pattern changes.
+   std::string input = woff2::GetFileContent(filename);
+--- a/src/woff2_info.cc
++++ b/src/woff2_info.cc
+@@ -35,7 +35,7 @@
+   }
+
+   std::string filename(argv[1]);
+-  std::string outfilename = filename.substr(0, filename.find_last_of(".")) + ".woff2";
++  std::string outfilename = woff2::OutputFilename(filename, ".woff2");
+   fprintf(stdout, "Processing %s => %s\n",
+     filename.c_str(), outfilename.c_str());
+   std::string input = woff2::GetFileContent(filename);
