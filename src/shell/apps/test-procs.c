@@ -1,6 +1,9 @@
 /* Check the /proc reading helpers with both synthetic and real processes. */
 #include "procs.h"
+#include <signal.h>
 #include <string.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static void test_live(void)
@@ -36,6 +39,64 @@ static void test_live(void)
   g_assert_true(found);
 }
 
+static pid_t helper_with_comm(const char *name)
+{
+  int sync[2];
+  g_assert_cmpint(pipe(sync), ==, 0);
+  pid_t pid = fork();
+  g_assert_cmpint(pid, >=, 0);
+  if (pid == 0) {
+    close(sync[0]);
+    prctl(PR_SET_NAME, name, 0, 0, 0);
+    char ready = 'x';
+    if (write(sync[1], &ready, 1) != 1)
+      _exit(1);
+    close(sync[1]);
+    for (;;)
+      pause();
+  }
+  close(sync[1]);
+  char ready;
+  g_assert_cmpint(read(sync[0], &ready, 1), ==, 1);
+  close(sync[0]);
+  return pid;
+}
+
+static void helper_stop(pid_t pid)
+{
+  kill(pid, SIGKILL);
+  g_assert_cmpint(waitpid(pid, NULL, 0), ==, pid);
+}
+
+static void test_comm_names(void)
+{
+  Proc *self = proc_read((int)getpid());
+  g_assert_nonnull(self);
+  g_autofree char *expected = g_strdup(self->name);
+  proc_free(self);
+
+  /* An empty comm gets the first argument's name instead of a blank row. */
+  pid_t pid = helper_with_comm("");
+  g_autofree char *comm_path = g_strdup_printf("/proc/%d/comm", (int)pid), *comm = NULL;
+  g_assert_true(g_file_get_contents(comm_path, &comm, NULL, NULL));
+  g_assert_cmpstr(g_strchomp(comm), ==, "");
+  Proc *p = proc_read((int)pid);
+  g_assert_nonnull(p);
+  g_assert_nonnull(p->name);
+  g_assert_true(*p->name);
+  g_assert_cmpstr(p->name, ==, expected);
+  proc_free(p);
+  helper_stop(pid);
+
+  /* Control characters in comm are printable in the list. */
+  pid = helper_with_comm("bad\nname");
+  p = proc_read((int)pid);
+  g_assert_nonnull(p);
+  g_assert_cmpstr(p->name, ==, "bad name");
+  proc_free(p);
+  helper_stop(pid);
+}
+
 static void test_machine(void)
 {
   Machine m;
@@ -59,6 +120,7 @@ int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/procs/live", test_live);
+  g_test_add_func("/procs/comm-names", test_comm_names);
   g_test_add_func("/procs/machine", test_machine);
   return g_test_run();
 }
