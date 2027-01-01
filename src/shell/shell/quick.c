@@ -165,10 +165,12 @@ static void on_saver(GtkToggleButton *b, gpointer data)
         return;
     g_autofree char *profile = andesite_get_string("Power", "Profile", "");
     const char *target = gtk_toggle_button_get_active(b) ? "power-saver" : "balanced";
-    if (!saver_available(profile) || g_str_equal(profile, target)) {
+    if (!saver_available(profile)) {
         update_power(NULL);
         return;
     }
+    /* A second click can reverse a pending request even while the cached
+     * mode still equals this new target. */
     andesite_call("Power", "SetProfile", g_variant_new("(s)", target),
                   NULL, NULL, on_saver_reply, "The power mode did not change");
 }

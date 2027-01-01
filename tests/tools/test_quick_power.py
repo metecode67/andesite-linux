@@ -32,8 +32,9 @@ static gboolean updating, proxy_on = TRUE, reply_ok;
 static const char *profile = "";
 static GVariant *profiles;
 static guint calls, notifications, arrangements;
-static GAsyncReadyCallback pending;
-static gpointer pending_data;
+static GAsyncReadyCallback pending[2];
+static gpointer pending_data[2];
+static guint pending_count;
 static char request[32];
 
 static void on_saver(GtkToggleButton *, gpointer);
@@ -80,14 +81,14 @@ static void andesite_call(const char *iface, const char *method, GVariant *param
     const char *target;
     g_assert_cmpstr(iface, ==, "Power");
     g_assert_cmpstr(method, ==, "SetProfile");
-    g_assert_null(pending);
+    g_assert_cmpuint(pending_count, <, 2);
     params = g_variant_ref_sink(params);
     g_variant_get(params, "(&s)", &target);
     g_strlcpy(request, target, sizeof request);
     g_variant_unref(params);
     calls++;
-    pending = callback;
-    pending_data = data;
+    pending[pending_count] = callback;
+    pending_data[pending_count++] = data;
 }
 static GVariant *andesite_call_finish(GAsyncResult *result, GError **error)
 {
@@ -112,10 +113,15 @@ static void modes(const char *const *choices)
 }
 static void complete(gboolean ok)
 {
-    GAsyncReadyCallback callback = pending;
-    gpointer data = pending_data;
+    g_assert_cmpuint(pending_count, >, 0);
+    GAsyncReadyCallback callback = pending[0];
+    gpointer data = pending_data[0];
     g_assert_nonnull(callback);
-    pending = NULL;
+    pending[0] = pending[1];
+    pending_data[0] = pending_data[1];
+    pending[1] = NULL;
+    pending_data[1] = NULL;
+    pending_count--;
     reply_ok = ok;
     callback(NULL, NULL, data);
 }
@@ -163,7 +169,7 @@ int main(int argc, char **argv)
         gtk_toggle_button_set_active(&toggle, TRUE);
         CHECK(calls == 1 && !strcmp(request, "power-saver"));
         complete(FALSE); /* daemon state unchanged, no property notification */
-        CHECK(calls == 1 && notifications == 1 && pending == NULL);
+        CHECK(calls == 1 && notifications == 1 && pending_count == 0);
         CHECK(box.visible && !toggle.active && !box.styled && !strcmp(state.label, "Off"));
     } else if (!strcmp(which, "failure-off")) {
         profile = "power-saver"; modes(pair); update_power(NULL);
@@ -171,7 +177,7 @@ int main(int argc, char **argv)
         gtk_toggle_button_set_active(&toggle, FALSE);
         CHECK(calls == 1 && !strcmp(request, "balanced"));
         complete(FALSE);
-        CHECK(calls == 1 && notifications == 1 && pending == NULL);
+        CHECK(calls == 1 && notifications == 1 && pending_count == 0);
         CHECK(box.visible && toggle.active && box.styled && !strcmp(state.label, "On"));
     } else if (!strcmp(which, "stale-capabilities")) {
         profile = "balanced"; modes(pair); update_power(NULL);
@@ -195,6 +201,23 @@ int main(int argc, char **argv)
         profile = ""; modes(NULL); /* daemon published uncertainty */
         complete(FALSE);
         CHECK(calls == 1 && notifications == 1 && !box.visible && !toggle.active && !box.styled);
+    } else if (!strcmp(which, "rapid-reversal-on") || !strcmp(which, "rapid-reversal-off")) {
+        gboolean initial = !strcmp(which, "rapid-reversal-off");
+        const char *initial_mode = initial ? "power-saver" : "balanced";
+        const char *other_mode = initial ? "balanced" : "power-saver";
+        profile = initial_mode; modes(pair); update_power(NULL);
+        CHECK(box.visible && toggle.active == initial && calls == 0);
+        gtk_toggle_button_set_active(&toggle, !initial);
+        CHECK(calls == 1 && pending_count == 1 && !strcmp(request, other_mode));
+        /* Reverse the switch before the first request affects the cached
+         * profile or returns its reply. Both user actions must be sent. */
+        gtk_toggle_button_set_active(&toggle, initial);
+        CHECK(calls == 2 && pending_count == 2 && !strcmp(request, initial_mode));
+        profile = other_mode; update_power(NULL); complete(TRUE);
+        profile = initial_mode; update_power(NULL); complete(TRUE);
+        CHECK(box.visible && toggle.active == initial && box.styled == initial);
+        CHECK(!strcmp(state.label, initial ? "On" : "Off") &&
+              calls == 2 && notifications == 0 && pending_count == 0);
     } else if (!strcmp(which, "success")) {
         profile = "performance"; modes(all); update_power(NULL);
         CHECK(box.visible && !toggle.active && calls == 0);
@@ -214,6 +237,7 @@ CASES = (
     "performance-only", "no-balanced", "mixed", "no-saver", "malformed",
     "missing", "failure-on", "failure-off", "stale-capabilities",
     "latest-on-failure", "failure-uncertain", "success",
+    "rapid-reversal-on", "rapid-reversal-off",
 )
 
 
