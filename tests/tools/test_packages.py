@@ -44,6 +44,21 @@ class Recipes(unittest.TestCase):
         self.assertEqual(plan.splitlines(), ["build suite 1-1", "build frontend 1-1"])
         self.assertEqual(self.tool("buildall", "-n", "driver-lib"), "build suite 1-1\n")
 
+    def test_build_plan_prioritizes_resolved_targets_and_their_dependencies(self):
+        self.recipe("alpha")
+        self.recipe("prep")
+        self.recipe("api", version="1")
+        self.recipe("suite", "makedepends=(prep)\nsubpackages=(driver)\n"
+                    "provides_driver=(api=2)\npackage_driver() { :; }")
+        for target in ("suite", "suite>=1", "driver", "driver>=1", "api>=2"):
+            with self.subTest(target=target):
+                # api>=2 must select driver's owning recipe, not the older
+                # real api package. prep must precede suite in every spelling.
+                plan = self.tool("buildall", "-n", target, "alpha")
+                self.assertEqual(plan.splitlines(), ["build prep 1-1", "build suite 1-1", "build alpha 1-1"])
+        self.assertEqual(self.tool("buildall", "-n", "alpha", "api>=2").splitlines(),
+                         ["build alpha 1-1", "build prep 1-1", "build suite 1-1"])
+
     def test_targeted_build_ignores_unrelated_unreadable_recipe(self):
         self.recipe("app", "depends=(runtime)")
         self.recipe("runtime")

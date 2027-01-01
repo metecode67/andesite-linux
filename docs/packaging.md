@@ -142,7 +142,9 @@ under `ANDESITE_BUILD`. The default uses the regular work directory.
 
 `tools/buildall` builds everything that is not up to date, in dependency order
 and several at once (two by default); `tools/buildall andesite-shell` builds
-that recipe and all it needs; `-n`/`--dry-run` only shows the plan. `-p N` builds
+that recipe and all it needs; `-n`/`--dry-run` only shows the plan. When several
+targets are named, earlier targets and their prerequisites have priority,
+including when named by a subpackage or a versioned virtual provide. `-p N` builds
 N packages at once, `-l LOAD` starts no further package above that load average,
 `--check` rebuilds all selected packages and runs `check()`, `--time-limit
 MINUTES` starts no further package after that time and exits with status 3 if
