@@ -569,10 +569,6 @@ def candidate_urls(url, filename, *, pinned):
             urls.append(b + url[len(a):])
         elif url.startswith(b):
             urls.append(a + url[len(b):])
-    # Alpine keeps the unchanged upstream archive of nearly every version that it packages. Only a
-    # pin tells that it is the same file.
-    if pinned and url.startswith("https://") and not url.startswith(ALPINE):
-        urls.append(ALPINE + urllib.parse.quote(filename, safe=""))
     mirror = os.environ.get("ANDESITE_SOURCE_MIRROR")
     if mirror:
         base = mirror.rstrip("/") + "/"
@@ -591,6 +587,10 @@ def candidate_urls(url, filename, *, pinned):
                        r"([0-9]+[.][0-9]+[.][0-9]+)/pipewire-\1[.]tar[.]gz", url)
     if pinned and tag:
         urls.append(f"https://github.com/PipeWire/pipewire/archive/refs/tags/{tag[1]}.tar.gz")
+    # Alpine keeps the unchanged upstream archive of nearly every version that it packages. Only a
+    # pin tells that it is the same file.
+    if pinned and not generated(url) and url.startswith("https://") and not url.startswith(ALPINE):
+        urls.append(ALPINE + urllib.parse.quote(filename, safe=""))
     return urls
 
 

@@ -179,6 +179,9 @@ sha256=("{sha256(GOOD).hexdigest()}")
         url = "https://example.org/v1.tar.gz"
         self.assertEqual(andesite.candidate_urls(url, "b-1.tar.gz", pinned=True), [url, andesite.ALPINE + "b-1.tar.gz"])
         self.assertEqual(andesite.candidate_urls(url, "b-1.tar.gz", pinned=False), [url])
+        # What was configured, or is from the project itself, goes before the archive of others.
+        with mock.patch.dict(os.environ, ANDESITE_SOURCE_MIRROR="https://mirror.invalid"):
+            self.assertEqual(andesite.candidate_urls(url, "b-1.tar.gz", pinned=True)[-1], andesite.ALPINE + "b-1.tar.gz")
 
     def test_cache_mismatch_replaced_and_preserved_for_diagnosis(self):
         self.dest.parent.mkdir(parents=True)
