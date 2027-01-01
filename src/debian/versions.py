@@ -64,6 +64,33 @@ def dependencies(field):
     return groups
 
 
+# The local binary-package subset: a comma-separated list of names, optionally
+# providing an exact Debian version. No alternatives or architecture syntax.
+_PROVIDE = re.compile(rf"({NAME})(?:\s*\(\s*=\s*([0-9][0-9A-Za-z.+:~-]*)\s*\))?")
+
+
+def _provided_version(version):
+    try:
+        _, upstream, revision = split(version)
+    except ValueError:
+        return False
+    return (re.fullmatch(r"[0-9][0-9A-Za-z.+:~-]*", upstream) is not None
+            and re.fullmatch(r"[0-9A-Za-z.+~]+", revision) is not None)
+
+
+def provides(field):
+    """Return [(virtual name, provided version or None)] for a local .deb."""
+    result = []
+    if not field or not field.strip():
+        return result
+    for one in field.split(","):
+        m = _PROVIDE.fullmatch(one.strip())
+        if not m or (m[2] is not None and not _provided_version(m[2])):
+            raise ValueError(f"cannot read Provides entry '{one.strip()}'")
+        result.append(m.groups())
+    return result
+
+
 def for_quarry(version):
     """The same version in Quarry's characters. Quarry has no epoch; `newer` in helper.py looks after that."""
     _, upstream, revision = split(version)

@@ -15,7 +15,7 @@ from archive import FIELDS, Catalogue, download, member, records, refresh
 from convert import System, settle, unpack, write
 import distributions
 from resolve import RUNTIME, Unavailable, resolve
-from versions import NAME, compare, for_quarry
+from versions import NAME, accepts, compare, for_quarry, provides
 
 INSTALLED, INDEXES, REPO = Path("var/lib/quarry/installed"), Path("var/lib/quarry/repos"), Path("var/lib/quarry-debian/repo")
 CATALOGUE, DEBS, OUT = Path("catalogue.db"), Path("debs"), Path("out")
@@ -69,17 +69,27 @@ def local(path):
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     rec = {k.lower().replace("-", ""): r.get(k, "") for k in FIELDS[1:]}
     return rec | dict(name=r["Package"], summary=r.get("Description", ""), url=path, size=os.path.getsize(path), sha256=digest, origin="file",
-                      installed=int(rec["installedsize"] or 0) * 1024)
+                      installed=int(rec["installedsize"] or 0) * 1024, provides=provides(r.get("Provides")))
 
 
 class With:
     """A catalogue with a few packages from files in front of it."""
     def __init__(self, catalogue, files):
         self.files, self.catalogue = files, catalogue
-        self.provider = catalogue.provider
 
     def get(self, name):
         return self.files.get(name) or self.catalogue.get(name)
+
+    def provider(self, name, op, wanted):
+        # All these local files were explicitly requested. Use the aliases
+        # of the actual selected record, not those of a superseded catalogue
+        # package of the same name.
+        for rec in self.files.values():
+            for alias, version in rec["provides"]:
+                if alias == name and (not op or (version is not None and accepts(version, op, wanted))):
+                    return rec
+        return next((rec for rec in self.catalogue.providers(name, op, wanted)
+                     if rec["name"] not in self.files), None)
 
 
 class Work:
