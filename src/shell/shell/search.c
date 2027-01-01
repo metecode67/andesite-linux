@@ -86,39 +86,22 @@ static GPtrArray *search_apps(const char *needle)
     return out;
 }
 
-/* Every word of the text has to start a word of the entry. */
-static gboolean words_match(const char *entry, char **words)
-{
-    for (char **w = words; *w; w++) {
-        const char *at = entry;
-        if (!**w)
-            continue;
-        while ((at = strstr(at, *w)) && at != entry && g_unichar_isalnum(g_utf8_get_char(g_utf8_prev_char(at))))
-            at++;
-        if (!at)
-            return FALSE;
-    }
-    return TRUE;
-}
-
 static GPtrArray *search_settings(const char *needle)
 {
     GPtrArray *out = results_new();
-    g_auto(GStrv) words = g_strsplit(needle, " ", -1);
+    g_auto(GStrv) words = g_str_tokenize_and_fold(needle, NULL, NULL);
     const char *page_title = NULL, *icon = NULL;
     for (const AndesiteSettingsEntry *e = andesite_settings_index(); e->page; e++) {
         if (e->icon) {
             icon = e->icon;
             page_title = e->title;
         }
-        g_autofree char *title = fold(e->title);
-        g_autofree char *both = g_strconcat(title, " ", e->keywords, NULL);
-        g_autofree char *entry = fold(both);
-        if (!words_match(entry, words))
+        int score = andesite_settings_match_score(e, words);
+        if (!score)
             continue;
         g_autoptr(GIcon) i = g_themed_icon_new(icon ? icon : "org.andesite.Settings");
         g_autofree char *where = e->icon ? g_strdup("Settings") : g_strdup_printf("Settings › %s", page_title);
-        result_add(out, RESULT_SETTING, e->title, where, e->page, i, words_match(title, words) ? 80 : 40);
+        result_add(out, RESULT_SETTING, e->title, where, e->page, i, score == 2 ? 80 : 40);
     }
     g_ptr_array_sort(out, by_score);
     if (out->len > 4)

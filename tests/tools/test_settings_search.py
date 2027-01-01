@@ -23,6 +23,8 @@ QUERIES = [
     ("turn on every evening", "display"),
     ("full name", "users"),
     ("delete account", "users"),
+    ("Delete account…", "users"),
+    ("Add account", "users"),
     ("log in automatically", "users"),
     ("picture size", "look"),
     ("position of the icons", "taskbar"),
@@ -42,6 +44,10 @@ QUERIES = [
     ("set date and time", "time"),
     ("addresses", "network"),
     ("wi-fi adapter", "network"),
+    ("Wi‑Fi adapter", "network"),
+    ("24-hour clock", "taskbar"),
+    ("24-hour clock", "time"),
+    ("24 - hour clock", "time"),
     ("installed apps", "apps"),
     ("language and region", "language"),
     ("use my keyboard layouts there too", "language"),
@@ -78,9 +84,14 @@ int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
         printf("%s", argv[i]);
-        for (const AndesiteSettingsEntry *e = andesite_settings_index(); e->page; e++)
-            if (andesite_settings_matches(e, argv[i]))
-                printf("\t%s\t%s", e->page, e->title);
+        g_auto(GStrv) words = g_str_tokenize_and_fold(argv[i], NULL, NULL);
+        for (const AndesiteSettingsEntry *e = andesite_settings_index(); e->page; e++) {
+            int score = andesite_settings_match_score(e, words);
+            if (andesite_settings_matches(e, argv[i]) != (score != 0))
+                return 1;
+            if (score)
+                printf("\t%s\t%s\t%d", e->page, e->title, score);
+        }
         putchar('\n');
     }
     return 0;
@@ -103,12 +114,24 @@ int main(int argc, char **argv)
         rows = {}
         for line in result.stdout.splitlines():
             parts = line.split("\t")
-            rows[parts[0]] = [(parts[i], parts[i + 1]) for i in range(1, len(parts), 2)]
+            rows[parts[0]] = [(parts[i], parts[i + 1]) for i in range(1, len(parts), 3)]
         for query, page in QUERIES:
             with self.subTest(query=query):
                 self.assertIn(query, rows)
                 self.assertIn(page, [p for p, _ in rows[query]],
                               f"{query!r} should find page {page!r}, got {rows[query]!r}")
+
+    def test_title_matches_rank_above_keyword_matches(self):
+        # Start ranks titles above keyword-only results. Punctuation/case must
+        # not change the ranking, nor should punctuation alone match everything.
+        result = subprocess.run([str(self.binary), "Delete account…", "24-HOUR CLOCK", "…"],
+                                text=True, capture_output=True, timeout=10, check=True)
+        lines = [line.split("\t") for line in result.stdout.splitlines()]
+        rows = [[line[i:i + 3] for i in range(1, len(line), 3)] for line in lines]
+        self.assertIn(["users", "Delete account", "2"], rows[0])
+        self.assertIn(["users", "Accounts", "1"], rows[0])
+        self.assertIn(["taskbar", "Clock", "1"], rows[1])
+        self.assertEqual(lines[2], ["…"])
 
 
 if __name__ == "__main__":

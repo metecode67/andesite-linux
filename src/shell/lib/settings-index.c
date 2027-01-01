@@ -57,6 +57,7 @@ static const AndesiteSettingsEntry entries[] = {
     { "users", "Automatic login", "automatic login sign in log in automatically", NULL },
     { "users", "Full name", "name rename account user", NULL },
     { "users", "Delete account", "remove user account", NULL },
+    { "users", "Add account", "create new user account", NULL },
     { "time", "Date and time", "clock ntp set the clock from the internet set date and time manual automatic 24 hour", "preferences-system-time-symbolic" },
     { "time", "Time zone", "location region city", NULL },
     { "language", "Language", "region locale format translation language and region login screen use my keyboard layouts there too", "preferences-desktop-locale-symbolic" },
@@ -69,19 +70,35 @@ static const AndesiteSettingsEntry entries[] = {
 
 const AndesiteSettingsEntry *andesite_settings_index(void) { return entries; }
 
+static gboolean has_word(char *const *have, const char *word)
+{
+    for (int i = 0; have[i]; i++)
+        if (g_str_has_prefix(have[i], word))
+            return TRUE;
+    return FALSE;
+}
+
+int andesite_settings_match_score(const AndesiteSettingsEntry *entry, char *const *words)
+{
+    if (!words[0])
+        return 0;
+    g_auto(GStrv) title = g_str_tokenize_and_fold(entry->title, NULL, NULL);
+    g_auto(GStrv) keywords = NULL;
+    int score = 2;
+    for (int i = 0; words[i]; i++) {
+        if (has_word(title, words[i]))
+            continue;
+        if (!keywords)
+            keywords = g_str_tokenize_and_fold(entry->keywords, NULL, NULL);
+        if (!has_word(keywords, words[i]))
+            return 0;
+        score = 1;
+    }
+    return score;
+}
+
 gboolean andesite_settings_matches(const AndesiteSettingsEntry *entry, const char *text)
 {
     g_auto(GStrv) words = g_str_tokenize_and_fold(text, NULL, NULL);
-    g_autofree char *all = g_strdup_printf("%s %s", entry->title, entry->keywords);
-    g_auto(GStrv) have = g_str_tokenize_and_fold(all, NULL, NULL);
-    if (!words[0])
-        return FALSE;
-    for (int i = 0; words[i]; i++) {
-        gboolean found = FALSE;
-        for (int j = 0; have[j] && !found; j++)
-            found = g_str_has_prefix(have[j], words[i]);
-        if (!found)
-            return FALSE;
-    }
-    return TRUE;
+    return andesite_settings_match_score(entry, words) != 0;
 }
