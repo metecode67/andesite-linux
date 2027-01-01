@@ -8,6 +8,8 @@ if desktop_tests
   page_test = executable('test-setup-pages', 'test-setup-pages.c', link_with: setup_common,
     dependencies: [andesite_dep], link_args: ['-Wl,--wrap=account_names_read'])
   test('setup pages', test_session, args: [page_test], env: ['G_DEBUG=fatal-criticals'], timeout: 60)
+  close_test = executable('test-installer-close', 'test-installer-close.c', link_with: setup_common, dependencies: [andesite_dep])
+  test('installer close request', test_session, args: [close_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
 endif
 
 executable('andesite-setup', 'assistant.c', '../greeter/client.c',

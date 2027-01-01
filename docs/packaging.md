@@ -2,6 +2,9 @@
 
 A package is a directory `packages/<name>/` with a `recipe.sh`. The format is
 defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with it.
+Run commands from the repository root. Paths under `build/` refer to the default
+build directory; if you export `ANDESITE_BUILD`, keep that same directory for
+all steps, including when running as root (see [building.md](building.md)).
 
 ## A new package
 
@@ -36,16 +39,23 @@ defined in [ARCHITECTURE.md](ARCHITECTURE.md); this page is about working with i
 4. `tools/mkpkg --check which` builds it (as root), running `check()` if the
    recipe defines one and does not set `options=(nocheck)`. The log is
    `build/logs/which.log`; heed the warnings.
-5. Inspect the package with `tar -I zstd -tvf build/repo/which-*.qpk`. To
-   try the installed executable, the signed local repository must also have
+5. Inspect the package in the selected build directory:
+
+   ```sh
+   builddir=${ANDESITE_BUILD:-build}
+   tar -I zstd -tvf "$builddir"/repo/which-*.qpk
+   ```
+
+   To try the installed executable, the signed local repository must also have
    `andesite-base`, `bash` and their dependencies. Bash supplies `sh`;
    `andesite-base` supplies the `/lib -> usr/lib` link that lets the kernel
    find musl's loader. Use a fresh directory on a filesystem that allows
    execution:
 
    ```sh
+   builddir=${ANDESITE_BUILD:-build}
    testroot=$(mktemp -d) &&
-     build/host/bin/quarry --root "$testroot" --repo build/repo --key keys/andesite.pub \
+     "$builddir/host/bin/quarry" --root "$testroot" --repo "$builddir/repo" --key keys/andesite.pub \
        --no-scripts install andesite-base bash which &&
      unshare --user --map-root-user chroot "$testroot" /usr/bin/which sh
    ```

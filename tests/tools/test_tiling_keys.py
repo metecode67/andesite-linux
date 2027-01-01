@@ -116,6 +116,41 @@ class TilingKeys(unittest.TestCase):
         self.assertNotIn("Super + Q", out)
         self.assert_row(out, "Apps", "F12", "Super + F12")
 
+    def test_include_globs_preserve_spaces_in_xdg_and_home_paths(self):
+        xdg = self.root / "xdg config"
+        config_dir = xdg / "sway"
+        self.write(config_dir / "config",
+                   "#: Applications | Terminal\n"
+                   "bindsym $mod+Return exec old\n"
+                   "include config.d/*.conf\n"
+                   'include "extra configs/*.conf"\n')
+        self.write(config_dir / "config.d/10-user.conf",
+                   "#: Applications | XDG spaced terminal\n"
+                   "bindsym $mod+Return exec xdg-new\n"
+                   "#: Spaced | F12\n"
+                   "bindsym $mod+F12 exec spaced-f12\n")
+        self.write(config_dir / "extra configs/20-extra.conf",
+                   "#: Spaced | F11\n"
+                   "bindsym $mod+F11 exec spaced-f11\n")
+        out = self.run_keys(xdg=xdg)
+        self.assert_row(out, "Applications", "XDG spaced terminal", "Super + Enter")
+        self.assertNotIn("Applications  Terminal", out)
+        self.assert_row(out, "Spaced", "F12", "Super + F12")
+        self.assert_row(out, "Spaced", "F11", "Super + F11")
+
+        home = self.root / "home with space"
+        home_config = home / ".config/sway"
+        self.write(home_config / "config",
+                   "#: Applications | Terminal\n"
+                   "bindsym $mod+Return exec old\n"
+                   "include ~/.config/sway/config.d/*.conf\n")
+        self.write(home_config / "config.d/10-user.conf",
+                   "#: Applications | Home spaced terminal\n"
+                   "bindsym $mod+Return exec home-new\n")
+        out = self.run_keys(home=home)
+        self.assert_row(out, "Applications", "Home spaced terminal", "Super + Enter")
+        self.assertNotIn("Applications  Terminal", out)
+
 
 if __name__ == "__main__":
     unittest.main()
