@@ -113,6 +113,27 @@ static void activated(GtkListView *v, guint pos, Choice *c)
 		flow_next(c->flow);
 }
 
+static void search_activate(GtkSearchEntry *entry, Choice *c)
+{
+	GListModel *model = G_LIST_MODEL(c->sel);
+	guint pos = gtk_single_selection_get_selected(c->sel);
+	if (pos == GTK_INVALID_LIST_POSITION || pos >= g_list_model_get_n_items(model)) {
+		if (!g_list_model_get_n_items(model))
+			return;
+		pos = 0;
+	}
+	g_autoptr(GObject) item = g_list_model_get_item(model, pos);
+	if (!item)
+		return;
+	gboolean quiet = c->quiet;
+	c->quiet = TRUE;
+	gtk_single_selection_set_selected(c->sel, pos);
+	c->quiet = quiet;
+	c->chosen(c->flow, GPOINTER_TO_UINT(g_object_get_data(item, "index")));
+	if (c->flow->next && gtk_widget_get_sensitive(c->flow->next))
+		flow_next(c->flow);
+}
+
 static void choice_free(gpointer p)
 {
 	Choice *c = p;
@@ -148,6 +169,7 @@ GtkWidget *choice_list(Flow *flow, const char *const *titles, const char *const 
 	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(c->search), _("Search"));
 	andesite_label(c->search, _("Search"));
 	g_signal_connect(c->search, "search-changed", G_CALLBACK(search_changed), c);
+	g_signal_connect(c->search, "activate", G_CALLBACK(search_activate), c);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), c->view);
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	gtk_widget_set_vexpand(scroll, TRUE);
@@ -168,19 +190,47 @@ static gboolean scroll_later(gpointer data)
 	return G_SOURCE_REMOVE;
 }
 
+static GObject *choice_item(Choice *c, guint index, guint *pos)
+{
+	GListModel *model = G_LIST_MODEL(c->sel);
+	guint n = g_list_model_get_n_items(model);
+	for (guint i = 0; i < n; i++) {
+		g_autoptr(GObject) o = g_list_model_get_item(model, i);
+		if (GPOINTER_TO_UINT(g_object_get_data(o, "index")) == index) {
+			if (pos)
+				*pos = i;
+			return g_steal_pointer(&o);
+		}
+	}
+	return NULL;
+}
+
+static void choice_clear_search(Choice *c)
+{
+	g_clear_pointer(&c->terms, g_strfreev);
+	if (*gtk_editable_get_text(GTK_EDITABLE(c->search)))
+		gtk_editable_set_text(GTK_EDITABLE(c->search), "");
+	gtk_filter_changed(GTK_FILTER(c->filter), GTK_FILTER_CHANGE_DIFFERENT);
+}
+
 void choice_list_select(GtkWidget *box, guint index)
 {
 	Choice *c = g_object_get_data(G_OBJECT(box), "choice");
-	guint n = g_list_model_get_n_items(G_LIST_MODEL(c->sel));
-	for (guint i = 0; i < n; i++) {
-		g_autoptr(GObject) o = g_list_model_get_item(G_LIST_MODEL(c->sel), i);
-		if (GPOINTER_TO_UINT(g_object_get_data(o, "index")) == index) {
-			c->quiet = TRUE;
-			gtk_single_selection_set_selected(c->sel, i);
-			c->quiet = FALSE;
-			g_clear_handle_id(&c->scroll_id, g_source_remove);
-			c->scroll_id = g_timeout_add(60, scroll_later, c);
-			return;
-		}
+	guint pos = GTK_INVALID_LIST_POSITION;
+	g_autoptr(GObject) o = choice_item(c, index, &pos);
+	gboolean quiet = c->quiet;
+	if (!o) {
+		c->quiet = TRUE;
+		choice_clear_search(c);
+		o = choice_item(c, index, &pos);
 	}
+	if (!o) {
+		c->quiet = quiet;
+		return;
+	}
+	c->quiet = TRUE;
+	gtk_single_selection_set_selected(c->sel, pos);
+	c->quiet = quiet;
+	g_clear_handle_id(&c->scroll_id, g_source_remove);
+	c->scroll_id = g_timeout_add(60, scroll_later, c);
 }
