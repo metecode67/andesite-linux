@@ -219,6 +219,9 @@ class Catalogue:
     def has_i386(self):
         return bool(self.db.execute("SELECT 1 FROM meta WHERE key LIKE 'part % i386'").fetchone())
 
+    def has_app(self, name):
+        return bool(self.db.execute("SELECT 1 FROM apps WHERE package = ?", (name,)).fetchone())
+
     def add(self, file, base, origin, part, i386=False):
         prefix = I386 if i386 else ""
         for r in records(file):

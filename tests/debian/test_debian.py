@@ -28,6 +28,7 @@ import archive  # noqa: E402
 import convert  # noqa: E402
 import distributions  # noqa: E402
 import resolve  # noqa: E402
+import tex  # noqa: E402
 import versions  # noqa: E402
 
 LOADER = b"\x7fELF loader /lib/x86_64-linux-gnu/\0/usr/lib/x86_64-linux-gnu/\0/lib/\0/usr/lib/\0 end"
@@ -125,7 +126,7 @@ class Conversion(Base):
             "usr/lib64/ld-linux-x86-64.so.2": (tarfile.SYMTYPE, "../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"),
             "usr/lib/libe.so.1": b"e", "opt/app/run": (b"f", 0o755), "etc/x.conf": b"g", "usr/share/doc/x/copyright": b"h"})
         self.assertEqual({p for p, f in lines.items() if f[0] != "d"}, {
-            "usr/bin/a", "usr/bin/b", "usr/bin/c", "usr/lib/x86_64-linux-gnu/libd.so.1", "usr/lib/ld-linux-x86-64.so.2",
+            "usr/bin/a", "usr/bin/b", "usr/bin/c", "usr/games/c", "usr/lib/x86_64-linux-gnu/libd.so.1", "usr/lib/ld-linux-x86-64.so.2",
             "usr/lib/x86_64-linux-gnu/libe.so.1", "opt/app/run", "etc/x.conf", "usr/share/doc/x/copyright"})
         self.assertEqual(info["conffile"], ["/etc/x.conf"])
         self.assertEqual(info["command"], ["a", "b", "c"])
@@ -177,12 +178,55 @@ update-alternatives --install /usr/lib/x86_64-linux-gnu/libblas.so.3 libblas.so.
     /usr/lib/x86_64-linux-gnu/blas/libblas.so.3 10 --slave /usr/share/x/y y /usr/share/not/here
 ln -sf /usr/share/code/bin/code /usr/bin/code
 ln -s "$DIR/x" /usr/bin/y
+ln -s $(which code) /usr/bin/z
+ln -f -s /usr/share/code/bin/code /usr/bin/vscode
 ln -s /usr/share/code/bin/code /etc/profile.d/x.sh
 update-alternatives --install /usr/bin/$NAME x /usr/share/code/bin/code 5
 """)
         links = {p: f[5] for p, f in lines.items() if f[0] == "l"}
         self.assertEqual(links, {"usr/lib/x86_64-linux-gnu/libblas.so.3": "/usr/lib/x86_64-linux-gnu/blas/libblas.so.3",
-                                 "usr/bin/code": "/usr/share/code/bin/code"})
+                                 "usr/bin/code": "/usr/share/code/bin/code", "usr/bin/vscode": "/usr/share/code/bin/code"})
+
+    def test_variables_and_loops_in_the_install_script(self):
+        lines, info, content = self.make({
+            "usr/lib/jvm/j/bin/java": (b"", 0o755), "usr/lib/jvm/j/bin/keytool": (b"", 0o755), "usr/share/php8-xml/dom.ini": b"; priority=15\nextension=dom.so\n",
+            "usr/share/php8-xml/xsl.ini": b"extension=xsl.so\n"}, postinst="""
+basedir=/usr/lib/jvm/j
+jre_tools='java keytool'
+other="$(rm -rf /)"
+for i in $jre_tools; do
+    update-alternatives \\
+        --install \\
+        /usr/bin/$i $i $basedir/bin/$i $priority $slave1
+done
+for i in $other *; do ln -s $basedir/bin/java /usr/bin/other-$i; done
+if true; then
+    inidir=/etc/php/8.4/mods-available
+    for name in dom xsl ../../../passwd; do
+        inifile=${name}.ini
+        ucf --three-way /usr/share/php8-xml/${inifile} "${inidir}/${inifile}"
+    done
+fi
+""")
+        links = {p: f[5] for p, f in lines.items() if f[0] == "l"}
+        self.assertEqual(links, {"usr/bin/java": "/usr/lib/jvm/j/bin/java", "usr/bin/keytool": "/usr/lib/jvm/j/bin/keytool",
+                                 "etc/php/8.4/cli/conf.d/15-dom.ini": "/etc/php/8.4/mods-available/dom.ini",
+                                 "etc/php/8.4/cli/conf.d/20-xsl.ini": "/etc/php/8.4/mods-available/xsl.ini"})
+        self.assertEqual(content["etc/php/8.4/mods-available/dom.ini"], b"; priority=15\nextension=dom.so\n")
+        self.assertIn("/etc/php/8.4/mods-available/xsl.ini", info["conffile"])
+
+    def test_compiler_has_its_own_linker(self):
+        lines, _, _ = self.make({"usr/libexec/gcc/x86_64-linux-gnu/14/collect2": (b"", 0o755)})
+        self.assertEqual({p.rpartition("/")[2]: f[5] for p, f in lines.items() if f[0] == "l"}, {
+            "as": "/usr/bin/x86_64-linux-gnu-as", "ld": "/usr/bin/x86_64-linux-gnu-ld"})
+
+    def test_electron(self):
+        entry = b"[Desktop Entry]\nType=Application\nName=X\nExec=/opt/X/x %U\n[Desktop Action New]\nExec=/opt/X/x --new\n"
+        path = "usr/share/applications/x.desktop"
+        _, info, content = self.make({path: entry, "opt/X/x": (b"", 0o755), "opt/X/chrome_100_percent.pak": b"", "usr/share/z": b"z"})
+        self.assertEqual(content[path], entry.replace(b"Exec=", b"Exec=andesite-electron "))
+        self.assertEqual((content["usr/share/z"], len(info["app"])), (b"z", 1))
+        self.assertEqual(self.make({path: entry, "opt/X/x": (b"", 0o755)})[2][path], entry)
 
     def test_first_lines(self):
         _, _, content = self.make({
@@ -474,6 +518,31 @@ class Programs(Archive):
             self.refresh()
 
 
+class Tex(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.t)
+
+    def file(self, path, text=""):
+        (self.t / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.t / path).write_text(text)
+
+    def test_index(self):
+        for path in ("tree/tex/latex/base/article.cls", "tree/tex/latex/base/.hidden", "tree/ls-R", "tree/README"):
+            self.file(path)
+        self.assertEqual(tex.index(self.t / "tree").decode().split("\n", 1)[1],
+                         "./:\nREADME\ntex\n\n./tex:\nlatex\n\n./tex/latex:\nbase\n\n./tex/latex/base:\narticle.cls\n\n")
+
+    def test_lists(self):
+        self.file("parts/fmtutil-cnf/texlive/b.cnf", "pdftex")
+        self.file("parts/fmtutil-cnf/texlive/a.cnf", "latex")
+        self.file("parts/fontmap-cfg/own.cfg", "Map own.map")
+        self.file("web2c/fmtutil-hdr.cnf", "# head")
+        self.assertEqual(tex.lists(self.t / "parts", self.t / "web2c"), {
+            "fmtutil.cnf-TEXLIVEDIST": b"# head\nlatex\npdftex", "fmtutil.cnf-DEBIAN": b"",
+            "updmap.cfg-TEXLIVEDIST": b"", "updmap.cfg-DEBIAN": b"Map own.map"})
+
+
 class Choosing(Archive):
     def names(self, *wanted, i386=False):
         self.publish_all()
@@ -491,6 +560,25 @@ class Choosing(Archive):
         self.assertEqual(chosen, {"app", "two", "real", "self", "libc6"})
         self.assertEqual(set(needs["app"]), {"two", "real", "self", "libc6"})
         self.assertEqual(native, {"app": {"procps-ng"}})
+
+    def test_old_names(self):
+        self.add("app", Depends="libgdk-pixbuf2.0-0, gconf2, libappindicator3-1 | libappindicator1")
+        self.add("libgdk-pixbuf-2.0-0")
+        self.add("libayatana-appindicator3-1")
+        chosen, needs, _ = self.names("app")
+        self.assertEqual(chosen, {"app", "libgdk-pixbuf-2.0-0", "libayatana-appindicator3-1"})
+        self.assertEqual(set(needs["app"]), chosen - {"app"})
+
+    def test_menu_entry_in_a_package_of_its_own(self):
+        self.add("other-data")
+        self.add("other")
+        self.add("program", Depends="program-common")
+        self.add("program-common")
+        self.publish("one", extra={"main/dep11/Components-amd64.yml.xz": lzma.compress(PROGRAMS.replace("Package: plain", "Package: program-common").encode())})
+        self.publish("one-security")
+        chosen, needs, _ = resolve.resolve(self.refresh(), ["program-common", "other-data"], "Test")
+        self.assertEqual(set(chosen), {"program", "program-common", "other-data"})
+        self.assertEqual(needs["program-common"], ["program"])
 
     def test_versions(self):
         self.add("app", Depends="lib (>= 2)")

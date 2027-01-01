@@ -8,8 +8,10 @@
 
 It runs as root and does as little as possible itself: it starts worker.py without rights and
 moves the finished packages to where quarry reads them. quarry checks them again."""
+import base64
 import ctypes
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import pwd
@@ -17,6 +19,7 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 
@@ -106,6 +109,9 @@ def generate():
             r = without_rights([program], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if r.returncode == 0:
                 keep(Path(result), r.stdout)
+    bundle = Path("/etc/ssl/certs/ca-certificates.crt")
+    if Path("/usr/lib/jvm").is_dir() and bundle.is_file():
+        keep(Path("/etc/ssl/certs/java/cacerts"), java_certificates(bundle.read_text()))
     sources = Path("/usr/share/i18n/locales")
     (WORK / "locale").is_dir() and shutil.rmtree(WORK / "locale")
     for name in languages() if sources.is_dir() and os.access("/usr/bin/localedef", os.X_OK) else ():
@@ -117,6 +123,9 @@ def generate():
                 if f.is_file() and not f.is_symlink():
                     keep(target / f.relative_to(WORK / "locale" / f"{name}.utf8"), f.read_bytes())
         now |= {str(f) for f in target.rglob("*") if f.is_file()}
+    sys.path.insert(0, str(HERE))
+    import tex
+    now |= {str(p) for p in tex.generate(keep, before, WORK, without_rights)}
     for old in before - now:
         path = Path(old)
         path.unlink(missing_ok=True)
@@ -127,6 +136,17 @@ def generate():
                 break
     if now != before:
         done.write_text("".join(f"{p}\n" for p in sorted(now)))
+
+
+def java_certificates(text):
+    """The authorities that Andesite trusts, in the format of Java's keytool (JKS). Its checksum has
+    a password that is the same everywhere, so it only finds damage."""
+    found = [base64.b64decode(c) for c in re.findall("-----BEGIN CERTIFICATE-----(.*?)-----END", text, re.S)]
+    field = lambda b: struct.pack(">H", len(b)) + b
+    data = struct.pack(">III", 0xFEEDFEED, 2, len(found))
+    for i, c in enumerate(found):
+        data += struct.pack(">I", 2) + field(b"ca-%d" % i) + bytes(8) + field(b"X.509") + struct.pack(">I", len(c)) + c
+    return data + hashlib.sha1("changeit".encode("utf-16-be") + b"Mighty Aphrodite" + data).digest()
 
 
 def languages():

@@ -78,7 +78,7 @@ class With:
     """A catalogue with a few packages from files in front of it."""
     def __init__(self, catalogue, files):
         self.files, self.catalogue = files, catalogue
-        self.provider = catalogue.provider
+        self.provider, self.has_app = catalogue.provider, catalogue.has_app
 
     def get(self, name):
         return self.files.get(name) or self.catalogue.get(name)
