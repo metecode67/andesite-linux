@@ -5,7 +5,7 @@ usage: test_andesited.py [unittest arguments]     (as root)
 ANDESITED  the daemon, QUARRY  the package manager
 """
 import crypt_compat
-from fixture_diagnostics import creation_diagnostics
+from fixture_diagnostics import creation_diagnostics, wrap_creation_helper
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -369,11 +369,15 @@ class Live(Base):
 class FirstStart(Base):
     first_start = True
 
+    def prepare(self):
+        self.creation_markers = self.t / "creation-markers"
+        wrap_creation_helper(self.bin / "useradd", self.root, self.creation_markers)
+
     def test_setup_assistant(self):
         g = self.client(96)
         g.call("Host.SetHostname", "s", "newpc")
         g.call("Time.SetTimezone", "s", "Europe/Berlin")
-        with creation_diagnostics(self.root, "eve"):
+        with creation_diagnostics(self.root, "eve", self.creation_markers):
             g.call("Users.CreateUser", "ssbs", "eve", "Eve", True, "pw")
         self.denied("AuthRequired", g, "Users.DeleteUser", "sb", "anna", True)
         self.denied("AuthRequired", g, "Packages.Remove", "as", ["a"])

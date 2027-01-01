@@ -15,6 +15,7 @@ endforeach
 test('calculator', executable('test-calc', 'test-calc.c', 'calc.c', dependencies: gio + [libm]), protocol: 'tap')
 test('monitor', executable('test-monitor', 'test-monitor.c', dependencies: [andesite_dep, libm]), protocol: 'tap')
 test('procs', executable('test-procs', 'test-procs.c', 'procs.c', dependencies: gio), protocol: 'tap')
+test('viewer cancelled loads', executable('test-viewer-load', 'test-viewer-load.c', dependencies: [andesite_dep, libm]), protocol: 'tap')
 
 test('editor search scope', executable('test-editor-search', 'test-editor-search.c',
   dependencies: [andesite_dep, sourceview]), protocol: 'tap')
