@@ -232,6 +232,15 @@ static void zone_picked(Flow *f, guint i)
 	set(&f->a.timezone, tz_ids->pdata[i]);
 }
 
+static void show_loaded_zones(GtkWidget *page, Flow *f)
+{
+	/* During a stack transition both pages can be mapped. The answer and
+	 * the chooser belong only to the page the person is actually on. */
+	if (tz_loaded && !tz_list && gtk_widget_get_mapped(page) &&
+	    f->pages && f->at < f->n && g_str_equal(f->pages[f->at].id, "timezone"))
+		page_timezone_enter(f);
+}
+
 static void zones_loaded(GObject *source, GAsyncResult *result, gpointer data)
 {
 	Flow *f = data;
@@ -251,13 +260,8 @@ static void zones_loaded(GObject *source, GAsyncResult *result, gpointer data)
 		gtk_box_remove(GTK_BOX(tz_page), tz_loading);
 		tz_loading = NULL, tz_spinner = NULL;
 	}
-	if (tz_page) {
-		tz_list = choice_list(f, (const char *const *)tz_titles->pdata, (const char *const *)tz_details->pdata, zone_picked);
-		gtk_box_append(GTK_BOX(tz_page), tz_list);
-	}
-	/* A late list must not silently replace the zone after the user left this page. */
-	if (f->pages && f->at < f->n && g_str_equal(f->pages[f->at].id, "timezone"))
-		page_timezone_enter(f);
+	if (tz_page)
+		show_loaded_zones(tz_page, f);
 }
 
 static void zones_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
@@ -269,11 +273,11 @@ static void zones_worker(GTask *task, gpointer source, gpointer data, GCancellab
 GtkWidget *page_timezone(Flow *f)
 {
 	tz_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	if (tz_loaded) {
-		tz_list = choice_list(f, (const char *const *)tz_titles->pdata, (const char *const *)tz_details->pdata, zone_picked);
-		gtk_box_append(GTK_BOX(tz_page), tz_list);
+	tz_list = NULL;
+	timezone_chosen = FALSE;
+	g_signal_connect(tz_page, "map", G_CALLBACK(show_loaded_zones), f);
+	if (tz_loaded)
 		return tz_page;
-	}
 	GtkWidget *loading = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12), *label = gtk_label_new(_("Loading time zones…"));
 	gtk_widget_set_valign(loading, GTK_ALIGN_CENTER);
 	gtk_widget_set_vexpand(loading, TRUE);
@@ -303,6 +307,10 @@ void page_timezone_enter(Flow *f)
 		/* A valid zone until the list arrives; replaced when it does. */
 		set(&f->a.timezone, "UTC");
 		return;
+	}
+	if (!tz_list && gtk_widget_get_mapped(tz_page)) {
+		tz_list = choice_list(f, (const char *const *)tz_titles->pdata, (const char *const *)tz_details->pdata, zone_picked);
+		gtk_box_append(GTK_BOX(tz_page), tz_list);
 	}
 	const char *country = strchr(f->a.language, '_');
 	g_autofree char *code = country ? g_strndup(country + 1, 2) : g_strdup("");

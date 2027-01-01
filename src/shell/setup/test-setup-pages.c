@@ -4,8 +4,6 @@
 #include "account-names.h"
 #include <glib/gi18n.h>
 #include <glib/gstdio.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 static GtkWidget *find_widget(GtkWidget *widget, GType type)
 {
@@ -42,9 +40,17 @@ static gboolean loaded(Flow *f, GtkWidget *box, guint expected)
 	return zone_count(box) == expected && f->a.timezone && g_str_equal(f->a.timezone, "America/New_York");
 }
 
+static GtkWidget *summary_label(Flow *f) { return gtk_label_new(NULL); }
+
+static void show_summary(Flow *f)
+{
+	GtkWidget *label = gtk_stack_get_child_by_name(GTK_STACK(f->stack), "summary");
+	gtk_label_set_text(GTK_LABEL(label), f->a.timezone);
+}
+
 static const FlowPage test_pages[] = {
-	{ .id = "timezone", .title = "Time zone" },
-	{ .id = "summary", .title = "Ready to install" },
+	{ .id = "timezone", .title = "Time zone", .build = page_timezone, .enter = page_timezone_enter },
+	{ .id = "summary", .title = "Ready to install", .build = summary_label, .enter = show_summary },
 };
 
 static char *write_zone_tab(void)
@@ -70,43 +76,52 @@ static void remove_zone_tab(char *dir)
 }
 
 /* A fresh process is needed because the zone list is cached in static state. */
-static int run_late_timezone_test(void)
+static int run_late_timezone_test(gboolean leave)
 {
 	adw_init();
 	char *dir = write_zone_tab();
-	g_autoptr(GCancellable) cancel = g_cancellable_new();
-	Flow f = {
-		.assistant = TRUE, .cancel = cancel,
-		.pages = test_pages, .n = G_N_ELEMENTS(test_pages), .at = 0,
-		.a.language = g_strdup("en_US.UTF-8"),
-	};
-	GtkWidget *window = gtk_window_new();
-	gtk_window_set_default_size(GTK_WINDOW(window), 500, 400);
-	GtkWidget *box = page_timezone(&f);
-	page_timezone_enter(&f);
-	g_assert_true(g_str_equal(f.a.timezone, "UTC"));
+	g_autoptr(AdwApplication) app = adw_application_new(NULL, G_APPLICATION_NON_UNIQUE);
+	g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+	Flow *f = flow_new(GTK_APPLICATION(app), test_pages, G_N_ELEMENTS(test_pages), FALSE);
+	GtkWidget *box = gtk_stack_get_child_by_name(GTK_STACK(f->stack), "timezone");
+	gtk_window_present(f->window);
+	g_assert_cmpstr(f->a.timezone, ==, "UTC");
 	g_assert_null(find_widget(box, GTK_TYPE_LIST_VIEW));
-
-	/* Model pressing Next while the worker is still reading zone.tab. */
-	GtkWidget *summary = g_object_ref_sink(gtk_label_new(f.a.timezone));
-	f.at = 1;
-	gtk_window_set_child(GTK_WINDOW(window), box);
-	gtk_window_present(GTK_WINDOW(window));
+	/* No main-loop turn has dispatched the worker's result yet. */
+	if (leave)
+		g_signal_emit_by_name(f->next, "clicked");
+	else
+		gtk_widget_set_visible(GTK_WIDGET(f->window), FALSE);
 
 	gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
-	while (zone_count(box) != 4001 && g_get_monotonic_time() < end) {
+	while (find_widget(box, GTK_TYPE_SPINNER) && g_get_monotonic_time() < end) {
 		g_main_context_iteration(NULL, FALSE);
 		g_usleep(1000);
 	}
-	g_assert_cmpuint(zone_count(box), ==, 4001);
-	g_assert_cmpstr(f.a.timezone, ==, "UTC");
-	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(summary)), ==, "UTC");
-
-	g_cancellable_cancel(cancel);
-	gtk_window_destroy(GTK_WINDOW(window));
-	g_object_unref(summary);
+	g_assert_null(find_widget(box, GTK_TYPE_SPINNER)); /* parsed catalogue was accepted */
+	g_assert_null(find_widget(box, GTK_TYPE_LIST_VIEW));
+	g_assert_cmpstr(f->a.timezone, ==, "UTC");
+	if (leave) {
+		GtkWidget *summary = gtk_stack_get_visible_child(GTK_STACK(f->stack));
+		g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(summary)), ==, "UTC");
+		g_signal_emit_by_name(f->back, "clicked");
+	} else
+		gtk_window_present(f->window);
+	end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+	while (!loaded(f, box, 4001) && g_get_monotonic_time() < end)
+		run_for(1000);
+	g_assert_true(loaded(f, box, 4001));
+	/* An explicit choice survives a second Next/Back. */
+	GtkListView *view = GTK_LIST_VIEW(find_widget(box, GTK_TYPE_LIST_VIEW));
+	GtkSingleSelection *sel = GTK_SINGLE_SELECTION(gtk_list_view_get_model(view));
+	gtk_single_selection_set_selected(sel, 4000); /* UTC is after New York */
+	g_assert_cmpstr(f->a.timezone, ==, "UTC");
+	g_signal_emit_by_name(f->next, "clicked");
+	g_signal_emit_by_name(f->back, "clicked");
+	g_assert_cmpstr(f->a.timezone, ==, "UTC");
+	g_assert_cmpuint(gtk_single_selection_get_selected(sel), ==, 4000);
+	gtk_window_destroy(f->window);
 	remove_zone_tab(dir);
-	g_free(f.a.language);
 	return 0;
 }
 
@@ -204,20 +219,10 @@ static void test_account_names(void)
 
 int main(int argc, char **argv)
 {
-	if (g_getenv("ANDESITE_SETUP_LATE_TEST"))
-		return run_late_timezone_test();
-	/* Run the late-list regression in a fresh process with its own static
-	 * time-zone cache before this process loads the zone list. */
-	pid_t pid = fork();
-	g_assert_cmpint(pid, >=, 0);
-	if (pid == 0) {
-		g_setenv("ANDESITE_SETUP_LATE_TEST", "1", TRUE);
-		_exit(run_late_timezone_test());
-	}
-	int status = 0;
-	g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
-	g_assert_true(WIFEXITED(status));
-	g_assert_cmpint(WEXITSTATUS(status), ==, 0);
+	if (argc == 2 && g_str_equal(argv[1], "--leave"))
+		return run_late_timezone_test(TRUE);
+	if (argc == 2 && g_str_equal(argv[1], "--unmap"))
+		return run_late_timezone_test(FALSE);
 
 	adw_init();
 

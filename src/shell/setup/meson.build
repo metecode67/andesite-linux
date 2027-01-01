@@ -8,6 +8,9 @@ if desktop_tests
   page_test = executable('test-setup-pages', 'test-setup-pages.c', link_with: setup_common,
     dependencies: [andesite_dep], link_args: ['-Wl,--wrap=account_names_read'])
   test('setup pages', test_session, args: [page_test], env: ['G_DEBUG=fatal-criticals'], timeout: 60)
+  zone_test_env = ['G_DEBUG=fatal-criticals', 'GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data']
+  test('setup late zones after Next', test_session, args: [page_test, '--leave'], env: zone_test_env, timeout: 60)
+  test('setup late zones while hidden', test_session, args: [page_test, '--unmap'], env: zone_test_env, timeout: 60)
   close_test = executable('test-installer-close', 'test-installer-close.c', link_with: setup_common, dependencies: [andesite_dep])
   test('installer close request', test_session, args: [close_test], env: ['G_DEBUG=fatal-criticals'], timeout: 30)
   choice_test = executable('test-choice', 'test-choice.c', link_with: setup_common,
