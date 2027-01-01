@@ -1,12 +1,12 @@
 name=dbus
 version=1.16.6
-release=2
+release=3
 summary="Message bus for desktop and system services"
 url="https://www.freedesktop.org/wiki/Software/dbus/"
 license="AFL-2.1 OR GPL-2.0-or-later"
 sources=("https://dbus.freedesktop.org/releases/dbus/dbus-$version.tar.xz")
 sha256=("b22886548ec21a2a8347b47f32f0b97ec911c4cac86c421dc1e9ac52ed4d354a")
-depends=(musl expat andesite-base)
+depends=(musl expat andesite-base bash coreutils grep sed)
 conffiles=(/etc/dbus-1/session.conf /etc/dbus-1/system.conf)
 makedepends=(meson ninja pkgconf)
 
