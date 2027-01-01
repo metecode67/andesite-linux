@@ -1,0 +1,19 @@
+Andesite: separate top-level JSON operands after the whole root object, not inside its contents.
+
+--- a/list.c
++++ b/list.c
+@@ -102,3 +102,3 @@
+       lc.error("error opening dir");
+-      lc.newline(info, 0, 0, dirname[i+1] != NULL);
++      lc.newline(info, 0, 0, 0);
+       if (!info) errors++;
+@@ -108,6 +108,7 @@
+       lc.error(errbuf);
+-      lc.newline(info, 0, 0, dirname[i+1] != NULL);
++      lc.newline(info, 0, 0, 0);
+       subtotal.dirs++;
+     } else {
+-      lc.newline(info, 0, 0, 0);
++      /* A closed leaf needs its sibling separator now; an open root gets it in close(). */
++      lc.newline(info, 0, 0, !needsclosed && dirname[i+1] != NULL);
+       if (dir) {

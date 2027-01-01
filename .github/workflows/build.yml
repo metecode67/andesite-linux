@@ -14,12 +14,12 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the result for everyone. Without the tick this only builds and tests
+        description: Publish the result for everyone, including live package updates. Leave off for a trial build
         type: boolean
-        default: true
+        default: false
       version:
         description: Name of the release
-        default: 1.0-test1
+        default: 1.0-test2
       test-version:
         description: Mark it as a test version
         type: boolean
@@ -124,22 +124,35 @@ jobs:
         part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
+      # Preserve space for the repo cache restore, even on a cache-only slice.
       - uses: ./.github/actions/prepare
+        with: { mode: space }
       - uses: actions/cache/restore@v6
-        with:
-          path: stage1.tar.zst
-          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf', 'packages/musl/*.patch') }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v6
+        id: repo_cache
         with:
           path: build/repo
           key: ${{ env.KEY }}-${{ matrix.part }}
           restore-keys: |
             ${{ env.KEY }}-
             repo-
-      - uses: actions/download-artifact@v8
+      - name: Check whether this package slice needs a build
+        id: plan
+        run: bash .github/scripts/package-slice-ready.sh >> "$GITHUB_OUTPUT"
+      # The readiness probe uses only tools already on the Ubuntu runner.
+      - if: steps.plan.outputs.ready != 'true'
+        uses: ./.github/actions/prepare
+        with: { mode: tools }
+      - if: steps.plan.outputs.ready != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: stage1.tar.zst
+          key: stage1-${{ hashFiles('bootstrap/**', 'distro.conf', 'packages/musl/*.patch') }}
+          fail-on-cache-miss: true
+      - if: steps.plan.outputs.ready != 'true'
+        uses: actions/download-artifact@v8
         with: { name: sources, path: build/sources }
       - name: Build packages
+        if: steps.plan.outputs.ready != 'true'
         # GitHub's machines compile at about half the speed of a desktop computer: LLVM needs two and a half
         # hours or more there, the web engine nearly four. Either may start just before the limit, and has to
         # be done before the job's time is over, or the work is lost.
@@ -158,7 +171,16 @@ jobs:
           [ $rc = 0 ] || [ $rc = 3 ] || exit $rc
       - if: always()
         run: sudo chown -R "$USER" build/repo build/logs
-      - if: always()
+      # A verified complete repository restored in this attempt already has
+      # a key the next slice and image can restore. Promote a ready cache from
+      # an earlier attempt: a newer partial cache may otherwise outrank it
+      # when the image restores by the run-wide prefix. Keep failure saves.
+      - if: >-
+          ${{ always() &&
+              (failure() || cancelled() || steps.repo_cache.outcome != 'success' ||
+               steps.plan.outputs.ready != 'true' ||
+               !startsWith(steps.repo_cache.outputs.cache-matched-key, format('{0}-', env.KEY)) ||
+               !endsWith(steps.repo_cache.outputs.cache-matched-key, format('-{0}', github.run_attempt))) }}
         uses: actions/cache/save@v6
         with:
           path: build/repo
@@ -184,12 +206,7 @@ jobs:
           restore-keys: ${{ env.KEY }}-
           fail-on-cache-miss: true
       - name: Check that every package is there, built without the seed
-        run: |
-          set -o pipefail  # tee must not hide a failed planner
-          tools/buildall --dry-run | tee plan
-          [ -s plan ] || { echo '::error::the package plan is empty'; exit 1; }
-          if grep -v '^ok ' plan; then echo '::error::not every package is built'; exit 1; fi
-          [ ! -s build/repo/.seed-built ] || { cat build/repo/.seed-built; exit 1; }
+        run: bash .github/scripts/package-slice-ready.sh --require-ready
       - name: Sign the packages and build the images
         id: build_images
         env:
@@ -197,8 +214,33 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
         run: .github/scripts/images.sh
       - name: Boot and install, the graphical image
+        id: boot_desktop
         run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh desktop
+      # A failed desktop boot should be diagnosable while the text suite
+      # is still running. Upload only its saved logs/screenshots, not disks.
+      - name: Prepare failed desktop boot evidence for upload
+        if: ${{ failure() && !cancelled() && steps.boot_desktop.outcome == 'failure' }}
+        continue-on-error: true
+        run: |
+          if [ -d build/test/boot-results/desktop ]; then
+            sudo chown -R "$USER" build/test/boot-results/desktop
+          fi
+      - name: Save failed desktop boot evidence early
+        if: ${{ failure() && !cancelled() && steps.boot_desktop.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: boot-tests-desktop-failed-${{ github.run_attempt }}
+          path: |
+            build/test/boot-results/desktop/**/*.png
+            build/test/boot-results/desktop/**/*.ppm
+            build/test/boot-results/desktop/**/*.log
+            build/test/boot-results/desktop/**/qemu.err
+            build/test/boot-results/desktop/**/command
+          retention-days: 14
+          if-no-files-found: warn
       - name: Boot and install, the text image
+        id: boot_standard
         # Even if graphical boot failed, collect independent text-boot evidence.
         if: ${{ !cancelled() && steps.build_images.outcome == 'success' }}
         run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh standard
@@ -215,6 +257,16 @@ jobs:
             build/test/boot-results/**/qemu.err
             build/test/boot-results/**/command
           retention-days: 14
+      # Keep failed trial ISOs separate from boot-verified release assets.
+      - name: Save unverified trial images for debugging
+        if: ${{ failure() && !cancelled() && !inputs.publish && steps.build_images.outcome == 'success' && (steps.boot_desktop.outcome == 'failure' || steps.boot_standard.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unverified-images-${{ github.run_attempt }}
+          path: build/images/*.iso
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: images

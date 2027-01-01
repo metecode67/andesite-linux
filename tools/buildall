@@ -3,6 +3,7 @@
 
 While it runs, a package that failed is tried again as soon as its recipe is changed."""
 import argparse
+import math
 import os
 import subprocess
 import sys
@@ -14,25 +15,48 @@ import andesite  # noqa: E402
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 
-def load_graph(targets):
+def load_graph(targets, *, strict=False):
     """recipes, and for each the recipes it needs: {name: (hard, soft)}"""
-    recipes, names, bad = {}, andesite.PackageNames(), {}
+    recipes, names, unreadable = {}, andesite.PackageNames(), {}
     for n in andesite.all_recipes():
         try:
             recipes[n] = andesite.Recipe(n)
         except andesite.Error as e:
-            bad[n] = str(e)
+            unreadable[n] = str(e)
             continue
         names.add_recipe(recipes[n])
+    # A recipe's directory is its expected primary output name. A split
+    # package with that name is not unambiguously owned even if the other
+    # recipe cannot be read; keep the global namespace check strict.
+    for n, why in unreadable.items():
+        if n in names.packages:
+            raise andesite.Error(f"{why}\n{names.packages[n][1]}: package output {n} conflicts with unreadable recipe")
+    # A named build needs its dependency closure, not a successful read of
+    # every recipe under development. Still validate the global output/provider
+    # map above, and keep all read errors for whole-tree or self-hosted builds.
+    bad = dict(unreadable) if strict or not targets else {}
+
+    def find_with_read_errors(dep):
+        m = andesite.DEP_RE.fullmatch(dep)
+        if m and m[1] in unreadable:
+            # Do not silently substitute a virtual provider for an unreadable
+            # recipe of the explicitly requested name.
+            bad[m[1]] = unreadable[m[1]]
+            return None
+        return names.find(dep)
+
+    # The usual healthy tree needs no additional matching per dependency.
+    find = find_with_read_errors if unreadable else names.find
     graph, todo, unknown = {}, [], []
     for target in targets or recipes:
-        owner = names.find(target)
+        owner = find(target)
         if owner:
             todo.append(owner)
-        elif target not in bad:
+        elif andesite.DEP_RE.fullmatch(target)[1] not in bad:
             unknown.append(target)
     if unknown:
         raise andesite.Error("no recipe for: " + " ".join(unknown))
+    roots = todo.copy() if targets else []
     while todo:
         n = todo.pop()
         if n in graph or n in bad:
@@ -42,7 +66,7 @@ def load_graph(targets):
         def resolve(deps):
             out = set()
             for d in deps:
-                owner = names.find(d)
+                owner = find(d)
                 if owner is None:
                     bad.setdefault(n, f"{n}: no recipe satisfies dependency {d}")
                 elif owner != n:
@@ -52,12 +76,20 @@ def load_graph(targets):
         soft = resolve(r.depends + [x for s in r.subpackages for x in r.sub("depends", s) or []]) - hard
         graph[n] = (hard, soft)
         todo += hard | soft
-    return recipes, graph, bad
+    return recipes, graph, bad, roots
 
 
-def order(graph):
+def order(graph, roots):
     """Topological order; cycles are broken at run-time-only dependencies."""
     done, result, edges = set(), [], {n: (h | s) & graph.keys() for n, (h, s) in graph.items()}
+    # Count outstanding prerequisites and track which nodes become eligible
+    # when a dependency finishes, rather than rescanning every node each wave.
+    waiting = {n: len(deps) for n, deps in edges.items()}
+    dependents = {n: set() for n in graph}
+    for n, deps in edges.items():
+        for dep in deps:
+            dependents[dep].add(n)
+    ready = sorted(n for n in graph if not waiting[n])
 
     def reach(n):
         seen, todo = set(), [n]
@@ -67,7 +99,6 @@ def order(graph):
                 todo.append(d)
         return seen
     while len(done) < len(graph):
-        ready = sorted(n for n in graph if n not in done and not edges[n] - done)
         if not ready:
             # Look only at a cycle that waits for nothing outside itself: packages
             # that merely depend on a cycle must wait for it, not be built without it.
@@ -80,30 +111,41 @@ def order(graph):
             cut = edges[pick] - done
             andesite.warn(f"dependency cycle: building {pick} before {' '.join(sorted(cut))}")
             edges[pick] -= cut
+            for dep in cut:
+                dependents[dep].remove(pick)
+            waiting[pick] = 0
             ready = [pick]
         result += ready
         done.update(ready)
-    return result, edges
-
-
-def survey(targets):
-    recipes, graph, bad = load_graph(targets)
-    seq, edges = order(graph)
-    index = andesite.Index()
-    return recipes, graph, bad, seq, edges, {n for n in seq if andesite.is_built(recipes[n], index)}
-
-
-def queue(targets, recipes, edges, seq, built):
-    """What is to be built. The needs of targets named first go first, so that a long build can start early."""
+        # Preserve the sorted dependency waves: a newly eligible node must
+        # not be inserted ahead of nodes already eligible in this wave.
+        next_ready = []
+        for n in ready:
+            for dependent in dependents[n]:
+                waiting[dependent] -= 1
+                if not waiting[dependent]:
+                    next_ready.append(dependent)
+        ready = sorted(next_ready)
+    # Prioritize the needs of targets named first. Work from resolved owners
+    # and the remaining edges after breaking any run-time dependency cycles.
     rank = {}
-    for i, t in enumerate(targets):
-        todo = [n for n in edges if n == t or t in recipes[n].subpackages]
+    for i, root in enumerate(roots):
+        todo = [root]
         while todo:
             n = todo.pop()
             if n not in rank:
                 rank[n] = i
-                todo += edges[n]
-    return sorted((n for n in seq if n not in built), key=lambda n: rank.get(n, len(targets)))
+                todo.extend(edges[n])
+    if rank:
+        result.sort(key=lambda n: rank.get(n, len(roots)))
+    return result, edges
+
+
+def survey(targets, *, strict=False):
+    recipes, graph, bad, roots = load_graph(targets, strict=strict)
+    seq, edges = order(graph, roots)
+    index = andesite.Index()
+    return recipes, graph, bad, seq, edges, {n for n in seq if andesite.is_built(recipes[n], index)}
 
 
 def changed(name, old):
@@ -113,6 +155,13 @@ def changed(name, old):
         return False
 
 
+def dispatch_order(pending, preferred):
+    """Stable ready-worker preference; the caller still checks every edge."""
+    if not preferred:
+        return list(pending)
+    return sorted(pending, key=lambda n: preferred.get(n, len(preferred)))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.replace("\n\n", " "))
     ap.add_argument("name", nargs="*", help="packages to build with everything they need (default: all)")
@@ -120,6 +169,9 @@ def main():
     ap.add_argument("-p", "--parallel", type=int, default=2, help="packages to build at once (default 2)")
     ap.add_argument("-l", "--load", type=float, default=(os.cpu_count() or 1) * 1.5,
                     help="start no further package above this load average")
+    ap.add_argument("--prefer", action="append", default=[], metavar="RECIPE",
+                    help="try this exact recipe first when eligible (repeatable in priority order; "
+                         "does not add targets or change the dry-run plan)")
     ap.add_argument("--check", action="store_true", help="rebuild every recipe and run check()")
     ap.add_argument("--time-limit", type=float, metavar="MINUTES",
                     help="start no further package after this time and exit with status 3 (for CI)")
@@ -128,11 +180,21 @@ def main():
     a = ap.parse_args()
     if a.parallel < 1:
         ap.error("--parallel must be at least 1")
+    if len(set(a.prefer)) != len(a.prefer):
+        ap.error("--prefer recipe names must be unique")
+    if a.time_limit is not None and (a.time_limit < 0 or not math.isfinite(a.time_limit * 60)):
+        ap.error("--time-limit must be a finite non-negative number of minutes")
     # Checking recipe hashes and cached archives uses the same budget as building.
     start = time.monotonic()
-    deadline = start + a.time_limit * 60 if a.time_limit else None
+    deadline = start + a.time_limit * 60 if a.time_limit is not None else None
     andesite.make_dirs()
-    recipes, graph, bad, seq, edges, built = survey(a.name)
+    recipes, graph, bad, seq, edges, built = survey(a.name, strict=a.self_host)
+    for name in a.prefer:
+        if name not in recipes:
+            ap.error(f"--prefer requires a known, readable recipe name: {name}")
+    # A readable recipe outside the selected dependency closure is harmless;
+    # only entries of pending can ever be chosen. Seed rebuild order is unchanged.
+    preferred = {n: i for i, n in enumerate(a.prefer)}
     if a.check:
         # check() runs inside the build root, so an up-to-date package must be
         # built again to run it.
@@ -143,7 +205,7 @@ def main():
         for e in bad.values():
             print("bad  ", e)
         return bool(bad)
-    pending = queue(a.name, recipes, edges, seq, built | bad.keys())
+    pending = [n for n in seq if n not in built and n not in bad]
     andesite.say(f"{len(seq)} packages, {len(built)} up to date, {len(pending)} to build")
     failed, skipped, running = dict(bad), {}, {}
     done, ok = set(built), []
@@ -166,7 +228,7 @@ def main():
             if broken_recipe and time.monotonic() - looked > 5:
                 looked = time.monotonic()
                 if any(changed(n, h) for n, h in broken_recipe.items()):
-                    recipes, graph, bad, seq, edges, built = survey(a.name)
+                    recipes, graph, bad, seq, edges, built = survey(a.name, strict=a.self_host)
                     if a.check:
                         # Retain only packages checked in this invocation that
                         # still match the current recipe and repository.
@@ -174,8 +236,7 @@ def main():
                     broken_recipe = {n: h for n, h in broken_recipe.items() if n in recipes and recipes[n].hash == h}
                     failed = {**bad, **{n: failed[n] for n in broken_recipe}}
                     skipped, done = {}, built - running.keys()
-                    pending = [n for n in queue(a.name, recipes, edges, seq, built)
-                               if n not in failed and n not in running]
+                    pending = [n for n in seq if n not in built and n not in failed and n not in running]
             for n in list(pending):
                 broken = sorted(d for d in edges[n] if d in failed or d in skipped)
                 if broken:
@@ -184,21 +245,38 @@ def main():
             late = deadline is not None and time.monotonic() >= deadline
             if late and not running:
                 break
-            for n in pending:
-                if late or len(running) >= a.parallel or (running and os.getloadavg()[0] > a.load):
+            throttled = False
+            for n in dispatch_order(pending, preferred):
+                if late or len(running) >= a.parallel:
                     break
                 if edges[n] - done:
                     continue
-                pending.remove(n)
+                if running and os.getloadavg()[0] > a.load:
+                    throttled = True
+                    break
+                hashes[n] = recipes[n].hash
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
                 andesite.say(f"[{len(done) + len(failed) + len(skipped) + len(running) + 1}/{len(seq)}] building {n}")
                 cmd = [sys.executable, os.path.join(HERE, "mkpkg"), "--ignore-missing"]
                 if not a.check:
                     cmd.append("--if-needed")
                 cmd.append(n)
-                hashes[n] = recipes[n].hash
-                running[n] = subprocess.Popen(cmd + (["--check"] if a.check else []))
-                break
-            time.sleep(0.5)
+                if a.check:
+                    cmd.append("--check")
+                # Logging can block; do not dequeue a package until its launch is permitted.
+                if deadline is not None and time.monotonic() >= deadline:
+                    andesite.say(f"not started {n}: launch deadline reached")
+                    break
+                running[n] = subprocess.Popen(cmd)
+                pending.remove(n)
+            if running:
+                if throttled or broken_recipe:
+                    # Load can fall or a failed recipe can change while a build runs.
+                    time.sleep(0.5)
+                else:
+                    # Wake for the first worker to exit. Leave its status for Popen.poll().
+                    os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
     except KeyboardInterrupt:
         for p in running.values():
             p.terminate()
@@ -225,6 +303,9 @@ def rebuild_seeded(deadline, recipes, check=False):
             return 3
         andesite.say(f"[{i}/{len(names)}] building {n} again, without the seed")
         cmd = [sys.executable, os.path.join(HERE, "mkpkg"), n] + (["--check"] if check else [])
+        if deadline is not None and time.monotonic() >= deadline:
+            andesite.say(f"not started {n}: launch deadline reached")
+            return 3
         if subprocess.run(cmd).returncode:
             print(f"FAILED  {n}: see build/logs/{n}.log")
             return 1

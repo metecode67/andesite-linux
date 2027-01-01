@@ -147,6 +147,72 @@ static void test_forgetting(void)
     store_close();
 }
 
+typedef struct {
+    GMainLoop *loop;
+    gboolean ok;
+    GError *error;
+    int op;
+} ForgetWait;
+
+static void on_forget_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    ForgetWait *wait = data;
+    wait->ok = wait->op == 2 ? store_set_bookmark_finish(result, &wait->error)
+              : wait->op == 1 ? store_forget_since_finish(result, &wait->error)
+              : store_forget_finish(result, &wait->error);
+    g_main_loop_quit(wait->loop);
+}
+
+static void test_async_forgetting(void)
+{
+    store_init();
+    const char *uri = "https://secret.example/async-page";
+    const char *marked = "https://saved.example/bookmark";
+    store_visit(uri, "Secret");
+    store_set_bookmark(marked, "Saved", TRUE);
+    ForgetWait wait = { .loop = g_main_loop_new(NULL, FALSE) };
+
+    wait.op = 1;
+    store_forget_since_async(0, NULL, on_forget_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_true(wait.ok);
+    g_clear_error(&wait.error);
+    g_autoptr(GPtrArray) cleared = store_history("", 10);
+    g_assert_cmpuint(cleared->len, ==, 0);
+    g_assert_true(store_is_bookmark(marked));
+
+    wait.op = 2;
+    store_set_bookmark_async(marked, NULL, FALSE, NULL, on_forget_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_true(wait.ok);
+    g_clear_error(&wait.error);
+    g_assert_false(store_is_bookmark(marked));
+
+    store_visit(uri, "Secret");
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    g_cancellable_cancel(cancel);
+    wait.op = 0;
+    store_forget_async(uri, cancel, on_forget_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_false(wait.ok);
+    g_assert_true(g_error_matches(wait.error, G_IO_ERROR, G_IO_ERROR_CANCELLED));
+    g_clear_error(&wait.error);
+    g_autoptr(GPtrArray) still = store_history("secret", 10);
+    g_assert_cmpuint(still->len, ==, 1);
+
+    store_forget_async(uri, NULL, on_forget_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_true(wait.ok);
+    g_clear_error(&wait.error);
+    g_autofree char *dir = g_build_filename(g_get_user_data_dir(), "andesite-browser", NULL);
+    g_autofree char *db = g_build_filename(dir, "history.db", NULL);
+    g_autofree char *wal = g_build_filename(dir, "history.db-wal", NULL);
+    g_assert_false(file_contains(db, "secret.example"));
+    g_assert_false(file_contains(wal, "secret.example"));
+    g_main_loop_unref(wait.loop);
+    store_close();
+}
+
 static void test_restore(void)
 {
     store_init();
@@ -260,5 +326,6 @@ int main(int argc, char **argv)
     g_test_add_func("/browser/site-settings", test_site_settings);
     g_test_add_func("/browser/site-permissions", test_site_permissions);
     g_test_add_func("/browser/forgetting", test_forgetting);
+    g_test_add_func("/browser/async-forgetting", test_async_forgetting);
     return g_test_run();
 }

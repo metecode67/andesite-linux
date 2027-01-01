@@ -3,6 +3,11 @@ greeter_res = gnome.compile_resources('greeter-resources', 'greeter.gresource.xm
 executable('andesite-greeter', 'main.c', 'client.c', greeter_res,
   dependencies: [andesite_dep], install: true)
 
+if desktop_tests
+  greeter_test = executable('test-greeter', 'test-greeter.c', dependencies: [andesite_dep])
+  test('greeter', test_session, args: [greeter_test], timeout: 45)
+endif
+
 executable('gpu-check', 'gpu-check.c',
   dependencies: [dependency('egl'), dependency('glesv2'), dependency('gbm')],
   install: true, install_dir: get_option('prefix') / 'lib/andesite')

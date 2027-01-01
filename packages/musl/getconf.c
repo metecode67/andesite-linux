@@ -306,9 +306,28 @@ static int show(const char *arg, const char *file, int quiet)
 	return 1;
 }
 
+static int in_fixed(const char *name)
+{
+	for (size_t i = 0; fixed[i].name; i++)
+		if (!strcmp(fixed[i].name, name))
+			return 1;
+	return 0;
+}
+
 static int all(const char *file)
 {
-	for (const struct name *n = sys; n->name; n++) { printf("%-34s ", n->name); show(n->name, 0, 1); }
+	for (size_t i = 0; fixed[i].name; i++) {
+		printf("%-34s ", fixed[i].name);
+		show(fixed[i].name, 0, 1);
+	}
+	printf("%-34s ", "ULONG_MAX");
+	show("ULONG_MAX", 0, 1);
+	for (const struct name *n = sys; n->name; n++) {
+		if (in_fixed(n->name))
+			continue;
+		printf("%-34s ", n->name);
+		show(n->name, 0, 1);
+	}
 	for (const struct name *n = str; n->name; n++) { printf("%-34s ", n->name); show(n->name, 0, 1); }
 	for (const struct name *n = path; n->name; n++) { printf("%-34s ", n->name); show(n->name, file, 1); }
 	return 0;

@@ -126,12 +126,13 @@ ui_menu() {
 		case $1 in -f) filter=1; shift ;; -d) def=$2; shift 2 ;; *) break ;; esac
 	done
 	local title=$1 text=$2; shift 2
-	local -a tags=() labels=() show=()
+	local -a tags=() labels=() show=() folded_labels=() folded_tags=()
+	local folded=0
 	local wide=${#title} i
 	while (($# >= 2)); do
 		tags+=("$1"); labels+=("$2"); ((${#2} > wide)) && wide=${#2}; shift 2
 	done
-	local cur=0 top=0 pat='' redraw=1 rows n
+	local cur=0 top=0 pat='' redraw=1 rows n indicator
 	for i in "${!tags[@]}"; do show+=("$i"); [[ -n $def && ${tags[i]} == "$def" ]] && cur=$i; done
 	while :; do
 		if ((redraw)); then
@@ -161,7 +162,9 @@ ui_menu() {
 			if ((top + i < n)); then line=${labels[show[top + i]]}; ((top + i == cur)) && c=$C_SEL; fi
 			printf '\e[%d;%dH%s %-*s ' $((y + i)) $X "$c" $((W - 2)) "${line:0:W-2}"
 		done
-		printf '\e[%d;%dH%s%-16s' $((y + rows)) $X "$C_DIM" "$( ((n > rows)) && echo "$((cur + 1)) of $n")"
+		indicator=
+		if ((n > rows)); then indicator="$((cur + 1)) of $n"; fi
+		printf '\e[%d;%dH%s%-16s' $((y + rows)) $X "$C_DIM" "$indicator"
 		ui_key
 		case $KEY in
 		up) ((cur > 0)) && cur=$((cur - 1)) ;;
@@ -178,11 +181,22 @@ ui_menu() {
 				case $KEY in bs) pat=${pat%?} ;; clear) pat= ;; ?) pat+=$KEY ;; esac
 				# The best first: the name itself, then what starts with the text.
 				local -a start=() rest=()
+				local l p=${pat,,}
+				p=${p//_/ }
+				# The labels and tags are fixed for this invocation. Fold them
+				# lazily, so a menu opened without a search needs no cache.
+				if ((!folded)); then
+					for i in "${!labels[@]}"; do
+						l=${labels[i],,}
+						folded_labels[i]=${l//_/ }
+						folded_tags[i]=${tags[i],,}
+					done
+					folded=1
+				fi
 				show=()
 				for i in "${!labels[@]}"; do
-					local l=${labels[i],,} p=${pat,,}
-					l=${l//_/ } p=${p//_/ }
-					if [[ -n $p && ${tags[i],,} == "$p" ]]; then show+=("$i")
+					l=${folded_labels[i]}
+					if [[ -n $p && ${folded_tags[i]} == "$p" ]]; then show+=("$i")
 					elif [[ $l == "$p"* ]]; then start+=("$i")
 					elif [[ $l == *"$p"* ]]; then rest+=("$i"); fi
 				done
@@ -223,7 +237,7 @@ ui_password() { # title text: asks twice
 		ui_input -p "$1" "$2" || return 1
 		first=$REPLY
 		if [[ -z $first ]]; then ui_msg "$1" "The password is empty."; continue; fi
-		ui_input -p "$1" "Type it again to be sure." || continue
+		ui_input -p "$1" "Type it again to be sure." || return 1
 		[[ $REPLY == "$first" ]] && return 0
 		ui_msg "$1" "The two passwords are different. Please try again."
 	done

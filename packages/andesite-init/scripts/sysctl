@@ -11,7 +11,8 @@ apply() {
 		*) p=/proc/sys/; IFS=.; for x in $k; do p=$p$x/; done; unset IFS; p=${p%/} ;;
 		esac
 		[ -e "$p" ] || continue
-		(echo "$v" >"$p") 2>/dev/null || [ $q ] || echo "cannot set $k to $v" >&2
+		# Scope the diagnostic redirection without forking for every setting.
+		{ echo "$v" >"$p"; } 2>/dev/null || [ $q ] || echo "cannot set $k to $v" >&2
 	done <"$1"
 }
 config_files sysctl.d >/run/sysctl.list

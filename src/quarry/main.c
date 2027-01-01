@@ -15,7 +15,7 @@ static const char usage_text[] =
 "\n"
 "usage: quarry [options] <command> [arguments]\n"
 "\n"
-"  install <name|file.qpk>...  install packages and what they need\n"
+"  install <name|file.qpk>...  install packages and what they need (.deb files: see quarry-debian)\n"
 "  remove <name>...            remove packages\n"
 "  upgrade [name]...           refresh the indexes and upgrade (default: everything)\n"
 "  autoremove                  remove dependencies nothing needs any more\n"
@@ -284,6 +284,8 @@ static int verify_one(pkg *p)
 		entry *e = &m->e[i];
 		const char *base, *what = NULL;
 		struct stat st;
+		if (e->type != 'd' && p->foreign && native_has(e->path))
+			continue;
 		int dir = fs_parent(e->path, false, &base);
 		bool conf = list_has(&p->conffile, e->path);
 		if (dir < 0 || fstatat(dir, base, &st, AT_SYMLINK_NOFOLLOW))
@@ -421,6 +423,9 @@ int main(int argc, char **argv)
 		die("--dry-run and --download-only cannot be combined");
 	if (opt.repo_dir && (opt.repo_url || strcmp(cmd, "install")))
 		die("use --repo-dir with install and without --repo");
+	bool upgrade = !strcmp(cmd, "upgrade");
+	if (upgrade && opt.no_refresh && opt.repo_url)
+		die("--no-refresh cannot be used with --repo: one-off indexes are not cached");
 	bool changes = cmds[k].changes && !opt.dry_run;
 
 	if (!strcmp(cmd, "keygen"))
@@ -483,23 +488,23 @@ int main(int argc, char **argv)
 	}
 
 	/* Commands that need the repository indexes. */
-	bool local_only = !strcmp(cmd, "install");
-	for (size_t i = 0; i < args.n; i++)
-		local_only = local_only && ends(args.v[i], ".qpk");
 	bool explicit_repo = opt.repo_url || opt.repo_dir;
 	bool repo_query = opt.repo_url && (!strcmp(cmd, "search") || !strcmp(cmd, "provides") ||
 					   !strcmp(cmd, "info") || !strcmp(cmd, "list"));
-	bool sync = !strcmp(cmd, "sync") || repo_query || (!strcmp(cmd, "upgrade") && !opt.no_refresh) ||
+	bool sync = !strcmp(cmd, "sync") || repo_query || (upgrade && !opt.no_refresh) ||
 		    (explicit_repo && cmds[k].changes);
-	int failed = 0;
 	if (sync) {
 		keys_load(&opt.keys);
-		failed = repos_sync();
+		int failed = repos_sync();
+		if (!strcmp(cmd, "sync"))
+			return failed != 0;
+		if (failed && (explicit_repo || !any_index()))
+			return 1;
 	} else {
-		repos_load();
+		bool cached = repos_load();
+		if (upgrade && !cached)
+			die("no cached repository index for --no-refresh; run 'quarry sync' first");
 	}
-	if (!strcmp(cmd, "sync"))
-		return failed != 0;
 	if (!strcmp(cmd, "search"))
 		return cmd_search(&args);
 	if (!strcmp(cmd, "provides"))
@@ -508,14 +513,32 @@ int main(int argc, char **argv)
 		return cmd_info(&args);
 	if (!strcmp(cmd, "list"))
 		return cmd_list(e, u, r);
-	if (failed && (explicit_repo || (opt.dry_run && !any_index())))
-		return 1;
-	if (!local_only && !any_index() && !sync) {
+	if (upgrade) {
+		plan t = resolve_upgrade(&args);
+		int failed = transaction_run(&t);
+		if (t.nadd && !failed)
+			repos_clean();
+		return failed;
+	}
+
+	/* Only a named install may implicitly fetch missing indexes. */
+	bool local_only = true;
+	for (size_t i = 0; i < args.n; i++)
+		local_only = local_only && ends(args.v[i], ".qpk");
+	if (!local_only && !sync && !any_index()) {
 		note("no repository index here yet; fetching it");
 		keys_load(&opt.keys);
 		if (repos_sync() && !any_index()) /* one repository of several is enough to go on */
 			return 1;
 	}
-	plan t = !strcmp(cmd, "install") ? resolve_install(&args) : resolve_upgrade(&args);
-	return transaction_run(&t);
+	if (!repos_prepare(&args))
+		return 1;
+	plan t = resolve_install(&args);
+	int failed = transaction_run(&t);
+	bool foreign = false;
+	for (size_t i = 0; i < t.nadd; i++)
+		foreign |= t.add[i]->repo && t.add[i]->repo->foreign;
+	if (foreign && !failed)
+		repos_clean();
+	return failed;
 }

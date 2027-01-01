@@ -1,6 +1,6 @@
 name=xdg-user-dirs
 version=0.20
-release=1
+release=2
 summary="Creates and names the folders of a home directory, such as Downloads"
 url="https://www.freedesktop.org/wiki/Software/xdg-user-dirs/"
 license="GPL-2.0-or-later"
@@ -14,5 +14,7 @@ build() {
 	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --buildtype=plain --wrap-mode=nodownload -Ddocs=false
 	ninja -C build -j"$JOBS"
 }
+
+check() { sh "$RECIPE/test-set-path.sh" build/src; }
 
 package() { DESTDIR="$PKG" meson install -C build --no-rebuild; }

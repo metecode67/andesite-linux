@@ -8,13 +8,13 @@ typedef struct {
     Bar *bar;
     char *key;                 /* desktop ID, or the app ID of a window without one */
     GDesktopAppInfo *app;      /* may be NULL */
-    GDesktopAppInfo *next_app; /* during update_tasks() */
     GtkWidget *button, *image, *mark;
     GPtrArray *windows;        /* ShellWindow */
     GtkWidget *preview;        /* popover while open */
     GCancellable *cancel;
     guint hover_id, launch_id;
     gboolean label;            /* the popover has only the name */
+    gboolean initialized, running, several, active, has_tooltip;
 } Task;
 
 struct Bar {
@@ -28,6 +28,55 @@ struct Bar {
 };
 
 static GPtrArray *bars;
+
+/* App lookups search the installed list; keep the answers until installed apps
+ * change. The browser pin's default-handler fallback can change without an
+ * app-info monitor signal, so that result is not cached. */
+static GHashTable *pin_apps, *window_apps;
+static char no_app;
+
+static void cache_release(gpointer value)
+{
+    if (value != &no_app)
+        g_object_unref(value);
+}
+
+static void clear_app_cache(GAppInfoMonitor *monitor, gpointer data)
+{
+    g_clear_pointer(&pin_apps, g_hash_table_unref);
+    g_clear_pointer(&window_apps, g_hash_table_unref);
+}
+
+static GDesktopAppInfo *pin_app(const char *id)
+{
+    if (!pin_apps)
+        pin_apps = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, cache_release);
+    gpointer value = g_hash_table_lookup(pin_apps, id);
+    if (value)
+        return value == &no_app ? NULL : value;
+    GDesktopAppInfo *app = apps_get(id);
+    gboolean exact = app && g_str_equal(g_app_info_get_id(G_APP_INFO(app)), id);
+    gboolean browser = g_str_equal(id, "org.andesite.Browser.desktop");
+    if (exact || (!app && !browser))
+        g_hash_table_insert(pin_apps, g_strdup(id), exact ? (gpointer)g_object_ref(app) : (gpointer)&no_app);
+    return app;
+}
+
+static GDesktopAppInfo *window_app(const char *app_id)
+{
+    if (!*app_id)
+        return NULL;
+    if (!window_apps)
+        window_apps = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, cache_release);
+    else if (g_hash_table_size(window_apps) >= 256)
+        g_hash_table_remove_all(window_apps);
+    gpointer value = g_hash_table_lookup(window_apps, app_id);
+    if (value)
+        return value == &no_app ? NULL : value;
+    GDesktopAppInfo *app = apps_for_window(app_id);
+    g_hash_table_insert(window_apps, g_strdup(app_id), app ? (gpointer)g_object_ref(app) : (gpointer)&no_app);
+    return app;
+}
 
 /* The dock's window is higher than what is drawn, so that icons can grow out of it. */
 enum { DOCK_ROOM = 30, DOCK_EDGES = 28 };
@@ -122,8 +171,12 @@ static const char *task_name(Task *t) { return t->app ? g_app_info_get_display_n
 static gboolean preview_refresh(Task *t)
 {
     GtkWidget *row = gtk_popover_get_child(GTK_POPOVER(t->preview));
-    if (t->label)
+    if (t->label) {
+        const char *name = task_name(t);
+        if (g_strcmp0(gtk_label_get_text(GTK_LABEL(row)), name) != 0)
+            gtk_label_set_text(GTK_LABEL(row), name);
         return TRUE;
+    }
     guint i = 0;
     GtkWidget *c = gtk_widget_get_first_child(row);
     for (; c && i < t->windows->len && g_object_get_data(G_OBJECT(c), "window") == t->windows->pdata[i]; i++)
@@ -131,8 +184,14 @@ static gboolean preview_refresh(Task *t)
     if (c || i < t->windows->len)
         return FALSE;
     for (c = gtk_widget_get_first_child(row), i = 0; c; c = gtk_widget_get_next_sibling(c), i++) {
-        gtk_label_set_text(g_object_get_data(G_OBJECT(c), "title"), shell_window_title(t->windows->pdata[i]));
-        set_class(gtk_overlay_get_child(GTK_OVERLAY(c)), "active", shell_window_is_active(t->windows->pdata[i]));
+        GtkWidget *label = g_object_get_data(G_OBJECT(c), "title");
+        const char *title = shell_window_title(t->windows->pdata[i]);
+        if (g_strcmp0(gtk_label_get_text(GTK_LABEL(label)), title) != 0)
+            gtk_label_set_text(GTK_LABEL(label), title);
+        GtkWidget *button = gtk_overlay_get_child(GTK_OVERLAY(c));
+        gboolean active = shell_window_is_active(t->windows->pdata[i]);
+        if (gtk_widget_has_css_class(button, "active") != active)
+            set_class(button, "active", active);
     }
     return TRUE;
 }
@@ -340,7 +399,7 @@ static void add_click(GtkWidget *w, guint button, GCallback fn, gpointer data)
     gtk_widget_add_controller(w, GTK_EVENT_CONTROLLER(g));
 }
 
-static Task *task_new(Bar *bar, const char *key, GDesktopAppInfo *app)
+static Task *task_new(Bar *bar, const char *key)
 {
     Task *t = g_new0(Task, 1);
     t->bar = bar;
@@ -379,45 +438,20 @@ static Task *task_new(Bar *bar, const char *key, GDesktopAppInfo *app)
     return t;
 }
 
-static void task_update(Task *t, GDesktopAppInfo *app)
+static Task *wanted_task(Bar *bar, GHashTable *want, GPtrArray *order, GPtrArray *order_apps,
+                         const char *key, GDesktopAppInfo *app)
 {
-    gboolean active = FALSE;
-    if (g_set_object(&t->app, app) || gtk_image_get_storage_type(GTK_IMAGE(t->image)) == GTK_IMAGE_EMPTY)
-        apps_set_image(GTK_IMAGE(t->image), t->app);
-    if (t->windows->len && t->launch_id) {
-        g_source_remove(t->launch_id);
-        launch_over(t);
-    }
-    for (guint i = 0; i < t->windows->len; i++)
-        active |= shell_window_is_active(t->windows->pdata[i]);
-    set_class(t->button, "running", t->windows->len > 0);
-    set_class(t->button, "several", t->windows->len > 1);
-    set_class(t->button, "active", active);
-    const char *name = task_name(t);
-    if (!t->windows->len && !t->bar->dock)
-        gtk_widget_set_tooltip_text(t->button, name);
-    else
-        gtk_widget_set_has_tooltip(t->button, FALSE);
-    gtk_accessible_update_property(GTK_ACCESSIBLE(t->button), GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
-    if (t->preview) {
-        if (!t->windows->len && !t->label) preview_close(t);
-        else if (!preview_refresh(t)) preview_fill(t);
-    }
-}
-
-static Task *bar_task(Bar *bar, GHashTable *seen, const char *key, GDesktopAppInfo *app, GtkWidget **last)
-{
-    Task *t = g_hash_table_lookup(bar->by_key, key);
+    Task *t = g_hash_table_lookup(want, key);
+    if (t)
+        return t;
+    t = g_hash_table_lookup(bar->by_key, key);
     if (!t) {
-        t = task_new(bar, key, app);
+        t = task_new(bar, key);
         g_hash_table_insert(bar->by_key, t->key, t);
     }
-    if (g_hash_table_add(seen, t->key)) {
-        g_ptr_array_set_size(t->windows, 0);
-        t->next_app = app;
-        gtk_box_reorder_child_after(GTK_BOX(bar->tasks), t->button, *last);
-        *last = t->button;
-    }
+    g_hash_table_insert(want, t->key, t);
+    g_ptr_array_add(order, t);
+    g_ptr_array_add(order_apps, app);
     return t;
 }
 
@@ -430,36 +464,121 @@ static void set_layer(Bar *bar)
 static void update_tasks(gpointer data)
 {
     Bar *bar = data;
-    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
-    GtkWidget *last = NULL;
+    g_autoptr(GHashTable) want = g_hash_table_new(g_str_hash, g_str_equal);
+    g_autoptr(GPtrArray) order = g_ptr_array_new();
+    g_autoptr(GPtrArray) order_apps = g_ptr_array_new();
+    g_autoptr(GHashTable) wanted_windows =
+        g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
     gboolean fullscreen = FALSE;
     g_auto(GStrv) pins = g_settings_get_strv(andesite_settings(), "taskbar-pins");
     for (char **p = pins; *p; p++) {
-        GDesktopAppInfo *app = apps_get(*p);
+        GDesktopAppInfo *app = pin_app(*p);
         if (app)
-            bar_task(bar, seen, g_app_info_get_id(G_APP_INFO(app)), app, &last);
+            wanted_task(bar, want, order, order_apps, g_app_info_get_id(G_APP_INFO(app)), app);
     }
     GListModel *list = windows_list();
-    for (guint i = 0; i < g_list_model_get_n_items(list); i++) {
+    guint count = g_list_model_get_n_items(list);
+    for (guint i = 0; i < count; i++) {
         g_autoptr(ShellWindow) w = g_list_model_get_item(list, i);
         const char *app_id = shell_window_app_id(w);
-        GDesktopAppInfo *app = apps_for_window(app_id);
-        Task *t = bar_task(bar, seen, app ? g_app_info_get_id(G_APP_INFO(app)) : *app_id ? app_id : "window", app, &last);
-        g_ptr_array_add(t->windows, g_object_ref(w));
+        GDesktopAppInfo *app = window_app(app_id);
+        Task *t = wanted_task(bar, want, order, order_apps, app ? g_app_info_get_id(G_APP_INFO(app)) : *app_id ? app_id : "window", app);
+        GPtrArray *wl = g_hash_table_lookup(wanted_windows, t);
+        if (!wl) {
+            wl = g_ptr_array_new();
+            g_hash_table_insert(wanted_windows, t, wl);
+        }
+        g_ptr_array_add(wl, w); /* borrowed: the store keeps every window alive */
         fullscreen |= shell_window_is_fullscreen(w) && shell_window_is_active(w);
     }
+
+    GtkWidget *last = NULL;
+    gboolean membership_changed = FALSE;
+    for (guint i = 0; i < order->len; i++) {
+        Task *t = order->pdata[i];
+        GDesktopAppInfo *app = order_apps->pdata[i];
+        GPtrArray *wl = g_hash_table_lookup(wanted_windows, t);
+        guint nwin = wl ? wl->len : 0;
+        gboolean windows_changed = t->windows->len != nwin;
+        if (!windows_changed && nwin)
+            for (guint j = 0; j < nwin; j++)
+                if (t->windows->pdata[j] != wl->pdata[j]) {
+                    windows_changed = TRUE;
+                    break;
+                }
+        gboolean app_changed = !t->initialized || t->app != app;
+        gboolean active = FALSE;
+        for (guint j = 0; j < nwin; j++)
+            active |= shell_window_is_active(wl->pdata[j]);
+        gboolean running = nwin > 0, several = nwin > 1;
+
+        if (gtk_widget_get_prev_sibling(t->button) != last)
+            gtk_box_reorder_child_after(GTK_BOX(bar->tasks), t->button, last);
+        last = t->button;
+
+        if (!t->initialized)
+            membership_changed = TRUE;
+        if (windows_changed) {
+            g_ptr_array_set_size(t->windows, 0);
+            for (guint j = 0; j < nwin; j++)
+                g_ptr_array_add(t->windows, g_object_ref(wl->pdata[j]));
+        }
+        if (app_changed) {
+            g_set_object(&t->app, app);
+            apps_set_image(GTK_IMAGE(t->image), t->app);
+        }
+        if (running && t->launch_id) {
+            g_source_remove(t->launch_id);
+            launch_over(t);
+        }
+        if (t->running != running) {
+            set_class(t->button, "running", running);
+            t->running = running;
+        }
+        if (t->several != several) {
+            set_class(t->button, "several", several);
+            t->several = several;
+        }
+        if (t->active != active) {
+            set_class(t->button, "active", active);
+            t->active = active;
+        }
+        gboolean want_tooltip = !running && !bar->dock;
+        if (t->has_tooltip != want_tooltip || (want_tooltip && app_changed)) {
+            if (want_tooltip)
+                gtk_widget_set_tooltip_text(t->button, task_name(t));
+            else
+                gtk_widget_set_has_tooltip(t->button, FALSE);
+            t->has_tooltip = want_tooltip;
+        }
+        if (!t->initialized || app_changed)
+            gtk_accessible_update_property(GTK_ACCESSIBLE(t->button), GTK_ACCESSIBLE_PROPERTY_LABEL, task_name(t), -1);
+        t->initialized = TRUE;
+        if (t->preview) {
+            if (!t->label && !running)
+                preview_close(t);
+            else if (!t->label && windows_changed)
+                preview_fill(t);
+            else if (!preview_refresh(t))
+                preview_fill(t);
+        }
+    }
+
     GHashTableIter it;
     gpointer key, task;
     g_hash_table_iter_init(&it, bar->by_key);
     while (g_hash_table_iter_next(&it, &key, &task)) {
-        if (g_hash_table_contains(seen, key))
-            task_update(task, ((Task *)task)->next_app);
-        else
+        if (!g_hash_table_contains(want, key)) {
+            membership_changed = TRUE;
             g_hash_table_iter_remove(&it);
+        }
     }
-    bar->fullscreen = fullscreen;
-    set_layer(bar);
-    if (bar->dock) /* as wide as it needs, also with fewer programs than before */
+
+    if (bar->fullscreen != fullscreen) {
+        bar->fullscreen = fullscreen;
+        set_layer(bar);
+    }
+    if (bar->dock && membership_changed) /* as wide as it needs, also with fewer programs than before */
         gtk_window_set_default_size(bar->window, 1, bar->height);
 }
 
@@ -728,6 +847,7 @@ static void on_size(GSettings *s, const char *key, gpointer data)
 void taskbar_init(void)
 {
     bars = g_ptr_array_new_with_free_func(g_free);
+    g_signal_connect(g_app_info_monitor_get(), "changed", G_CALLBACK(clear_app_cache), NULL);
     monitors_each(bar_new);
     g_signal_connect(andesite_settings(), "changed::desktop-style", G_CALLBACK(on_style), NULL);
     g_signal_connect(andesite_settings(), "changed::dock-size", G_CALLBACK(on_size), NULL);

@@ -8,6 +8,7 @@ char *address_for_display(const char *uri);
 gboolean address_is_web(const char *uri);
 char *address_file_name(const char *suggested);
 char *address_download_path(const char *dir, const char *name);
+char *address_download_path_available(const char *dir, const char *name, GHashTable *taken);
 
 static void expect_download_path(const char *dir, const char *suggested, const char *wanted)
 {
@@ -31,6 +32,21 @@ static void test_download_paths(void)
     expect_download_path(dir, "../../etc/passwd", "passwd");
     g_remove(first);
     g_remove(second);
+
+    /* A destination already promised to an active download is skipped before its file exists. */
+    GHashTable *taken = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    g_autofree char *one = address_download_path_available(dir, "a.pdf", taken);
+    g_assert_cmpstr(one, ==, first);
+    g_hash_table_add(taken, g_strdup(one));
+    g_autofree char *two = address_download_path_available(dir, "a.pdf", taken);
+    g_assert_cmpstr(two, ==, second);
+    g_hash_table_add(taken, g_strdup(two));
+    g_assert_true(g_file_set_contents(first, "x", 1, NULL));
+    g_autofree char *three = address_download_path_available(dir, "a.pdf", taken);
+    g_autofree char *want_three = g_build_filename(dir, "a (3).pdf", NULL);
+    g_assert_cmpstr(three, ==, want_three);
+    g_hash_table_unref(taken);
+    g_remove(first);
     g_rmdir(dir);
 }
 

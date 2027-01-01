@@ -17,6 +17,7 @@ struct _ShellNotification {
     gpointer data;
     GDestroyNotify destroy;
     GtkWidget *popup;             /* card on the screen, or NULL */
+    gboolean popup_pending;       /* waiting for the next idle to be shown */
     guint expire_id;
     int timeout;                  /* ms; 0 stays */
 };
@@ -27,7 +28,7 @@ static GtkWindow *window;
 static GtkWidget *popups;
 static Watchers watchers;
 static GDBusConnection *bus;
-static guint next_id = 1;
+static guint next_id = 1, popup_id;
 static guint picture_signal;
 
 static void shell_notification_finalize(GObject *object)
@@ -106,6 +107,7 @@ static void emit(ShellNotification *n, const char *signal, GVariant *params)
 
 static void popup_remove(ShellNotification *n)
 {
+    n->popup_pending = FALSE;
     g_clear_handle_id(&n->expire_id, g_source_remove);
     if (n->popup) {
         GtkWidget *card = g_steal_pointer(&n->popup);
@@ -126,6 +128,15 @@ static void close_notification(ShellNotification *n, guint reason)
     emit(n, "NotificationClosed", g_variant_new("(uu)", n->id, reason));
     g_object_unref(n);
     watchers_notify(&watchers);
+}
+
+/* A transient notification is never kept in the history once its pop-up is gone. */
+static void popup_discard(ShellNotification *n)
+{
+    if (n->transient)
+        close_notification(n, 1);
+    else
+        popup_remove(n);
 }
 
 void notify_clear(void)
@@ -397,6 +408,54 @@ GtkWidget *notify_card_new(ShellNotification *n, gboolean popup)
 
 /* --- Showing -------------------------------------------------------------- */
 
+static void show_popup(ShellNotification *n)
+{
+    n->popup_pending = FALSE;
+    int count = 0;
+    for (GtkWidget *c = gtk_widget_get_first_child(popups); c; c = gtk_widget_get_next_sibling(c))
+        count++;
+    if (count >= MAX_POPUPS) /* the oldest is on top */
+        popup_discard(g_object_get_data(G_OBJECT(gtk_widget_get_first_child(popups)), "notification"));
+    n->popup = notify_card_new(n, TRUE);
+    g_object_set_data_full(G_OBJECT(n->popup), "notification", g_object_ref(n), g_object_unref);
+    gtk_widget_add_css_class(n->popup, "shell-card");
+    gtk_widget_add_css_class(n->popup, "open");
+    gtk_box_append(GTK_BOX(popups), n->popup);
+    if (!gtk_widget_get_visible(GTK_WIDGET(window))) {
+        /* Keep the height of the window at what the cards need. */
+        gtk_window_set_default_size(window, 400, 1);
+        gtk_window_present(window);
+    }
+    andesite_say(window, g_object_get_data(G_OBJECT(n->popup), "spoken")); /* it never gets the focus */
+    if (n->timeout)
+        n->expire_id = g_timeout_add(n->timeout, on_expire, n);
+}
+
+/* A burst arrives in one main-loop batch. Build cards only for the newest pop-ups that stay on screen. */
+static gboolean show_popups(gpointer data)
+{
+    popup_id = 0;
+    g_autoptr(GPtrArray) pending = g_ptr_array_new_with_free_func(g_object_unref);
+    guint count = g_list_model_get_n_items(G_LIST_MODEL(history));
+    for (guint i = count; i > 0; i--) {
+        ShellNotification *n = g_list_model_get_item(G_LIST_MODEL(history), i - 1);
+        if (n->popup_pending)
+            g_ptr_array_add(pending, n);
+        else
+            g_object_unref(n);
+    }
+    gboolean blocked = center_is_open() || quick_is_open() || lock_is_locked();
+    guint skip = blocked ? pending->len : (pending->len > MAX_POPUPS ? pending->len - MAX_POPUPS : 0);
+    for (guint i = 0; i < pending->len; i++) {
+        ShellNotification *n = pending->pdata[i];
+        if (i < skip)
+            popup_discard(n);
+        else
+            show_popup(n);
+    }
+    return G_SOURCE_REMOVE;
+}
+
 static void show(ShellNotification *n)
 {
     guint at;
@@ -418,25 +477,14 @@ static void show(ShellNotification *n)
     }
     n->read = center_is_open();
     watchers_notify(&watchers);
-    if (quiet || center_is_open() || quick_is_open() || lock_is_locked())
+    if (quiet || center_is_open() || quick_is_open() || lock_is_locked()) {
+        if (n->transient)
+            close_notification(n, 1);
         return;
-
-    int count = 0;
-    for (GtkWidget *c = gtk_widget_get_first_child(popups); c; c = gtk_widget_get_next_sibling(c))
-        count++;
-    if (count >= MAX_POPUPS) /* the oldest is on top */
-        popup_remove(g_object_get_data(G_OBJECT(gtk_widget_get_first_child(popups)), "notification"));
-    n->popup = notify_card_new(n, TRUE);
-    g_object_set_data_full(G_OBJECT(n->popup), "notification", g_object_ref(n), g_object_unref);
-    gtk_widget_add_css_class(n->popup, "shell-card");
-    gtk_widget_add_css_class(n->popup, "open");
-    gtk_box_append(GTK_BOX(popups), n->popup);
-    /* Keep the height of the window at what the cards need. */
-    gtk_window_set_default_size(window, 400, 1);
-    gtk_window_present(window);
-    andesite_say(window, g_object_get_data(G_OBJECT(n->popup), "spoken")); /* it never gets the focus */
-    if (n->timeout)
-        n->expire_id = g_timeout_add(n->timeout, on_expire, n);
+    }
+    n->popup_pending = TRUE;
+    if (!popup_id)
+        popup_id = g_idle_add(show_popups, NULL);
 }
 
 static ShellNotification *find(guint id, const char *tag)
@@ -596,7 +644,7 @@ static void make_room(gpointer data)
 {
     GtkWidget *c;
     while ((quick_is_open() || center_is_open()) && (c = gtk_widget_get_first_child(popups)))
-        popup_remove(g_object_get_data(G_OBJECT(c), "notification"));
+        popup_discard(g_object_get_data(G_OBJECT(c), "notification"));
     /* On a small screen Start reaches the corner: keep off its buttons */
     gboolean top = start_is_open() || andesite_is_dock_style();
     gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_TOP, top);

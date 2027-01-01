@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -42,13 +43,31 @@ class Overlay(unittest.TestCase):
 
 
 class BuildDeadline(unittest.TestCase):
+    def test_zero_time_limit_never_launches_a_package(self):
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        for cached, seeded, status in ((False, False, 3), (True, True, 3), (True, False, 0)):
+            built = {"demo"} if cached else set()
+            plan = {"demo": SimpleNamespace(hash="fixture")}, {}, {}, ["demo"], {"demo": set()}, built
+            clock = SimpleNamespace(monotonic=lambda: 100)
+            with self.subTest(cached=cached, seeded=seeded), \
+                    mock.patch.dict(main.__globals__, time=clock, survey=lambda _, **kw: plan), \
+                    mock.patch.object(sys, "argv", ["buildall", "--time-limit", "0", "--self-host"]), \
+                    mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
+                    mock.patch.object(a, "seed_built", return_value=["demo"] if seeded else []), \
+                    mock.patch("subprocess.Popen", side_effect=AssertionError("started beyond zero budget")) as start, \
+                    mock.patch("subprocess.run", side_effect=AssertionError("rebuilt beyond zero budget")) as rebuild:
+                self.assertEqual(main(), status)
+                start.assert_not_called()
+                rebuild.assert_not_called()
+
     def test_cache_survey_can_exhaust_either_build_phase(self):
         with mock.patch.object(a, "main"):
             main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
         for cached, seeded, status in ((False, False, 3), (True, True, 3), (True, False, 0)):
             elapsed = 0
 
-            def survey(_):
+            def survey(_, **kw):
                 nonlocal elapsed
                 # The complete minute is spent planning, before a package starts.
                 elapsed = 60
@@ -62,6 +81,109 @@ class BuildDeadline(unittest.TestCase):
                     mock.patch.object(a, "seed_built", return_value=["demo"] if seeded else []), \
                     mock.patch("subprocess.Popen", side_effect=AssertionError("started after deadline")):
                 self.assertEqual(main(), status)
+
+    def test_deadline_expires_while_preparing_next_launch(self):
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        clock = SimpleNamespace(monotonic=lambda: 0)
+
+        class SlowRecipe:
+            @property
+            def hash(self):
+                clock.monotonic = lambda: 60
+                return "fixture"
+
+        plan = {"demo": SlowRecipe()}, {}, {}, ["demo"], {"demo": set()}, set()
+        with mock.patch.dict(main.__globals__, time=clock, survey=lambda _, **kw: plan), \
+                mock.patch.object(sys, "argv", ["buildall", "--time-limit", "1"]), \
+                mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
+                mock.patch("subprocess.Popen", side_effect=AssertionError("started after deadline")):
+            self.assertEqual(main(), 3)
+
+    def test_progress_logging_does_not_start_a_late_worker(self):
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        for seeded in (False, True):
+            clock = SimpleNamespace(monotonic=lambda: 0)
+            built = {"demo"} if seeded else set()
+            plan = {"demo": SimpleNamespace(hash="fixture")}, {}, {}, ["demo"], {"demo": set()}, built
+
+            def slow_log(message):
+                if "building demo" in message:
+                    clock.monotonic = lambda: 60
+
+            with self.subTest(seeded=seeded), mock.patch.dict(main.__globals__, time=clock, survey=lambda _, **kw: plan), \
+                    mock.patch.object(sys, "argv", ["buildall", "--time-limit", "1", "--self-host"]), \
+                    mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say", side_effect=slow_log) as log, \
+                    mock.patch.object(a, "seed_built", return_value=["demo"] if seeded else []), \
+                    mock.patch("subprocess.Popen", side_effect=AssertionError("started after deadline")) as start, \
+                    mock.patch("subprocess.run", side_effect=AssertionError("seed rebuild started after deadline")) as rebuild:
+                self.assertEqual(main(), 3)
+                start.assert_not_called()
+                rebuild.assert_not_called()
+                log.assert_any_call("not started demo: launch deadline reached")
+                if not seeded:
+                    self.assertTrue(any("not started 1" in call.args[0] for call in log.call_args_list))
+
+
+class BuildDispatch(unittest.TestCase):
+    def test_less_waits_for_ncurses_when_breaking_bootstrap_cycles(self):
+        with mock.patch.object(a, "main"), mock.patch.object(a, "warn"):
+            planner = runpy.run_path(str(TOP / "tools/buildall"))
+            recipes, graph, errors, roots = planner["load_graph"](["less"])
+            self.assertEqual(errors, {})
+            order, edges = planner["order"](graph, roots)
+        self.assertIn("ncurses", recipes["less"].depends)
+        self.assertIn("ncurses", edges["less"])
+        self.assertLess(order.index("ncurses"), order.index("less"))
+
+    def test_fill_slots_and_wait_for_dependencies(self):
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        edges = {"lib": set(), "app": {"lib"}, "other": set(), "extra": set()}
+        recipes = {n: SimpleNamespace(hash=n) for n in edges}
+        plan = recipes, {}, {}, list(edges), edges, set()
+        running, waits = [], []
+
+        def start(cmd):
+            name = cmd[-1]
+            running.append(name)
+            return SimpleNamespace(poll=lambda: None if name in running else 0)
+
+        def finish_one(*args):
+            waits.append(tuple(running))
+            running.pop()  # the second worker finishes before lib
+
+        # After the first slot frees up, load briefly prevents starting extra.
+        loads = iter([0, 2, 0])
+        with mock.patch.dict(main.__globals__, survey=lambda _, **kw: plan), \
+                mock.patch.object(sys, "argv", ["buildall", "-p", "2", "-l", "1"]), \
+                mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
+                mock.patch("subprocess.Popen", start), mock.patch("os.getloadavg", lambda: (next(loads), 0, 0)), \
+                mock.patch("os.waitid", finish_one), mock.patch("time.sleep", side_effect=[None]) as pause:
+            self.assertEqual(main(), 0)
+        pause.assert_called_once()
+        self.assertEqual(waits, [("lib", "other"), ("lib", "extra"), ("lib",), ("app",)])
+
+    def test_worker_failure_skips_dependent(self):
+        # Use a real child. Waiting for an exit must not consume its status.
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        edges = {"lib": set(), "app": {"lib"}}
+        recipes = {n: SimpleNamespace(hash=n) for n in edges}
+        plan = recipes, {}, {}, list(edges), edges, set()
+        started = []
+
+        def start(cmd):
+            started.append(cmd[-1])
+            return subprocess.Popen(["false"])
+
+        with mock.patch.dict(main.__globals__, survey=lambda _, **kw: plan, subprocess=SimpleNamespace(Popen=start)), \
+                mock.patch.object(sys, "argv", ["buildall"]), mock.patch.object(a, "make_dirs"), \
+                mock.patch.object(a, "say"), mock.patch("builtins.print") as output:
+            self.assertEqual(main(), 1)
+        self.assertEqual(started, ["lib"])
+        output.assert_any_call("skipped app: needs lib")
 
 
 class BuildCheck(unittest.TestCase):
@@ -78,7 +200,7 @@ class BuildCheck(unittest.TestCase):
         with mock.patch.object(a, "main"):
             main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
 
-        def survey(_):
+        def survey(_, **kw):
             app = SimpleNamespace(hash="fixture", subpackages=[], fullversion="1-1")
             return {"app": app}, {}, {}, ["app"], {"app": set()}, {"app"}
 
@@ -86,6 +208,7 @@ class BuildCheck(unittest.TestCase):
         with mock.patch.dict(main.__globals__, time=clock, survey=survey,
                              subprocess=SimpleNamespace(Popen=Proc)), \
                 mock.patch.object(sys, "argv", ["buildall", "--check"]), \
+                mock.patch("os.waitid"), \
                 mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"):
             self.assertEqual(main(), 0)
         self.assertEqual(started, [[sys.executable, str(TOP / "tools/mkpkg"),
@@ -107,7 +230,7 @@ class BuildCheck(unittest.TestCase):
         with mock.patch.object(a, "main"):
             main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
 
-        def survey(_):
+        def survey(_, **kw):
             edited = "app" in started
             seq = ["kept", "lib", "app"]
             recipes = {n: SimpleNamespace(hash=f"{n}-{int(edited and n != 'kept')}",
@@ -116,15 +239,16 @@ class BuildCheck(unittest.TestCase):
             built = {"kept"} if edited else set(seq)
             return recipes, {}, {}, seq, edges, built
 
-        def sleep(_):
+        def advance(*_):
             nonlocal elapsed
             elapsed += 6
 
-        clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep)
+        clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
         with mock.patch.dict(main.__globals__, time=clock, survey=survey,
                              changed=lambda n, _h: n == "app",
                              subprocess=SimpleNamespace(Popen=Proc)), \
                 mock.patch.object(sys, "argv", ["buildall", "--check"]), \
+                mock.patch("os.waitid", advance), \
                 mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"):
             self.assertEqual(main(), 0)
         self.assertEqual(started, ["kept", "lib", "app", "lib", "app"])
@@ -146,7 +270,7 @@ class BuildCheck(unittest.TestCase):
         with mock.patch.object(a, "main"):
             main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
 
-        def survey(_):
+        def survey(_, **kw):
             app = SimpleNamespace(hash="fixture", subpackages=[], fullversion="1-1")
             return {"app": app}, {}, {}, ["app"], {"app": set()}, {"app"}
 
@@ -154,6 +278,7 @@ class BuildCheck(unittest.TestCase):
         with mock.patch.dict(main.__globals__, time=clock, survey=survey,
                              subprocess=SimpleNamespace(Popen=Proc, run=run)), \
                 mock.patch.object(sys, "argv", ["buildall", "--check", "--self-host"]), \
+                mock.patch("os.waitid"), \
                 mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"), \
                 mock.patch.object(a, "seed_built", return_value=["app"]):
             self.assertEqual(main(), 0)
@@ -165,7 +290,6 @@ class BuildCheck(unittest.TestCase):
                      "native build test needs root and a stage1 seed")
 class NativeBuild(unittest.TestCase):
     def test_separate_overlay_through_compilation_and_strip(self):
-        import subprocess
         with tempfile.TemporaryDirectory(dir=a.BUILD) as tmp:
             build = Path(tmp)
             (build / "stage1").symlink_to(a.STAGE1)

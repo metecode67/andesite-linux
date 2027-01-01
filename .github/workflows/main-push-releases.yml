@@ -1,0 +1,26 @@
+# Post-merge backstop; the Checks PR merge-preview guard remains required.
+# No concurrency group: each pushed range needs its own result, even when main
+# advances before the previous Checks workflow could finish.
+name: Main push release guard
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  releases:
+    # A deleted ref has no after tree. The default branch cannot normally be deleted.
+    if: github.event.deleted != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.after }}
+          fetch-depth: 0  # before may be several commits behind after
+          persist-credentials: false
+      - name: Check package releases across the exact pushed range
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: bash .github/scripts/check-push-releases.sh "$BEFORE" "$AFTER"

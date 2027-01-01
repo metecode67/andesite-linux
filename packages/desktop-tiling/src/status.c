@@ -27,10 +27,144 @@
 #define RED    "#e5646e"
 #define GREEN  "#8fbf7f"
 
+#ifndef VOLUME_TIMEOUT_MS
+#define VOLUME_TIMEOUT_MS 2000
+#endif
+#ifndef REDRAW_MAX_SECONDS
+#define REDRAW_MAX_SECONDS 3
+#endif
+
 static volatile sig_atomic_t refresh;
-static void on_usr1(int s) { (void)s; refresh = 1; }
+static volatile sig_atomic_t child_changed;
+static volatile sig_atomic_t volume_wanted;
+static void on_usr1(int s) { (void)s; refresh = 1; volume_wanted = 1; }
+static void on_child(int s) { (void)s; child_changed = 1; }
 
 static int first;
+
+/* The volume query runs as a child whose pipe is part of the event loop. */
+static int volume_pct = -1, volume_muted;
+static pid_t volume_pid = -1;
+static int volume_fd = -1;
+static char volume_buf[256];
+static size_t volume_len;
+static struct timespec volume_deadline;
+
+static long remaining_ms(const struct timespec *when, const struct timespec *now)
+{
+	long long ms = (when->tv_sec - now->tv_sec) * 1000LL + (when->tv_nsec - now->tv_nsec) / 1000000LL;
+	return ms <= 0 ? 0 : ms > 3600000 ? 3600000 : (long)ms;
+}
+
+static void reap_children(void)
+{
+	while (waitpid(-1, NULL, WNOHANG) > 0)
+		;
+}
+
+static void start_volume(void)
+{
+	if (volume_pid >= 0 || volume_fd >= 0)
+		return; /* a request made during this query starts when it ends */
+	volume_wanted = 0;
+	int p[2];
+	if (pipe(p))
+		return;
+	fcntl(p[0], F_SETFD, FD_CLOEXEC);
+	fcntl(p[0], F_SETFL, O_NONBLOCK);
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(p[0]), close(p[1]);
+		return;
+	}
+	if (pid == 0) {
+		signal(SIGUSR1, SIG_DFL);
+		int devnull = open("/dev/null", O_WRONLY);
+		if (devnull >= 0) {
+			dup2(devnull, STDERR_FILENO);
+			if (devnull > STDERR_FILENO)
+				close(devnull);
+		}
+		if (p[1] != STDOUT_FILENO) {
+			dup2(p[1], STDOUT_FILENO);
+			close(p[1]);
+		}
+		if (p[0] != STDIN_FILENO)
+			close(p[0]);
+		execlp("wpctl", "wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@", (char *)NULL);
+		_exit(127);
+	}
+	close(p[1]);
+	volume_pid = pid;
+	volume_fd = p[0];
+	volume_len = 0;
+	clock_gettime(CLOCK_MONOTONIC, &volume_deadline);
+	volume_deadline.tv_sec += VOLUME_TIMEOUT_MS / 1000;
+	volume_deadline.tv_nsec += (long)(VOLUME_TIMEOUT_MS % 1000) * 1000000L;
+	if (volume_deadline.tv_nsec >= 1000000000L) {
+		volume_deadline.tv_sec++;
+		volume_deadline.tv_nsec -= 1000000000L;
+	}
+}
+
+static void finish_volume(void)
+{
+	pid_t pid = volume_pid;
+	if (volume_fd >= 0)
+		close(volume_fd);
+	volume_fd = -1;
+	volume_pid = -1;
+	volume_buf[volume_len < sizeof volume_buf ? volume_len : sizeof volume_buf - 1] = 0;
+	double value;
+	if (volume_len && sscanf(volume_buf, "Volume: %lf", &value) == 1) {
+		volume_pct = (int)(value * 100 + 0.5);
+		volume_muted = strstr(volume_buf, "MUTED") != NULL;
+	}
+	if (pid > 0) {
+		int status;
+		if (waitpid(pid, &status, WNOHANG) == 0)
+			kill(pid, SIGTERM);
+	}
+	refresh = 1;
+}
+
+static int drain_volume(void)
+{
+	char discard[64];
+	for (;;) {
+		size_t room = sizeof volume_buf - 1 - volume_len;
+		ssize_t n = room ? read(volume_fd, volume_buf + volume_len, room)
+				 : read(volume_fd, discard, sizeof discard);
+		if (n > 0) {
+			if (room)
+				volume_len += (size_t)n;
+			continue;
+		}
+		if (n == 0)
+			return 1;
+		if (errno == EINTR)
+			continue;
+		return errno != EAGAIN && errno != EWOULDBLOCK;
+	}
+}
+
+static void timeout_volume(void)
+{
+	if (volume_pid > 0) {
+		/* A child of wpctl may still hold the pipe after wpctl was reaped. */
+		int status;
+		if (waitpid(volume_pid, &status, WNOHANG) == 0) {
+			kill(volume_pid, SIGKILL);
+			waitpid(volume_pid, &status, WNOHANG);
+		}
+	}
+	volume_pid = -1;
+	if (volume_fd >= 0)
+		close(volume_fd);
+	volume_fd = -1;
+	volume_len = 0;
+	refresh = 1;
+}
 
 static int slurp(const char *path, char *buf, size_t len)
 {
@@ -128,12 +262,27 @@ static void network(void)
 	if (getifaddrs(&list))
 		return;
 	for (i = list; i; i = i->ifa_next) {
-		if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || (i->ifa_flags & IFF_LOOPBACK) ||
-		    !(i->ifa_flags & IFF_RUNNING))
+		if (!i->ifa_addr || (i->ifa_flags & IFF_LOOPBACK) || !(i->ifa_flags & IFF_RUNNING))
+			continue;
+		int family = i->ifa_addr->sa_family;
+		const void *ip;
+		if (family == AF_INET) {
+			ip = &((struct sockaddr_in *)i->ifa_addr)->sin_addr;
+		} else if (family == AF_INET6 && !*dev) {
+			const struct in6_addr *v6 = &((struct sockaddr_in6 *)i->ifa_addr)->sin6_addr;
+			if (IN6_IS_ADDR_LINKLOCAL(v6) || IN6_IS_ADDR_LOOPBACK(v6) ||
+			    IN6_IS_ADDR_MULTICAST(v6) || IN6_IS_ADDR_UNSPECIFIED(v6))
+				continue;
+			ip = v6;
+		} else {
+			continue;
+		}
+		if (!inet_ntop(family, ip, addr, sizeof addr))
 			continue;
 		snprintf(dev, sizeof dev, "%s", i->ifa_name);
-		inet_ntop(AF_INET, &((struct sockaddr_in *)i->ifa_addr)->sin_addr, addr, sizeof addr);
-		break;
+		/* Keep the first usable IPv6 address unless a later link has IPv4. */
+		if (family == AF_INET)
+			break;
 	}
 	freeifaddrs(list);
 	if (!*dev) {
@@ -188,24 +337,13 @@ static void battery(void)
 
 static void volume(void)
 {
-	int pct = -1, muted = 0;
-	char line[128];
-	FILE *f = popen("exec wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null", "r");
-	if (!f)
+	if (volume_pct < 0)
 		return;
-	if (fgets(line, sizeof line, f)) {
-		double v;
-		if (sscanf(line, "Volume: %lf", &v) == 1)
-			pct = (int)(v * 100 + 0.5);
-		muted = strstr(line, "MUTED") != NULL;
-	}
-	pclose(f);
-	if (pct < 0)
-		return;
-	if (muted)
+	if (volume_muted)
 		block("volume", "\U000F0581", EMBER, MUTED, "muted");
 	else
-		block("volume", pct > 60 ? "\U000F057E" : pct > 25 ? "\U000F0580" : "\U000F057F", MUTED, TEXT, "%d%%", pct);
+		block("volume", volume_pct > 60 ? "\U000F057E" : volume_pct > 25 ? "\U000F0580" : "\U000F057F",
+		      MUTED, TEXT, "%d%%", volume_pct);
 }
 
 static void draw(void)
@@ -283,51 +421,74 @@ static void click(const char *line)
 
 int main(void)
 {
-	struct sigaction sa = {.sa_handler = on_usr1};
+	struct sigaction sa = {.sa_handler = on_usr1}, child = {.sa_handler = on_child};
 	sigaction(SIGUSR1, &sa, NULL);
+	sigaction(SIGCHLD, &child, NULL);
 	signal(SIGPIPE, SIG_DFL);
+	volume_wanted = 1;
 	fputs("{\"version\":1,\"click_events\":true}\n[\n", stdout);
-	struct pollfd p = {.fd = 0, .events = POLLIN};
+	int input_fd = 0;
 	char in[1024];
 	size_t have = 0;
 	struct timespec next, now;
 	clock_gettime(CLOCK_MONOTONIC, &next);
 	for (;;) {
 		clock_gettime(CLOCK_MONOTONIC, &now);
-		long left = (next.tv_sec - now.tv_sec) * 1000 + (next.tv_nsec - now.tv_nsec) / 1000000;
-		if (refresh || left <= 0) {
+		if (child_changed) {
+			child_changed = 0;
+			reap_children();
+		}
+		long left = remaining_ms(&next, &now);
+		if (refresh || left == 0) {
 			refresh = 0;
+			if (volume_wanted)
+				start_volume();
 			draw();
-			/* Every three seconds, but exactly when the minute changes. */
+			/* Every few seconds, but exactly when the minute changes. */
 			struct timespec wall;
 			clock_gettime(CLOCK_REALTIME, &wall);
 			long wait = 60 - wall.tv_sec % 60;
 			next = now;
-			next.tv_sec += wait < 3 ? wait : 3;
-			next.tv_nsec = wait < 3 ? 0 : now.tv_nsec;
-			while (waitpid(-1, NULL, WNOHANG) > 0)
-				;
+			next.tv_sec += wait < REDRAW_MAX_SECONDS ? wait : REDRAW_MAX_SECONDS;
+			next.tv_nsec = wait < REDRAW_MAX_SECONDS ? 0 : now.tv_nsec;
+			reap_children();
 			continue;
 		}
-		int n = poll(&p, 1, (int)left);
+		if (volume_pid > 0 && remaining_ms(&volume_deadline, &now) == 0) {
+			timeout_volume();
+			continue;
+		}
+		long timeout = left;
+		if (volume_pid > 0) {
+			long volume_left = remaining_ms(&volume_deadline, &now);
+			if (volume_left < timeout)
+				timeout = volume_left;
+		}
+		struct pollfd f[2] = { {.fd = input_fd, .events = POLLIN},
+			{.fd = volume_fd, .events = POLLIN} };
+		int n = poll(f, 2, (int)timeout);
 		if (n <= 0)
 			continue;
-		ssize_t r = read(0, in + have, sizeof in - 1 - have);
-		if (r <= 0) {
-			p.fd = -1; /* no more clicks, keep drawing */
-			continue;
+		if (f[1].fd >= 0 && f[1].revents && drain_volume())
+			finish_volume();
+		if (f[0].fd >= 0 && f[0].revents) {
+			ssize_t r = read(input_fd, in + have, sizeof in - 1 - have);
+			if (r <= 0) {
+				input_fd = -1; /* no more clicks, keep drawing */
+				continue;
+			}
+			have += r;
+			in[have] = 0;
+			char *nl, *s = in;
+			while ((nl = strchr(s, '\n'))) {
+				*nl = 0;
+				click(s);
+				s = nl + 1;
+			}
+			have = strlen(s);
+			memmove(in, s, have + 1);
+			if (have == sizeof in - 1)
+				have = 0;
 		}
-		have += r;
-		in[have] = 0;
-		char *nl, *s = in;
-		while ((nl = strchr(s, '\n'))) {
-			*nl = 0;
-			click(s);
-			s = nl + 1;
-		}
-		have = strlen(s);
-		memmove(in, s, have + 1);
-		if (have == sizeof in - 1)
-			have = 0;
 	}
 }

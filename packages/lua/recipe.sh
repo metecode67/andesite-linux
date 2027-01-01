@@ -1,6 +1,6 @@
 name=lua
 version=5.4.9
-release=1
+release=2
 summary="Embeddable scripting language"
 url="https://www.lua.org/"
 license="MIT"
@@ -17,7 +17,22 @@ build() {
 	gcc $LDFLAGS -o src/lua src/lua.o -Lsrc -l:liblua.so.5.4 -lreadline
 }
 
-check() { echo 'assert(string.format("%d", 6 * 7) == "42")' | LD_LIBRARY_PATH=src src/lua -; }
+check() {
+	LD_LIBRARY_PATH=src src/lua -E - <<-'LUA'
+	assert(string.format("%d", 6 * 7) == "42")
+	local abi = assert(_VERSION:match("^Lua (%d+%.%d+)$"))
+	local function check(path, suffix)
+	  local function position(prefix)
+	    local template = prefix .. "/" .. suffix
+	    return assert((";" .. path .. ";"):find(";" .. template .. ";", 1, true), template)
+	  end
+	  assert(position("/usr/local") < position("/usr"))
+	end
+	check(package.path, "share/lua/" .. abi .. "/?.lua")
+	check(package.path, "share/lua/" .. abi .. "/?/init.lua")
+	check(package.cpath, "lib/lua/" .. abi .. "/?.so")
+	LUA
+}
 
 package() {
 	make install INSTALL_TOP="$PKG/usr" INSTALL_MAN="$PKG/usr/share/man/man1" INSTALL_LMOD="$PKG/usr/share/lua/5.4" INSTALL_CMOD="$PKG/usr/lib/lua/5.4"

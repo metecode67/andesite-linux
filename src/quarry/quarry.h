@@ -90,6 +90,7 @@ typedef struct { entry *e; size_t n; map index; } manifest; /* index: path -> &e
 
 typedef struct repo {
 	char *name, *url;
+	char *foreign, *helper; /* see repo_prepare() */
 	bool signature_required;
 	struct pkg **pkgs;
 	size_t npkgs;
@@ -103,6 +104,7 @@ typedef struct pkg {
 	uint64_t size, csize;
 	list depend, provide, conflict, replace, conffile, soname, needs, command, app;
 	bool explicit_, installed;
+	bool foreign; /* made from a package of another distribution */
 	repo *repo;
 	char *archive;      /* path of the .qpk on the running system */
 	manifest *files;
@@ -119,6 +121,8 @@ manifest *manifest_parse(char *text, const char *what); /* text is kept and modi
 /* --- archive.c --- */
 void archive_load_meta(pkg *p); /* fills info, files, install from p->archive */
 pkg *archive_open_local(const char *path);
+bool native_has(const char *path); /* transaction.c: whether a package of Andesite's own has this file, too */
+void foreign_check(const pkg *p); /* dies unless the package keeps to what a foreign one may do */
 /* The directories that archive_stage() will create or change, as lines for journal/dirs. */
 buf archive_dirs(const pkg *p);
 /* Write every file of the package under temporary names beside its destination. */
@@ -146,8 +150,12 @@ extern options opt;
 extern repo *repos;
 extern size_t nrepos;
 void repos_configure(void);
-void repos_load(void);            /* the synced indexes */
+bool repos_load(void);            /* true if at least one cached index was loaded */
 int repos_sync(void);
+/* Packages of a foreign repository are made from those of another distribution when somebody
+ * asks for them. Returns false when the names could not be had. */
+bool repos_prepare(list *names); /* replaces .deb files by the names of their packages */
+void repos_clean(void);
 /* Returns the verified archive's path. done and total are the bytes of the whole download. */
 char *repo_fetch_package(pkg *p, uint64_t done, uint64_t total);
 int cache_clean(void);

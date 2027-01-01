@@ -304,11 +304,15 @@ static int pending_run(void)
 	return failed + triggers_run();
 }
 
-/* --- who owns a path --- */
+/* --- who owns a path ---
+ * One package, except for directories and for what packages made from another distribution's have
+ * in common with Andesite's own: there the file of Andesite's package is the one that counts. The
+ * foreign package does not get it in place, and loses it when Andesite's package comes later. */
 
 struct owner {
-	pkg *p;     /* the package that had the path when the transaction began */
-	unsigned n; /* installed packages that have it now */
+	pkg *p;          /* the package that had the path when the transaction began; Andesite's own if there are two */
+	unsigned n;      /* installed packages that have it now */
+	unsigned native; /* those of them that are not foreign */
 };
 static map owners; /* path -> struct owner */
 static bool owners_ready;
@@ -321,17 +325,21 @@ static void owners_add(pkg *p, bool first)
 		struct owner *o = map_get(&owners, m->e[i].path);
 		if (!o)
 			map_set(&owners, m->e[i].path, o = &fresh[i]);
-		if (first && (m->e[i].type != 'd' || !o->p))
+		if (first && (!o->p || (m->e[i].type != 'd' && (!p->foreign || o->p->foreign))))
 			o->p = p;
 		o->n++;
+		o->native += !p->foreign;
 	}
 }
 
 static void owners_drop(pkg *p)
 {
 	manifest *m = db_files(p);
-	for (size_t i = 0; owners_ready && i < m->n; i++)
-		((struct owner *)map_get(&owners, m->e[i].path))->n--;
+	for (size_t i = 0; owners_ready && i < m->n; i++) {
+		struct owner *o = map_get(&owners, m->e[i].path);
+		o->n--;
+		o->native -= !p->foreign;
+	}
 }
 
 static void owners_load(void)
@@ -347,6 +355,13 @@ static pkg *owner_before(const char *path)
 {
 	struct owner *o = map_get(&owners, path);
 	return o ? o->p : NULL;
+}
+
+bool native_has(const char *path)
+{
+	owners_load();
+	struct owner *o = map_get(&owners, path);
+	return o && o->native;
 }
 
 /* mine: the manifest of an installed package that does not count, or NULL. */
@@ -428,7 +443,10 @@ static size_t check_files(plan *t)
 			const char *base;
 			if (other && other != p) {
 				entry *o = map_get(&other->files->index, e->path);
-				if (e->type != 'd' || (o && o->type != 'd')) {
+				if (e->type != 'd' && o && o->type != 'd' && other->foreign != p->foreign) {
+					if (!p->foreign)
+						map_set(&incoming, real, p);
+				} else if (e->type != 'd' || (o && o->type != 'd')) {
 					fprintf(stderr, "  /%s is in both %s and %s\n", e->path, other->name, p->name);
 					bad++;
 				}
@@ -461,6 +479,8 @@ static size_t check_files(plan *t)
 				bad++;
 				continue;
 			}
+			if (own && own->foreign != p->foreign)
+				continue;
 			if (own) {
 				/* Fine if its owner is replaced, removed, or no longer has the file. */
 				pkg *next = map_get(&leaving, own->name);
@@ -499,7 +519,9 @@ static char *decide(pkg *p, pkg *old)
 	for (size_t i = 0; i < p->files->n; i++) {
 		entry *e = &p->files->e[i];
 		ops[i] = e->type == 'd' ? '-' : 'R';
-		if (e->type != 'f')
+		if (e->type != 'd' && p->foreign && (native_has(e->path) || native_has(fs_real(e->path))))
+			ops[i] = 'S';
+		if (e->type != 'f' || ops[i] == 'S')
 			continue;
 		/* The file may be moving here from another package. */
 		pkg *from = om && map_get(&om->index, e->path) ? old : owner_before(e->path);
@@ -768,7 +790,7 @@ static void install_one(pkg *p)
 	write_at(j, "files", p->files_text, strlen(p->files_text), false);
 	if (p->install)
 		write_at(j, "install", p->install, strlen(p->install), false);
-	char *info = xasprintf("%sreason = %s\n", p->info, p->explicit_ ? "explicit" : "dependency");
+	char *info = xasprintf("%s%sreason = %s\n", p->info, p->foreign ? "foreign = yes\n" : "", p->explicit_ ? "explicit" : "dependency");
 	/* Recovery treats a journal with info but no stage as legacy. Publish
 	 * the durable stage marker first so new journals never look legacy. */
 	stage_prefix_new();
@@ -1035,6 +1057,10 @@ int transaction_run(plan *t)
 		p->archive = repo_fetch_package(p, done, download);
 		done += p->csize;
 		archive_load_meta(p);
+		if (p->repo && p->repo->foreign) {
+			foreign_check(p);
+			p->foreign = true;
+		}
 	}
 	if (opt.download_only)
 		return 0;

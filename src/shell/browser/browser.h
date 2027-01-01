@@ -12,6 +12,7 @@ char *address_for_display(const char *uri);
 gboolean address_is_web(const char *uri);        /* http, https, file, about, blob, data */
 char *address_file_name(const char *suggested);
 char *address_download_path(const char *dir, const char *suggested);  /* free name, never a dangling symlink */
+char *address_download_path_available(const char *dir, const char *suggested, GHashTable *taken);
 
 /* --- main.c --------------------------------------------------------------- */
 GtkApplication *browser_app(void);
@@ -41,6 +42,8 @@ void browser_tab_show_find(BrowserTab *self);
 void browser_tab_set_blocking(BrowserTab *self, gboolean on);
 void browser_tab_refresh_filter(BrowserTab *self);            /* after the shared filter finishes compiling */
 gboolean browser_tab_blocking(BrowserTab *self);
+/* Hand a non-web URI (mailto:, magnet:, ...) to its application without blocking the caller. */
+void browser_tab_open_external(BrowserTab *self, const char *uri);
 
 /* --- window.c ------------------------------------------------------------- */
 #define BROWSER_TYPE_WINDOW (browser_window_get_type())

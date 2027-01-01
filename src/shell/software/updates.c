@@ -1,16 +1,11 @@
 #include "software.h"
 
-typedef struct { char *title, *subtitle, *icon, *size; } UpdateRow;
-
 typedef struct {
-    GtkWidget *box, *status, *check, *all, *list, *restart, *holder, *group;
+    GtkWidget *box, *status, *check, *all, *list, *restart, *holder;
     GtkSwitch *auto_check, *auto_install;
     gboolean setting;
     guint count;
     guint64 total;
-    GPtrArray *rows;
-    guint next, idle;
-    GCancellable *cancel, *option_cancel;
 } Updates;
 
 static char *ago(gint64 then)
@@ -48,61 +43,11 @@ static void sync_state(gpointer data)
     u->setting = FALSE;
 }
 
-/* A long list of updates is added a few rows at a time, without blocking the main loop. */
-enum { ROW_CHUNK = 12, ROW_PAUSE_MS = 2 };
-
-static void update_row_free(gpointer p)
-{
-    UpdateRow *r = p;
-    g_free(r->title);
-    g_free(r->subtitle);
-    g_free(r->icon);
-    g_free(r->size);
-    g_free(r);
-}
-
-static void rows_reset(Updates *u)
-{
-    g_clear_handle_id(&u->idle, g_source_remove);
-    u->group = NULL;
-    u->next = 0;
-    g_clear_pointer(&u->rows, g_ptr_array_unref);
-}
-
-static void row_chunk(Updates *u)
-{
-    guint end = MIN(u->next + ROW_CHUNK, u->rows->len);
-    for (; u->next < end; u->next++) {
-        UpdateRow *r = g_ptr_array_index(u->rows, u->next);
-        GtkWidget *row = adw_action_row_new(), *label = gtk_label_new(r->size);
-        adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
-        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), r->title);
-        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), r->subtitle);
-        adw_action_row_add_prefix(ADW_ACTION_ROW(row), app_icon(r->icon, 32));
-        gtk_widget_add_css_class(label, "dim-label");
-        adw_action_row_add_suffix(ADW_ACTION_ROW(row), label);
-        adw_preferences_group_add(ADW_PREFERENCES_GROUP(u->group), row);
-    }
-}
-
-static gboolean rows_more(gpointer data)
-{
-    Updates *u = data;
-    row_chunk(u);
-    if (u->next < u->rows->len)
-        return G_SOURCE_CONTINUE;
-    u->idle = 0;
-    return G_SOURCE_REMOVE;
-}
-
 static void on_updates(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GError) error = NULL;
-    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        return;
-    Updates *u = data;
-    rows_reset(u);
+    g_autoptr(GtkWidget) box = data; /* keeps u alive */
+    Updates *u = g_object_get_data(G_OBJECT(box), "updates");
+    g_autoptr(GVariant) reply = andesite_call_finish(result, NULL);
     widget_clear(u->holder);
     u->count = 0;
     u->total = 0;
@@ -110,31 +55,53 @@ static void on_updates(GObject *source, GAsyncResult *result, gpointer data)
         g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
         GVariantIter iter;
         GVariant *d;
-        GPtrArray *rows = g_ptr_array_new_with_free_func(update_row_free);
+        GtkWidget *group = adw_preferences_group_new(), *parts = NULL; /* of programs from elsewhere: one row for all */
+        guint part_count = 0;
+        guint64 part_size = 0;
         g_variant_iter_init(&iter, list);
         while ((d = g_variant_iter_next_value(&iter))) {
             const char *name = andesite_dict_string(d, "name");
             App *app = store_app_of(name);
-            UpdateRow *r = g_new0(UpdateRow, 1);
-            r->title = g_strdup(app ? app->name : name);
-            r->subtitle = g_strdup_printf("%s → %s", andesite_dict_string(d, "installed"), andesite_dict_string(d, "version"));
-            r->icon = g_strdup(app && app->icon ? app->icon : "package-x-generic");
-            r->size = g_format_size(andesite_dict_uint(d, "size"));
-            g_ptr_array_add(rows, r);
+            GtkWidget *row = adw_action_row_new();
+            gboolean part = !app && foreign_package(name);
+            g_autofree char *size = g_format_size(andesite_dict_uint(d, "size"));
+            g_autofree char *change = g_strdup_printf("%s → %s", andesite_dict_string(d, "installed"), andesite_dict_string(d, "version"));
+            GtkWidget *label = gtk_label_new(size);
+            adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+            adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), app ? app->name : name);
+            adw_action_row_set_subtitle(ADW_ACTION_ROW(row), change);
+            if (!part)
+                adw_action_row_add_prefix(ADW_ACTION_ROW(row), app_icon(app ? app->icon : "package-x-generic", 32));
+            gtk_widget_add_css_class(label, "dim-label");
+            adw_action_row_add_suffix(ADW_ACTION_ROW(row), label);
+            if (part) {
+                if (!parts)
+                    parts = adw_expander_row_new();
+                adw_expander_row_add_row(ADW_EXPANDER_ROW(parts), row);
+                part_count++;
+                part_size += andesite_dict_uint(d, "size");
+            } else
+                adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
             u->count++;
             u->total += andesite_dict_uint(d, "size");
             g_variant_unref(d);
         }
-        if (rows->len) {
-            GtkWidget *group = adw_preferences_group_new();
-            u->rows = rows;
-            u->group = group;
+        if (parts) {
+            g_autofree char *title = g_strdup_printf("Parts of Programs from %s", foreign_title()), *size = g_format_size(part_size);
+            g_autofree char *text = g_strdup_printf("%u package%s, %s", part_count, part_count == 1 ? "" : "s", size);
+            adw_preferences_row_set_title(ADW_PREFERENCES_ROW(parts), title);
+            adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(parts), text);
+            adw_expander_row_add_prefix(ADW_EXPANDER_ROW(parts), app_icon("package-x-generic", 32));
+            andesite_label(parts, title);
+            andesite_describe(parts, text);
+            adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), parts);
+        }
+        if (u->count)
             gtk_box_append(GTK_BOX(u->holder), group);
-            row_chunk(u);
-            if (u->next < u->rows->len)
-                u->idle = g_timeout_add(ROW_PAUSE_MS, rows_more, u);
-        } else
-            g_ptr_array_unref(rows);
+        else {
+            g_object_ref_sink(group);
+            g_object_unref(group);
+        }
     }
     sync_state(u);
 }
@@ -143,11 +110,7 @@ static void load(gpointer data)
 {
     Updates *u = data;
     sync_state(u);
-    if (!store_ready())
-        return;
-    g_clear_object(&u->cancel);
-    u->cancel = g_cancellable_new();
-    andesite_call("Packages", "ListUpdates", NULL, NULL, u->cancel, on_updates, u);
+    andesite_call("Packages", "ListUpdates", NULL, NULL, NULL, on_updates, g_object_ref(u->box));
 }
 
 static void on_all(GtkButton *button, gpointer data)
@@ -174,26 +137,21 @@ static void on_restart(GtkWidget *row, gpointer data)
 
 static void on_option_done(GObject *source, GAsyncResult *result, gpointer data)
 {
+    g_autoptr(GtkWidget) box = data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        return;
-    Updates *u = data;
     g_autofree char *text = reply ? NULL : andesite_error_text(error);
     if (text)
-        andesite_toast(u->box, "%s", text);
-    sync_state(u); /* back to the truth if it was refused */
+        andesite_toast(box, "%s", text);
+    sync_state(g_object_get_data(G_OBJECT(box), "updates")); /* back to the truth if it was refused */
 }
 
 static void on_switch(GtkSwitch *sw, GParamSpec *pspec, gpointer data)
 {
     Updates *u = data;
-    if (!u->setting) {
-        g_clear_object(&u->option_cancel);
-        u->option_cancel = g_cancellable_new();
+    if (!u->setting)
         andesite_call("Packages", sw == u->auto_check ? "SetAutoCheck" : "SetAutoInstall", g_variant_new("(b)", gtk_switch_get_active(sw)),
-                      "Change how updates are installed", u->option_cancel, on_option_done, u);
-    }
+                      "Change how updates are installed", NULL, on_option_done, g_object_ref(u->box));
 }
 
 static GtkSwitch *option(GtkWidget *group, const char *title, const char *subtitle, Updates *u)
@@ -209,25 +167,12 @@ static GtkSwitch *option(GtkWidget *group, const char *title, const char *subtit
     return GTK_SWITCH(sw);
 }
 
-static void updates_free(gpointer data)
-{
-    Updates *u = data;
-    rows_reset(u);
-    if (u->cancel)
-        g_cancellable_cancel(u->cancel);
-    g_clear_object(&u->cancel);
-    if (u->option_cancel)
-        g_cancellable_cancel(u->option_cancel);
-    g_clear_object(&u->option_cancel);
-    g_free(u);
-}
-
 GtkWidget *updates_new(void)
 {
     Updates *u = g_new0(Updates, 1);
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *under = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12), *bar, *group, *row;
     u->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 24);
-    g_object_set_data_full(G_OBJECT(u->box), "updates", u, updates_free);
+    g_object_set_data_full(G_OBJECT(u->box), "updates", u, g_free);
     u->status = adw_status_page_new();
     gtk_widget_add_css_class(u->status, "compact");
     u->all = gtk_button_new_with_label("Install Updates");

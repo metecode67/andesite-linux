@@ -1,6 +1,6 @@
 name=swayimg
 version=5.7
-release=1
+release=2
 summary="Image viewer for Wayland"
 url="https://github.com/artemsen/swayimg"
 license="MIT"
@@ -17,5 +17,10 @@ build() {
 
 package() {
 	DESTDIR="$PKG" meson install -C build --no-rebuild
-	sed -i '/^Type=/a NotShowIn=Andesite;' "$PKG/usr/share/applications/swayimg.desktop"
+	# Upstream's static entry advertises optional loaders not built here. Keep the associations for
+	# built-in BMP/PNM/TGA and the JPEG, PNG and WebP loaders enabled above.
+	local types="image/bmp;image/x-bmp;image/jpeg;image/jpg;image/pjpeg;image/png;image/x-png;image/webp;"
+	types+="image/pbm;image/x-portable-anymap;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;"
+	types+="image/x-targa;image/x-tga;"
+	sed -i "s|^MimeType=.*|MimeType=$types|" "$PKG/usr/share/applications/swayimg.desktop"
 }

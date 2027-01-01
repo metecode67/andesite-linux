@@ -5,7 +5,8 @@ top of it. Three rules make it so:
 
 1. **One system service.** `andesited` (root) is the only way the desktop changes
    the system: network, packages, updates, users, time, power, disks, services.
-   The command line tools and the desktop see the same state, live.
+   The command line tools and the desktop see the same state, live. Bluetooth is
+   the exception: Settings scans and pairs devices through BlueZ directly.
 2. **One shell.** `andesite-shell` (per user) draws everything around the
    windows: taskbar, Start, search, quick settings, notifications, calendar,
    on-screen displays, lock screen, permission prompts, power menu, wallpaper.
@@ -46,8 +47,9 @@ top of it. Three rules make it so:
 * Start (Super): pinned apps, all apps, one search for apps, settings pages,
   files, a calculator, and software that is not installed yet, with an install button.
   Right click on an app: pin, app info, uninstall.
-* Quick settings (Super+A): network, Bluetooth, dark mode, night light, do not
-  disturb, volume with output choice, brightness, battery, lock, power, link to Settings.
+* Quick settings (Super+A): Wi-Fi, Ethernet, dark mode, night light, do not
+  disturb and power saver switches; volume and choice of sound output or input;
+  brightness; battery; lock; power; and a link to Settings.
 * Notifications with actions, history (Super+N) and do not disturb. Updates,
   low battery, new USB drives and finished screenshots arrive as notifications with
   buttons that do the obvious thing.
@@ -92,9 +94,15 @@ when set); the previous session's log has an extra `.old` suffix.
 
 ## Permissions
 
-Reading state is free for local users. Changing it needs membership of `wheel` and a
-recent password check, except things a person at the screen may always do: Wi-Fi,
-brightness, power off, suspend, mounting removable drives.
+Reading state is free for local users. Changing system-wide state needs membership
+of `wheel` and a recent password check, except for these:
+
+* Wi-Fi connections, power mode, brightness, power off, reboot and suspend do not
+  need it.
+* Any user may mount a removable drive; only the user who mounted it (or an
+  unlocked administrator) may unmount or eject it.
+* People may change their own password (by entering the old one), full name and
+  picture.
 
 1. An app calls a method; `andesited` answers `org.andesite.Error.AuthRequired`.
 2. `libandesite` calls `org.andesite.Shell1.Authenticate(its system bus name, reason)`.
@@ -108,9 +116,12 @@ every name it is given. On the live system `wheel` needs no password.
 ## Settings store
 
 GSettings with the keyfile backend (`GSETTINGS_BACKEND=keyfile`), schema
-`org.andesite.desktop` in `src/shell/data`. The shell mirrors color scheme, accent, fonts,
-text scale and cursor to `org.gnome.desktop.interface`, which GTK and libadwaita read, and
-regenerates the compositor and terminal configuration when needed.
+`org.andesite.desktop` in `src/shell/data`. The shell mirrors color scheme, accent
+(where the schema has `accent-color`), fonts, text scale, cursor, animations and
+button layout to the GNOME schemas (`org.gnome.desktop.interface`,
+`org.gnome.desktop.wm.preferences`), enables screen-reader support in
+`org.gnome.desktop.a11y.applications`, and regenerates the compositor and terminal
+configuration when needed.
 
 ## Source
 
@@ -153,7 +164,27 @@ GTK4 Layer Shell. See the [desktop CI job](../.github/workflows/check.yml)
 for a working Ubuntu setup.
 
 With `xvfb-run`, `xauth` and `dbus-run-session` installed at setup time, Meson
-also runs the Text Editor test. It uses a temporary home, session bus and
-display to exercise reload, save and tab closure. Run it on its own with
+also runs the tests that need a display: Text Editor, Image Viewer, Calculator,
+Start search and the setup pages. Each gets a temporary home, session bus and
+display. Run one on its own with, for example,
 `meson test -C build/desktop editor --print-errorlogs`. These tests do not
 require root or an Andesite image.
+
+### Run the uninstalled desktop
+
+From the repository root, run a program with the mock system service and
+an invisible Wayland display. The runner uses the programs and launchers
+in the build and source trees, private D-Bus buses and a temporary home.
+It needs labwc, GLib tools, dbus-daemon and Python with PyGObject. Install
+grim to capture screenshots and wlr-randr to change the display size.
+
+```sh
+tests/mock/run -s build/settings.png build/desktop andesite-settings
+MOCK_LIVE=1 tests/mock/run build/desktop tests/mock/smoke build/screens
+```
+
+The second command opens Start, Quick Settings, Files, Settings, Software
+and the graphical installer, checks that they respond and saves six PNGs.
+It stops at the installer's first page. Try `MOCK_NO_WIFI=1` or
+`MOCK_NO_BATTERY=1` to see the desktop without those devices. Set
+`MOCK_HOME` to a dedicated test directory to keep settings between runs.

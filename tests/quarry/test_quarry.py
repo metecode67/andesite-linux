@@ -386,6 +386,15 @@ class Basics(Base):
         self.r("install", "y")
         self.assertIn("mta-a", self.installed())
 
+    def test_pkgconf_supplies_its_command_version(self):
+        # Use the real recipe metadata with a small payload, not an invented provider.
+        recipe = andesite.Recipe("pkgconf")
+        self.pkg(recipe.name, recipe.fullversion, provide=recipe.vars["provides"])
+        self.pkg("consumer", depend=f"pkg-config={recipe.version}")
+        self.install("consumer")
+        self.assertEqual(self.installed()["pkgconf"], recipe.fullversion)
+        self.r("install", f"pkg-config>{recipe.version}", ok=False)
+
     def test_repository_check_versioned_providers(self):
         self.pkg("a-bare", "9.0-1", provide="api")
         self.pkg("b-range", provide="api>=3")
@@ -467,6 +476,77 @@ class Basics(Base):
         self.r("upgrade", "ssl")  # pulls the rebuilt app along
         self.assertEqual(self.installed(), {"ssl": "3.0-1", "app": "1.0-2"})
         self.assertFalse((self.root / "usr/lib/libssl.so.1").exists())
+
+    def test_targeted_upgrade_pulls_library_and_other_consumers(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        for name in ("app", "other"):
+            self.pkg(name, depend="ssl", needs="libssl.so.1")
+        self.install("app", "other")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        for name in ("app", "other"):
+            self.pkg(name, "1.0-2", depend="ssl", needs="libssl.so.3")
+        self.index()
+        self.assertEqual(self.r("--dry-run", "--porcelain", "upgrade", "app").splitlines(),
+                         ["upgrade\tssl\t1.0-1\t3.0-1", "upgrade\tapp\t1.0-1\t1.0-2", "upgrade\tother\t1.0-1\t1.0-2"])
+        self.assertEqual(self.installed()["ssl"], "1.0-1")
+        self.r("upgrade", "app")
+        self.assertEqual(self.installed(), {"ssl": "3.0-1", "app": "1.0-2", "other": "1.0-2"})
+        self.assertNotIn("ssl", self.q("list", "-e"))
+        self.assert_clean()
+
+    def test_install_pulls_library_through_dependency(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.install("ssl")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("helper", depend="ssl")
+        self.pkg("app", depend="helper", needs="libssl.so.3")
+        self.install("app")
+        self.assertEqual(self.installed()["ssl"], "3.0-1")
+        self.assertIn("ssl", self.q("list", "-e"))
+        self.assert_clean()
+
+    def test_library_upgrade_respects_requested_version(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.install("ssl")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("app", depend="ssl", needs="libssl.so.3")
+        self.index()
+        for args in (("ssl<2", "app"), ("app", "ssl<2")):
+            self.assertIn("ssl<2", self.r("install", *args, ok=False))
+        self.assertEqual(self.installed(), {"ssl": "1.0-1"})
+        self.assert_clean()
+
+    def test_missing_library_does_not_upgrade_unrelated_package(self):
+        self.pkg("extra")
+        self.install("extra")
+        self.pkg("extra", "2.0-1", soname="libssl.so.3")
+        self.pkg("app", needs="libssl.so.3")
+        self.assertIn("libssl.so.3", self.install("app", ok=False))
+        self.assertEqual(self.installed(), {"extra": "1.0-1"})
+        self.r("install", "app", "extra")
+        self.assert_clean()
+
+    def test_new_version_still_needs_old_library(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.pkg("app", depend="ssl", needs="libssl.so.1")
+        self.install("app")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("app", "1.0-2", depend="ssl", needs="libssl.so.1")
+        self.index()
+        self.assertIn("app 1.0-2 needs libssl.so.1", self.r("upgrade", ok=False))
+        self.assertEqual(self.installed(), {"ssl": "1.0-1", "app": "1.0-1"})
+        self.assert_clean()
+
+    def test_library_change_does_not_downgrade_consumer(self):
+        self.pkg("ssl", soname="libssl.so.1")
+        self.pkg("app", "2.0-1", depend="ssl", needs="libssl.so.1")
+        self.install("app")
+        self.pkg("ssl", "3.0-1", soname="libssl.so.3")
+        self.pkg("app", "1.0-1", depend="ssl", needs="libssl.so.3")
+        self.index()
+        self.assertIn("libssl.so.1", self.r("upgrade", "ssl", ok=False))
+        self.assertEqual(self.installed(), {"ssl": "1.0-1", "app": "2.0-1"})
+        self.assert_clean()
 
     def test_local_file(self):
         self.pkg("lib")
@@ -1079,6 +1159,31 @@ class FileConflicts(Base):
 
 
 class Trust(Base):
+    def test_failed_refresh_without_an_index_is_not_an_empty_upgrade(self):
+        self.pkg("app")
+        self.install("app")
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "main.repo").write_text(f"url = {self.repo}\n")
+        (self.repo / "andesite.db").unlink()
+        for flags in ([], ["--dry-run"], ["--porcelain"]):
+            with self.subTest(flags=flags):
+                out = self.q(*flags, "upgrade", ok=False)
+                self.assertIn("cannot fetch", out)
+                self.assertNotIn("nothing to do", out)
+        self.assertEqual(self.installed(), {"app": "1.0-1"})
+
+    def test_failed_one_off_queries_do_not_report_local_results(self):
+        self.pkg("app")
+        self.install("app")
+        (self.repo / "andesite.db").unlink()
+        for query in (["list", "-r"], ["--porcelain", "list"], ["info", "app"]):
+            with self.subTest(query=query):
+                out = self.r(*query, ok=False)
+                self.assertIn("cannot fetch", out)
+                self.assertNotIn("1.0-1", out)
+        self.assertIn("1.0-1", self.q("info", "app"))
+
     def test_one_off_repo_queries_use_that_repository(self):
         r1, r2 = self.t / "r1", self.t / "r2"
         r1.mkdir()
@@ -1167,6 +1272,227 @@ class Trust(Base):
         self.assertIn("a 1.0-1 -> 2.0-1", plan)
         self.assertIn("older index", self.q("--key", self.t / "k.pub", "sync", ok=False))
         self.assertIn("a 2.0-1", self.q("list", "-r"))
+
+
+class Foreign(Base):
+    """Packages made from those of another distribution, see docs/foreign.md."""
+    def setUp(self):
+        super().setUp()
+        self.made = self.t / "made"
+        self.made.mkdir()
+        self.calls = self.t / "calls"
+        self.helper = self.t / "helper"
+        self.say("exit 0")
+        (self.root / "etc/quarry.d").mkdir(parents=True)
+        (self.root / "usr/share/quarry/keys").mkdir(parents=True)
+        shutil.copy(self.t / "k.pub", self.root / "usr/share/quarry/keys/k.pub")
+        (self.root / "etc/quarry.d/a.repo").write_text(f"url = file://{self.repo}\n")
+        self.conf()
+        self.pkg("native")
+        self.index()
+
+    def conf(self, extra="", **kw):
+        keys = dict(url=f"file://{self.made}", signature="optional", foreign="deb", helper=self.helper) | kw
+        (self.root / "etc/quarry.d/z.repo").write_text("".join(f"{k} = {v}\n" for k, v in keys.items() if v) + extra)
+
+    def say(self, script):
+        self.helper.write_text(f'#!/bin/sh\necho "$@" >> {self.calls}\n{script}\n')
+        self.helper.chmod(0o755)
+
+    def made_pkg(self, name, files=None, version="1.0-1", **kw):
+        make_qpk(self.made / f"{name}-{version}.x86_64.qpk", name, version,
+                 {f"usr/bin/{name}": F(f"{name} {version}", 0o755)} if files is None else files, **kw)
+        self.index(sign=False, repo=self.made)
+
+    def refused(self, files=None, why="a package from deb cannot", **kw):
+        shutil.rmtree(self.made)
+        self.made.mkdir()
+        self.made_pkg("deb-x", files, **kw)
+        self.assertIn(why, self.q("install", "deb-x", ok=False))
+        self.assertNotIn("deb-x", self.installed())
+
+    def test_install_upgrade_remove(self):
+        self.made_pkg("deb-lib", {"usr/lib/x86_64-linux-gnu/libx.so.1": F("lib")})
+        self.made_pkg("deb-app", depend="deb-lib")
+        self.q("sync")
+        self.calls.unlink()
+        self.q("install", "native", "deb-app")
+        self.assertEqual(self.calls.read_text(), "prepare app\nclean\n")
+        self.assertEqual(set(self.installed()), {"native", "deb-app", "deb-lib"})
+        (self.made / "deb-app-1.0-1.x86_64.qpk").unlink()
+        self.made_pkg("deb-app", version="1.1-1", depend="deb-lib")
+        self.q("upgrade")
+        self.assertEqual(self.calls.read_text(), "prepare app\nclean\nsync\nclean\n")
+        self.assertEqual(self.read("usr/bin/deb-app"), "deb-app 1.1-1")
+        self.q("--autoremove", "remove", "deb-app")
+        self.assertEqual(set(self.installed()), {"native"})
+        self.assertFalse((self.root / "usr/lib").exists())
+        self.assert_clean()
+
+    def test_deb_file(self):
+        deb = self.t / "app.deb"
+        deb.write_text("x")
+        self.made_pkg("deb-app")
+        self.q("sync")
+        self.calls.unlink()
+        (self.made / "requested").write_text("deb-app\nnative\n")  # a helper cannot ask for other packages
+        self.q("install", deb)
+        self.assertEqual(self.calls.read_text(), f"prepare {deb}\nclean\n")
+        self.assertEqual(set(self.installed()), {"deb-app"})
+        self.assertIn("No such file", self.q("install", self.t / "none.deb", ok=False))
+        (self.root / "etc/quarry.d/z.repo").unlink()
+        self.assertIn("quarry-debian", self.q("install", deb, ok=False))
+
+    def test_helper_is_asked_only_for_its_own_names(self):
+        self.q("sync")
+        self.assertEqual(self.calls.read_text(), "sync\n")
+        self.q("install", "native")
+        self.q("install", "debnative", ok=False)
+        self.assertEqual(self.calls.read_text(), "sync\n")
+
+    def test_helper_failure(self):
+        self.say("echo no network >&2; exit 1")
+        self.assertIn("no network", self.q("install", "deb-app", ok=False))
+        self.assertIn("could not be looked up", self.q("sync", ok=False))
+        self.assertIn("1 packages", self.out)  # the official repository is refreshed all the same
+        self.q("install", "native")
+
+    def test_nothing_asked_for_yet(self):
+        self.q("sync")
+        self.assertNotIn("warning", self.out)
+        self.assertIn("no package named 'deb-app'", self.q("install", "deb-app", ok=False))
+
+    def test_preview_makes_nothing(self):
+        self.q("--dry-run", "install", "deb-app", ok=False)
+        self.q("--dry-run", "upgrade")
+        self.assertFalse(self.calls.exists())
+
+    def test_no_scripts_rights_or_claims(self):
+        self.refused(install="post_install() { :; }\n", why="cannot have an install script")
+        self.refused({"usr/bin/x": F("x", 0o4755)}, why="mode 4755")
+        self.refused({"usr/bin/x": F("x", 0o2755)}, why="mode 2755")
+        self.refused({"usr/share/x/y": F("x", 0o666)}, why="mode 0666")
+        self.refused({"usr/share/x": D(0o1777)}, why="mode 1777")
+        for key in ("provide", "conflict", "replace"):
+            self.refused(**{key: "native"}, why="cannot take the place of native")
+
+    def test_closed_places(self):
+        for path in ("var/lib/x", "boot/vmlinuz", "root/.profile", "home/x/y", "bin", "etc/passwd", "etc/profile.d/x.sh",
+                     "etc/dinit.d/x", "usr/lib/dinit.d/x", "etc/pam.d/x", "etc/doas.conf", "etc/doas.d/x", "usr/share/quarry/keys/x.pub",
+                     "usr/lib/quarry/triggers/x", "etc/quarry.d/x.repo", "usr/lib/udev/rules.d/x.rules", "usr/lib/modprobe.d/x.conf",
+                     "usr/share/dbus-1/system-services/x.service", "etc/ld.so.conf", "etc/ld-musl-x86_64.path", "usr/lib/libz.so.1",
+                     "usr/lib/ld-musl-x86_64.so.1", "etc/ssl/certs/x.pem", "etc/xdg/autostart/x.desktop"):
+            with self.subTest(path):
+                self.refused({path: F("x")})
+        self.made_pkg("deb-ok", {"etc/app/app.conf": F("x"), "opt/app/app": F("x", 0o755), "usr/lib/app/libapp.so": F("x"),
+                                 "usr/lib/ld-linux-x86-64.so.2": L("x86_64-linux-gnu/ld-linux-x86-64.so.2")}, conffile="/etc/app/app.conf")
+        self.q("install", "deb-ok")
+
+    def both(self, who):
+        """The file that two packages have: whose it is, and whether quarry is content."""
+        self.assertEqual(self.read("usr/share/both"), who)
+        self.assertIn("0 problems", self.q("verify"))
+
+    def test_native_files_stay(self):
+        """The file of Andesite's own package counts, whichever of the two comes first."""
+        self.pkg("own", files={"usr/share/both": F("own"), "usr/share/link": L("own")})
+        self.index()
+        two = {"usr/share/both": F("foreign"), "usr/share/link": L("foreign"), "usr/share/deb": F("x")}
+        self.made_pkg("deb-x", two)
+        for names in (("own", "deb-x"), ("deb-x", "own")):
+            for together in (True, False):
+                with self.subTest(names=names, together=together):
+                    for args in ([names] if together else [(n,) for n in names]):
+                        self.q("install", *args)
+                    self.both("own")
+                    self.assertEqual(os.readlink(self.root / "usr/share/link"), "own")
+                    self.q("--reinstall", "install", "deb-x")
+                    self.both("own")
+                    self.made_pkg("deb-x", two, version="1.1-1")
+                    self.q("upgrade")
+                    self.both("own")
+                    self.q("remove", "deb-x")
+                    self.both("own")
+                    self.q("remove", "own")
+                    self.assertEqual([p.name for p in (self.root / "usr/share").iterdir()], ["quarry"])
+                    (self.made / "deb-x-1.1-1.x86_64.qpk").unlink()
+                    self.made_pkg("deb-x", two)
+        self.assert_clean()
+
+    def test_native_package_goes_first(self):
+        """Its file stays for the package that is left, which gets its own back when it is installed again."""
+        self.pkg("own", files={"usr/share/both": F("own")})
+        self.index()
+        self.made_pkg("deb-x", {"usr/share/both": F("foreign")})
+        self.q("install", "own", "deb-x")
+        self.q("remove", "own")
+        self.assertEqual(self.read("usr/share/both"), "own")
+        self.q("--reinstall", "install", "deb-x")
+        self.both("foreign")
+
+    def test_interrupted_while_a_file_changes_hands(self):
+        self.pkg("own", files={"usr/share/both": F("own"), "usr/share/more": F("more")})
+        self.index()
+        self.made_pkg("deb-x", {"usr/share/both": F("foreign"), "usr/share/deb": F("x")})
+        for first, second in (("deb-x", "own"), ("own", "deb-x")):
+            for point in ("journal", "staged", "planned", "renaming", "renamed", "removed", "recorded"):
+                with self.subTest(first=first, point=point):
+                    self.q("install", first)
+                    self.r("install", second, ok=None, env={"QUARRY_CRASH": point})
+                    self.q("clean")
+                    self.both("own" if "own" in self.installed() else "foreign")
+                    self.q("install", second)
+                    self.both("own")
+                    self.assert_clean()
+                    self.q("remove", "own", "deb-x")
+                    self.assertEqual([p.name for p in (self.root / "usr/share").iterdir()], ["quarry"])
+
+    def test_native_configuration_stays(self):
+        self.pkg("own", files={"etc/own.conf": F("own")}, conffile="/etc/own.conf")
+        self.index()
+        self.made_pkg("deb-x", {"etc/own.conf": F("foreign")}, conffile="/etc/own.conf")
+        self.q("install", "own")
+        (self.root / "etc/own.conf").write_text("changed")
+        self.q("install", "deb-x")
+        self.assertEqual(self.read("etc/own.conf"), "changed")
+        self.assertFalse((self.root / "etc/own.conf.new").exists())
+        self.q("remove", "deb-x")
+        self.assertEqual(self.read("etc/own.conf"), "changed")
+
+    def test_other_conflicts_are_still_refused(self):
+        self.pkg("own", files={"usr/share/both": F("own")})
+        self.pkg("other", files={"usr/share/both": F("other")})
+        self.index()
+        self.made_pkg("deb-x", {"usr/share/both": F("foreign")})
+        self.made_pkg("deb-y", {"usr/share/both": F("foreign 2")})
+        self.assertIn("is in both", self.q("install", "deb-x", "deb-y", ok=False))
+        self.assertIn("is in both", self.q("install", "deb-x", "own", "other", ok=False))
+        self.q("install", "deb-x", "own")
+        self.assertIn("belongs to own", self.q("install", "other", ok=False))
+        self.both("own")
+        self.q("remove", "own")
+        self.assertIn("belongs to deb-x", self.q("install", "deb-y", ok=False))
+        self.q("remove", "deb-x")
+        (self.root / "usr/share/mine").write_text("the administrator's")
+        self.refused({"usr/share/mine": F("x")}, why="belongs to no package")
+
+    def test_names_keep_the_prefix(self):
+        self.made_pkg("quarry")
+        self.assertIn("is not named deb-", self.q("sync", ok=False))
+
+    def test_configuration(self):
+        for kw, why in ((dict(helper=None), "belong together"), (dict(foreign=None), "belong together"), (dict(helper="helper"), "full path"),
+                        (dict(url="https://example.org/x"), "a directory"), (dict(foreign="No!"), "needs a name")):
+            self.conf(**kw)
+            self.assertIn(why, self.q("list", ok=False))
+
+    def test_removed_repository_leaves_working_packages(self):
+        self.made_pkg("deb-app")
+        self.q("install", "deb-app")
+        (self.root / "etc/quarry.d/z.repo").unlink()
+        self.q("upgrade")
+        self.q("remove", "deb-app")
+        self.assertEqual(self.installed(), {})
 
 
 class Malicious(Base):
@@ -1719,6 +2045,54 @@ class Http(Base):
 
     def h(self, *args, **kw):
         return self.q("--repo", self.url, "--key", self.t / "k.pub", *args, **kw)
+
+    def configure_repo(self):
+        conf = self.root / "etc/quarry.d"
+        conf.mkdir(parents=True)
+        (conf / "main.repo").write_text(f"url = {self.url}\n")
+
+    def test_no_refresh_never_fetches_a_missing_index(self):
+        self.pkg("app")
+        self.install("app")
+        self.pkg("app", "2.0-1")
+        self.index()
+        self.configure_repo()
+        for flags in (["--dry-run"], []):
+            with self.subTest(flags=flags):
+                out = self.q("--key", self.t / "k.pub", "--no-refresh", *flags, "upgrade", ok=False)
+                self.assertIn("quarry sync", out)
+        self.assertEqual(self.hits, [])
+        self.assertEqual(self.installed(), {"app": "1.0-1"})
+        self.assertFalse((self.root / "var/lib/quarry/repos/main.db").exists())
+
+    def test_no_refresh_cannot_use_a_one_off_repository(self):
+        self.index()
+        self.assertIn("--no-refresh", self.h("--no-refresh", "upgrade", ok=False))
+        self.assertEqual(self.hits, [])
+
+    def test_no_refresh_accepts_a_cached_empty_repository(self):
+        self.index()
+        self.configure_repo()
+        self.q("--key", self.t / "k.pub", "sync")
+        self.hits.clear()
+        self.assertIn("nothing to do", self.q("--no-refresh", "upgrade"))
+        self.assertEqual(self.hits, [])
+
+    def test_no_refresh_uses_the_version_already_shown(self):
+        self.pkg("app")
+        self.install("app")
+        self.configure_repo()
+        archive = self.pkg("app", "2.0-1")
+        data = archive.read_bytes()
+        self.index()
+        self.q("--key", self.t / "k.pub", "sync")
+        self.hits.clear()
+        self.pkg("app", "3.0-1")
+        self.index()
+        archive.write_bytes(data)  # The mirror still serves the previously indexed package.
+        self.assertIn("1.0-1 -> 2.0-1", self.q("--no-refresh", "upgrade"))
+        self.assertEqual(self.hits, ["/app-2.0-1.x86_64.qpk"])
+        self.assertEqual(self.installed(), {"app": "2.0-1"})
 
     def test_preview_fetches_only_the_index(self):
         self.pkg("a")

@@ -1,6 +1,6 @@
 name=iproute2
 version=7.4.0
-release=1
+release=2
 summary="Network configuration and traffic control: ip, ss, tc, bridge"
 url="https://wiki.linuxfoundation.org/networking/iproute2"
 license="GPL-2.0-or-later"
@@ -19,5 +19,7 @@ build() {
 package() {
 	make DESTDIR="$PKG" SBINDIR=/usr/bin CONF_USR_DIR=/usr/share/iproute2 install
 	rm -f "$PKG/usr/share/man/man8/arpd.8"
+	# routel is a Python script, and Python is not installed in the base system.
+	rm -f "$PKG/usr/bin/routel" "$PKG/usr/share/man/man8/routel.8"
 	rmdir -p "$PKG/var/lib/arpd" 2>/dev/null || true
 }

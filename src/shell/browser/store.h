@@ -21,9 +21,17 @@ void store_bookmarks_async(const char *text, GCancellable *cancellable, GAsyncRe
 GPtrArray *store_bookmarks_finish(GAsyncResult *result, GError **error);
 void store_forget(const char *uri);
 void store_forget_since(gint64 since);                     /* seconds; 0: everything */
+/* The same, off the main loop. A history delete also truncates the WAL. */
+void store_forget_async(const char *uri, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data);
+gboolean store_forget_finish(GAsyncResult *result, GError **error);
+void store_forget_since_async(gint64 since, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data);
+gboolean store_forget_since_finish(GAsyncResult *result, GError **error);
 GPtrArray *store_bookmarks(const char *text);
 gboolean store_is_bookmark(const char *uri);
 void store_set_bookmark(const char *uri, const char *title, gboolean on);
+void store_set_bookmark_async(const char *uri, const char *title, gboolean on, GCancellable *cancellable,
+                              GAsyncReadyCallback callback, gpointer data);
+gboolean store_set_bookmark_finish(GAsyncResult *result, GError **error);
 /* Per site ("https://example.org") choices. "" when nothing was chosen. */
 char *store_site(const char *origin, const char *key);
 void store_set_site(const char *origin, const char *key, const char *value);  /* NULL forgets */

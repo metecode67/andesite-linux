@@ -1,0 +1,22 @@
+Andesite: report upstream strace-log-merge input and pipeline failures (Bash on Andesite).
+
+--- a/src/strace-log-merge
++++ b/src/strace-log-merge
+@@ -1 +1 @@
+-#!/bin/sh
++#!/bin/bash
+@@ -45 +45 @@
+-		"$@" "$suffix" "$file"
++		"$@" "$suffix" "$file" || return
+@@ -71 +71 @@
+-	sed -n "s/^\($dd:\)\?\($dd:\)\?\($ds\.\)\?$ds /\2\4\6\7 $pid \0/p" < "$file"
++	sed -n "s/^\($dd:\)\?\($dd:\)\?\($ds\.\)\?$ds /\2\4\6\7 $pid \0/p" < "$file" || return
+@@ -87 +87,7 @@
+-rc=$?
++# Bash is Andesite's /bin/sh. Preserve earlier failures instead of
++# reporting success merely because grep found some of the trace.
++statuses=("${PIPESTATUS[@]}")
++for rc in "${statuses[@]:0:3}"; do
++	[ "$rc" -eq 0 ] || exit "$rc"
++done
++rc=${statuses[3]}

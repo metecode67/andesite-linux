@@ -1,6 +1,6 @@
 name=webp-pixbuf-loader
 version=0.2.7
-release=1
+release=2
 summary="WebP pictures in programs that use GdkPixbuf"
 url="https://github.com/aruiz/webp-pixbuf-loader"
 license="LGPL-2.0-or-later"
@@ -14,4 +14,9 @@ build() {
 	ninja -C build -j"$JOBS"
 }
 
-package() { DESTDIR="$PKG" meson install -C build --no-rebuild; }
+package() {
+	DESTDIR="$PKG" meson install -C build --no-rebuild
+	# The freedesktop thumbnailer entry calls gdk-pixbuf-thumbnailer, which is not shipped.
+	rm -f "$PKG/usr/share/thumbnailers/webp-pixbuf.thumbnailer"
+	rmdir "$PKG/usr/share/thumbnailers" 2>/dev/null || :
+}

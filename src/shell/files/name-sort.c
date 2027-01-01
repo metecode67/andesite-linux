@@ -6,15 +6,18 @@
 
 static const char *sort_key(GFileInfo *info, const char *attr, gboolean fold)
 {
-  const char *key = g_file_info_get_attribute_string(info, attr);
+  const char *key = g_object_get_data(G_OBJECT(info), attr);
   if (key)
     return key;
   const char *name = g_file_info_get_display_name(info);
+  if (!name)
+    name = "";
   g_autofree char *folded = fold ? g_utf8_casefold(name, -1) : NULL;
-  g_autofree char *collated = g_utf8_collate_key_for_filename(folded ? folded : name, -1);
-  g_file_info_set_attribute_string(info, attr, collated);
-  key = g_file_info_get_attribute_string(info, attr);
-  return key ? key : ""; /* an info with an attribute mask refuses to keep it */
+  char *collated = g_utf8_collate_key_for_filename(folded ? folded : name, -1);
+  if (!collated)
+    collated = g_strdup("");
+  g_object_set_data_full(G_OBJECT(info), attr, collated, g_free);
+  return collated;
 }
 
 int files_name_compare(gconstpointer a, gconstpointer b, gpointer data)

@@ -2,6 +2,7 @@
 """Check recipes for mistakes. Exits 1 if there are errors."""
 import argparse
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -12,6 +13,135 @@ import andesite  # noqa: E402
 OPTIONS = {"nostrip", "noparallel", "nocheck", "net"}
 KNOWN_FN = {"post_install", "post_upgrade", "pre_remove", "post_remove"}
 SPDX_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]*$")
+# Snapshot of the SPDX license and exception lists (2026-12-31):
+# https://github.com/spdx/license-list-data/tree/main/json
+SPDX_LICENSES = frozenset("""
+0BSD 3D-Slicer-1.0 AAL ADSL AFL-1.1 AFL-1.2 AFL-2.0 AFL-2.1 AFL-3.0 AGPL-1.0 AGPL-1.0-only
+AGPL-1.0-or-later AGPL-3.0 AGPL-3.0-only AGPL-3.0-or-later ALGLIB-Documentation AMD-newlib AMDPLPA
+AML AML-glslang AMPAS ANTLR-PD ANTLR-PD-fallback APAFML APL-1.0 APSL-1.0 APSL-1.1 APSL-1.2 APSL-2.0
+ASWF-Digital-Assets-1.0 ASWF-Digital-Assets-1.1 Abstyles AdaCore-doc Adobe-2006
+Adobe-Display-PostScript Adobe-Glyph Adobe-Utopia Advanced-Cryptics-Dictionary Afmparse Aladdin
+Apache-1.0 Apache-1.1 Apache-2.0 App-s2p Arphic-1999 Artistic-1.0 Artistic-1.0-Perl
+Artistic-1.0-cl8 Artistic-2.0 Artistic-dist Aspell-RU BOLA-1.1 BSD-1-Clause BSD-2-Clause
+BSD-2-Clause-Darwin BSD-2-Clause-FreeBSD BSD-2-Clause-NetBSD BSD-2-Clause-Patent BSD-2-Clause-Views
+BSD-2-Clause-first-lines BSD-2-Clause-pkgconf-disclaimer BSD-2-Clause-pos-unchanged BSD-3-Clause
+BSD-3-Clause-Attribution BSD-3-Clause-Clear BSD-3-Clause-HP BSD-3-Clause-LBNL
+BSD-3-Clause-Modification BSD-3-Clause-No-Military-License BSD-3-Clause-No-Nuclear-License
+BSD-3-Clause-No-Nuclear-License-2014 BSD-3-Clause-No-Nuclear-Warranty BSD-3-Clause-Open-MPI
+BSD-3-Clause-OpenWebUI BSD-3-Clause-Sun BSD-3-Clause-Tso BSD-3-Clause-acpica BSD-3-Clause-flex
+BSD-3-Clause-pos-unchanged BSD-4-Clause BSD-4-Clause-Shortened BSD-4-Clause-UC BSD-4.3RENO
+BSD-4.3TAHOE BSD-Advertising-Acknowledgement BSD-Attribution-HPND-disclaimer BSD-Inferno-Nettverk
+BSD-Mark-Modifications BSD-Protection BSD-Source-Code BSD-Source-Code-no-disclaimer
+BSD-Source-alt-GPL BSD-Source-beginning-file BSD-Systemics BSD-Systemics-W3Works BSD-ask-to-endorse
+BSL-1.0 BUSL-1.1 BaKoMa Baekmuk Bahyph Barr Beerware BitTorrent-1.0 BitTorrent-1.1
+Bitstream-Charter Bitstream-Vera BlueOak-1.0.0 Boehm-GC Boehm-GC-without-fee Borceux
+Brian-Gladman-2-Clause Brian-Gladman-3-Clause Brian-Gladman-3-Clause-no-conversion Buddy Bugroff
+C-UDA-1.0 CAL-1.0 CAL-1.0-Combined-Work-Exception CAPEC-tou CATOSL-1.1 CC-BY-1.0 CC-BY-2.0
+CC-BY-2.5 CC-BY-2.5-AU CC-BY-3.0 CC-BY-3.0-AT CC-BY-3.0-AU CC-BY-3.0-DE CC-BY-3.0-IGO CC-BY-3.0-NL
+CC-BY-3.0-US CC-BY-4.0 CC-BY-NC-1.0 CC-BY-NC-2.0 CC-BY-NC-2.5 CC-BY-NC-3.0 CC-BY-NC-3.0-DE
+CC-BY-NC-3.0-IGO CC-BY-NC-4.0 CC-BY-NC-ND-1.0 CC-BY-NC-ND-2.0 CC-BY-NC-ND-2.5 CC-BY-NC-ND-3.0
+CC-BY-NC-ND-3.0-DE CC-BY-NC-ND-3.0-IGO CC-BY-NC-ND-4.0 CC-BY-NC-SA-1.0 CC-BY-NC-SA-2.0
+CC-BY-NC-SA-2.0-DE CC-BY-NC-SA-2.0-FR CC-BY-NC-SA-2.0-UK CC-BY-NC-SA-2.5 CC-BY-NC-SA-3.0
+CC-BY-NC-SA-3.0-DE CC-BY-NC-SA-3.0-IGO CC-BY-NC-SA-4.0 CC-BY-ND-1.0 CC-BY-ND-2.0 CC-BY-ND-2.5
+CC-BY-ND-3.0 CC-BY-ND-3.0-DE CC-BY-ND-4.0 CC-BY-SA-1.0 CC-BY-SA-2.0 CC-BY-SA-2.0-UK CC-BY-SA-2.1-JP
+CC-BY-SA-2.5 CC-BY-SA-3.0 CC-BY-SA-3.0-AT CC-BY-SA-3.0-DE CC-BY-SA-3.0-IGO CC-BY-SA-4.0 CC-PDDC
+CC-PDM-1.0 CC-SA-1.0 CC0-1.0 CDDL-1.0 CDDL-1.1 CDL-1.0 CDLA-Permissive-1.0 CDLA-Permissive-2.0
+CDLA-Sharing-1.0 CECILL-1.0 CECILL-1.1 CECILL-2.0 CECILL-2.1 CECILL-B CECILL-C CERN-OHL-1.1
+CERN-OHL-1.2 CERN-OHL-P-2.0 CERN-OHL-S-2.0 CERN-OHL-W-2.0 CFITSIO CMU-Mach CMU-Mach-nodoc
+CNRI-Jython CNRI-Python CNRI-Python-GPL-Compatible COIL-1.0 CPAL-1.0 CPL-1.0 CPOL-1.02 CUA-OPL-1.0
+Caldera Caldera-no-preamble Catharon ClArtistic Clips Community-Spec-1.0 Condor-1.1
+Cornell-Lossless-JPEG Cronyx Crossword CryptoSwift CrystalStacker Cube D-FSL-1.0 DEC-3-Clause
+DL-DE-BY-2.0 DL-DE-ZERO-2.0 DOC DRL-1.0 DRL-1.1 DSDP DocBook-DTD DocBook-Schema DocBook-Stylesheet
+DocBook-XML Dotseqn ECL-1.0 ECL-2.0 EFL-1.0 EFL-2.0 EPICS EPL-1.0 EPL-2.0 ESA-PL-permissive-2.4
+ESA-PL-strong-copyleft-2.4 ESA-PL-weak-copyleft-2.4 EUDatagrid EUPL-1.0 EUPL-1.1 EUPL-1.2
+Elastic-2.0 Entessa ErlPL-1.1 Eurosym FBM FDK-AAC FDK-MPEG-H FSFAP FSFAP-no-warranty-disclaimer
+FSFUL FSFULLR FSFULLRSD FSFULLRWD FSL-1.1-ALv2 FSL-1.1-MIT FTL Fair Ferguson-Twofish Frameworx-1.0
+FreeBSD-DOC FreeImage Furuseth GCR-docs GD GFDL-1.1 GFDL-1.1-invariants-only
+GFDL-1.1-invariants-or-later GFDL-1.1-no-invariants-only GFDL-1.1-no-invariants-or-later
+GFDL-1.1-only GFDL-1.1-or-later GFDL-1.2 GFDL-1.2-invariants-only GFDL-1.2-invariants-or-later
+GFDL-1.2-no-invariants-only GFDL-1.2-no-invariants-or-later GFDL-1.2-only GFDL-1.2-or-later
+GFDL-1.3 GFDL-1.3-invariants-only GFDL-1.3-invariants-or-later GFDL-1.3-no-invariants-only
+GFDL-1.3-no-invariants-or-later GFDL-1.3-only GFDL-1.3-or-later GL2PS GLWTPL GPL-1.0 GPL-1.0+
+GPL-1.0-only GPL-1.0-or-later GPL-2.0 GPL-2.0+ GPL-2.0-only GPL-2.0-or-later
+GPL-2.0-with-GCC-exception GPL-2.0-with-autoconf-exception GPL-2.0-with-bison-exception
+GPL-2.0-with-classpath-exception GPL-2.0-with-font-exception GPL-3.0 GPL-3.0+ GPL-3.0-only
+GPL-3.0-or-later GPL-3.0-with-GCC-exception GPL-3.0-with-autoconf-exception Game-Programming-Gems
+Giftware Glide Glulxe Graphics-Gems Gutmann HDF5 HIDAPI HP-1986 HP-1989 HPND HPND-DEC
+HPND-Fenneberg-Livingston HPND-INRIA-IMAG HPND-Intel HPND-Kevlin-Henney HPND-MIT-disclaimer
+HPND-Markus-Kuhn HPND-Netrek HPND-Pbmplus HPND-SMC HPND-UC HPND-UC-export-US HPND-X11 HPND-doc
+HPND-doc-sell HPND-export-US HPND-export-US-acknowledgement HPND-export-US-modify HPND-export2-US
+HPND-merchantability-variant HPND-sell-MIT-disclaimer-xserver HPND-sell-regexpr HPND-sell-variant
+HPND-sell-variant-MIT-disclaimer HPND-sell-variant-MIT-disclaimer-rev
+HPND-sell-variant-critical-systems HTMLTIDY HaskellReport Hippocratic-2.1 Hippocratic-3.0-core
+IBM-pibs ICU IEC-Code-Components-EULA IJG IJG-short IPA IPL-1.0 ISC ISC-Veillard ISO-permission
+ImageMagick Imlib2 Info-ZIP Informatica Inner-Net-2.0 InnoSetup Intel Intel-ACPI Interbase-1.0
+JPL-image JPNIC JSON Jam JasPer-2.0 Kastrup Kazlib Knuth-CTAN LAL-1.2 LAL-1.3 LGPL-2.0 LGPL-2.0+
+LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1 LGPL-2.1+ LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0
+LGPL-3.0+ LGPL-3.0-only LGPL-3.0-or-later LGPLLR LOOP LPD-document LPL-1.0 LPL-1.02 LPPL-1.0
+LPPL-1.1 LPPL-1.2 LPPL-1.3a LPPL-1.3c LZMA-SDK-9.11-to-9.20 LZMA-SDK-9.22 Latex2e
+Latex2e-translated-notice Leptonica LiLiQ-P-1.1 LiLiQ-R-1.1 LiLiQ-Rplus-1.1 Libpng Linux-OpenIB
+Linux-man-pages-1-para Linux-man-pages-copyleft Linux-man-pages-copyleft-2-para
+Linux-man-pages-copyleft-var Lucida-Bitmap-Fonts MIPS MIT MIT-0 MIT-CMU MIT-Click MIT-Festival
+MIT-Khronos-old MIT-Modern-Variant MIT-STK MIT-Wu MIT-advertising MIT-enna MIT-feh
+MIT-kdevelop-ideal MIT-open-group MIT-testregex MITNFA MMIXware MMPL-1.0.1 MPEG-SSG MPL-1.0 MPL-1.1
+MPL-2.0 MPL-2.0-no-copyleft-exception MS-LPL MS-PL MS-RL MTLL MVT-1.1 Mackerras-3-Clause
+Mackerras-3-Clause-acknowledgment MakeIndex Martin-Birgmeier McPhee-slideshow Minpack MirOS
+Motosoto MulanPSL-1.0 MulanPSL-2.0 Multics Mup NAIST-2003 NASA-1.3 NBPL-1.0 NCBI-PD NCGL-UK-2.0 NCL
+NCSA NGPL NICTA-1.0 NIST-PD NIST-PD-TNT NIST-PD-fallback NIST-Software NLOD-1.0 NLOD-2.0 NLPL NOSL
+NPL-1.0 NPL-1.1 NPOSL-3.0 NRL NTIA-PD NTP NTP-0 Naumen Net-SNMP NetCDF Newsletr Nokia Noweb Nunit
+O-UDA-1.0 OAR OCCT-PL OCLC-2.0 ODC-By-1.0 ODbL-1.0 OFFIS OFL-1.0 OFL-1.0-RFN OFL-1.0-no-RFN OFL-1.1
+OFL-1.1-RFN OFL-1.1-no-RFN OGC-1.0 OGDL-Taiwan-1.0 OGL-Canada-2.0 OGL-UK-1.0 OGL-UK-2.0 OGL-UK-3.0
+OGTSL OLDAP-1.1 OLDAP-1.2 OLDAP-1.3 OLDAP-1.4 OLDAP-2.0 OLDAP-2.0.1 OLDAP-2.1 OLDAP-2.2 OLDAP-2.2.1
+OLDAP-2.2.2 OLDAP-2.3 OLDAP-2.4 OLDAP-2.5 OLDAP-2.6 OLDAP-2.7 OLDAP-2.8 OLFL-1.3 OML OPL-1.0
+OPL-UK-3.0 OPUBL-1.0 OSC-1.0 OSET-PL-2.1 OSL-1.0 OSL-1.1 OSL-2.0 OSL-2.1 OSL-3.0 OSSP OpenMDW-1.0
+OpenPBS-2.3 OpenSSL OpenSSL-standalone OpenVision PADL PDDL-1.0 PDL-Japan-1.0 PHP-3.0 PHP-3.01 PPL
+PSF-2.0 ParaType-Free-Font-1.3 Parity-6.0.0 Parity-7.0.0 Pixar Plexus PolyForm-Noncommercial-1.0.0
+PolyForm-Small-Business-1.0.0 PostgreSQL Python-2.0 Python-2.0.1 QPL-1.0 QPL-1.0-INRIA-2004 Qhull
+RHeCos-1.1 RPL-1.1 RPL-1.5 RPSL-1.0 RSA-MD RSCPL Rdisc Ruby Ruby-pty SAX-PD SAX-PD-2.0 SCEA
+SGI-B-1.0 SGI-B-1.1 SGI-B-2.0 SGI-OpenGL SGMLUG-PM SGP4 SHL-0.5 SHL-0.51 SISSL SISSL-1.2 SL
+SMAIL-GPL SMLNJ SMPPL SNIA SOFA SPL-1.0 SSH-OpenSSH SSH-short SSLeay-standalone SSPL-1.0 SUL-1.0
+SWL Saxpath SchemeReport Sendmail Sendmail-8.23 Sendmail-Open-Source-1.1 SimPL-2.0 Sleepycat
+Soundex Spencer-86 Spencer-94 Spencer-99 StandardML-NJ SugarCRM-1.1.3 Sun-PPP Sun-PPP-2000 SunPro
+Symlinks TAPR-OHL-1.0 TCL TCP-wrappers TGPPL-1.0 TMate TORQUE-1.1 TOSL TPDL TPL-1.0 TTWL TTYP0
+TU-Berlin-1.0 TU-Berlin-2.0 TekHVC TermReadKey ThirdEye TrustedQSL UCAR UCL-1.0 UMich-Merit UPL-1.0
+URT-RLE Ubuntu-font-1.0 UnRAR Unicode-3.0 Unicode-DFS-2015 Unicode-DFS-2016 Unicode-TOU UnixCrypt
+Unlicense Unlicense-libtelnet Unlicense-libwhirlpool VOSTROM VSL-1.0 Vim Vixie-Cron W3C
+W3C-19980720 W3C-20150513 WTFNMFPL WTFPL Watcom-1.0 Widget-Workshop WordNet Wsuipa X11
+X11-distribute-modifications-variant X11-no-permit-persons X11-swapped XFree86-1.1 XSkat
+Xdebug-1.03 Xerox Xfig Xnet YPL-1.0 YPL-1.1 ZPL-1.1 ZPL-2.0 ZPL-2.1 Zed Zeeff Zend-2.0 Zimbra-1.3
+Zimbra-1.4 Zlib any-OSI any-OSI-perl-modules atc-game bcrypt-Solar-Designer blessing bzip2-1.0.5
+bzip2-1.0.6 check-cvs checkmk copyleft-next-0.3.0 copyleft-next-0.3.1 curl cve-tou diffmark dtoa
+dvipdfm eCos-2.0 eGenix etalab-2.0 fwlw gSOAP-1.3b generic-xts gnuplot gtkbook hdparm
+hyphen-bulgarian iMatix jove libpng-1.6.35 libpng-2.0 libselinux-1.0 libtiff libutil-David-Nugent
+lsof magaz mailprio man2html metamail mpi-permissive mpich2 mplus ngrep pkgconf pnmstitch psfrag
+psutils python-ldap radvd snprintf softSurfer ssh-keyscan swrule threeparttable ulem w3m wwl
+wxWindows xinetd xkeyboard-config-Zinoviev xlock xpp xzoom zlib-acknowledgement
+""".split())
+
+SPDX_EXCEPTIONS = frozenset("""
+389-exception Asterisk-exception Asterisk-linking-protocols-exception Autoconf-exception-2.0
+Autoconf-exception-3.0 Autoconf-exception-generic Autoconf-exception-generic-3.0
+Autoconf-exception-macro Bison-exception-1.24 Bison-exception-2.2 Bootloader-exception
+CGAL-linking-exception CLISP-exception-2.0 Classpath-exception-2.0 Classpath-exception-2.0-short
+DigiRule-FOSS-exception Digia-Qt-LGPL-exception-1.1 FLTK-exception Fawkes-Runtime-exception
+Font-exception-2.0 GCC-exception-2.0 GCC-exception-2.0-note GCC-exception-3.1 GNAT-exception
+GNOME-examples-exception GNU-compiler-exception GPL-3.0-389-ds-base-exception
+GPL-3.0-interface-exception GPL-3.0-linking-exception GPL-3.0-linking-source-exception GPL-CC-1.0
+GStreamer-exception-2005 GStreamer-exception-2008 Gmsh-exception Google-Patent-WebM
+Independent-modules-exception KiCad-libraries-exception LGPL-3.0-linking-exception LLGPL
+LLVM-exception LZMA-exception Libtool-exception Linux-syscall-note Nokia-Qt-exception-1.1
+OCCT-exception-1.0 OCaml-LGPL-linking-exception OpenJDK-assembly-exception-1.0 PCRE2-exception
+PS-or-PDF-font-exception-20170817 QPL-1.0-INRIA-2004-exception Qt-GPL-exception-1.0
+Qt-LGPL-exception-1.1 Qwt-exception-1.0 RRDtool-FLOSS-exception-2.0 SANE-exception SHL-2.0 SHL-2.1
+SWI-exception Simple-Library-Usage-exception Spelling-Provider-LGPL-exception Swift-exception
+Texinfo-exception UBDL-exception Universal-FOSS-exception-1.0 WxWindows-exception-3.1
+cryptsetup-OpenSSL-exception eCos-exception-2.0 erlang-otp-linking-exception fmt-exception
+freertos-exception-2.0 gnu-javamail-exception harbour-exception i2p-gpl-java-exception
+kvirc-openssl-exception libpri-OpenH323-exception mif-exception mxml-exception
+openvpn-openssl-exception polyparse-exception romic-exception rsync-linking-exception
+sqlitestudio-OpenSSL-exception stunnel-exception u-boot-exception-2.0 vsftpd-openssl-exception
+x11vnc-openssl-exception
+""".split())
 
 
 def license_error(value):
@@ -20,9 +150,16 @@ def license_error(value):
         return None  # reported as empty, or deliberately free-form
     tokens = re.findall(r"\(|\)|[^\s()]+", value)
     i = 0
+    reason = None
+
+    def valid_id(token):
+        if token.startswith("LicenseRef-"):
+            return len(token) > len("LicenseRef-") and "+" not in token
+        base, plus, rest = token.partition("+")
+        return not rest and base in SPDX_LICENSES and (not plus or not base.endswith("+"))
 
     def term():
-        nonlocal i
+        nonlocal i, reason
         if i >= len(tokens):
             raise ValueError
         if tokens[i] == "(":
@@ -34,10 +171,16 @@ def license_error(value):
             return
         if tokens[i] in ("AND", "OR", "WITH") or not SPDX_ID.fullmatch(tokens[i]):
             raise ValueError
+        if not valid_id(tokens[i]):
+            reason = f"unknown SPDX license identifier {tokens[i]!r}"
+            raise ValueError
         i += 1
         if i < len(tokens) and tokens[i] == "WITH":
             i += 1
             if i >= len(tokens) or tokens[i] in ("AND", "OR", "WITH") or not SPDX_ID.fullmatch(tokens[i]):
+                raise ValueError
+            if tokens[i] not in SPDX_EXCEPTIONS:
+                reason = f"unknown SPDX exception {tokens[i]!r}"
                 raise ValueError
             i += 1
 
@@ -53,11 +196,154 @@ def license_error(value):
         if i != len(tokens):
             raise ValueError
     except ValueError:
-        return f"bad license expression {value!r}; use SPDX identifiers joined by AND, OR or WITH"
+        detail = f": {reason}" if reason else ""
+        return (f"bad license expression {value!r}{detail}; "
+                "use SPDX identifiers joined by AND, OR or WITH")
     return None
 
 
-def lint(name, known):
+def dep_names(values):
+    names = set()
+    for value in values:
+        m = andesite.DEP_RE.fullmatch(value)
+        if m:
+            names.add(m[1])
+    return names
+
+
+def dependency_packages(deps, known):
+    packages = set()
+    for dep in deps:
+        m = andesite.DEP_RE.fullmatch(dep)
+        if not m:
+            continue
+        name, op, version = m.groups()
+        if name in known.packages:
+            have = known.packages[name][0]
+            if not op or andesite.vercmp_op(have, op, version):
+                packages.add(name)
+                continue
+        possible = [p for p, provided in known.providers.get(name, ())
+                    if not op or (provided is not None and andesite.vercmp_op(provided, op, version))]
+        if possible:
+            packages.add(min(possible))
+    return packages
+
+
+def runtime_graph(recipes, known):
+    graph = {}
+    for name, r in recipes.items():
+        graph[name] = dependency_packages(r.depends, known)
+        for sub in r.subpackages:
+            deps = r.sub("depends", sub)
+            if deps is None:
+                deps = [d for d in r.depends
+                        if (m := andesite.DEP_RE.fullmatch(d)) and m[1] != sub]
+            graph[sub] = dependency_packages(deps, known)
+    return graph
+
+
+def closure(name, graph, cache):
+    if name in cache:
+        return cache[name]
+    seen, todo = set(), [name]
+    while todo:
+        current = todo.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        todo.extend(graph.get(current, ()))
+    cache[name] = seen
+    return seen
+
+
+def provider_packages(known, name):
+    packages = {p for p, _ in known.providers.get(name, ())}
+    if name in known.packages:
+        packages.add(name)
+    return packages
+
+
+def shell_interpreter(path):
+    """Return sh or bash when a script's first line asks for it."""
+    try:
+        with path.open("rb") as f:
+            first = f.readline(256)
+    except OSError:
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    try:
+        words = first[2:].decode("utf-8").split()
+    except UnicodeDecodeError:
+        return None
+    if not words:
+        return None
+    interp = os.path.basename(words[0])
+    if interp == "env":
+        args = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+        if not args:
+            return None
+        interp = os.path.basename(args[0])
+    return interp if interp in ("sh", "bash") else None
+
+
+def source_files(r, srcs):
+    seen = set()
+    for fn, url, _ in srcs:
+        if url is not None:
+            continue
+        path = Path(fn) if os.path.isabs(fn) else r.dir / fn
+        if path.is_dir():
+            files = ((child, child.relative_to(andesite.TOP).as_posix())
+                     for child in sorted(path.rglob("*")) if child.is_file())
+        elif path.is_file():
+            label = path.relative_to(andesite.TOP).as_posix() if os.path.isabs(fn) else fn
+            files = [(path, label)]
+        else:
+            continue
+        for script, label in files:
+            if script not in seen:
+                seen.add(script)
+                yield script, label
+
+
+def shell_dependency_error(r, script, interp, known, graph, closures):
+    if "libc" in dep_names(r.vars["provides"]):
+        return None  # the libc package cannot depend on the shell that a usable system gets anyway
+    capability = "sh" if interp == "sh" else "bash"
+    if closure(r.name, graph, closures) & provider_packages(known, capability):
+        return None
+    if interp == "sh":
+        return f"{script}: script runs with /bin/sh but the package has no shell dependency " \
+               "(for example bash provides sh)"
+    return f"{script}: script runs with /bin/bash but the package does not depend on bash"
+
+
+def build_inputs(r):
+    return r.depends + r.makedepends + [x for p in r.subpackages for x in r.sub("depends", p) or []]
+
+
+def in_build_cycle(name, dep, known, recipes):
+    """Only a repeated dependency needs this check. Follow recipe owners as buildall does."""
+    start = known.find(dep) if andesite.DEP_RE.fullmatch(dep) else None
+    if not start or start == name:
+        return False
+    seen, todo = set(), [start]
+    while todo:
+        current = todo.pop()
+        if current == name:
+            return True
+        if current in seen:
+            continue
+        seen.add(current)
+        for d in build_inputs(recipes[current]):
+            if andesite.DEP_RE.fullmatch(d) and (owner := known.find(d)):
+                todo.append(owner)
+    return False
+
+
+def lint(name, known, graph, closures, recipes):
     err, wrn = [], []
     try:
         r = andesite.Recipe(name)
@@ -72,11 +358,19 @@ def lint(name, known):
         err.append(problem)
     if len(r.summary) > 80 or r.summary.endswith("."):
         wrn.append("summary should be under 80 characters and without a full stop")
+    for script, label in source_files(r, srcs):
+        interp = shell_interpreter(script)
+        if interp:
+            problem = shell_dependency_error(r, label, interp, known, graph, closures)
+            if problem:
+                err.append(problem)
     for fn, url, sha in srcs:
         if url is None:
             continue
         if not re.fullmatch(r"(content:)?[0-9a-f]{64}", sha):
             err.append(f"bad sha256 for {fn}")
+        elif sha.removeprefix("content:") == "0" * 64:
+            err.append(f"placeholder sha256 for {fn}; run tools/fetch --hash")
         elif sha.startswith("content:") != andesite.generated(url):
             err.append(f"{fn}: \"content:\" is for archives that GitLab generates (/-/archive/), and they need it; "
                        "see tools/fetch --hash")
@@ -93,14 +387,15 @@ def lint(name, known):
         err.append(f"unknown option {o}")
     if "net" in r.options:
         wrn.append("builds with network access")
-    deps = r.depends + r.makedepends + [x for p in r.subpackages for x in r.sub("depends", p) or []]
+    deps = build_inputs(r)
     for d in deps + r.vars["conflicts"] + r.vars["replaces"] + r.vars["provides"]:
         if not andesite.DEP_RE.fullmatch(d):
             err.append(f"bad dependency syntax {d!r}")
         elif d in deps and known.find(d) is None:
             err.append(f"no recipe satisfies dependency {d}")
     for d in set(r.depends) & set(r.makedepends):
-        wrn.append(f"{d} is in both depends and makedepends")
+        if not in_build_cycle(name, d, known, recipes):
+            wrn.append(f"{d} is in both depends and makedepends")
     for c in r.vars["conffiles"]:
         if not c.startswith("/etc/"):
             err.append(f"conffile {c} is not under /etc")
@@ -126,21 +421,50 @@ def lint(name, known):
     return err, wrn
 
 
+def source_cache_errors(recipes):
+    # Remote sources share build/sources regardless of the recipe they came
+    # from. Identical archives may be shared, but different pinned contents
+    # must not use the same cache file (even within a single recipe).
+    entries = {}
+    for name, recipe in recipes.items():
+        try:
+            sources = recipe.source_list()
+        except andesite.Error:
+            continue  # lint() reports the invalid source list
+        for fn, url, digest in sources:
+            if url is not None:
+                entries.setdefault(fn, set()).add((name, digest))
+    errors = {}
+    for fn, uses in sorted(entries.items()):
+        if len({digest for _, digest in uses}) > 1:
+            names = sorted({name for name, _ in uses})
+            message = (f"source cache file {fn} has different checksums in {', '.join(names)}; "
+                       "give each distinct archive its own name with NAME::URL")
+            for name in names:
+                errors.setdefault(name, []).append(message)
+    return errors
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("name", nargs="*", help="packages (default: all)")
     ap.add_argument("-W", "--no-warnings", action="store_true")
     a = ap.parse_args()
-    known, errors = andesite.PackageNames(), 0
+    known, recipes, errors = andesite.PackageNames(), {}, 0
     for n in andesite.all_recipes():
         try:
             r = andesite.Recipe(n)
         except andesite.Error:
             continue
         known.add_recipe(r)
+        recipes[n] = r
+    graph = runtime_graph(recipes, known)
+    closures = {}
+    cache_errors = source_cache_errors(recipes)
     names = a.name or andesite.all_recipes()
     for n in names:
-        err, wrn = lint(n, known)
+        err, wrn = lint(n, known, graph, closures, recipes)
+        err.extend(cache_errors.get(n, []))
         errors += len(err)
         for e in err:
             print(f"{n}: error: {e}")

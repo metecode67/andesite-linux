@@ -12,7 +12,7 @@ upstream source by the tools in this repository.
 | Init/services   | dinit (dependency based, supervised) |
 | Device manager  | eudev |
 | Package manager | `quarry` (written for Andesite, in C) |
-| Package build   | `tools/mkpkg` (clean, offline chroot per package) |
+| Package build   | `tools/mkpkg` (clean chroot per package, offline except `options=(net)`) |
 | Boot loader     | GRUB, BIOS and UEFI |
 | Desktop         | Andesite Shell on labwc (Wayland), foot and optional sway |
 | Installer       | `andesite-install` |
@@ -21,13 +21,15 @@ upstream source by the tools in this repository.
 
 1. **stage0** (`bootstrap/`): a cross toolchain built with the host compiler,
    in `build/stage0` (sysroot `build/stage0/sysroot`).
-2. **stage1** (`bootstrap/`): a small root in `build/stage1`, cross-compiled
-   with stage0. It has musl, kernel headers, binutils, gcc/g++, make, bash,
-   busybox or real tools, patch, xz, perl and whatever else is needed to compile
-   the first real packages. It is a seed and never ships.
+2. **stage1** (`bootstrap/`): a small root in `build/stage1`, mostly
+   cross-compiled with stage0; a few tools, including Perl, bison, flex,
+   pkgconf and sed, are built inside it with its own compiler. It has musl,
+   kernel headers, binutils, gcc/g++, make, bash, coreutils, findutils, grep,
+   sed, gawk, diffutils, patch, tar, gzip, bzip2, xz, zstd, m4, bison, flex,
+   pkgconf and perl. It is a seed and never ships.
 3. **packages** (`packages/*`): every shipped package is built *natively* in a
    chroot by `tools/mkpkg`. The host compiler never touches a shipped binary.
-   Networking is off during the build.
+   Networking is off during the build unless the recipe declares `options=(net)`.
 4. **images** (`image/`): `quarry --root` assembles a root file system from the
    repository, which becomes the live ISO.
 
@@ -37,15 +39,19 @@ upstream source by the tools in this repository.
 distro.conf            identity, flags
 Makefile               entry point: make bootstrap | packages | iso | test
 bootstrap/             stage0 and stage1
-tools/                 mkpkg, fetch, buildall, mkrepo
+tools/                 mkpkg, fetch, buildall, mkrepo, mksources, lint,
+                       check-releases and lib/andesite.py
 src/quarry/            package manager
 src/installer/         andesite-install
-packages/<name>/       recipe.sh, install.sh, patches, files
-image/                 root file system, initramfs, ISO
+src/shell/             desktop shell, session, apps and system service
+src/splash/            boot splash
+packages/<name>/       recipe.sh, install*.sh, patches, files
+image/                 live-system files, boot loader files, ISO builder and QEMU launcher
+site/                  website
 tests/                 unit tests and QEMU boot tests
 docs/                  handbook
 build/                 all output, git-ignored:
-  sources/ stage0/ stage1/ work/ repo/ logs/ images/ host/
+  sources/ stage0/ stage1/ work/ repo/ logs/ images/ host/ test/ release/
 ```
 
 ## Target file system
@@ -56,26 +62,29 @@ Merged `/usr`: `/bin`, `/sbin`, `/usr/sbin` -> `/usr/bin`; `/lib`, `/lib64`,
 through a symlink. The `andesite-base` package owns the symlinks and top-level
 directories. Configure with `--prefix=/usr --sysconfdir=/etc
 --localstatedir=/var --libdir=/usr/lib --sbindir=/usr/bin`. Kernel modules are in
-`/usr/lib/modules`, services in `/usr/lib/dinit.d` (administrator overrides and
-enabled links in `/etc/dinit.d`). No `.la` files, no info pages directory index.
+`/usr/lib/modules`, services in `/usr/lib/dinit.d` (overrides in `/etc/dinit.d`
+and enabled links under `/etc/dinit.d/*.d`). No `.la` files, no info pages
+directory index.
 
 ## Recipe format
 
-`packages/<name>/recipe.sh` is bash.
+`packages/<name>/recipe.sh` is bash. Here is an annotated example; see also the
+[packaged zlib recipe](../packages/zlib/recipe.sh).
 
 ```sh
 name=zlib
-version=1.3.1
+version=1.4
 release=1
 summary="Compression library"
 url="https://zlib.net/"
 license="Zlib"
-sources=("https://zlib.net/zlib-$version.tar.xz")   # "URL" or "file.tar.gz::URL" to rename; a bare name is a file beside the recipe
-sha256=("38ef96b8dfe510d42707d9c781877914792541133e1870841463bfa73f883e32")  # one per URL source; none for local files
+# Sources: URL, name::URL, a file beside the recipe, or tree::path in this repository.
+sources=("zlib-$version.tar.gz::https://github.com/madler/zlib/archive/refs/tags/v$version.tar.gz")
+sha256=("4331355048e286908260fdbeaa0b8cf75ceaf2907c75855a093a6487c7032aaa")  # one per URL source; none for local or tree:: sources
 depends=(musl)            # needed at run time (and present when building)
 makedepends=()            # needed only to build; the base toolchain is implicit
 provides=() conflicts=() replaces=()
-conffiles=(/etc/foo.conf) # kept on upgrade if the administrator changed them
+conffiles=()              # installed /etc files whose local edits survive upgrades; zlib has none
 options=()                # nostrip, noparallel, nocheck, net (last resort)
 
 prepare() { :; }          # optional; *.patch files beside the recipe are already applied with -p1, in order
@@ -84,23 +93,28 @@ check()   { make test; }  # optional; run only with mkpkg --check
 package() { make DESTDIR="$PKG" install; }
 ```
 
-Variables available: `$SRC` (extraction directory; functions start inside the
-single top-level directory of the first archive, or in `$SRC`), `$PKG`
-(destination), `$RECIPE` (recipe directory, read-only), `$JOBS`, `$TARGET`, plus
-exported `CFLAGS CXXFLAGS LDFLAGS MAKEFLAGS SOURCE_DATE_EPOCH`. Functions run
-under `set -e`. mkpkg strips binaries, drops `.la` files, compresses man pages
-and records SONAMEs.
+Variables available: `$SRC` (extraction directory; functions start in the
+single top-level directory of the first archive or `tree::` directory source,
+or in `$SRC`), `$PKG` (destination), `$RECIPE` (recipe directory, read-only),
+`$JOBS`, `$TARGET`, plus exported `CFLAGS CXXFLAGS LDFLAGS MAKEFLAGS
+SOURCE_DATE_EPOCH`. `/build/meta/distro.conf` is sourced in the build shell.
+Functions run under `set -e`. mkpkg strips binaries, drops `.la` files,
+compresses man pages and records SONAMEs.
 
 **Subpackages.** `subpackages=(gcc-libs)` plus a function
 `package_gcc_libs()` (dashes become underscores) which runs after `package()`
 and moves files from `$PKG` to `$SUBPKG`. Optional overrides:
 `summary_gcc_libs`, `depends_gcc_libs`, `provides_gcc_libs`,
-`conffiles_gcc_libs`. Headers and static libraries stay in the main package;
-split only for a real reason, mostly size.
+`conflicts_gcc_libs`, `replaces_gcc_libs`, `conffiles_gcc_libs`. Keep headers
+and static libraries in the main package; split only for a real reason, mostly
+size.
 
-**install.sh** (optional) may define `post_install`, `post_upgrade <old
-version>`, `pre_remove`, `post_remove`. POSIX sh. They run chrooted in the
-target root, and must work when installing to an image, with no running services.
+**install.sh** or **install-<subpackage>.sh** (optional) may define
+`post_install`, `post_upgrade <old version>`, `pre_remove` and `post_remove`.
+They are POSIX sh and run under `/bin/sh` in the target root. `post_install` and
+`post_upgrade` are queued and run after all packages in the operation are in
+place; `pre_remove` runs before a package's files are removed and `post_remove`
+after. They must work when installing to an image, with no running services.
 
 **Metapackages** have no sources and only `depends`: `base`, `base-devel`,
 `desktop`.
@@ -109,6 +123,8 @@ target root, and must work when installing to an image, with no running services
 
 `<name>-<version>-<release>.<arch>.qpk`: a zstd-compressed tar whose first
 members are `.PKGINFO` (`key = value`, repeated keys for lists), `.FILES`
-(manifest with type, mode, sha256, path) and `.INSTALL`. The repository is a
-directory of packages with an index `andesite.db` and a detached Ed25519 signature
-`andesite.db.sig`; the index carries the sha256 of every package.
+(tab-separated manifest: type `d`, `f` or `l`, mode, size, sha256, path, and
+target for symbolic links) and, when the package has an install script,
+`.INSTALL`. The repository is a directory of packages with an index
+`andesite.db` and a detached Ed25519 signature `andesite.db.sig`; the index
+carries the sha256 of every package.

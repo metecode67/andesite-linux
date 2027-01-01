@@ -1,6 +1,6 @@
 name=x11-locale
 version=1.8.13
-release=1
+release=2
 summary="Compose tables: dead keys and the Compose key for programs that use libxkbcommon"
 url="https://www.x.org/"
 license="MIT"
@@ -14,7 +14,11 @@ pre() { cpp -undef -traditional "$1" | sed -E '/^# +[0-9]+ .*$/d; /^XCOMM/!b; s/
 build() {
 	cd nls
 	local f
-	for f in *.UTF-8/Compose.pre; do pre "$f" > "${f%.pre}"; done
+	# Upstream's cpp rules substitute X11_LOCALEDATADIR. Compose's %S
+	# expands to the actual system data directory, even under XLOCALEDIR.
+	for f in *.UTF-8/Compose.pre; do
+		pre "$f" | sed 's|X11_LOCALEDATADIR/|%S/|g' > "${f%.pre}"
+	done
 	for f in compose.dir locale.alias; do
 		pre "$f.pre" > "$f.1"
 		sed -e '/^[^#][^	 ]*:/s/://' -e '/^[^#].*[	 ].*:/d' "$f.1" > "$f.2"

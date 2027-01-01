@@ -1,12 +1,12 @@
 name=dbus
 version=1.16.6
-release=1
+release=4
 summary="Message bus for desktop and system services"
 url="https://www.freedesktop.org/wiki/Software/dbus/"
 license="AFL-2.1 OR GPL-2.0-or-later"
 sources=("https://dbus.freedesktop.org/releases/dbus/dbus-$version.tar.xz")
 sha256=("b22886548ec21a2a8347b47f32f0b97ec911c4cac86c421dc1e9ac52ed4d354a")
-depends=(musl expat andesite-base)
+depends=(musl expat andesite-base bash coreutils grep sed)
 conffiles=(/etc/dbus-1/session.conf /etc/dbus-1/system.conf)
 makedepends=(meson ninja pkgconf)
 
@@ -25,5 +25,6 @@ package() {
 	# Run-time directories come from tmpfiles.d.
 	find "$PKG/run" "$PKG/var/run" -delete 2>/dev/null || :
 	install -Dm 644 "$RECIPE/dbus" "$PKG/usr/lib/dinit.d/dbus"
+	install -Dm 644 "$RECIPE/dbus-machine-id" "$PKG/usr/lib/dinit.d/dbus-machine-id"
 	install -Dm 644 "$RECIPE/dbus.tmpfiles" "$PKG/usr/lib/tmpfiles.d/dbus.conf"
 }

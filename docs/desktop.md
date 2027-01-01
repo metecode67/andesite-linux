@@ -2,13 +2,36 @@
 
 The package `desktop` installs the Andesite desktop: floating windows (the
 compositor labwc), one shell for everything around them, and apps that share its
-look, settings and permissions. It is Wayland only; there is no X server.
+look, settings and permissions. It runs on Wayland. The compositor supports
+Xwayland for X11 applications, but the X server is not part of the default
+installation; it comes separately with [optional programs from other
+distributions](foreign.md) that need it.
 How the parts work together is described in [shell.md](shell.md).
 
-    quarry install desktop
+The installer's *desktop* profile already includes the graphical login. If you
+installed a text-mode system, the standard text image alone does not contain
+the desktop packages.
 
-The login screen starts it. From a text console, `andesite-session` does; its log
-is `~/.local/state/andesite/session.log`.
+If your text installation has only a root account, first create a regular
+login account with a password and membership in the desktop device groups
+`video`, `audio`, `render` and `seat`, as the installer does. The graphical
+login does not offer root as a user; installing the greeter later does not
+start the first-start account assistant.
+
+With a [repository](quarry.md#repositories) that supplies the desktop packages,
+install the desktop **with a graphical login** as an administrator (omit `doas`
+if already logged in as root):
+
+```sh
+doas quarry install desktop andesite-greeter
+```
+
+The `andesite-greeter` package enables the login screen for the next boot.
+Save your work and reboot without the `text` kernel option to use it.
+
+If you prefer to keep a text login, install just `desktop`. After rebooting,
+log in on a local text console and run `andesite-session` as your regular user,
+not with `doas`. Its log is `~/.local/state/andesite/session.log` by default.
 
 ## Two styles
 
@@ -23,8 +46,9 @@ switches between them at any time, with everything open:
   round window buttons on the left. It has greys and a wallpaper of its own.
 
 Dark mode, the accent and everything else in Settings work the same in both.
-**Settings > Taskbar and dock** has the size of the dock, whether its icons grow
-under the pointer, and hiding.
+**Settings > Taskbar and dock** has icon alignment in the taskbar style, hiding
+in both styles, size and magnification for the dock, the battery percentage, the
+clock format and the number of workspaces.
 
 An app keeps its own menus in its window: the menu bar has what can be done with
 any app, such as hiding or quitting it. `gsettings set org.andesite.desktop
@@ -39,19 +63,26 @@ Super is the key with the Windows or Command logo.
 | Super | Start: type to find apps, settings, files, software, or to calculate |
 | Super+A, Super+N | Quick settings, notifications and calendar |
 | Super+E, Super+I, Super+B, Super+T | Files, Settings, browser, terminal |
-| Super+R | Run a command |
-| Alt+Tab | Switch windows |
+| Super+Return, Ctrl+Alt+T | Terminal |
+| Super+R, Alt+F2 | Run a command |
+| Alt+F1 | Start |
+| Alt+Tab, Super+Tab | Next window; Alt+Shift+Tab selects the previous one |
+| Alt+Space | Open the window menu (minimize, maximize, change workspace or close) |
 | Super+Left, Right | Snap to half the screen; with Shift, move to the next display |
 | Super+Shift+Up, Down | Snap to the top or bottom half |
-| Super+Up, Down | Maximize, minimize |
+| Super+Up | Toggle maximize |
+| Super+Down | Minimize the window |
 | Super+D | Show the desktop |
 | Super+Ctrl+Left, Right | Previous or next workspace; with Shift, take the window along |
-| Super+1 ... 9 | Workspace; with Shift, move the window there |
-| Super+F, Alt+F4 | Full screen, close |
+| Super+1 ... 9 | Go to an existing workspace (four by default); with Shift, send the window there without switching to it |
+| Super+Space | Switch keyboard layouts when more than one is configured |
+| Super+F | Toggle full screen |
+| Alt+F4, Super+Q | Close the window |
 | Super+left button, right button | Move or resize a window with the mouse |
-| Print, Super+Shift+S, Alt+Print | Screenshot of the screen, an area, the window |
+| Print, Super+Shift+S (or Shift+Print), Alt+Print | Screenshot of the screen, an area, the window |
 | Ctrl+Shift+Esc | System monitor |
-| Super+L, Ctrl+Alt+Delete | Lock, power menu |
+| Super+L | Lock the screen |
+| Ctrl+Alt+Delete, Super+Shift+E | Power menu |
 | Super+Alt+S | Turn the [screen reader](accessibility.md) on or off, also on the login and lock screens |
 
 With the dock there are also:
@@ -59,8 +90,9 @@ With the dock there are also:
 | Keys | Action |
 |------|--------|
 | Super | All apps |
-| Super+Space | The search field, when only one keyboard layout is set (it switches between several) |
-| Super+W, Super+M, Super+H | Close, minimize |
+| Super+Space | Open the search field when only one keyboard layout is set |
+| Super+W | Close the window |
+| Super+M, Super+H | Minimize the window |
 | Super+comma | Settings |
 
 Screenshots go to `~/Pictures/Screenshots` and to the clipboard.
@@ -91,6 +123,60 @@ When another program changes an open file, **Reload** reads the new version
 from disk. If you have edits, the editor asks before replacing them. Cancel
 to keep working, or use Ctrl+Shift+S to save a separate copy. A failed reload
 leaves the open document and its undo history in place.
+
+### Comparing responsiveness
+
+Compare two Andesite builds on **each** computer, old or new, before comparing
+results across machines. Record the release/ISO or source commit, live or
+installed session, CPU, GPU, RAM, storage type, display resolution and refresh
+rate, desktop style, AC or battery power, and the Power mode in Settings (if
+shown). Keep these and the workload the same for both runs. Do not change
+renderer or CPU policy settings, disable security features or thermal limits,
+or compare a VM with a physical computer as if they were the same hardware.
+Power mode, when shown, requests a firmware or CPU energy preference; it does
+not specify a fixed clock speed.
+
+These are interactive tests, not GPU utilization or frame-latency measurements.
+System Monitor shows total CPU usage and per-thread bars: one busy thread can
+be a bottleneck without a high total. Low idle CPU usage is normal.
+
+Use a non-personal test file. This creates a new private temporary directory
+and a repeatable 100,000-line, 3.4 MB text file before timing anything:
+
+```sh
+bench=$(mktemp -d) &&
+    LC_ALL=C awk 'BEGIN {
+        for (i=1; i<=100000; i++) printf "Andesite desktop test line %06d\n", i
+    }' > "$bench/lines.txt" &&
+    printf '%s\n' "$bench/lines.txt"
+```
+
+1. After a fresh login and creating the fixture, close other apps and allow two
+   minutes to settle. Open System Monitor (Ctrl+Shift+Esc), select Resources
+   and observe Processor and Memory for one minute. Record typical and peak
+   values, plus swap use, CPU speed and temperature when shown. Keep Resources
+   visible during both sets of timed trials, or close it for both if there is
+   too little room on the screen (report only idle resource readings then).
+2. Open Text Editor and use Open to choose the printed path. Time from the Open
+   confirmation to the document being displayed and responsive. Keep the first
+   open after login separate; close the document and repeat five times for warm
+   runs. Report the median and slowest of those five, and any visible stalls.
+3. Repeat the five warm runs with a non-sensitive local video playing in the
+   native media player (mpv). Use a clip long enough to cover each trial and
+   restart it before the next one. Keep the same clip, window size and player
+   options. Switch between editor and player with Alt+Tab ten times after each
+   open; note visible pauses, playback interruptions, and resource readings
+   if the monitor is visible.
+   Compare the warm loaded results with the warm results without playback.
+   Skip this part if you have no comparable local clip.
+
+Use the same timing method (a stopwatch is enough for delays large enough to
+measure with it). Report the actual elapsed times, not estimated frame rates.
+Repeat after a fresh login to account for variation, and stop if there are
+overheating symptoms or hardware warnings. Report actual results,
+including failures, in a
+[hardware report](https://github.com/metecode67/andesite-linux/issues/new?template=hardware-report.md).
+Do not include personal files or unreviewed logs.
 
 ## Web browser
 
@@ -132,6 +218,82 @@ r300), NVIDIA (nouveau) and virtual cards (virgl, svga), and llvmpipe, which
 draws on the processor. `eglinfo -B` from the package `mesa-demos` tells which one is
 in use. Programs that use Vulkan pull in `vulkan-loader` and with it `mesa-vulkan`
 (Intel, AMD, virtual cards and the processor; there is no Vulkan for NVIDIA).
+
+### Checking graphics performance
+
+A working picture alone does not tell whether a GPU is doing the drawing. From
+a terminal in the desktop session, as your normal user, run:
+
+```sh
+timeout 15s /usr/lib/andesite/gpu-check
+printf 'GPU probe exit: %s\n' "$?"
+eglinfo -B  # optional: from mesa-demos, if already available
+```
+
+A probe exit of 0 means that at least one render node made a usable OpenGL ES
+context without a recognized software renderer. Exit 1 means the probe did not
+find one; 124 means it timed out. Other failures are worth noting, too. If
+`eglinfo` is available, record its EGL driver and renderer names (including
+the platform). Names such as llvmpipe indicate CPU rendering. Neither a render
+node nor a successful probe measures utilization, frame time or the particular
+GPU a program will choose on a computer with more than one. A QEMU boot using
+virtual graphics or the safe, non-accelerated menu entry checks the fallback,
+not physical GPU performance.
+
+If the optional `vulkan-tools` package is already installed, run
+`timeout 15s vulkaninfo --summary` as your normal user in the active desktop
+session. Note each device's `deviceName`, `deviceType`, `apiVersion` and driver
+name/version where reported, not the device or driver UUIDs. A
+`PHYSICAL_DEVICE_TYPE_CPU` device, such as Mesa's lavapipe, uses the processor.
+An enumerated hardware device does not establish which GPU an application uses
+or whether it can present frames. A failed or timed-out Vulkan query does not
+rule out working OpenGL acceleration. For performance, record the application's
+own selected device and frame times; do not force a device just for the report.
+
+If the optional `vainfo` package is already installed, run
+`timeout 15s vainfo --display wayland` as your normal user in the active
+desktop session. It reports the initialized VA-API driver's version and
+advertised video profiles and entrypoints. `vainfo` is a diagnostic, not a
+driver; these capabilities do not prove that mpv uses them. A failed or
+timed-out query describes this session's display/driver path, not every
+capability of the GPU. Record the result without forcing a driver or changing
+permissions.
+
+For video, mpv is already included in the desktop. If you have a local,
+non-sensitive video clip at least one minute long, compare software decoding
+with automatically selected hardware decoding. Use Bash in the terminal:
+
+```sh
+clip='/path/to/your/local-video.mp4'
+for mode in no auto; do
+    printf '\nRequested decoder: %s\n' "$mode"
+    time mpv --no-config --hwdec="$mode" --framedrop=vo --length=60 \
+        --term-status-msg='hwdec=${hwdec-current} output-drops=${frame-drop-count}' \
+        "$clip"
+done
+```
+
+The status line reports the decoder actually in use (`no` is software) and
+frames dropped by mpv's video output. Note the final counters and the user and
+system CPU times printed by Bash. The requested hardware mode may fall back
+to software: support depends on the actual GPU, driver and video codec, not
+just OpenGL acceleration. This comparison measures playback, not the peak
+throughput or power consumption of the entire computer.
+
+Run the same clip at the same window size or full-screen resolution at least
+three times per mode; alternate which mode goes first, keeping the power mode,
+display refresh rate, background work and cooling conditions as similar as
+possible. Compare the typical CPU time and dropped frames, not just a single
+run. A useful desktop should have low idle work and use available resources when
+a workload needs them; constant 100% CPU or GPU use is not itself a speed goal.
+
+In a hardware report, include the ISO or commit, CPU/GPU, memory, live or
+installed session, renderer, display mode, and video codec/resolution if tested.
+Mark acceleration separately from basic display success. By default the live
+system does not include the dedicated NVIDIA firmware in its running filesystem
+(the installer can use it if available in the medium's repository), so results can differ
+after installation. Do not install or change firmware just for a report. Do not
+include private paths, video data or unredacted logs.
 
 ## Sound
 

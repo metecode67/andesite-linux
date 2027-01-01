@@ -48,17 +48,17 @@ static void update_address(BrowserWindow *self)
     if (web && !secure) gtk_widget_add_css_class(self->entry, "insecure");
     else gtk_widget_remove_css_class(self->entry, "insecure");
 
-    gboolean loading = !start && webkit_web_view_is_loading(v);
+    gboolean loading = v && !start && webkit_web_view_is_loading(v);
     gtk_button_set_icon_name(GTK_BUTTON(self->reload), loading ? "process-stop-symbolic" : "view-refresh-symbolic");
     gtk_widget_set_tooltip_text(self->reload, loading ? "Stop" : "Reload");
     gtk_widget_set_sensitive(self->reload, !start);
-    gtk_widget_set_sensitive(self->back, webkit_web_view_can_go_back(v));
-    gtk_widget_set_sensitive(self->forward, webkit_web_view_can_go_forward(v));
+    gtk_widget_set_sensitive(self->back, v && webkit_web_view_can_go_back(v));
+    gtk_widget_set_sensitive(self->forward, v && webkit_web_view_can_go_forward(v));
     gboolean marked = web && store_is_bookmark(uri);
     gtk_button_set_icon_name(GTK_BUTTON(self->star), marked ? "starred-symbolic" : "non-starred-symbolic");
     gtk_widget_set_tooltip_text(self->star, marked ? "Remove bookmark" : "Add bookmark");
     gtk_widget_set_visible(self->star, web);
-    double zoom = webkit_web_view_get_zoom_level(v);
+    double zoom = v ? webkit_web_view_get_zoom_level(v) : 1;
     g_autofree char *percent = g_strdup_printf("%.0f%%", zoom * 100);
     gtk_button_set_label(GTK_BUTTON(self->zoom), percent);
     gtk_widget_set_visible(self->zoom, !start && ABS(zoom - 1) > 0.01);
@@ -73,13 +73,14 @@ static void on_tab_changed(BrowserTab *tab, BrowserWindow *self)
         return;
     AdwTabPage *page = adw_tab_view_get_page(self->tabs, GTK_WIDGET(tab));
     WebKitWebView *v = browser_tab_view(tab);
+    gboolean start = browser_tab_is_start(tab);
     g_autofree char *title = browser_tab_title(tab), *tip = g_markup_escape_text(browser_tab_uri(tab), -1);
     adw_tab_page_set_title(page, title);
     adw_tab_page_set_tooltip(page, tip);
-    adw_tab_page_set_loading(page, !browser_tab_is_start(tab) && webkit_web_view_is_loading(v));
-    GdkTexture *favicon = browser_tab_is_start(tab) ? NULL : webkit_web_view_get_favicon(v);
+    adw_tab_page_set_loading(page, v && !start && webkit_web_view_is_loading(v));
+    GdkTexture *favicon = v && !start ? webkit_web_view_get_favicon(v) : NULL;
     adw_tab_page_set_icon(page, favicon ? G_ICON(favicon) : NULL);
-    gboolean muted = webkit_web_view_get_is_muted(v), sound = webkit_web_view_is_playing_audio(v);
+    gboolean muted = v && webkit_web_view_get_is_muted(v), sound = v && webkit_web_view_is_playing_audio(v);
     g_autoptr(GIcon) speaker = muted || sound ? g_themed_icon_new(muted ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic") : NULL;
     adw_tab_page_set_indicator_icon(page, speaker);
     adw_tab_page_set_indicator_activatable(page, speaker != NULL);
@@ -97,7 +98,8 @@ static void on_selected(AdwTabView *v, GParamSpec *spec, BrowserWindow *self)
 static void on_indicator(AdwTabView *v, AdwTabPage *page, BrowserWindow *self)
 {
     WebKitWebView *w = browser_tab_view(BROWSER_TAB(adw_tab_page_get_child(page)));
-    webkit_web_view_set_is_muted(w, !webkit_web_view_get_is_muted(w));
+    if (w)
+        webkit_web_view_set_is_muted(w, !webkit_web_view_get_is_muted(w));
 }
 
 /* --- Tabs ----------------------------------------------------------------- */
@@ -139,9 +141,15 @@ BrowserTab *browser_window_open(BrowserWindow *self, const char *uri, gboolean s
         tab = browser_window_add(self, browser_tab_new(self->private, NULL), select, FALSE);
     if (uri) {
         browser_tab_open(tab, uri);
-        if (tab == front(self))
-            gtk_widget_grab_focus(GTK_WIDGET(browser_tab_view(tab)));
+        if (tab == front(self)) {
+            WebKitWebView *view = browser_tab_view(tab);
+            if (view)
+                gtk_widget_grab_focus(GTK_WIDGET(view));
+            else
+                gtk_widget_grab_focus(self->entry);
+        }
     } else {
+        browser_tab_open(tab, "");
         gtk_widget_grab_focus(self->entry);
     }
     return tab;
@@ -220,8 +228,9 @@ static void go(BrowserWindow *self, const char *uri)
     hide_suggestions(self);
     browser_window_go(self, uri);
     BrowserTab *tab = front(self);
-    if (tab)
-        gtk_widget_grab_focus(GTK_WIDGET(browser_tab_view(tab)));
+    WebKitWebView *view = tab ? browser_tab_view(tab) : NULL;
+    if (view)
+        gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
 static void on_activate(GtkEntry *e, BrowserWindow *self)
@@ -421,7 +430,8 @@ static void show_info(BrowserWindow *self)
     static const struct { const char *key, *title; } permissions[] = { { "camera", "Camera" }, { "microphone", "Microphone" },
         { "location", "Location" }, { "notifications", "Notifications" }, { "clipboard", "Clipboard" }, { "screen", "Screen sharing" } };
     BrowserTab *tab = front(self);
-    if (!tab || browser_tab_is_start(tab))
+    WebKitWebView *view = tab ? browser_tab_view(tab) : NULL;
+    if (!tab || !view || browser_tab_is_start(tab))
         return;
     const char *uri = browser_tab_uri(tab);
     g_autofree char *origin = origin_of(uri), *site = address_for_display(origin ? origin : uri);
@@ -435,7 +445,7 @@ static void show_info(BrowserWindow *self)
     adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), safe);
     GTlsCertificate *certificate = NULL;
     GTlsCertificateFlags flags = 0;
-    if (webkit_web_view_get_tls_info(browser_tab_view(tab), &certificate, &flags) && certificate) {
+    if (webkit_web_view_get_tls_info(view, &certificate, &flags) && certificate) {
         g_autofree char *issuer = g_tls_certificate_get_issuer_name(certificate), *subject = g_tls_certificate_get_subject_name(certificate);
         g_autofree char *by = name_of(issuer), *to = name_of(subject);
         g_autoptr(GDateTime) until = g_tls_certificate_get_not_valid_after(certificate);
@@ -493,10 +503,11 @@ static void on_icon(GtkEntry *e, GtkEntryIconPosition where, BrowserWindow *self
 static void set_zoom(BrowserWindow *self, double level)
 {
     BrowserTab *tab = front(self);
-    if (!tab || browser_tab_is_start(tab))
+    WebKitWebView *view = tab ? browser_tab_view(tab) : NULL;
+    if (!tab || !view || browser_tab_is_start(tab))
         return;
     level = CLAMP(level, 0.3, 5);
-    webkit_web_view_set_zoom_level(browser_tab_view(tab), level);
+    webkit_web_view_set_zoom_level(view, level);
     if (!browser_tab_is_private(tab)) {
         char text[G_ASCII_DTOSTR_BUF_SIZE];
         g_autofree char *origin = origin_of(browser_tab_uri(tab));
@@ -546,16 +557,19 @@ static void on_action(GSimpleAction *action, GVariant *param, gpointer data)
             adw_tab_view_set_selected_page(self->tabs, adw_tab_view_get_nth_page(self->tabs, n == 9 ? count - 1 : n - 1));
     } else if (!tab) return;
     else if (g_str_equal(name, "close-tab")) adw_tab_view_close_page(self->tabs, adw_tab_view_get_selected_page(self->tabs));
-    else if (g_str_equal(name, "back")) webkit_web_view_go_back(v);
-    else if (g_str_equal(name, "forward")) webkit_web_view_go_forward(v);
+    else if (g_str_equal(name, "back")) { if (v) webkit_web_view_go_back(v); }
+    else if (g_str_equal(name, "forward")) { if (v) webkit_web_view_go_forward(v); }
     else if (g_str_equal(name, "reload")) {
-        if (webkit_web_view_is_loading(v)) webkit_web_view_stop_loading(v);
+        if (!v) {
+            g_autofree char *uri = g_strdup(browser_tab_uri(tab));
+            if (*uri) browser_tab_open(tab, uri);
+        } else if (webkit_web_view_is_loading(v)) webkit_web_view_stop_loading(v);
         else if (webkit_web_view_get_uri(v) && g_str_equal(webkit_web_view_get_uri(v), browser_tab_uri(tab))) webkit_web_view_reload(v);
         else {
             g_autofree char *uri = g_strdup(browser_tab_uri(tab));
             browser_tab_open(tab, uri);
         }
-    } else if (g_str_equal(name, "reload-all")) webkit_web_view_reload_bypass_cache(v);
+    } else if (g_str_equal(name, "reload-all")) { if (v) webkit_web_view_reload_bypass_cache(v); }
     else if (g_str_equal(name, "bookmark")) {
         const char *uri = browser_tab_uri(tab);
         if (g_str_has_prefix(uri, "http")) {
@@ -566,13 +580,13 @@ static void on_action(GSimpleAction *action, GVariant *param, gpointer data)
             andesite_toast(GTK_WIDGET(tab), on ? "Bookmark added" : "Bookmark removed");
         }
     } else if (g_str_equal(name, "find")) browser_tab_show_find(tab);
-    else if (g_str_equal(name, "zoom-in")) set_zoom(self, zoom_step(webkit_web_view_get_zoom_level(v), 1));
-    else if (g_str_equal(name, "zoom-out")) set_zoom(self, zoom_step(webkit_web_view_get_zoom_level(v), -1));
+    else if (g_str_equal(name, "zoom-in")) set_zoom(self, zoom_step(v ? webkit_web_view_get_zoom_level(v) : 1, 1));
+    else if (g_str_equal(name, "zoom-out")) set_zoom(self, zoom_step(v ? webkit_web_view_get_zoom_level(v) : 1, -1));
     else if (g_str_equal(name, "zoom-reset")) set_zoom(self, 1);
-    else if (g_str_equal(name, "print")) {
+    else if (g_str_equal(name, "print") && v) {
         g_autoptr(WebKitPrintOperation) p = webkit_print_operation_new(v);
         webkit_print_operation_run_dialog(p, GTK_WINDOW(self));
-    } else if (g_str_equal(name, "inspect")) webkit_web_inspector_show(webkit_web_view_get_inspector(v));
+    } else if (g_str_equal(name, "inspect") && v) webkit_web_inspector_show(webkit_web_view_get_inspector(v));
 }
 
 static gboolean on_window_close(GtkWindow *w, gpointer data)

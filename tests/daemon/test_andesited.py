@@ -5,8 +5,11 @@ usage: test_andesited.py [unittest arguments]     (as root)
 ANDESITED  the daemon, QUARRY  the package manager
 """
 import crypt_compat
+from fixture_diagnostics import creation_diagnostics, wrap_creation_helper
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -71,6 +74,10 @@ class Client:
         iface, _, m = method.rpartition(".")
         r = self._do("call", path, iface, m, f"({sig})" if sig else "", args)
         return r[0] if len(r) == 1 else r
+
+    def batch(self, method, sig, *rows):
+        iface, _, m = method.rpartition(".")
+        return self._do("batch", iface, m, f"({sig})", rows)
 
     def get(self, prop, path=None):
         iface, _, p = prop.rpartition(".")
@@ -296,11 +303,17 @@ class Permissions(Base):
         self.denied("AuthFailed", self.anna, "Auth.UnlockFor", "sss", self.anna.name, "anna", "secret" * 200)
 
     def test_guessing_is_slow(self):
-        start = time.time()
-        for _ in range(3):
+        start = time.monotonic()
+        for _ in range(2):
             self.denied("AuthFailed", self.ben, "Auth.UnlockFor", "sss", self.ben.name, "anna", "guess")
-        self.assertGreater(time.time() - start, 2.9)
-        self.assertIn("Too many", self.denied("Busy", self.ben, "Auth.UnlockFor", "sss", self.ben.name, "anna", "secret"))
+        # A failed reply is deliberately delayed. Queue the final pair in order
+        # rather than requiring this client to wake up before the cooldown expires.
+        failed, busy = self.ben.batch("Auth.UnlockFor", "sss", (self.ben.name, "anna", "guess"),
+                                     (self.ben.name, "anna", "secret"))
+        self.assertEqual(failed[:2], ["error", "AuthFailed"], failed)
+        self.assertEqual(busy[:2], ["error", "Busy"], busy)
+        self.assertIn("Too many", busy[2])
+        self.assertGreater(time.monotonic() - start, 2.9)
         self.unlock(self.anna)  # Ben cannot lock Anna out
         log = (self.t / "log").read_text()
         self.assertNotIn("guess", log)
@@ -308,34 +321,15 @@ class Permissions(Base):
 
     def test_guessing_at_once(self):
         """Guesses that arrive together are counted one after the other."""
-        r = self.many(BEN, 20, "Auth", "CheckPassword", "guess")
-        self.assertEqual((r.count("False"), sum("Busy" in x for x in r)), (3, 17))
+        r = self.ben.batch("Auth.CheckPassword", "s", *[("guess",)] * 20)
+        self.assertEqual((r.count(["ok", [False]]), sum(x[:2] == ["error", "Busy"] for x in r)), (3, 17))
         self.assertTrue(self.anna.call("Auth.CheckPassword", "s", "secret"))
-
-    def many(self, uid, n, iface, method, arg):
-        """Send the same call n times without waiting: the answers."""
-        r = subprocess.run(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", PY, "-Ic", """
-import sys, gi
-from gi.repository import Gio, GLib
-address, n, iface, method, arg = sys.argv[1:]
-b = Gio.DBusConnection.new_for_address_sync(address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
-loop, left = GLib.MainLoop(), [int(n)]
-def done(c, r):
-    try: print(*c.call_finish(r).unpack())
-    except GLib.Error as e: print(e.message)
-    left[0] -= 1
-    left[0] or loop.quit()
-for i in range(int(n)):
-    b.call("org.andesite.System1", "/org/andesite/System1", "org.andesite.System1." + iface, method, GLib.Variant("(s)", (arg,)), None, 0, 30000, None, done)
-loop.run()
-""", self.address, str(n), iface, method, arg], capture_output=True, text=True, check=True)
-        return r.stdout.splitlines()
 
     def test_flood(self):
         """One user cannot start programs without end, and does not get in the way of another."""
         self.fake("quarry", "sleep 2")
-        r = self.many(BEN, 120, "Packages", "OwnerOf", "/x")
-        self.assertEqual(sum("Error.Busy" in x for x in r), 120 - 64)
+        r = self.ben.batch("Packages.OwnerOf", "s", *[("/x",)] * 120)
+        self.assertEqual(sum(x[:2] == ["error", "Busy"] for x in r), 120 - 64)
         self.anna.call("Users.ListUsers")
         self.ben.call("Users.ListUsers")
 
@@ -375,11 +369,16 @@ class Live(Base):
 class FirstStart(Base):
     first_start = True
 
+    def prepare(self):
+        self.creation_markers = self.t / "creation-markers"
+        wrap_creation_helper(self.bin / "useradd", self.root, self.creation_markers)
+
     def test_setup_assistant(self):
         g = self.client(96)
         g.call("Host.SetHostname", "s", "newpc")
         g.call("Time.SetTimezone", "s", "Europe/Berlin")
-        g.call("Users.CreateUser", "ssbs", "eve", "Eve", True, "pw")
+        with creation_diagnostics(self.root, "eve", self.creation_markers):
+            g.call("Users.CreateUser", "ssbs", "eve", "Eve", True, "pw")
         self.denied("AuthRequired", g, "Users.DeleteUser", "sb", "anna", True)
         self.denied("AuthRequired", g, "Packages.Remove", "as", ["a"])
         self.denied("AuthRequired", self.ben, "Host.SetHostname", "s", "x")
@@ -451,9 +450,59 @@ class Users(Base):
         self.assertEqual((a["full_name"], a["uid"], a["admin"], a["has_password"], a["autologin"]), ("Anna Berg", 1000, True, True, False))
         self.assertFalse(self.user("nopw")["has_password"])
 
+    def test_create_rejects_group_only_name(self):
+        self.unlock(self.anna)
+        name = "andesiteqa"
+        self.put("etc/group", self.read("etc/group") + f"{name}:x:2000:\n")
+        self.put("etc/gshadow", self.read("etc/gshadow") + f"{name}:!::\n", 0o600)
+        dbs = [self.root / "etc" / db for db in ("passwd", "shadow", "group", "gshadow")]
+        before = [db.read_bytes() for db in dbs]
+        defs = self.read("etc/login.defs")
+        for policy in ("yes", "no"):
+            with self.subTest(USERGROUPS_ENAB=policy):
+                self.put("etc/login.defs", defs.replace("USERGROUPS_ENAB yes", f"USERGROUPS_ENAB {policy}"))
+                self.denied("InvalidArgument", self.anna, "Users.CreateUser", "ssbs", name, "", False, "x")
+                self.assertEqual([db.read_bytes() for db in dbs], before)
+                self.assertFalse((self.root / "home" / name).exists())
+
+    def test_create_reserves_pending_name(self):
+        self.unlock(self.anna)
+        other = self.client(ANNA)
+        self.unlock(other)
+        (self.bin / "useradd").unlink()
+        waiting, release = self.t / "child-started", self.t / "release-child"
+        os.mkfifo(release)
+        self.fake("useradd", f"if mkdir '{waiting}' 2>/dev/null; then read -r go < '{release}'; fi\nexit 1")
+        call = ("Users.CreateUser", "ssbs", "carl", "", False, "x")
+        with release.open("r+b", buffering=0) as gate, ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.denied, "Failed", self.anna, *call)
+            try:
+                self.wait(waiting.is_dir)
+                self.denied("Busy", other, *call)
+            finally:
+                gate.write(b"go\n")
+            pending.result()
+        # The failed child releases the reservation; a retry may reach the helper.
+        self.denied("Failed", other, *call)
+        self.assertEqual(sum(cmd.startswith("useradd ") for cmd in self.ran()), 2)
+
+    def test_create_needs_readable_group_database(self):
+        self.unlock(self.anna)
+        (self.root / "etc/group").unlink()
+        (self.bin / "useradd").unlink()
+        self.fake("useradd", "exit 1")
+        before = self.read("etc/passwd")
+        self.denied("Failed", self.anna, "Users.CreateUser", "ssbs", "carl", "", False, "x")
+        self.assertEqual(self.read("etc/passwd"), before)
+        self.assertFalse((self.root / "home/carl").exists())
+        self.assertFalse(any(cmd.startswith("useradd ") for cmd in self.ran()))
+
     def test_create_and_delete(self):
         self.unlock(self.anna)
         self.anna.call("Users.CreateUser", "ssbs", "carl", "Carl Größe", True, "p:a ss$'\"\\")
+        gid = next(row.split(":")[3] for row in self.read("etc/passwd").splitlines() if row.startswith("carl:"))
+        private_group = next(row for row in self.read("etc/group").splitlines() if row.startswith("carl:"))
+        self.assertEqual(gid, private_group.split(":")[2])
         c = self.user("carl")
         self.assertEqual((c["full_name"], c["admin"], c["has_password"]), ("Carl Größe", True, True))
         self.assertTrue((self.root / "home/carl").is_dir())
@@ -612,6 +661,79 @@ class PowerTest(Base):
         self.denied("InvalidArgument", self.ben, "Backlight.SetBrightness", "d", float("nan"))
 
 
+class CpuPowerTest(Base):
+    path = "sys/devices/system/cpu/cpufreq/"
+    epp = "/energy_performance_preference"
+    choices = "/energy_performance_available_preferences"
+
+    def prepare(self):
+        for policy in ("policy4", "policy8"):
+            self.put(self.path + policy + "/affected_cpus", policy[6:] + "\n")
+            self.put(self.path + policy + self.epp, "power\n")
+            self.put(self.path + policy + self.choices, "power balance_performance performance\n")
+            self.put(self.path + policy + "/scaling_driver", "amd-pstate-epp\n")
+        self.put(self.path + "policy9/affected_cpus", "\n")  # offline
+
+    def test_nonzero_policies(self):
+        self.assertEqual(self.ben.get("Power.Profile"), "power-saver")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["power-saver", "balanced", "performance"])
+        self.ben.call("Power.SetProfile", "s", "performance")
+        self.assertEqual(self.ben.get("Power.Profile"), "performance")
+        for policy in ("policy4", "policy8"):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "performance")
+
+    def test_unavailable_choice_rejected_before_writing(self):
+        self.put(self.path + "policy8" + self.choices, "power balance_performance\n")
+        self.denied("Unavailable", self.ben, "Power.SetProfile", "s", "performance")
+        self.assertEqual(self.ben.get("Power.Profile"), "power-saver")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["power-saver", "balanced"])
+        for policy in ("policy4", "policy8"):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "power")
+
+    def test_policy_read_errors_rejected_before_writing(self):
+        # Reading a directory after a successful open fails (EISDIR), just
+        # as a sysfs policy attribute can fail during its show callback.
+        for attr in ("affected_cpus", "scaling_driver"):
+            with self.subTest(attr=attr):
+                name = self.path + "policy8/" + attr
+                path = self.root / name
+                previous = self.read(name)
+                path.unlink()
+                path.mkdir()
+                try:
+                    self.denied("Unavailable", self.ben, "Power.SetProfile", "s", "performance")
+                    self.assertEqual(self.ben.get("Power.Profile"), "")
+                    self.assertEqual(self.ben.get("Power.Profiles"), [])
+                    for policy in ("policy4", "policy8"):
+                        self.assertEqual(self.read(self.path + policy + self.epp).strip(), "power")
+                finally:
+                    path.rmdir()
+                    self.put(name, previous)
+
+    def test_active_intel_performance_governor_rejects_nonzero_before_writing(self):
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.put(self.path + policy + self.epp, "performance\n")
+            self.put(self.path + policy + "/scaling_driver", "intel_pstate\n")
+            self.put(self.path + policy + "/scaling_governor", governor + "\n")
+        self.denied("Unavailable", self.ben, "Power.SetProfile", "s", "balanced")
+        self.assertEqual(self.ben.get("Power.Profile"), "performance")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["performance"])
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "performance")
+            self.assertEqual(self.read(self.path + policy + "/scaling_governor").strip(), governor)
+
+    def test_passive_intel_governor_remains_untouched(self):
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.put(self.path + policy + "/scaling_driver", "intel_cpufreq\n")
+            self.put(self.path + policy + "/scaling_governor", governor + "\n")
+        self.ben.call("Power.SetProfile", "s", "balanced")
+        self.assertEqual(self.ben.get("Power.Profile"), "balanced")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["power-saver", "balanced", "performance"])
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "balance_performance")
+            self.assertEqual(self.read(self.path + policy + "/scaling_governor").strip(), governor)
+
+
 class ServicesTest(Base):
     def prepare(self):
         d = "usr/lib/dinit.d/"
@@ -641,6 +763,23 @@ class ServicesTest(Base):
         self.denied("NotAllowed", self.anna, "Services.SetEnabled", "sb", "dbus", False)
         for bad in ("../../etc/passwd", "--help", "nothing", "", "getty", "a/b"):
             self.denied("InvalidArgument", self.anna, "Services.Start", "s", bad)
+
+    def test_explicitly_started_services(self):
+        self.put("usr/lib/dinit.d/serial-getty-port", "description = Serial login on $1\ntype = process\n")
+        self.fake("dinitctl", """cat <<'LIST'
+[[+]     ] sshd (pid: 12)
+[[+]     ] getty@tty1 (pid: 341)
+[[+]     ] serial-getty-port@ttyS0-115200 (pid: 382)
+[[+]     ] missing@tty2 (pid: 383)
+[[+]     ] getty@bad/name
+[     {X}] dbus (exit status: 1)
+LIST""")
+        rows = self.ben.call("Services.ListServices")
+        self.assertEqual([r["name"] for r in rows], ["dbus", "getty@tty1", "serial-getty-port@ttyS0-115200", "sshd"])
+        self.assertEqual([r["state"] for r in rows], ["failed", "running", "running", "running"])
+        self.assertTrue(rows[1]["enabled"])
+        self.assertFalse(rows[2]["enabled"])
+        self.assertEqual(rows[2]["description"], "Serial login on ttyS0-115200")
 
     def watched(self):
         return [set(x.split("%n ")[1].split()) for x in (self.t / "ran").read_text().splitlines() if x.startswith("dinit-monitor")]
@@ -849,6 +988,22 @@ class PackagesTest(Base):
     def names(self, method):
         return [p["name"] for p in self.ben.call(method)]
 
+    def test_failure_reason_after_long_output(self):
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        (self.bin / "quarry").unlink()
+        self.fake("quarry", r'''case " $* " in
+*" install "*)
+  i=0; while [ "$i" -lt 1200 ]; do
+    echo "warning: noise $i xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" >&2
+    i=$((i+1))
+  done
+  echo "error: the real reason" >&2
+  exit 1;;
+*) exit 0;;
+esac''')
+        self.unlock(self.anna)
+        self.assertEqual(self.finish(self.anna, self.anna.call("Packages.Install", "as", ["paint"])), ("failed", "the real reason"))
+
     def test_queries(self):
         self.wait(lambda: self.names("Packages.ListInstalled") == ["bash"])
         app, = self.ben.call("Packages.ListApps")
@@ -912,6 +1067,27 @@ class PackagesTest(Base):
         self.put("junk", "junk")
         state, text = self.finish(self.anna, self.anna.call("Packages.Install", "as", [str(self.root / "junk")]))
         self.assertEqual(state, "failed")
+
+    def test_from_another_distribution(self):
+        """quarry-debian makes packages when they are asked for, so this is the one kind of unknown name that quarry gets."""
+        self.wait(lambda: self.names("Packages.ListInstalled"))
+        self.unlock(self.anna)
+        self.denied("InvalidArgument", self.anna, "Packages.Install", "as", ["debian-paint"])
+        self.pkg("quarry-debian")
+        self.publish()
+        subprocess.run([QUARRY, "--root", self.root, "-q", "sync"], check=True)
+        subprocess.run([QUARRY, "--root", self.root, "-qy", "install", "quarry-debian"], check=True)
+        self.wait(lambda: "quarry-debian" in self.names("Packages.ListInstalled"))
+        self.denied("InvalidArgument", self.anna, "Packages.Install", "as", ["other-paint"])
+        (self.bin / "quarry").unlink()
+        self.fake("quarry")
+        self.assertEqual(self.finish(self.anna, self.anna.call("Packages.Install", "as", ["debian-paint"]))[0], "done")
+        self.assertTrue(any(x.endswith(" install -- debian-paint") for x in self.ran()), self.ran())
+        f = self.t / "mine.deb"
+        f.write_text("x")
+        os.chown(f, ANNA, ANNA)
+        self.finish(self.anna, self.anna.call("Packages.Install", "as", [str(f)]))
+        self.assertTrue(any(re.search(r" install -- /\S*/uploads/\d+\.deb$", x) for x in self.ran()), self.ran())
 
     def test_copying_a_file_keeps_nobody_waiting(self):
         self.unlock(self.anna)

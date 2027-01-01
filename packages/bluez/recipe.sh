@@ -1,12 +1,12 @@
 name=bluez
 version=5.88
-release=1
+release=2
 summary="Bluetooth protocol stack: daemon, bluetoothctl and library"
 url="https://www.bluez.org/"
 license="GPL-2.0-or-later AND LGPL-2.1-or-later"
 sources=("https://cdn.kernel.org/pub/linux/bluetooth/bluez-$version.tar.xz" bluetooth)
 sha256=("6952c39eb5f8b0ee712cc50ab3bcff03be17c410dd97ca640f4849d9a1653ba3")
-depends=(musl glib dbus eudev readline andesite-base)
+depends=(musl glib dbus eudev readline bash coreutils sed andesite-base)
 makedepends=(pkgconf linux-headers)
 conffiles=(/etc/bluetooth/main.conf)
 

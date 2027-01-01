@@ -69,10 +69,26 @@ static void test_tie_break(void)
   g_object_unref(b);
 }
 
+static void test_attribute_mask(void)
+{
+  GFileInfo *a = g_file_info_new(), *b = g_file_info_new();
+  g_file_info_set_display_name(a, "zebra");
+  g_file_info_set_display_name(b, "alpha");
+  GFileAttributeMatcher *mask = g_file_attribute_matcher_new("standard::display-name");
+  g_file_info_set_attribute_mask(a, mask);
+  g_file_info_set_attribute_mask(b, mask);
+  g_assert_cmpint(files_name_compare(a, b, NULL), >, 0);
+  g_assert_cmpint(files_name_compare(b, a, NULL), <, 0);
+  g_file_attribute_matcher_unref(mask);
+  g_object_unref(a);
+  g_object_unref(b);
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/name-sort/order", test_matches_old_order);
   g_test_add_func("/name-sort/tie-break", test_tie_break);
+  g_test_add_func("/name-sort/attribute-mask", test_attribute_mask);
   return g_test_run();
 }

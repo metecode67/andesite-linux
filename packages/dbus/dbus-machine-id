@@ -1,0 +1,7 @@
+description = D-Bus machine id
+type = scripted
+command = /usr/bin/dbus-uuidgen --ensure=/etc/machine-id
+depends-on: sysinit
+log-type = buffer
+restart = false
+# part of the boot sequence

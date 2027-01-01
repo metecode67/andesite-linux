@@ -22,12 +22,30 @@ typedef struct {
 
 static long double sum(Parser *s);
 
+/* In current GLib, g_str_has_prefix() calls strlen() on the remaining input
+ * for constant prefixes, which made parsing quadratic on long expressions. */
+static const char *after_token(const char *p, const char *token)
+{
+  while (*token) {
+    if (*p != *token)
+      return NULL;
+    p++;
+    token++;
+  }
+  return p;
+}
+
+static gboolean starts_with(const char *p, const char *token)
+{
+  return after_token(p, token) != NULL;
+}
+
 static void skip(Parser *s)
 {
   for (;;) {
     if (g_ascii_isspace(*s->p) || *s->p == '_')
       s->p++;
-    else if (g_str_has_prefix(s->p, "\u00a0") || g_str_has_prefix(s->p, "\u2009") || g_str_has_prefix(s->p, "\u202f"))
+    else if (starts_with(s->p, "\u00a0") || starts_with(s->p, "\u2009") || starts_with(s->p, "\u202f"))
       s->p = g_utf8_next_char(s->p);
     else
       return;
@@ -37,9 +55,10 @@ static void skip(Parser *s)
 static gboolean take(Parser *s, const char *token)
 {
   skip(s);
-  if (!g_str_has_prefix(s->p, token))
+  const char *p = after_token(s->p, token);
+  if (!p)
     return FALSE;
-  s->p += strlen(token);
+  s->p = p;
   return TRUE;
 }
 
@@ -92,6 +111,21 @@ static long double call(Parser *s, const char *name, long double v)
   return fail(s, "Unknown function");
 }
 
+/* Most operands fit in this buffer, even after normalizing separators and
+ * exponent spelling. Only an exceptionally long token needs a heap string. */
+enum { NUMBER_LOCAL_SIZE = 64 };
+G_ALWAYS_INLINE
+static inline void number_append(char local[NUMBER_LOCAL_SIZE], guint *len, GString **overflow, char c)
+{
+  if (G_LIKELY(*len < NUMBER_LOCAL_SIZE - 1)) {
+    local[(*len)++] = c;
+  } else {
+    if (!*overflow)
+      *overflow = g_string_new_len(local, *len);
+    g_string_append_c(*overflow, c);
+  }
+}
+
 static long double number(Parser *s)
 {
   long double v = 0;
@@ -106,18 +140,20 @@ static long double number(Parser *s)
     return v;
   }
   /* Digits are collected and converted at once, for correct rounding. */
-  g_autoptr(GString) digits = g_string_new(NULL);
-  gboolean point = FALSE, any = FALSE;
+  char local[NUMBER_LOCAL_SIZE];
+  guint len = 0;
+  g_autoptr(GString) overflow = NULL;
+  gboolean point = FALSE, any = FALSE, exponent = FALSE;
   for (;; s->p++) {
     if (g_ascii_isdigit(*s->p)) {
       any = TRUE;
-      g_string_append_c(digits, *s->p);
+      number_append(local, &len, &overflow, *s->p);
     } else if ((*s->p == '.' || *s->p == ',') && !point) {
       point = TRUE;
-      g_string_append_c(digits, '.');
+      number_append(local, &len, &overflow, '.');
     } else if (*s->p == '_' && any) {
       continue;
-    } else if (any && g_str_has_prefix(s->p, "\u202f") && g_ascii_isdigit(s->p[3])) {
+    } else if (any && starts_with(s->p, "\u202f") && g_ascii_isdigit(s->p[3])) {
       s->p += 2; /* the separator calc_format uses */
     } else {
       break;
@@ -128,21 +164,32 @@ static long double number(Parser *s)
   if ((*s->p == 'e' || *s->p == 'E') &&
       (g_ascii_isdigit(s->p[1]) || ((s->p[1] == '-' || s->p[1] == '+') && g_ascii_isdigit(s->p[2])))) {
     s->expression = TRUE;
-    g_string_append_c(digits, 'e');
+    exponent = TRUE;
+    number_append(local, &len, &overflow, 'e');
     for (s->p++; g_ascii_isdigit(*s->p) || *s->p == '-' || *s->p == '+'; s->p++) {
-      g_string_append_c(digits, *s->p);
+      number_append(local, &len, &overflow, *s->p);
       if (!g_ascii_isdigit(s->p[1]))
         { s->p++; break; }
     }
   }
+  /* Up to 15 decimal digits are exactly representable (10^15 < 2^50).
+   * No locale conversion is needed for a normalized plain integer. */
+  if (FLT_RADIX == 2 && LDBL_MANT_DIG >= 50 && !point && !exponent && !overflow && len <= 15) {
+    guint64 integer = 0;
+    for (guint i = 0; i < len; i++)
+      integer = integer * 10 + (local[i] - '0');
+    return (long double)integer;
+  }
   /* strtold follows the locale; andesite programs run with '.' or ',' */
+  local[len] = '\0';
+  char *digits = overflow ? overflow->str : local;
   char *end;
-  v = strtold(digits->str, &end);
+  v = strtold(digits, &end);
   if (*end) {
-    for (char *c = digits->str; *c; c++)
+    for (char *c = digits; *c; c++)
       if (*c == '.')
         *c = ',';
-    v = strtold(digits->str, &end);
+    v = strtold(digits, &end);
   }
   return v;
 }
@@ -179,7 +226,7 @@ static long double parse_atom(Parser *s)
     if (!strcmp(name, "e")) return expl(1.0L);
     if (!strcmp(name, "ans") && !s->search) return s->ans;
     skip(s);
-    if (*s->p != '(' && !g_ascii_isdigit(*s->p) && !g_str_has_prefix(s->p, "π"))
+    if (*s->p != '(' && !g_ascii_isdigit(*s->p) && !starts_with(s->p, "π"))
       return fail(s, "Unknown name");
     return call(s, name, atom(s));
   }
@@ -273,7 +320,7 @@ static long double product(Parser *s, gboolean *percent)
         v /= 100;
         *percent = TRUE;
       }
-    } else if (!g_str_has_prefix(s->p, "**") && (take(s, "*") || take(s, "×") || take(s, "·"))) {
+    } else if (!starts_with(s->p, "**") && (take(s, "*") || take(s, "×") || take(s, "·"))) {
       v *= unary(s);
       *percent = FALSE;
     } else if (take(s, "/") || take(s, "÷") || take(s, ":")) {
@@ -282,7 +329,7 @@ static long double product(Parser *s, gboolean *percent)
         return fail(s, s->error ? s->error : "Dividing by zero is not possible");
       v /= d;
       *percent = FALSE;
-    } else if (*s->p == '(' || g_str_has_prefix(s->p, "π") || g_str_has_prefix(s->p, "√") || g_ascii_isalpha(*s->p)) {
+    } else if (*s->p == '(' || starts_with(s->p, "π") || starts_with(s->p, "√") || g_ascii_isalpha(*s->p)) {
       v *= power(s); /* 2(3+4), 2π */
       *percent = FALSE;
     } else {

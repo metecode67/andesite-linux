@@ -7,7 +7,7 @@ PREFIX ?= /usr
 O ?= .
 W = -std=c11 -Wall -Wextra -Wshadow -Wpointer-arith -Wstrict-prototypes
 CPP = -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -DQUARRY_VERSION='"$(VERSION)"' $(CPPFLAGS)
-SRC = main.c util.c fs.c version.c package.c archive.c sig.c repo.c db.c resolve.c transaction.c \
+SRC = main.c util.c fs.c version.c package.c archive.c sig.c repo.c foreign.c db.c resolve.c transaction.c \
       vendor/monocypher.c vendor/monocypher-ed25519.c
 OBJ = $(SRC:%.c=$(O)/%.o)
 

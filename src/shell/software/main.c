@@ -71,6 +71,7 @@ static void create_window(GtkApplication *app)
     gtk_widget_set_tooltip_text(ui.button, "Search");
     adw_header_bar_pack_start(ADW_HEADER_BAR(header), ui.button);
     ui.entry = gtk_search_entry_new();
+    gtk_search_entry_set_search_delay(GTK_SEARCH_ENTRY(ui.entry), 0); /* search_set_text debounces */
     gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(ui.entry), "Search apps and other software");
     andesite_label(ui.entry, "Search apps and other software");
     gtk_widget_set_hexpand(ui.entry, TRUE);
@@ -112,7 +113,8 @@ static void show_window(GtkApplication *app)
     if (!ui.window) {
         create_window(app);
         g_object_add_weak_pointer(G_OBJECT(ui.window), (gpointer *)&ui.window);
-    }
+    } else
+        foreign_load(); /* the daily check may have brought a new list */
     gtk_window_present(ui.window);
 }
 
@@ -193,7 +195,7 @@ int main(int argc, char **argv)
         { "search", 0, 0, G_OPTION_ARG_STRING, NULL, "Search for something", "TEXT" },
         { "updates", 0, 0, G_OPTION_ARG_NONE, NULL, "Show updates", NULL },
         { "installed", 0, 0, G_OPTION_ARG_NONE, NULL, "Show what is installed", NULL },
-        { G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_FILENAME_ARRAY, NULL, NULL, "[FILE.qpk]" },
+        { G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_FILENAME_ARRAY, NULL, NULL, "[FILE.qpk or FILE.deb]" },
         { NULL }
     };
     static const GActionEntry actions[] = { { "refresh", on_refresh_action } };

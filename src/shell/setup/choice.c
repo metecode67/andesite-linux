@@ -9,27 +9,72 @@ typedef struct {
 	GtkCustomFilter *filter;
 	GtkSingleSelection *sel;
 	GtkWidget *view, *search;
-	char *needle;
+	char **terms;
 	gboolean quiet;
+	guint scroll_id;
 } Choice;
+
+/* GLib's search semantics: all folded query words must be prefixes of
+ * candidate words or of their ASCII alternates. Keep the candidate's
+ * tokenization on its model item, so rebuilding a list frees the cache
+ * and filtering it does not repeatedly normalize the same strings. */
+typedef struct { gsize size; char bytes[]; } SearchWords;
+
+static SearchWords *search_words(const char *text)
+{
+	g_auto(GStrv) alternates = NULL;
+	g_auto(GStrv) words = g_str_tokenize_and_fold(text, NULL, &alternates);
+	/* Pack the NUL-terminated words together (including any empty
+	 * alternates), retaining just one allocation per model item. */
+	char **sets[] = { words, alternates };
+	gsize size = 0;
+	for (guint i = 0; i < G_N_ELEMENTS(sets); i++)
+		for (char **p = sets[i]; *p; p++)
+			size += strlen(*p) + 1;
+	SearchWords *packed = g_malloc(sizeof(*packed) + size);
+	packed->size = size;
+	char *next = packed->bytes;
+	for (guint i = 0; i < G_N_ELEMENTS(sets); i++)
+		for (char **p = sets[i]; *p; p++)
+			next = g_stpcpy(next, *p) + 1;
+	return packed;
+}
+
+static gboolean has_prefix(const SearchWords *words, const char *term)
+{
+	for (const char *p = words->bytes; p < words->bytes + words->size; p += strlen(p) + 1)
+		if (g_str_has_prefix(p, term))
+			return TRUE;
+	return FALSE;
+}
 
 static gboolean match(gpointer item, gpointer data)
 {
 	Choice *c = data;
-	guint i = GPOINTER_TO_UINT(g_object_get_data(item, "index"));
-	if (!c->needle || !*c->needle)
+	if (!c->terms || !c->terms[0])
 		return TRUE;
-	g_autofree char *hay = g_strconcat(c->titles[i], " ", c->details ? c->details[i] : "", NULL);
-	for (char *p = hay; *p; p++)
-		if (*p == '_')
-			*p = ' ';
-	return g_str_match_string(c->needle, hay, TRUE);
+	SearchWords *words = g_object_get_data(item, "choice-search-words");
+	if (!words) {
+		guint i = GPOINTER_TO_UINT(g_object_get_data(item, "index"));
+		g_autofree char *hay = g_strconcat(c->titles[i], " ", c->details ? c->details[i] : "", NULL);
+		for (char *p = hay; *p; p++)
+			if (*p == '_')
+				*p = ' ';
+		words = search_words(hay);
+		g_object_set_data_full(item, "choice-search-words", words, g_free);
+	}
+	for (guint i = 0; c->terms[i]; i++)
+		if (!has_prefix(words, c->terms[i]))
+			return FALSE;
+	return TRUE;
 }
 
 static void search_changed(GtkEditable *e, Choice *c)
 {
-	g_free(c->needle);
-	c->needle = g_strdup(gtk_editable_get_text(e));
+	g_clear_pointer(&c->terms, g_strfreev);
+	const char *text = gtk_editable_get_text(e);
+	if (*text)
+		c->terms = g_str_tokenize_and_fold(text, NULL, NULL);
 	gtk_filter_changed(GTK_FILTER(c->filter), GTK_FILTER_CHANGE_DIFFERENT);
 }
 
@@ -71,7 +116,8 @@ static void activated(GtkListView *v, guint pos, Choice *c)
 static void choice_free(gpointer p)
 {
 	Choice *c = p;
-	g_free(c->needle);
+	g_clear_handle_id(&c->scroll_id, g_source_remove);
+	g_strfreev(c->terms);
 	g_free(c);
 }
 
@@ -115,6 +161,7 @@ GtkWidget *choice_list(Flow *flow, const char *const *titles, const char *const 
 static gboolean scroll_later(gpointer data)
 {
 	Choice *c = data;
+	c->scroll_id = 0;
 	guint pos = gtk_single_selection_get_selected(c->sel);
 	if (pos != GTK_INVALID_LIST_POSITION)
 		gtk_list_view_scroll_to(GTK_LIST_VIEW(c->view), pos, GTK_LIST_SCROLL_NONE, NULL);
@@ -131,7 +178,8 @@ void choice_list_select(GtkWidget *box, guint index)
 			c->quiet = TRUE;
 			gtk_single_selection_set_selected(c->sel, i);
 			c->quiet = FALSE;
-			g_timeout_add(60, scroll_later, c);
+			g_clear_handle_id(&c->scroll_id, g_source_remove);
+			c->scroll_id = g_timeout_add(60, scroll_later, c);
 			return;
 		}
 	}

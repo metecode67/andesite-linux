@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
 import andesite  # noqa: E402
@@ -14,8 +15,9 @@ def main():
     ap.add_argument("--hash", action="store_true",
                     help="do not verify; print the sha256=(...) array to put in the recipe")
     a = ap.parse_args()
-    failed = []
-    for name in a.name or andesite.all_recipes():
+
+    def fetch(name):
+        """Whether it worked"""
         try:
             r = andesite.Recipe(name)
             if a.hash:
@@ -27,7 +29,13 @@ def main():
                 print("sha256=(" + "\n        ".join(f'"{h}"' for h in sums) + ")")
         except andesite.Error as e:
             print(f"error: {e}", file=sys.stderr)
-            failed.append(name)
+            return False
+        return True
+
+    names = a.name or andesite.all_recipes()
+    # One slow server must not hold up the others. Printed hashes stay in order.
+    with ThreadPoolExecutor(1 if a.hash else 4) as pool:
+        failed = [n for n, ok in zip(names, pool.map(fetch, names)) if not ok]
     if failed:
         raise andesite.Error("failed: " + " ".join(failed))
 

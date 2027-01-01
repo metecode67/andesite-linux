@@ -2,11 +2,13 @@
 #include <glib/gstdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 
 #define THUMB_SIZE 256
 #define MAX_BYTES (100 << 20)
 #define MAX_PIXELS (120 * 1000 * 1000)
 #define MEMORY 400   /* textures */
+#define WORKERS 2
 
 typedef struct {
   char *path;
@@ -15,14 +17,24 @@ typedef struct {
   ThumbFunc fn;
   gpointer data;
   GdkTexture *texture;
+  /* GTK keeps many list cells around; only load a thumbnail while it can be seen. */
+  GtkWidget *widget;
+  gulong map_id, unmap_id, destroy_id, cancel_id;
+  guint start_id;
+  gint state;                  /* idle, queued, running, cancelled */
+  gboolean mapped;
 } Request;
+
+enum { REQ_IDLE, REQ_QUEUED, REQ_RUNNING, REQ_CANCELLED };
 
 typedef struct { char *key; GdkTexture *texture; } Entry;
 
 static GHashTable *memory;     /* key -> GList link in `order` */
 static GQueue order = G_QUEUE_INIT;
-static GThreadPool *pool;
 static GHashTable *mime_types;
+static GMutex queue_lock;
+static GCond queue_cond;
+static GQueue queue = G_QUEUE_INIT;
 
 gboolean thumbs_supported(GFileInfo *info)
 {
@@ -122,51 +134,215 @@ static GdkPixbuf *make(const char *path, const char *cached, const char *uri, gi
   return g_steal_pointer(&p);
 }
 
+static void do_work(Request *r)
+{
+  if (g_cancellable_is_cancelled(r->cancellable))
+    return;
+  g_autofree char *uri = g_filename_to_uri(r->path, NULL, NULL);
+  if (!uri)
+    return;
+  g_autofree char *sum = g_compute_checksum_for_string(G_CHECKSUM_MD5, uri, -1);
+  g_autofree char *name = g_strconcat(sum, ".png", NULL);
+  g_autofree char *cached = g_build_filename(g_get_user_cache_dir(), "thumbnails", "large", name, NULL);
+  g_autoptr(GdkPixbuf) p = load_cached(cached, uri, r->mtime);
+  if (!p)
+    p = make(r->path, cached, uri, r->mtime);
+  if (p) {
+    g_autoptr(GBytes) bytes = gdk_pixbuf_read_pixel_bytes(p);
+    r->texture = gdk_memory_texture_new(gdk_pixbuf_get_width(p), gdk_pixbuf_get_height(p),
+      gdk_pixbuf_get_has_alpha(p) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8, bytes, gdk_pixbuf_get_rowstride(p));
+  }
+}
+
+static void request_free(Request *r)
+{
+  if (r->start_id) {
+    g_source_remove(r->start_id);
+    r->start_id = 0;
+  }
+  if (r->widget) {
+    if (r->map_id)
+      g_signal_handler_disconnect(r->widget, r->map_id);
+    if (r->unmap_id)
+      g_signal_handler_disconnect(r->widget, r->unmap_id);
+    if (r->destroy_id)
+      g_signal_handler_disconnect(r->widget, r->destroy_id);
+    r->widget = NULL;
+  }
+  if (r->cancel_id) {
+    g_signal_handler_disconnect(r->cancellable, r->cancel_id);
+    r->cancel_id = 0;
+  }
+  g_clear_object(&r->texture);
+  g_clear_object(&r->cancellable);
+  g_free(r->path);
+  g_free(r);
+}
+
 static gboolean deliver(gpointer data)
 {
   Request *r = data;
-  if (r->texture)
+  gboolean ok = r->state != REQ_CANCELLED && !g_cancellable_is_cancelled(r->cancellable);
+  if (ok && r->texture)
     remember(r->path, r->mtime, r->texture);
-  if (r->texture && !g_cancellable_is_cancelled(r->cancellable))
+  if (ok && r->texture && r->fn)
     r->fn(r->texture, r->data);
-  g_clear_object(&r->texture);
-  g_object_unref(r->cancellable);
-  g_free(r->path);
-  g_free(r);
+  request_free(r);
   return G_SOURCE_REMOVE;
 }
 
-static void work(gpointer data, gpointer unused)
+static void queue_remove_locked(Request *r)
+{
+  for (GList *l = queue.head; l; l = l->next)
+    if (l->data == r) {
+      g_queue_delete_link(&queue, l);
+      return;
+    }
+}
+
+static void queue_push_locked(Request *r)
+{
+  r->state = REQ_QUEUED;
+  g_queue_push_tail(&queue, r);
+  g_cond_signal(&queue_cond);
+}
+
+static gpointer worker(gpointer data)
+{
+  /* Keep the window and the compositor ahead of thumbnail work. */
+  setpriority(PRIO_PROCESS, 0, 5);
+  g_mutex_lock(&queue_lock);
+  for (;;) {
+    while (!queue.length)
+      g_cond_wait(&queue_cond, &queue_lock);
+    Request *r = g_queue_pop_head(&queue);
+    r->state = REQ_RUNNING;
+    gboolean run = r->mapped && !g_cancellable_is_cancelled(r->cancellable);
+    g_mutex_unlock(&queue_lock);
+    if (run)
+      do_work(r);
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, deliver, r, NULL);
+    g_mutex_lock(&queue_lock);
+  }
+  return NULL;
+}
+
+static void start_workers(void)
+{
+  static gsize once = 0;
+  if (g_once_init_enter(&once)) {
+    for (int i = 0; i < WORKERS; i++)
+      g_thread_unref(g_thread_new("thumbnails", worker, NULL));
+    g_once_init_leave(&once, 1);
+  }
+}
+
+/* GTK maps many cached list cells for a moment while it lays them out.
+ * Start only after the main loop settled, when the cell is really shown. */
+static gboolean start_idle(gpointer data)
 {
   Request *r = data;
-  if (!g_cancellable_is_cancelled(r->cancellable)) {
-    g_autofree char *uri = g_filename_to_uri(r->path, NULL, NULL);
-    if (uri) {
-      g_autofree char *sum = g_compute_checksum_for_string(G_CHECKSUM_MD5, uri, -1);
-      g_autofree char *name = g_strconcat(sum, ".png", NULL);
-      g_autofree char *cached = g_build_filename(g_get_user_cache_dir(), "thumbnails", "large", name, NULL);
-      g_autoptr(GdkPixbuf) p = load_cached(cached, uri, r->mtime);
-      if (!p)
-        p = make(r->path, cached, uri, r->mtime);
-      if (p) {
-        g_autoptr(GBytes) bytes = gdk_pixbuf_read_pixel_bytes(p);
-        r->texture = gdk_memory_texture_new(gdk_pixbuf_get_width(p), gdk_pixbuf_get_height(p),
-          gdk_pixbuf_get_has_alpha(p) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8, bytes, gdk_pixbuf_get_rowstride(p));
-      }
-    }
+  g_mutex_lock(&queue_lock);
+  r->start_id = 0;
+  if (r->state == REQ_IDLE && r->mapped) {
+    start_workers();
+    queue_push_locked(r);
   }
-  g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, deliver, r, NULL);
+  g_mutex_unlock(&queue_lock);
+  return G_SOURCE_REMOVE;
+}
+
+static void schedule_start_locked(Request *r)
+{
+  if (r->state == REQ_IDLE && r->mapped && !r->start_id)
+    r->start_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, start_idle, r, NULL);
+}
+
+static void cancel_request(Request *r)
+{
+  g_mutex_lock(&queue_lock);
+  if (r->state == REQ_RUNNING) {
+    r->state = REQ_CANCELLED;
+    g_mutex_unlock(&queue_lock);
+    return;   /* the worker delivers and frees it */
+  }
+  if (r->state == REQ_CANCELLED) {
+    g_mutex_unlock(&queue_lock);
+    return;
+  }
+  if (r->state == REQ_QUEUED)
+    queue_remove_locked(r);
+  if (r->start_id) {
+    g_source_remove(r->start_id);
+    r->start_id = 0;
+  }
+  r->state = REQ_CANCELLED;
+  g_mutex_unlock(&queue_lock);
+  request_free(r);
+}
+
+static void on_cancelled(GCancellable *cancellable, gpointer data)
+{
+  cancel_request(data);
+}
+
+static void on_map(GtkWidget *widget, gpointer data)
+{
+  Request *r = data;
+  g_mutex_lock(&queue_lock);
+  r->mapped = TRUE;
+  schedule_start_locked(r);
+  g_mutex_unlock(&queue_lock);
+}
+
+static void on_unmap(GtkWidget *widget, gpointer data)
+{
+  Request *r = data;
+  g_mutex_lock(&queue_lock);
+  r->mapped = FALSE;
+  if (r->state == REQ_QUEUED) {
+    queue_remove_locked(r);
+    r->state = REQ_IDLE;
+  }
+  g_mutex_unlock(&queue_lock);
+}
+
+static void on_destroy(GtkWidget *widget, gpointer data)
+{
+  Request *r = data;
+  if (r->map_id)
+    g_signal_handler_disconnect(widget, r->map_id);
+  if (r->unmap_id)
+    g_signal_handler_disconnect(widget, r->unmap_id);
+  r->widget = NULL;
+  r->map_id = r->unmap_id = r->destroy_id = 0;
+  cancel_request(r);
 }
 
 void thumbs_request(const char *path, gint64 mtime, GCancellable *cancellable, ThumbFunc fn, gpointer user_data)
 {
-  if (!pool)
-    pool = g_thread_pool_new(work, NULL, 2, FALSE, NULL);
+  if (g_cancellable_is_cancelled(cancellable))
+    return;
   Request *r = g_new0(Request, 1);
   r->path = g_strdup(path);
   r->mtime = mtime;
   r->cancellable = g_object_ref(cancellable);
   r->fn = fn;
   r->data = user_data;
-  g_thread_pool_push(pool, r, NULL);
+  r->state = REQ_IDLE;
+  /* In Files the data is the GtkImage that shows the thumbnail. */
+  if (user_data && GTK_IS_WIDGET(user_data)) {
+    r->widget = GTK_WIDGET(user_data);
+    r->mapped = gtk_widget_get_mapped(r->widget);
+    r->map_id = g_signal_connect(r->widget, "map", G_CALLBACK(on_map), r);
+    r->unmap_id = g_signal_connect(r->widget, "unmap", G_CALLBACK(on_unmap), r);
+    r->destroy_id = g_signal_connect(r->widget, "destroy", G_CALLBACK(on_destroy), r);
+  } else {
+    r->mapped = TRUE;
+  }
+  r->cancel_id = g_signal_connect(r->cancellable, "cancelled", G_CALLBACK(on_cancelled), r);
+
+  g_mutex_lock(&queue_lock);
+  schedule_start_locked(r);
+  g_mutex_unlock(&queue_lock);
 }

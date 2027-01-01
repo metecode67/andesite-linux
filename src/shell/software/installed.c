@@ -1,13 +1,6 @@
 #include "software.h"
 
-typedef struct {
-    GtkWidget *box, *sort, *holder;
-    GVariant *packages;
-    GArray *mine, *other; /* Row, valid while packages and store_apps() stay as they are */
-    GtkWidget *mine_group, *other_expander;
-    guint mine_next, other_next, mine_idle, other_idle;
-    GCancellable *cancel;
-} Installed;
+typedef struct { GtkWidget *box, *sort, *holder; GVariant *packages; } Installed;
 
 static void on_row(GtkWidget *row, gpointer data) { show_details(g_object_get_data(G_OBJECT(row), "package")); }
 
@@ -18,25 +11,7 @@ static void on_open(GtkButton *button, gpointer data)
         andesite_toast(GTK_WIDGET(button), "The app could not be started");
 }
 
-typedef struct { char *package, *title, *subtitle, *icon, *id; guint64 size; } Row;
-
-static void row_free(Row *r)
-{
-    g_free(r->package);
-    g_free(r->title);
-    g_free(r->subtitle);
-    g_free(r->icon);
-    g_free(r->id);
-}
-
-static void rows_free(GArray *rows)
-{
-    if (!rows)
-        return;
-    for (guint i = 0; i < rows->len; i++)
-        row_free(&g_array_index(rows, Row, i));
-    g_array_unref(rows);
-}
+typedef struct { const char *package, *title, *subtitle, *icon, *id; guint64 size; } Row;
 
 static int by_title(gconstpointer a, gconstpointer b) { return g_utf8_collate(((const Row *)a)->title, ((const Row *)b)->title); }
 static int by_size(gconstpointer a, gconstpointer b)
@@ -72,149 +47,74 @@ static GtkWidget *row_new(const Row *r)
     return row;
 }
 
-/* Long lists are filled a few rows at a time, so opening the page or a sort change
- * does not block the main loop; the system packages are built only when expanded. */
-enum { ROW_CHUNK = 12, ROW_PAUSE_MS = 2 };
-
-static void mine_stop(Installed *w) { g_clear_handle_id(&w->mine_idle, g_source_remove); }
-static void other_stop(Installed *w) { g_clear_handle_id(&w->other_idle, g_source_remove); }
-
-static void rows_reset(Installed *w)
+/* Everything that is not an app, in one row that opens. */
+static void add_rest(Installed *w, const char *title, GArray *rows)
 {
-    mine_stop(w);
-    other_stop(w);
-    w->mine_group = w->other_expander = NULL;
-    w->mine_next = w->other_next = 0;
-    g_clear_pointer(&w->mine, rows_free);
-    g_clear_pointer(&w->other, rows_free);
-}
-
-static void mine_chunk(Installed *w)
-{
-    guint end = MIN(w->mine_next + ROW_CHUNK, w->mine->len);
-    for (; w->mine_next < end; w->mine_next++)
-        adw_preferences_group_add(ADW_PREFERENCES_GROUP(w->mine_group), row_new(&g_array_index(w->mine, Row, w->mine_next)));
-}
-
-static gboolean mine_more(gpointer data)
-{
-    Installed *w = data;
-    mine_chunk(w);
-    if (w->mine_next < w->mine->len)
-        return G_SOURCE_CONTINUE;
-    w->mine_idle = 0;
-    return G_SOURCE_REMOVE;
-}
-
-static void other_chunk(Installed *w)
-{
-    guint end = MIN(w->other_next + ROW_CHUNK, w->other->len);
-    for (; w->other_next < end; w->other_next++)
-        adw_expander_row_add_row(ADW_EXPANDER_ROW(w->other_expander), row_new(&g_array_index(w->other, Row, w->other_next)));
-}
-
-static gboolean other_more(gpointer data)
-{
-    Installed *w = data;
-    if (!adw_expander_row_get_expanded(ADW_EXPANDER_ROW(w->other_expander))) {
-        w->other_idle = 0;
-        return G_SOURCE_REMOVE;
-    }
-    other_chunk(w);
-    if (w->other_next < w->other->len)
-        return G_SOURCE_CONTINUE;
-    w->other_idle = 0;
-    return G_SOURCE_REMOVE;
-}
-
-static void on_expanded(GObject *object, GParamSpec *spec, gpointer data)
-{
-    Installed *w = data;
-    if (!adw_expander_row_get_expanded(ADW_EXPANDER_ROW(object))) {
-        other_stop(w);
+    guint64 total = 0;
+    for (guint i = 0; i < rows->len; i++)
+        total += g_array_index(rows, Row, i).size;
+    if (!rows->len)
         return;
-    }
-    if (!w->other_idle && w->other_next < w->other->len)
-        other_chunk(w);
-    if (w->other_next < w->other->len && !w->other_idle)
-        w->other_idle = g_timeout_add(ROW_PAUSE_MS, other_more, w);
+    g_autofree char *size = g_format_size(total), *text = g_strdup_printf("%u package%s, %s", rows->len, rows->len == 1 ? "" : "s", size);
+    GtkWidget *more = adw_preferences_group_new(), *exp = adw_expander_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(exp), title);
+    adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(exp), text);
+    andesite_label(exp, title);
+    andesite_describe(exp, text);
+    for (guint i = 0; i < rows->len; i++)
+        adw_expander_row_add_row(ADW_EXPANDER_ROW(exp), row_new(&g_array_index(rows, Row, i)));
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(more), exp);
+    gtk_box_append(GTK_BOX(w->holder), more);
 }
 
 static void fill(Installed *w)
 {
-    rows_reset(w);
     g_autoptr(GArray) mine = g_array_new(FALSE, FALSE, sizeof(Row)), other = g_array_new(FALSE, FALSE, sizeof(Row));
+    g_autoptr(GArray) parts = g_array_new(FALSE, FALSE, sizeof(Row)); /* of programs from elsewhere */
     GPtrArray *apps = store_apps();
-    guint64 total = 0;
     widget_clear(w->holder);
     for (guint i = 0; i < apps->len; i++) {
         App *a = g_ptr_array_index(apps, i);
-        if (!a->installed)
-            continue;
-        Row r = { g_strdup(a->package), g_strdup(a->name), g_strdup(a->summary), g_strdup(a->icon), g_strdup(a->id), a->size };
-        g_array_append_val(mine, r);
+        Row r = { a->package, a->name, a->summary, a->icon, a->id, a->size };
+        if (a->installed)
+            g_array_append_val(mine, r);
     }
-    g_autoptr(GHashTable) known = g_hash_table_new(g_str_hash, g_str_equal);
-    for (guint i = 0; i < apps->len; i++) {
-        App *a = g_ptr_array_index(apps, i);
-        if (!g_hash_table_contains(known, a->package))
-            g_hash_table_insert(known, a->package, a);
-    }
+    g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func((GDestroyNotify)g_variant_unref);
     if (w->packages) {
         GVariantIter iter;
         GVariant *d;
         g_variant_iter_init(&iter, w->packages);
         while ((d = g_variant_iter_next_value(&iter))) {
             const char *name = andesite_dict_string(d, "name");
-            Row r = { g_strdup(name), g_strdup(name), g_strdup(andesite_dict_string(d, "summary")), NULL, NULL,
-                      andesite_dict_uint(d, "size") };
-            total += r.size;
-            if (!g_hash_table_contains(known, name))
-                g_array_append_val(other, r);
-            else
-                row_free(&r);
-            g_variant_unref(d);
+            Row r = { name, name, andesite_dict_string(d, "summary"), NULL, NULL, andesite_dict_uint(d, "size") };
+            g_ptr_array_add(keep, d);
+            if (!store_app_of(name))
+                g_array_append_vals(foreign_package(name) ? parts : other, &r, 1);
         }
     }
     GCompareFunc order = gtk_drop_down_get_selected(GTK_DROP_DOWN(w->sort)) == 1 ? by_size : by_title;
     g_array_sort(mine, order);
     g_array_sort(other, order);
-    w->mine = g_steal_pointer(&mine);
-    w->other = g_steal_pointer(&other);
+    g_array_sort(parts, order);
 
     GtkWidget *group = adw_preferences_group_new();
     adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Apps");
-    w->mine_group = group;
-    if (!w->mine->len)
+    for (guint i = 0; i < mine->len; i++)
+        adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row_new(&g_array_index(mine, Row, i)));
+    if (!mine->len)
         adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(group), "No apps are installed.");
     gtk_box_append(GTK_BOX(w->holder), group);
-    if (w->mine->len) {
-        mine_chunk(w);
-        if (w->mine_next < w->mine->len)
-            w->mine_idle = g_timeout_add(ROW_PAUSE_MS, mine_more, w);
-    }
 
-    if (w->other->len) {
-        g_autofree char *size = g_format_size(total), *text = g_strdup_printf("%u packages; everything together takes %s", w->other->len, size);
-        GtkWidget *more = adw_preferences_group_new(), *exp = adw_expander_row_new();
-        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(exp), "System and Command Line");
-        adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(exp), text);
-        andesite_label(exp, "System and Command Line");
-        andesite_describe(exp, text);
-        w->other_expander = exp;
-        g_signal_connect(exp, "notify::expanded", G_CALLBACK(on_expanded), w);
-        adw_preferences_group_add(ADW_PREFERENCES_GROUP(more), exp);
-        gtk_box_append(GTK_BOX(w->holder), more);
-    }
+    g_autofree char *title = g_strdup_printf("Command Line and Libraries from %s", foreign_title());
+    add_rest(w, "System and Command Line", other);
+    add_rest(w, title, parts);
 }
 
 static void on_packages(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autoptr(GError) error = NULL;
-    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        return;
-    Installed *w = data;
+    g_autoptr(GtkWidget) box = data;
+    Installed *w = g_object_get_data(G_OBJECT(box), "installed");
+    g_autoptr(GVariant) reply = andesite_call_finish(result, NULL);
     g_clear_pointer(&w->packages, g_variant_unref);
     if (reply)
         w->packages = g_variant_get_child_value(reply, 0);
@@ -224,11 +124,7 @@ static void on_packages(GObject *source, GAsyncResult *result, gpointer data)
 static void load(gpointer data)
 {
     Installed *w = data;
-    if (!store_ready())
-        return;
-    g_clear_object(&w->cancel);
-    w->cancel = g_cancellable_new();
-    andesite_call("Packages", "ListInstalled", NULL, NULL, w->cancel, on_packages, w);
+    andesite_call("Packages", "ListInstalled", NULL, NULL, NULL, on_packages, g_object_ref(w->box));
 }
 
 static void on_sort(GtkDropDown *d, GParamSpec *pspec, gpointer data) { fill(data); }
@@ -236,10 +132,6 @@ static void on_sort(GtkDropDown *d, GParamSpec *pspec, gpointer data) { fill(dat
 static void installed_free(gpointer data)
 {
     Installed *w = data;
-    rows_reset(w);
-    if (w->cancel)
-        g_cancellable_cancel(w->cancel);
-    g_clear_object(&w->cancel);
     g_clear_pointer(&w->packages, g_variant_unref);
     g_free(w);
 }

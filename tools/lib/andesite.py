@@ -98,6 +98,25 @@ def lock(name, shared=False, wait_msg=None):
         yield
 
 
+@contextlib.contextmanager
+def open_archive(path):
+    """Pin a regular archive before opening it, including a linked cache file."""
+    try:
+        fd = os.open(path, os.O_PATH)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Error(f"{path}: not a regular file")
+            # O_PATH never opens a device or waits on a FIFO. Reopen exactly
+            # the checked inode, not a path that may have been replaced.
+            archive = open(f"/proc/self/fd/{fd}", "rb")
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise Error(f"cannot read {path}: {e}") from None
+    with archive:
+        yield archive
+
+
 def sha256_file(path):
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -151,26 +170,311 @@ done
 '''
 
 
+_FAST_SCALARS = ("name", "version", "release", "summary", "url", "license")
+_FAST_ARRAYS = ("sources", "sha256", "depends", "makedepends", "provides", "conflicts",
+                "replaces", "conffiles", "options", "subpackages")
+_FAST_SUBARRAYS = ("depends", "provides", "conflicts", "replaces", "conffiles")
+# Only literal no-op recipe functions can be recognized without a Bash parser.
+_FAST_NOOP_FUNC = re.compile(
+    r"[ \t]*(prepare|build|check|package(?:_[A-Za-z0-9_]+)?)[ \t]*\(\)[ \t]*\{[ \t]+:[ \t]*;[ \t]+\}")
+_FAST_ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
+
+
+class _Unsupported(Exception):
+    pass
+
+
+def _fast_lookup(raw, env, name):
+    if name in raw:
+        kind, value = raw[name]
+        if kind != "s":
+            raise _Unsupported
+        return value
+    if name in env:
+        return env[name]
+    raise _Unsupported
+
+
+def _fast_expansion(text, i, raw, env):
+    """Expand the simple $name and ${name...} forms found in recipe metadata."""
+    if i + 1 >= len(text) or text[i] != "$":
+        raise _Unsupported
+    if text[i + 1] == "{":
+        rest = text[i + 2:]
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\}", rest)
+        if m:
+            return _fast_lookup(raw, env, m[1]), i + 2 + m.end()
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)%\.\*\}", rest)
+        if m:
+            value = _fast_lookup(raw, env, m[1])
+            dot = value.rfind(".")
+            return (value[:dot] if dot >= 0 else value), i + 2 + m.end()
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)//\./_\}", rest)
+        if m:
+            return _fast_lookup(raw, env, m[1]).replace(".", "_"), i + 2 + m.end()
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*):(\d+):(\d+)\}", rest)
+        if m:
+            value = _fast_lookup(raw, env, m[1])
+            start, length = int(m[2]), int(m[3])
+            return value[start:start + length], i + 2 + m.end()
+        raise _Unsupported
+    m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", text[i + 1:])
+    if not m:
+        raise _Unsupported
+    return _fast_lookup(raw, env, m[0]), i + 1 + m.end()
+
+
+def _fast_double(text, i, raw, env):
+    parts, n = [], len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            return "".join(parts), i + 1
+        if c == "\\":
+            if i + 1 >= n:
+                raise _Unsupported
+            nxt = text[i + 1]
+            if nxt == "\n":
+                i += 2
+            elif nxt in '$`"\\':
+                parts.append(nxt)
+                i += 2
+            else:
+                parts.append("\\")
+                i += 1
+            continue
+        if c == "$":
+            if text[i + 1:i + 2] in ("(", "'", '"', "`"):
+                raise _Unsupported
+            value, i = _fast_expansion(text, i, raw, env)
+            parts.append(value)
+            continue
+        if c == "`":
+            raise _Unsupported
+        parts.append(c)
+        i += 1
+    raise _Unsupported
+
+
+def _fast_word(text, i, raw, env, in_array):
+    parts, n, start = [], len(text), i
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n" or in_array and c == ")":
+            break
+        if c == "'":
+            j = text.find("'", i + 1)
+            if j < 0:
+                raise _Unsupported
+            parts.append(text[i + 1:j])
+            i = j + 1
+        elif c == '"':
+            value, i = _fast_double(text, i + 1, raw, env)
+            parts.append(value)
+        elif c == "\\":
+            if i + 1 >= n:
+                raise _Unsupported
+            if text[i + 1] == "\n":
+                i += 2
+            else:
+                parts.append(text[i + 1])
+                i += 2
+        elif c == "$":
+            if in_array:
+                raise _Unsupported  # unquoted expansions can split or glob in an array assignment
+            value, i = _fast_expansion(text, i, raw, env)
+            parts.append(value)
+        elif c == "`" or c == "#" or c in "(){};|&<>":
+            # Shell operators delimit assignments/commands even without spaces.
+            raise _Unsupported
+        else:
+            if c == "~" or in_array and c in "*?[":
+                raise _Unsupported
+            parts.append(c)
+            i += 1
+    if i == start:
+        raise _Unsupported
+    return "".join(parts), i
+
+
+def _fast_array(text, i, raw, env):
+    values, n = [], len(text)
+    while True:
+        while i < n:
+            c = text[i]
+            if c in " \t\r\n":
+                i += 1
+            elif c == "\\" and text[i + 1:i + 2] == "\n":
+                # Bash removes an unquoted line continuation before a word starts.
+                i += 2
+            elif c == "#":
+                j = text.find("\n", i)
+                i = n if j < 0 else j + 1
+            else:
+                break
+        if i >= n:
+            raise _Unsupported
+        if text[i] == ")":
+            return values, i + 1
+        value, i = _fast_word(text, i, raw, env, True)
+        values.append(value)
+
+
+def _fast_scalar(text, i, raw, env):
+    if i >= len(text) or text[i] in " \t\r\n":
+        return "", i
+    if text[i] == "#":
+        raise _Unsupported
+    return _fast_word(text, i, raw, env, False)
+
+
+def _fast_distro(top):
+    text = (Path(top) / "distro.conf").read_bytes().decode("utf-8")
+    if "\r" in text or "\0" in text:
+        raise _Unsupported
+    env = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
+        if not m:
+            raise _Unsupported
+        value, i = _fast_word(m[2], 0, {}, {}, False)
+        if m[2][i:].strip():
+            raise _Unsupported
+        env[m[1]] = value
+    return env
+
+
+def _fast_recipe(directory, top):
+    """Read the plain assignment/function recipes directly; None means use bash.
+
+    Recipes are Bash. Complex functions, command operators, unusual quoting and
+    expansions must go through _DUMP; balancing braces is not a syntax check.
+    Only plain metadata and literal no-op lifecycle functions are fast-pathed.
+    """
+    try:
+        text = (Path(directory) / "recipe.sh").read_bytes().decode("utf-8")
+        if "\r" in text or "\0" in text:
+            return None
+        env = _fast_distro(top)
+        env.update(RECIPE=str(directory), SRC="/build/src", PKG="/build/pkg", JOBS="1")
+        if "DISTRO_TARGET" not in env:
+            return None
+        env["TARGET"] = env["DISTRO_TARGET"]
+        raw = {k: ("s", v) for k, v in (("name", ""), ("version", ""), ("release", "1"),
+                                        ("summary", ""), ("url", ""), ("license", ""))}
+        raw.update({k: ("a", []) for k in _FAST_ARRAYS})
+        functions = set()
+        i, n = 0, len(text)
+        while True:
+            while i < n:
+                c = text[i]
+                if c in " \t\r\n":
+                    i += 1
+                elif c == "#":
+                    j = text.find("\n", i)
+                    i = n if j < 0 else j + 1
+                else:
+                    break
+            if i >= n:
+                break
+            m = _FAST_NOOP_FUNC.match(text, i)
+            if m:
+                functions.add(m[1])
+                i = m.end()
+                j = i
+                while j < n and text[j] in " \t\r":
+                    j += 1
+                if j < n and (text[j] not in "\n#" or text[j] == "#" and j == i):
+                    return None
+                i = j
+                continue
+            m = _FAST_ASSIGN.match(text, i)
+            if not m:
+                return None
+            var, i = m[1], m.end()
+            if i < n and text[i] == "(":
+                values, i = _fast_array(text, i + 1, raw, env)
+                raw[var] = ("a", values)
+                array = True
+            else:
+                value, i = _fast_scalar(text, i, raw, env)
+                raw[var] = ("s", value)
+                array = False
+            j = i
+            while j < n and text[j] in " \t\r":
+                j += 1
+            if j < n and not array:
+                m = _FAST_ASSIGN.match(text, j)
+                if m and text[m.end():m.end() + 1] != "(":
+                    i = j
+                    continue
+            if j < n and text[j] == "#":
+                if j == i:
+                    return None
+            elif j < n and text[j] != "\n":
+                return None
+            i = j
+        vars = {}
+        for key in _FAST_SCALARS:
+            kind, value = raw[key]
+            if kind != "s":
+                return None
+            vars[key] = value
+        for key in _FAST_ARRAYS:
+            kind, value = raw[key]
+            if kind != "a":
+                return None
+            vars[key] = list(value)
+        for package in raw["subpackages"][1]:
+            suffix = re.sub(r"[-.+]", "_", package)
+            key = "summary_" + suffix
+            if key in raw:
+                kind, value = raw[key]
+                if kind != "s":
+                    return None
+                vars[key] = value
+            for field in _FAST_SUBARRAYS:
+                key = field + "_" + suffix
+                if key in raw:
+                    kind, value = raw[key]
+                    if kind != "a":
+                        return None
+                    vars[key] = list(value)
+        for fn in ["prepare", "build", "check", "package"] + ["package_" + p for p in raw["subpackages"][1]]:
+            suffix = re.sub(r"[-.+]", "_", fn)
+            if suffix in functions:
+                vars["fn:" + suffix] = "1"
+        return vars
+    except (_Unsupported, OSError, UnicodeError):
+        return None
+
+
 class Recipe:
     def __init__(self, name):
         self.dir = PACKAGES / name
         if not (self.dir / "recipe.sh").is_file():
             raise Error(f"no recipe packages/{name}/recipe.sh")
-        r = subprocess.run(["bash", "-c", _DUMP, "recipe", str(TOP), str(self.dir)],
-                           capture_output=True, text=True,
-                           env={"PATH": os.environ["PATH"], "LC_ALL": "C"})
-        if r.returncode:
-            raise Error(f"{name}: cannot read recipe.sh:\n{r.stderr.strip()}")
-        self.vars, tok = {}, iter(r.stdout.split("\0"))
-        for kind in tok:
-            if kind == "s":
-                key = next(tok)
-                self.vars[key] = next(tok)
-            elif kind == "a":
-                key, n = next(tok), int(next(tok))
-                self.vars[key] = [next(tok) for _ in range(n)]
-            elif kind:
-                raise Error(f"{name}: recipe.sh must not print anything")
+        vars = _fast_recipe(self.dir, TOP)
+        if vars is None:
+            r = subprocess.run(["bash", "-c", _DUMP, "recipe", str(TOP), str(self.dir)],
+                               capture_output=True, text=True,
+                               env={"PATH": os.environ["PATH"], "LC_ALL": "C"})
+            if r.returncode:
+                raise Error(f"{name}: cannot read recipe.sh:\n{r.stderr.strip()}")
+            vars, tok = {}, iter(r.stdout.split("\0"))
+            for kind in tok:
+                if kind == "s":
+                    key = next(tok)
+                    vars[key] = next(tok)
+                elif kind == "a":
+                    key, n = next(tok), int(next(tok))
+                    vars[key] = [next(tok) for _ in range(n)]
+                elif kind:
+                    raise Error(f"{name}: recipe.sh must not print anything")
+        self.vars = vars
         v = self.vars
         self.name, self.version, self.release = v["name"], v["version"], v["release"]
         self.summary, self.url, self.license = v["summary"], v["url"], v["license"]
@@ -249,7 +553,10 @@ def all_recipes():
 
 # --- sources ------------------------------------------------------------------
 
-def candidate_urls(url):
+ALPINE = "https://distfiles.alpinelinux.org/distfiles/edge/"
+
+
+def candidate_urls(url, filename, *, pinned):
     urls = [url]
     # The checksum decides what is accepted, so the order is free: ftp.gnu.org is often out of reach.
     gnu, mirror = "https://ftp.gnu.org/gnu/", "https://mirrors.kernel.org/gnu/"
@@ -264,7 +571,26 @@ def candidate_urls(url):
             urls.append(a + url[len(b):])
     mirror = os.environ.get("ANDESITE_SOURCE_MIRROR")
     if mirror:
-        urls.append(mirror.rstrip("/") + "/" + os.path.basename(url))
+        base = mirror.rstrip("/") + "/"
+        # A source bundle has the cache filenames, including NAME::URL aliases.
+        cache_name = urllib.parse.quote(filename, safe="")
+        urls.append(base + cache_name)
+        # Legacy mirrors use upstream basenames. For an alias, only a pin can
+        # distinguish another project's archive with the same basename.
+        upstream_name = os.path.basename(urllib.parse.urlsplit(url).path)
+        if upstream_name and upstream_name != cache_name and (pinned or upstream_name == filename):
+            urls.append(base + upstream_name)
+    # PipeWire publishes a mirror on GitHub. The archive may be repacked, so
+    # retain the original filename and pin, and try it only for verified fetches
+    # of the matching stable tag. Keep an explicitly configured mirror first.
+    tag = re.fullmatch(r"https://gitlab[.]freedesktop[.]org/pipewire/pipewire/-/archive/"
+                       r"([0-9]+[.][0-9]+[.][0-9]+)/pipewire-\1[.]tar[.]gz", url)
+    if pinned and tag:
+        urls.append(f"https://github.com/PipeWire/pipewire/archive/refs/tags/{tag[1]}.tar.gz")
+    # Alpine keeps the unchanged upstream archive of nearly every version that it packages. Only a
+    # pin tells that it is the same file.
+    if pinned and not generated(url) and url.startswith("https://") and not url.startswith(ALPINE):
+        urls.append(ALPINE + urllib.parse.quote(filename, safe=""))
     return urls
 
 
@@ -276,11 +602,11 @@ def generated(url):
     return "/-/archive/" in url
 
 
-def content_hash(archive):
+def content_hash(archive=None, *, fileobj=None):
     """Hash of what a source archive holds: names below its top directory, types, executable bits, data."""
     entries, tops = [], set()
     try:
-        with tarfile.open(archive) as t:
+        with tarfile.open(archive, fileobj=fileobj) as t:
             for m in t:
                 top, _, name = m.name.partition("/")
                 tops.add(top)
@@ -305,41 +631,69 @@ def content_hash(archive):
 
 def source_hash(path, content):
     """What a recipe's sha256 entry is compared with: of the file, or with "content:" of what is in it."""
-    return CONTENT + (content_hash(path) or "unreadable") if content else sha256_file(path)
+    with open_archive(path) as archive:
+        if content:
+            return CONTENT + (content_hash(fileobj=archive) or "unreadable")
+        return hashlib.file_digest(archive, "sha256").hexdigest()
+
+
+# Less than 250 kB/s for a quarter of a minute: ask the next server.
+QUICK = ("--connect-timeout", "10", "--speed-limit", "250000", "--speed-time", "15")
+PATIENT = ("--connect-timeout", "30", "--speed-limit", "500", "--speed-time", "60", "--retry", "2")
 
 
 def download(url, dest, want=None):
     part = dest.with_name(f".{dest.name}.{os.getpid()}.part")
     bad = dest.with_name(dest.name + ".mismatch")
     mismatched = False
+
+    def get(u, *options):
+        """(hash of what came, or None; how often this server may be asked in all)"""
+        nonlocal mismatched
+        # Not --fail-with-body: an error page must never become a source.
+        r = subprocess.run(["curl", "-fsSL", "--proto", "=https,http,ftp", *options,
+                            "-w", "%{http_code}", "-o", str(part), "--", u],
+                           capture_output=True, text=True)
+        code = r.stdout.strip()
+        if r.returncode:
+            warn(f"{u}: {r.stderr.strip()}")
+            return None, {"403": 0, "404": 0, "410": 0, "429": 6}.get(code, 3)
+        got = source_hash(part, want.startswith(CONTENT) if want else generated(url))
+        if want is None or got == want:
+            part.replace(dest)
+            return got, 0
+        part.replace(bad)
+        mismatched = True
+        warn(f"{u}: sha256 mismatch (expected {want}, got {got})")
+        return None, 0
+
     try:
-        candidates = candidate_urls(url)
+        candidates = candidate_urls(url, dest.name, pinned=want is not None)
+        if len(candidates) > 1:
+            # A server that does not answer or only trickles must not hold up the build while
+            # another one has the file. Each gets one quick try first.
+            again = []
+            for u in candidates:
+                say(f"fetching {u}")
+                got, tries = get(u, *QUICK)
+                if got:
+                    return got
+                if tries:
+                    again.append(u)
+            candidates = again
         for u in candidates:
             say(f"fetching {u}")
-            for attempt in range(6):
-                # Not --fail-with-body: an error page must never become a source.
-                r = subprocess.run(["curl", "-fsSL", "--proto", "=https,http,ftp", "--connect-timeout", "30",
-                                    "--speed-limit", "500", "--speed-time", "60", "--retry", "2",
-                                    "-w", "%{http_code}", "-o", str(part), "--", u],
-                                   capture_output=True, text=True)
-                if r.returncode == 0:
-                    got = source_hash(part, want.startswith(CONTENT) if want else generated(url))
-                    if want is not None and got != want:
-                        part.replace(bad)
-                        mismatched = True
-                        warn(f"{u}: sha256 mismatch (expected {want}, got {got})")
-                        break
-                    part.replace(dest)
+            done = 0
+            while True:
+                got, tries = get(u, *PATIENT)  # curl itself tries three times
+                if got:
                     return got
-                if r.stdout.strip() == "429":
+                done += 1
+                if done >= tries:
+                    break
+                if tries > 3:
                     say("rate limited (429), waiting a minute")
                     time.sleep(60)
-                elif r.stdout.strip() in ("403", "404", "410"):
-                    break
-                elif attempt >= 2 or u != candidates[-1]:  # curl has tried three times itself
-                    break
-            if r.returncode:
-                warn(f"{u}: {r.stderr.strip()}")
         if mismatched:
             raise Error(f"cannot download a verified source for {url}: sha256 mismatch; "
                         f"last invalid download kept as {bad.name}")
@@ -553,9 +907,13 @@ def parse_info(text):
     return info
 
 
-def read_meta(qpk, member):
+def read_meta(qpk, member, archive=None):
     """The text of .PKGINFO or .FILES, without unpacking the rest of the package."""
-    p = subprocess.Popen(["zstd", "-dcq", "--", str(qpk)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if archive is None:
+        with open_archive(qpk) as archive:
+            return read_meta(qpk, member, archive)
+    archive.seek(0)
+    p = subprocess.Popen(["zstd", "-dcq"], stdin=archive, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         with tarfile.open(fileobj=p.stdout, mode="r|") as t:
             for want in (".PKGINFO", ".FILES"):
@@ -633,8 +991,11 @@ class Index(PackageNames):
                 raise Error(f"{path}: {n} has no version")
             self.add(n, i["version"][0], i.get("provide", []), n)
 
-    def closure(self, deps):
-        """(names in dependency-first order, [(missing, wanted by or None)])"""
+    def closure(self, deps, skip=()):
+        """(names in dependency-first order, [(missing, wanted by or None)])
+
+        Stop traversal at package names in skip.
+        """
         seen, order, missing = set(), [], []
 
         def visit(dep, by):
@@ -642,7 +1003,7 @@ class Index(PackageNames):
             if n is None:
                 missing.append((dep, by))
                 return
-            if n in seen:
+            if n in seen or n in skip:
                 return
             seen.add(n)
             for d in self.pkgs[n].get("depend", []):
@@ -732,6 +1093,27 @@ def signing_key():
     return sec
 
 
+def index_header(head, changed):
+    """Keep unchanged indexes stable and advance even within one clock tick."""
+    previous = 0
+    if head.startswith("serial = "):
+        match = re.fullmatch(r"serial = 0*([0-9]{1,20})", head)
+        if not match or int(match[1]) >= 1 << 64:
+            raise Error("invalid repository index serial")
+        if not changed:
+            return head
+        previous = int(match[1])
+    # Quarry stores an unsigned 64-bit serial and rejects older indexes.
+    serial = max(int(time.time()), previous + 1)
+    if serial >= 1 << 64:
+        raise Error("repository index serial exhausted")
+    return f"serial = {serial}"
+
+
+def archive_stamp(st):
+    return [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
+
+
 def update_index(repo=None, published=None):
     """Bring andesite.db up to date with the packages present, and sign it.
 
@@ -752,37 +1134,49 @@ def update_index(repo=None, published=None):
     blocks, new_stamps = {}, {}
     for q in sorted(repo.glob("*.qpk")):
         st = q.stat()
+        # The repository lock is held here. Do not try hashing a pipe or
+        # device mistakenly named as an archive, which may block indefinitely.
+        if not stat.S_ISREG(st.st_mode):
+            raise Error(f"{q}: not a regular file")
         # Size and mtime are insufficient after an atomic replacement that
         # restores the old mtime. Inode and ctime make the metadata cache
         # invalidate on normal replacements without hashing every package.
-        stamp = [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
+        stamp = archive_stamp(st)
         was, text = stamps.get(q.name, [None, None]) if q.name in old else (None, None)
         if was != stamp:
-            checksum = sha256_file(q)
-            digest = f"sha256 = {checksum}\n"
-            # A damaged cached archive may also have a different size or mtime.
-            # Only the files just published by the builder are intentional
-            # replacements. Preserve the expected checksum of other known
-            # files, without trying to read metadata from the damaged archive.
-            if published is not None:
-                damaged = q.name not in published and q.name in old and old[q.name].get("sha256") != [checksum]
-            else:
-                damaged = was and was[:2] == stamp[:2] and digest not in text
+            with open_archive(q) as archive:
+                if archive_stamp(os.fstat(archive.fileno())) != stamp:
+                    raise Error(f"{q.name}: archive changed while indexing")
+                checksum = hashlib.file_digest(archive, "sha256").hexdigest()
+                digest = f"sha256 = {checksum}\n"
+                # A damaged cached archive may also have a different size or mtime.
+                # Only the files just published by the builder are intentional
+                # replacements. Preserve the expected checksum of other known
+                # files, without trying to read metadata from the damaged archive.
+                if published is not None:
+                    damaged = q.name not in published and q.name in old and old[q.name].get("sha256") != [checksum]
+                else:
+                    damaged = was and was[:2] == stamp[:2] and digest not in text
+                if damaged:
+                    warn(f"{q.name} is damaged: its content changed since it was built")
+                    text = "".join(f"{k} = {v}\n" for k, values in old[q.name].items() for v in values)
+                else:
+                    text = read_meta(q, ".PKGINFO", archive).strip() + f"\nfile = {q.name}\ncsize = {st.st_size}\n{digest}"
+                try:
+                    if archive_stamp(q.stat()) != stamp or archive_stamp(os.fstat(archive.fileno())) != stamp:
+                        raise Error(f"{q.name}: archive changed while indexing")
+                except OSError as e:
+                    raise Error(f"cannot read {q}: {e}") from None
             if damaged:
-                warn(f"{q.name} is damaged: its content changed since it was built")
-                text = "".join(f"{k} = {v}\n" for k, values in old[q.name].items() for v in values)
                 stamp = was
-            else:
-                text = read_pkginfo(q).strip() + f"\nfile = {q.name}\ncsize = {st.st_size}\n{digest}"
         name, ver = (parse_info(text)[k][0] for k in ("name", "version"))
         if name in blocks and vercmp(blocks[name][0], ver) >= 0:
             continue
         blocks[name] = (ver, text)
         new_stamps[q.name] = [stamp, text]
     body = "\n".join(blocks[n][1] for n in sorted(blocks))
-    # quarry refuses an index with a lower serial than the one it has.
     head, _, was = db.read_text().partition("\n\n") if db.exists() else ("", "", "")
-    serial = head if was == body and head.startswith("serial = ") else f"serial = {int(time.time())}"
+    serial = index_header(head, was != body)
     data = f"{serial}\n\n{body}".encode()
     sig = repo / (DB + ".sig")
     # ANDESITE_UNSIGNED: machines that only build packages need not have the secret key.
@@ -987,8 +1381,7 @@ def layer_for(info):
                 raise Error(f"cannot unpack {archive.name}: {r.stderr.strip()}")
             tmp.chmod(0o755)
             tmp.rename(d)
-        else:
-            os.utime(d)
+    # Collection tracks current repository digests and use locks, not age.
     return lid
 
 
@@ -1557,9 +1950,15 @@ class Builder:
         idx = self.index
         own_all = {n: m["provides"] for n, m in made.items()}
         needs = made[name]["needs"] - own_all[name]
-        have, _ = idx.closure([d for d in depends if DEP_RE.match(d)])
+        if not needs:
+            return needs
+        # finish() replaces the old outputs of this recipe and removes retired
+        # subpackages. Neither their old SONAMEs nor dependencies describe the
+        # new packages; sibling providers come from made instead.
+        retiring = set(made) | {n for n, i in idx.pkgs.items()
+                                if i.get("base", [""])[0] == self.r.name}
+        have, _ = idx.closure([d for d in depends if DEP_RE.match(d)], skip=retiring)
         declared = {DEP_RE.match(d)[1] for d in depends}
-        have = [n for n in have if n not in made]
         for so in sorted(needs):
             sib = next((n for n in made if so in own_all[n]), None)
             if sib:
@@ -1570,13 +1969,13 @@ class Builder:
                 continue
             if any(so in idx.pkgs[n].get("soname", []) for n in have):
                 continue
-            prov = [n for n, i in idx.pkgs.items() if so in i.get("soname", [])]
+            prov = [n for n, i in idx.pkgs.items() if n not in retiring and so in i.get("soname", [])]
             if prov:
                 pick = next((n for n in prov if n in self.closure), sorted(prov)[0])
                 self.warn(f"{name} needs {so} from {pick}, which is not a declared dependency; added")
                 depends.append(pick)
                 declared.add(pick)
-                more, _ = idx.closure([pick])
+                more, _ = idx.closure([pick], skip=retiring)
                 have += more
             else:
                 self.warn(f"{name} needs {so}, which no package provides")

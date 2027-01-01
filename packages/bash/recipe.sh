@@ -1,6 +1,6 @@
 name=bash
 version=5.3.20
-release=2
+release=4
 summary="The GNU Bourne-Again shell; also /bin/sh"
 url="https://www.gnu.org/software/bash/"
 license="GPL-3.0-or-later"
@@ -51,7 +51,9 @@ sha256=(
 	"a25c581e4d0057dea3833918438a930e2e86ee4c6dc17fe15267b7f04cbc4e3d"
 	"df217ed3a9122aa2286d9b67bbe348661b6a9db262b580c29150dae55d532896"
 )
-depends=(musl readline ncurses)
+# grep depends on Bash (and PCRE2 also needs Bash for pcre2-config).
+# bashbug uses grep, supplied by base and base-devel; avoid the Bash/grep runtime dependency cycle.
+depends=(musl readline ncurses coreutils diffutils sed)
 provides=(sh)
 conffiles=(/etc/bash/bashrc)
 

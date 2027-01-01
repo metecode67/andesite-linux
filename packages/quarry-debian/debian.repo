@@ -1,0 +1,8 @@
+# Programs from Debian, see docs/foreign.md and quarry-debian --help. The helper checks Debian's signature
+# and makes packages when somebody asks for them. quarry reads them from this directory, which only
+# the administrator can write to, and refuses what a package from elsewhere may not do.
+url = file:///var/lib/quarry-debian/repo
+signature = optional
+foreign = debian
+helper = /usr/lib/quarry/debian/helper.py
+enabled = yes

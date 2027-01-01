@@ -8,7 +8,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define HISTORY 60   /* seconds shown */
+#define HISTORY 60   /* recent samples, not elapsed seconds */
+static const char history_note[] = "Recent samples; time while this window is hidden or suspended is omitted.";
 
 /* --- One row of the list ------------------------------------------------- */
 
@@ -17,16 +18,17 @@ G_DECLARE_FINAL_TYPE(Item, item, MONITOR, ITEM, GObject)
 struct _Item {
   GObject parent_instance;
   int pid;
-  guint64 start;
+  guint64 start, ticks;
   char *name, *command, *user, *title;   /* title: name of the app, if it is one */
   GIcon *icon;
   gboolean kernel, own;
   char state;
   double cpu;
   guint64 memory;
+  guint seen;
 };
 G_DEFINE_FINAL_TYPE(Item, item, G_TYPE_OBJECT)
-static guint item_changed;
+static guint item_changed, item_info_changed;
 static void item_finalize(GObject *o)
 {
   Item *i = MONITOR_ITEM(o);
@@ -41,6 +43,8 @@ static void item_class_init(ItemClass *c)
 {
   G_OBJECT_CLASS(c)->finalize = item_finalize;
   item_changed = g_signal_new("changed", TYPE_ITEM, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+  /* The name and tooltip only depend on the command, not CPU or memory. */
+  item_info_changed = g_signal_new("info-changed", TYPE_ITEM, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 static void item_init(Item *i) {}
 static const char *item_title(Item *i) { return i->title ? i->title : i->name; }
@@ -62,15 +66,16 @@ typedef struct {
   GHashTable *items;              /* pid -> Item, owned by the store */
   GHashTable *apps;               /* executable name -> GAppInfo */
   GHashTable *users;              /* uid -> name */
-  GHashTable *old;                /* pid -> Proc */
   guint64 old_total;              /* machine CPU ticks at the last process list update */
   Machine last;
   gint64 last_time;
   Graph cpu, memory, disk, net;
   GtkWidget *cores_box;
   double cores[256];
-  guint timer;
+  guint timer, initial;
   gboolean all_users, at_top;
+  guint gen;
+  GtkColumnViewColumn *columns[5];
 } Monitor;
 
 static void accent(GtkWidget *w, GdkRGBA *c)
@@ -159,7 +164,9 @@ static GtkWidget *graph_card(Graph *g, const char *title)
   g->area = gtk_drawing_area_new();
   gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(g->area), 110);
   gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(g->area), draw_graph, g, NULL);
-  gtk_accessible_update_property(GTK_ACCESSIBLE(g->area), GTK_ACCESSIBLE_PROPERTY_LABEL, title, -1);
+  gtk_widget_set_tooltip_text(g->area, history_note);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(g->area), GTK_ACCESSIBLE_PROPERTY_LABEL, title,
+                                 GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, history_note, -1);
   g->detail = gtk_label_new("");
   gtk_label_set_xalign(GTK_LABEL(g->detail), 0);
   gtk_label_set_wrap(GTK_LABEL(g->detail), TRUE);
@@ -205,15 +212,31 @@ static void load_apps(Monitor *m)
   g_list_free_full(all, g_object_unref);
 }
 
+static int compare(gconstpointer a, gconstpointer b, gpointer column);
+static gboolean order_is_sorted(Monitor *m);
+
+static gboolean list_should_follow_top(const Monitor *m, GtkAdjustment *a, gboolean first_list)
+{
+  return !a || gtk_adjustment_get_value(a) < 1 || first_list || m->at_top;
+}
+
 static void refresh_list(Monitor *m, guint64 ticks)
 {
   g_autoptr(GPtrArray) now = procs_read();
-  procs_diff(now, m->old, ticks);
-  g_autoptr(GHashTable) seen = g_hash_table_new(NULL, NULL);
+  g_autoptr(GPtrArray) added = g_ptr_array_new_with_free_func(g_object_unref);
+  /* A rate baseline also resets after a pause; only the first list
+   * population should force the initial scroll position. */
+  gboolean first_list = !m->gen;
+  guint gen = ++m->gen;
+  if (!gen)
+    gen = ++m->gen;
   for (guint i = 0; i < now->len; i++) {
     Proc *p = now->pdata[i];
     Item *it = g_hash_table_lookup(m->items, GINT_TO_POINTER(p->pid));
     gboolean same = it && it->start == p->start;
+    /* An exec may change the name without changing the process or its CPU baseline. */
+    double cpu = same && ticks && p->ticks > it->ticks ?
+      MIN(100.0 * (p->ticks - it->ticks) / ticks, 100.0) : 0;
     if (it && (!same || strcmp(it->name, p->name))) {
       /* a recycled number, or the process became another program */
       guint pos;
@@ -222,56 +245,67 @@ static void refresh_list(Monitor *m, guint64 ticks)
       g_hash_table_remove(m->items, GINT_TO_POINTER(p->pid));
       it = NULL;
     }
-    g_hash_table_add(seen, GINT_TO_POINTER(p->pid));
     if (!it) {
       it = g_object_new(TYPE_ITEM, NULL);
       it->pid = p->pid;
       it->start = p->start;
-      it->name = g_strdup(p->name);
-      it->command = g_strdup(p->command);
+      it->seen = gen;
+      it->name = g_steal_pointer(&p->name);
+      it->command = g_steal_pointer(&p->command);
       it->user = g_strdup(user_name(m, p->uid));
       it->own = p->uid == getuid();
       it->kernel = p->kernel;
-      GAppInfo *app = g_hash_table_lookup(m->apps, p->name);
+      GAppInfo *app = g_hash_table_lookup(m->apps, it->name);
       if (app) {
         it->title = g_strdup(g_app_info_get_display_name(app));
         it->icon = g_app_info_get_icon(app) ? g_object_ref(g_app_info_get_icon(app)) : NULL;
       }
-      it->cpu = p->cpu;
+      it->cpu = cpu;
       it->memory = p->memory;
       it->state = p->state;
       g_hash_table_insert(m->items, GINT_TO_POINTER(p->pid), it);
-      g_list_store_append(m->store, it);
-      g_object_unref(it);
+      g_ptr_array_add(added, it);
     } else {
-      if (g_strcmp0(it->command, p->command)) {
+      it->seen = gen;
+      gboolean command_changed = g_strcmp0(it->command, p->command) != 0;
+      if (command_changed) {
         g_free(it->command);
-        it->command = g_strdup(p->command);
+        it->command = g_steal_pointer(&p->command);
       }
-      it->cpu = p->cpu;
+      gboolean changed = it->cpu != cpu || it->memory != p->memory;
+      it->cpu = cpu;
       it->memory = p->memory;
       it->state = p->state;
-      g_signal_emit(it, item_changed, 0);
+      if (changed)
+        g_signal_emit(it, item_changed, 0);
+      if (command_changed)
+        g_signal_emit(it, item_info_changed, 0);
     }
+    it->ticks = p->ticks;
   }
-  for (guint i = g_list_model_get_n_items(G_LIST_MODEL(m->store)); i-- > 0;) {
-    g_autoptr(Item) it = g_list_model_get_item(G_LIST_MODEL(m->store), i);
-    if (!g_hash_table_contains(seen, GINT_TO_POINTER(it->pid))) {
-      g_hash_table_remove(m->items, GINT_TO_POINTER(it->pid));
-      g_list_store_remove(m->store, i);
-    }
+  GHashTableIter it;
+  gpointer key, value;
+  g_hash_table_iter_init(&it, m->items);
+  while (g_hash_table_iter_next(&it, &key, &value)) {
+    Item *item = value;
+    if (item->seen == gen)
+      continue;
+    guint pos;
+    gboolean found = g_list_store_find(m->store, item, &pos);
+    g_hash_table_iter_remove(&it);
+    if (found)
+      g_list_store_remove(m->store, pos);
   }
-  g_hash_table_remove_all(m->old);
-  g_ptr_array_set_free_func(now, NULL);
-  for (guint i = 0; i < now->len; i++)
-    g_hash_table_insert(m->old, GINT_TO_POINTER(((Proc *)now->pdata[i])->pid), now->pdata[i]);
+  if (added->len)
+    g_list_store_splice(m->store, g_list_model_get_n_items(G_LIST_MODEL(m->store)), 0, added->pdata, added->len);
   /* The list view keeps the row at the top in sight when the order changes. Somebody
    * who looks at the top wants to see the busiest, not the row that was there. */
   if (!m->list || !m->sorter || !m->selection)
     return;
   GtkAdjustment *a = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(m->list));
-  gboolean top = !a || gtk_adjustment_get_value(a) < 1 || !m->last_time || m->at_top;
-  gtk_sorter_changed(m->sorter, GTK_SORTER_CHANGE_DIFFERENT);
+  gboolean top = list_should_follow_top(m, a, first_list);
+  if (!order_is_sorted(m))
+    gtk_sorter_changed(m->sorter, GTK_SORTER_CHANGE_DIFFERENT);
   m->at_top = FALSE;
   if (top && g_list_model_get_n_items(G_LIST_MODEL(m->selection))) {
     gtk_column_view_scroll_to(GTK_COLUMN_VIEW(m->list), 0, NULL, GTK_LIST_SCROLL_NONE, NULL);
@@ -285,7 +319,7 @@ static void refresh_list(Monitor *m, guint64 ticks)
  * passed, not over one second, or every busy process looks stuck at 100%. */
 static void refresh_processes(Monitor *m, gboolean visible, const Machine *now)
 {
-  if (!visible && m->last_time)
+  if (!visible && m->gen)
     return;
   guint64 ticks = m->old_total && now->all_total > m->old_total ? now->all_total - m->old_total : 0;
   refresh_list(m, ticks);
@@ -499,13 +533,15 @@ static void on_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer colum
 {
   Item *it = gtk_list_item_get_item(li);
   GtkWidget *w = gtk_list_item_get_child(li);
-  gulong handler;
-  if (GPOINTER_TO_INT(column)) {
-    cell_text(w, GPOINTER_TO_INT(column), it);
-    handler = g_signal_connect(it, "changed", G_CALLBACK(on_item_changed), w);
+  int c = GPOINTER_TO_INT(column);
+  gulong handler = 0;
+  if (c) {
+    cell_text(w, c, it);
+    if (c == 2 || c == 3)
+      handler = g_signal_connect(it, "changed", G_CALLBACK(on_item_changed), w);
   } else {
     show_item_row(w, it);
-    handler = g_signal_connect(it, "changed", G_CALLBACK(on_item_row_changed), w);
+    handler = g_signal_connect(it, "info-changed", G_CALLBACK(on_item_row_changed), w);
   }
   g_object_set_data(G_OBJECT(w), "handler", GSIZE_TO_POINTER(handler));
 }
@@ -529,6 +565,39 @@ static int compare(gconstpointer a, gconstpointer b, gpointer column)
   case 3: return x->memory < y->memory ? -1 : x->memory > y->memory;
   default: return x->pid - y->pid;
   }
+}
+
+/* Values can change without changing the order. Sorting 500 items through the
+ * GTK model chain every second is much more expensive than checking that the
+ * existing order is still sorted under the new values. */
+static gboolean order_is_sorted(Monitor *m)
+{
+  if (!m->sorter || !m->selection)
+    return TRUE;
+  GtkColumnViewColumn *col = gtk_column_view_sorter_get_primary_sort_column(GTK_COLUMN_VIEW_SORTER(m->sorter));
+  int index = -1;
+  for (int i = 0; i < 5; i++)
+    if (m->columns[i] == col) {
+      index = i;
+      break;
+    }
+  if (index < 0)
+    return FALSE;
+  gboolean desc = gtk_column_view_sorter_get_primary_sort_order(GTK_COLUMN_VIEW_SORTER(m->sorter)) == GTK_SORT_DESCENDING;
+  GListModel *model = G_LIST_MODEL(m->selection);
+  guint n = g_list_model_get_n_items(model);
+  if (n < 2)
+    return TRUE;
+  g_autoptr(Item) prev = g_list_model_get_item(model, 0);
+  for (guint i = 1; i < n; i++) {
+    g_autoptr(Item) cur = g_list_model_get_item(model, i);
+    int c = compare(prev, cur, GINT_TO_POINTER(index));
+    if (desc ? c < 0 : c > 0)
+      return FALSE;
+    g_clear_object(&prev);
+    prev = g_steal_pointer(&cur);
+  }
+  return TRUE;
 }
 
 static gboolean show_item(gpointer item, gpointer data)
@@ -580,6 +649,7 @@ static GtkWidget *process_page(Monitor *m)
     else
       gtk_column_view_column_set_expand(c, TRUE);
     gtk_column_view_append_column(GTK_COLUMN_VIEW(view), c);
+    m->columns[i] = c;
     if (i == 2)
       cpu = c;
   }
@@ -654,10 +724,13 @@ static GtkWidget *resource_page(Monitor *m)
   return scroll;
 }
 
-static void on_destroy(GtkWidget *w, gpointer data)
+static void pause_sampling(Monitor *m)
 {
-  Monitor *m = data;
+  g_clear_handle_id(&m->initial, g_source_remove);
   g_clear_handle_id(&m->timer, g_source_remove);
+  /* Never turn time spent hidden into a one-second throughput sample. */
+  m->last_time = 0;
+  m->old_total = 0;
 }
 
 static void monitor_free(gpointer data)
@@ -666,7 +739,6 @@ static void monitor_free(gpointer data)
   g_hash_table_unref(m->items);
   g_hash_table_unref(m->apps);
   g_hash_table_unref(m->users);
-  g_hash_table_unref(m->old);
   g_object_unref(m->store);
   g_free(m);
 }
@@ -676,6 +748,31 @@ static void act_find(GSimpleAction *a, GVariant *p, gpointer data)
   Monitor *m = data;
   adw_view_stack_set_visible_child_name(ADW_VIEW_STACK(m->stack), "processes");
   gtk_widget_grab_focus(m->search);
+}
+
+static gboolean initial_refresh(gpointer data)
+{
+  Monitor *m = data;
+  m->initial = 0;
+  m->timer = g_timeout_add_seconds(1, refresh, m);
+  refresh(m);
+  return G_SOURCE_REMOVE;
+}
+
+/* A mapped window can also be suspended on an inactive workspace. Neither
+ * case needs /proc scans, sensor reads or graph updates. Resume from idle so
+ * the window can be shown before taking its first fresh sample. */
+static void set_sampling(Monitor *m, gboolean active)
+{
+  if (!active)
+    pause_sampling(m);
+  else if (!m->initial && !m->timer)
+    m->initial = g_idle_add(initial_refresh, m);
+}
+
+static void sync_sampling(Monitor *m)
+{
+  set_sampling(m, gtk_widget_get_mapped(m->window) && !gtk_window_is_suspended(GTK_WINDOW(m->window)));
 }
 
 static void on_activate(GApplication *app, gpointer data)
@@ -695,7 +792,6 @@ static void on_activate(GApplication *app, gpointer data)
   m->items = g_hash_table_new(NULL, NULL);
   m->apps = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
   m->users = g_hash_table_new_full(NULL, NULL, NULL, g_free);
-  m->old = g_hash_table_new_full(NULL, NULL, NULL, (GDestroyNotify)proc_free);
   m->store = g_list_store_new(TYPE_ITEM);
   load_apps(m);
   m->window = adw_application_window_new(GTK_APPLICATION(app));
@@ -705,7 +801,10 @@ static void on_activate(GApplication *app, gpointer data)
   gtk_window_set_default_size(GTK_WINDOW(m->window), 860, 620);
   gtk_widget_set_size_request(m->window, 420, 360);
   g_action_map_add_action_entries(G_ACTION_MAP(m->window), actions, G_N_ELEMENTS(actions), m);
-  g_signal_connect(m->window, "destroy", G_CALLBACK(on_destroy), m);
+  g_signal_connect_swapped(m->window, "destroy", G_CALLBACK(pause_sampling), m);
+  g_signal_connect_swapped(m->window, "unmap", G_CALLBACK(pause_sampling), m);
+  g_signal_connect_swapped(m->window, "map", G_CALLBACK(sync_sampling), m);
+  g_signal_connect_swapped(m->window, "notify::suspended", G_CALLBACK(sync_sampling), m);
 
   m->stack = adw_view_stack_new();
   adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(m->stack), process_page(m), "processes", "Processes", "view-list-symbolic");
@@ -719,9 +818,6 @@ static void on_activate(GApplication *app, gpointer data)
   adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(overlay), view);
   adw_application_window_set_content(ADW_APPLICATION_WINDOW(m->window), overlay);
   on_selected(m);
-  refresh(m);
-  /* the first real values soon, then once a second */
-  m->timer = g_timeout_add(1000, refresh, m);
   gtk_window_present(GTK_WINDOW(m->window));
   gtk_widget_grab_focus(m->list);
 }
