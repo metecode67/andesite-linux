@@ -118,6 +118,23 @@ static gulong test_connect(Row *row, const char *signal, GCallback callback, gpo
 #undef g_signal_connect
 #define g_signal_connect(instance, signal, callback, data) \
     test_connect((Row *)(instance), (signal), (GCallback)(callback), (data))
+
+/* Model an I/O failure after another type's genuine association write, or
+ * after an external editor changes the associations from the initial view. */
+static gboolean fixture_set_default(GAppInfo *info, const char *type, GError **error)
+{
+    if (g_strcmp0(g_getenv("ANDESITE_TEST_FAIL_DEFAULT_TYPE"), type) == 0) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED, "Fixture write failed");
+        return FALSE;
+    }
+    return g_app_info_set_as_default_for_type(info, type, error);
+}
+static gboolean external_set_default(const char *id)
+{
+    g_autoptr(GDesktopAppInfo) app = g_desktop_app_info_new(id);
+    return app && g_app_info_set_as_default_for_type(G_APP_INFO(app), "image/png", NULL);
+}
+#define g_app_info_set_as_default_for_type fixture_set_default
 """
 
 MAIN = r"""
@@ -204,11 +221,16 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (argc == 4 && g_str_equal(argv[1], "select")) {
+    if (argc == 4 && (g_str_equal(argv[1], "select") || g_str_equal(argv[1], "select-id"))) {
         Row *row = find_row(argv[2]);
         int index = row ? find_item(row, argv[3]) : -1;
         if (!row || index < 0) {
             fprintf(stderr, "no row or item: %s / %s\n", argv[2], argv[3]);
+            return 1;
+        }
+        const char *external = g_getenv("ANDESITE_TEST_EXTERNAL_DEFAULT");
+        if (external && !external_set_default(external)) {
+            fprintf(stderr, "external writer failed\n");
             return 1;
         }
         row->selected = (guint)index;
@@ -221,7 +243,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "default change did not finish\n");
             return 1;
         }
-        printf("selected\t%u\n", row->selected);
+        if (g_str_equal(argv[1], "select-id")) {
+            g_autoptr(GAppInfo) chosen = adw_combo_row_get_selected_item(row);
+            printf("%s\n", chosen ? g_app_info_get_id(chosen) : "-");
+        } else {
+            printf("selected\t%u\n", row->selected);
+        }
         return 0;
     }
     return 2;
@@ -278,7 +305,8 @@ class DefaultApps(unittest.TestCase):
                         XDG_CONFIG_HOME=str(root / "config"),
                         XDG_CONFIG_DIRS=str(root / "config-dirs"),
                         XDG_CACHE_HOME=str(root / "cache"))
-        for key in ("XDG_CURRENT_DESKTOP", "XDG_DESKTOP_PORTAL_DIR", "GSETTINGS_BACKEND"):
+        for key in ("XDG_CURRENT_DESKTOP", "XDG_DESKTOP_PORTAL_DIR", "GSETTINGS_BACKEND",
+                    "ANDESITE_TEST_FAIL_DEFAULT_TYPE", "ANDESITE_TEST_EXTERNAL_DEFAULT"):
             self.env.pop(key, None)
         self.root = root
 
@@ -354,6 +382,37 @@ class DefaultApps(unittest.TestCase):
         defaults = dict(line.split("\t") for line in self.run_harness("query", "image/png", "image/jpeg").splitlines())
         self.assertEqual(defaults["image/png"], "png-only.desktop")
         self.assertEqual(defaults["image/jpeg"], "jpeg-only.desktop")
+
+
+    def add_picture_app(self, app, types):
+        apps = self.root / "data/applications"
+        (apps / app).write_text(
+            f"[Desktop Entry]\nType=Application\nName={app}\nExec=true %f\nMimeType={';'.join(types)};\n")
+        cache = apps / "mimeinfo.cache"
+        lines = cache.read_text()
+        for mime in types:
+            lines = lines.replace(f"{mime}=", f"{mime}={app};")
+        cache.write_text(lines)
+
+    def test_failed_change_after_partial_write_shows_actual_default(self):
+        self.add_picture_app("both.desktop", ("image/png", "image/jpeg"))
+        # Explicit defaults ensure the added app is not already the default.
+        (self.root / "config/mimeapps.list").write_text(
+            "[Default Applications]\nimage/png=png-only.desktop;\nimage/jpeg=jpeg-only.desktop;\n")
+        self.env["ANDESITE_TEST_FAIL_DEFAULT_TYPE"] = "image/jpeg"
+        self.assertEqual(self.run_harness("select-id", "Pictures", "both.desktop").strip(), "both.desktop")
+        defaults = dict(line.split("\t") for line in self.run_harness("query", "image/png", "image/jpeg").splitlines())
+        self.assertEqual(defaults, {"image/png": "both.desktop", "image/jpeg": "jpeg-only.desktop"})
+
+    def test_failed_change_after_external_write_shows_actual_default(self):
+        self.add_picture_app("other.desktop", ("image/png",))
+        (self.root / "config/mimeapps.list").write_text(
+            "[Default Applications]\nimage/png=png-only.desktop;\nimage/jpeg=jpeg-only.desktop;\n")
+        self.env["ANDESITE_TEST_EXTERNAL_DEFAULT"] = "other.desktop"
+        self.env["ANDESITE_TEST_FAIL_DEFAULT_TYPE"] = "image/jpeg"
+        self.assertEqual(self.run_harness("select-id", "Pictures", "jpeg-only.desktop").strip(), "other.desktop")
+        defaults = dict(line.split("\t") for line in self.run_harness("query", "image/png", "image/jpeg").splitlines())
+        self.assertEqual(defaults, {"image/png": "other.desktop", "image/jpeg": "jpeg-only.desktop"})
 
 
 if __name__ == "__main__":

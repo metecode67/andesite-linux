@@ -52,6 +52,16 @@ static void defaults_data_free(gpointer p)
     g_free(data);
 }
 
+/* The row represents the first available default among its MIME types,
+ * both on opening the page and when a failed change is reconciled. */
+static GAppInfo *default_for_kind(const Kind *kind)
+{
+    GAppInfo *info = NULL;
+    for (int t = 0; kind->types[t] && !info; t++)
+        info = g_app_info_get_default_for_type(kind->types[t], FALSE);
+    return info;
+}
+
 static DefaultsData *collect_defaults(GCancellable *cancel)
 {
     DefaultsData *data = g_new0(DefaultsData, 1);
@@ -60,9 +70,7 @@ static DefaultsData *collect_defaults(GCancellable *cancel)
             defaults_data_free(data);
             return NULL;
         }
-        g_autoptr(GAppInfo) now = NULL;
-        for (int t = 0; kinds[i].types[t] && !now; t++)
-            now = g_app_info_get_default_for_type(kinds[i].types[t], FALSE);
+        g_autoptr(GAppInfo) now = default_for_kind(&kinds[i]);
         GPtrArray *apps = g_ptr_array_new_with_free_func(g_object_unref);
         /* Record the types for which GIO offered each app, including inherited
          * and user-added associations not in its desktop file. */
@@ -136,7 +144,6 @@ static void install_defaults(AdwPreferencesGroup *group, DefaultsData *data)
         adw_combo_row_set_expression(ADW_COMBO_ROW(row), gtk_cclosure_expression_new(G_TYPE_STRING, NULL, 0, NULL, G_CALLBACK(app_name), NULL, NULL));
         adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(store));
         adw_combo_row_set_selected(ADW_COMBO_ROW(row), data->rows[i].selected);
-        g_object_set_data(G_OBJECT(row), "selected", GUINT_TO_POINTER(data->rows[i].selected));
         if (!g_list_model_get_n_items(G_LIST_MODEL(store))) {
             adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "No installed app can do this");
             gtk_widget_set_sensitive(row, FALSE);
@@ -174,13 +181,14 @@ static void add_defaults(AdwPreferencesPage *page)
     g_task_run_in_thread(task, defaults_thread);
 }
 
-typedef struct { GWeakRef row; GAppInfo *info; const Kind *kind; guint32 mask; guint previous, selected; } DefaultChange;
+typedef struct { GWeakRef row; GAppInfo *info; const Kind *kind; guint32 mask; GAppInfo *actual; } DefaultChange;
 
 static void default_change_free(gpointer p)
 {
     DefaultChange *change = p;
     g_weak_ref_clear(&change->row);
     g_clear_object(&change->info);
+    g_clear_object(&change->actual);
     g_free(change);
 }
 
@@ -197,6 +205,10 @@ static void change_default_thread(GTask *task, gpointer source, gpointer data, G
             continue;
         if (!g_app_info_set_as_default_for_type(change->info, change->kind->types[i], &error)) {
             g_mutex_unlock(&lock);
+            /* Earlier MIME writes might have succeeded, or another program
+             * may have changed the association. Read what is actually set
+             * in the worker, not on the UI thread. */
+            change->actual = default_for_kind(change->kind);
             g_task_return_error(task, error ? g_steal_pointer(&error)
                                             : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot set the default application"));
             return;
@@ -221,16 +233,25 @@ static void on_default_changed(GObject *source, GAsyncResult *result, gpointer d
     GtkWidget *row = g_weak_ref_get(&change->row);
     if (!row)
         return;
-    gtk_widget_set_sensitive(row, TRUE);
-    if (ok) {
-        g_object_set_data(G_OBJECT(row), "selected", GUINT_TO_POINTER(change->selected));
-    } else {
+    if (!ok) {
+        GListModel *model = adw_combo_row_get_model(ADW_COMBO_ROW(row));
+        guint selected = GTK_INVALID_LIST_POSITION;
+        for (guint i = 0; change->actual && i < g_list_model_get_n_items(model); i++) {
+            g_autoptr(GAppInfo) info = g_list_model_get_item(model, i);
+            if (g_app_info_equal(info, change->actual)) {
+                selected = i;
+                break;
+            }
+        }
+        /* A newly installed default might not be listed by this snapshot.
+         * An unselected row is more truthful than claiming another default. */
         g_object_set_data(G_OBJECT(row), "updating", GINT_TO_POINTER(1));
-        adw_combo_row_set_selected(ADW_COMBO_ROW(row), change->previous);
+        adw_combo_row_set_selected(ADW_COMBO_ROW(row), selected);
         g_object_set_data(G_OBJECT(row), "updating", NULL);
         if (error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
             andesite_toast(row, "%s", error->message);
     }
+    gtk_widget_set_sensitive(row, TRUE);
     g_object_unref(row);
 }
 
@@ -241,15 +262,11 @@ static void on_default(AdwComboRow *row, GParamSpec *pspec, const Kind *kind)
     GAppInfo *info = adw_combo_row_get_selected_item(row);
     if (!info)
         return;
-    guint selected = adw_combo_row_get_selected(row);
-    guint previous = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "selected"));
     gtk_widget_set_sensitive(GTK_WIDGET(row), FALSE);
     DefaultChange *change = g_new0(DefaultChange, 1);
     g_weak_ref_init(&change->row, G_OBJECT(row));
     change->info = g_object_ref(info);
     change->kind = kind;
-    change->previous = previous;
-    change->selected = selected;
     GArray *masks = g_object_get_data(G_OBJECT(adw_combo_row_get_model(row)), "andesite-type-masks");
     change->mask = g_array_index(masks, guint32, adw_combo_row_get_selected(row));
     GApplication *app = g_application_get_default();
