@@ -198,10 +198,10 @@ typedef struct {
   GPtrArray *files;               /* basenames of the pictures in folder */
   int index;
   gint64 pending_steps;
-  GCancellable *loading, *listing;
+  GCancellable *loading, *listing, *trashing;
   GdkPixbufAnimationIter *animation;
   guint frame;
-  gboolean animation_visible;
+  gboolean animation_visible, destroyed;
 } Viewer;
 
 typedef struct { GdkTexture *texture; GdkPixbufAnimation *animation; } Loaded;
@@ -217,7 +217,7 @@ static void loaded_free(gpointer p)
 static void sync_trash(Viewer *v)
 {
   GAction *action = g_action_map_lookup_action(G_ACTION_MAP(v->window), "trash");
-  g_simple_action_set_enabled(G_SIMPLE_ACTION(action), v->file && !v->loading);
+  g_simple_action_set_enabled(G_SIMPLE_ACTION(action), v->file && !v->loading && !v->trashing);
 }
 
 static void set_title(Viewer *v, const char *name)
@@ -845,19 +845,8 @@ static void act_folder(GSimpleAction *a, GVariant *p, gpointer data)
   gtk_file_launcher_open_containing_folder(l, GTK_WINDOW(v->window), NULL, NULL, NULL);
 }
 
-static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
+static void show_empty(Viewer *v)
 {
-  Viewer *v = data;
-  g_autoptr(GError) e = NULL;
-  if (v->loading || !v->file)
-    return;
-  if (!g_file_trash(v->file, NULL, &e)) {
-    andesite_toast(v->view, "%s", e->message);
-    return;
-  }
-  andesite_toast(v->view, "Moved to the trash");
-  if (next_after_trash(v))
-    return;
   stop(v);
   g_clear_object(&v->file);
   sync_trash(v);
@@ -869,6 +858,73 @@ static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
   adw_window_title_set_subtitle(ADW_WINDOW_TITLE(v->title), NULL);
   gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "status");
   update(v);
+}
+
+/* A finished trash may belong to a picture the user has already navigated away from. */
+static void forget_trashed(Viewer *v, GFile *file)
+{
+  if (!v->files || !v->folder)
+    return;
+  g_autoptr(GFile) parent = g_file_get_parent(file);
+  if (!parent || !g_file_equal(parent, v->folder))
+    return;
+  g_autofree char *name = g_file_get_basename(file);
+  for (guint i = 0; i < v->files->len; i++) {
+    if (!g_str_equal(v->files->pdata[i], name))
+      continue;
+    g_ptr_array_remove_index(v->files, i);
+    if ((int)i < v->index)
+      v->index--;
+    else if ((int)i == v->index)
+      v->index = MIN(v->index, (int)v->files->len - 1);
+    break;
+  }
+  update(v);
+}
+
+static void on_trashed(GObject *source, GAsyncResult *result, gpointer data)
+{
+  GWeakRef *weak = data;
+  g_autoptr(GtkWidget) window = g_weak_ref_get(weak);
+  g_weak_ref_clear(weak);
+  g_free(weak);
+  g_autoptr(GError) e = NULL;
+  gboolean ok = g_file_trash_finish(G_FILE(source), result, &e);
+  if (!window)
+    return;
+  Viewer *v = g_object_get_data(G_OBJECT(window), "viewer");
+  if (!v || v->destroyed)
+    return;
+  g_clear_object(&v->trashing);
+  if (!ok) {
+    if (!g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+      andesite_toast(v->view, "%s", e->message);
+    sync_trash(v);
+    return;
+  }
+  andesite_toast(v->view, "Moved to the trash");
+  GFile *trashed = G_FILE(source);
+  if (v->file && g_file_equal(v->file, trashed)) {
+    if (next_after_trash(v))
+      sync_trash(v);
+    else
+      show_empty(v);
+    return;
+  }
+  forget_trashed(v, trashed);
+  sync_trash(v);
+}
+
+static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
+{
+  Viewer *v = data;
+  if (v->destroyed || v->loading || v->trashing || !v->file)
+    return;
+  v->trashing = g_cancellable_new();
+  sync_trash(v);
+  GWeakRef *weak = g_new(GWeakRef, 1);
+  g_weak_ref_init(weak, G_OBJECT(v->window));
+  g_file_trash_async(v->file, G_PRIORITY_DEFAULT, v->trashing, on_trashed, weak);
 }
 
 static gboolean on_drop(GtkDropTarget *t, const GValue *value, double x, double y, gpointer data)
@@ -888,15 +944,25 @@ static void on_double(GtkGestureClick *g, int n, double x, double y, gpointer da
 static void viewer_free(gpointer data)
 {
   Viewer *v = data;
+  if (v->trashing) {
+    g_cancellable_cancel(v->trashing);
+    g_clear_object(&v->trashing);
+  }
   g_clear_object(&v->file);
   g_clear_object(&v->folder);
   g_clear_pointer(&v->files, g_ptr_array_unref);
   g_free(v);
 }
-static void on_destroy(GtkWidget *w, gpointer v)
+static void on_destroy(GtkWidget *w, gpointer data)
 {
+  Viewer *v = data;
+  v->destroyed = TRUE;
   cancel_listing(v);
   stop(v);
+  if (v->trashing) {
+    g_cancellable_cancel(v->trashing);
+    g_clear_object(&v->trashing);
+  }
 }
 
 static GtkWidget *button(const char *icon, const char *tip, const char *action)
