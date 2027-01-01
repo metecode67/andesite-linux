@@ -404,13 +404,22 @@ static void open_with_thread(GTask *task, gpointer source, gpointer data, GCance
   g_task_return_pointer(task, result, open_apps_free);
 }
 
+/* GtkWindow stays its own root while an outstanding reference keeps a
+ * destroyed, unrealized window alive. Neither it nor a detached tab can
+ * host a chooser originating in the old view. */
+static GtkRoot *live_root(GtkWidget *parent)
+{
+  GtkRoot *root = parent ? gtk_widget_get_root(parent) : NULL;
+  return root && gtk_widget_get_realized(GTK_WIDGET(root)) ? root : NULL;
+}
+
 static void on_app(AdwActionRow *row, gpointer data)
 {
   With *w = data;
   if (!w->dialog || !w->remember || !w->type)
     return;
   g_autoptr(GtkWidget) parent = g_weak_ref_get(&w->parent);
-  if (!parent || !gtk_widget_get_root(parent))
+  if (!live_root(parent))
     return;
   GAppInfo *app = g_object_get_data(G_OBJECT(row), "app");
   g_autoptr(GError) e = NULL;
@@ -485,7 +494,7 @@ static void on_apps_ready(GObject *source, GAsyncResult *result, gpointer data)
   } else if (!w->closed && w->dialog && error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
     g_autoptr(GtkWidget) parent = g_weak_ref_get(&w->parent);
     adw_dialog_force_close(w->dialog);
-    if (parent && gtk_widget_get_root(parent))
+    if (live_root(parent))
       andesite_toast(parent, "This item does not exist any more");
   }
   open_apps_free(apps);
@@ -502,15 +511,26 @@ static void on_dialog_destroy(GtkWidget *dialog, With *w)
   with_stop(w);
 }
 
-static void on_parent_root(GtkWidget *parent, GParamSpec *spec, AdwDialog *dialog)
+static void close_orphaned(AdwDialog *dialog)
 {
   With *w = g_object_get_data(G_OBJECT(dialog), "with");
-  if (w && !w->closed && !gtk_widget_get_root(parent))
+  if (w && !w->closed) {
+    with_stop(w);
     adw_dialog_force_close(dialog);
+  }
+}
+
+static void on_parent_root(GtkWidget *parent, GParamSpec *spec, AdwDialog *dialog)
+{
+  if (!live_root(parent))
+    close_orphaned(dialog);
 }
 
 void files_open_with(GtkWidget *parent, const char *path)
 {
+  GtkRoot *root = live_root(parent);
+  if (!root)
+    return;
   With *w = g_new0(With, 1);
   w->refs = 1;
   /* A worker must not retain the window (or a now detached Files tab).
@@ -548,6 +568,7 @@ void files_open_with(GtkWidget *parent, const char *path)
   g_signal_connect(w->dialog, "closed", G_CALLBACK(on_dialog_closed), w);
   g_signal_connect(w->dialog, "destroy", G_CALLBACK(on_dialog_destroy), w);
   g_signal_connect_object(parent, "notify::root", G_CALLBACK(on_parent_root), w->dialog, 0);
+  g_signal_connect_object(root, "unrealize", G_CALLBACK(close_orphaned), w->dialog, G_CONNECT_SWAPPED);
   adw_dialog_present(w->dialog, parent);
 
   g_autoptr(GTask) task = g_task_new(NULL, w->cancel, on_apps_ready, with_ref(w));

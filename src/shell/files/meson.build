@@ -14,7 +14,8 @@ test('name sorting', executable('test-name-sort', 'test-name-sort.c', 'name-sort
 if desktop_tests
   properties_test = executable('test-properties', 'test-properties.c', 'properties.c', dependencies: [andesite_dep],
     link_args: ['-Wl,--wrap=g_file_query_info', '-Wl,--wrap=g_app_info_get_all_for_type', '-Wl,--wrap=g_app_info_get_all',
-                '-Wl,--wrap=g_app_info_set_as_default_for_type', '-Wl,--wrap=g_app_info_launch'])
+                '-Wl,--wrap=g_app_info_set_as_default_for_type', '-Wl,--wrap=g_app_info_launch',
+                '-Wl,--wrap=g_task_run_in_thread'])
   test('properties counting', test_session, args: [properties_test], env: ['G_DEBUG=fatal-criticals'], timeout: 45)
   jobs_test = executable('test-jobs', 'test-jobs.c', 'jobs.c', 'ops.c', dependencies: [andesite_dep])
   test('empty trash', test_session, args: [jobs_test], env: ['G_DEBUG=fatal-criticals'], timeout: 45)

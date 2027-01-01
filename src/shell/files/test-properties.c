@@ -22,6 +22,7 @@ static GThread *ui_thread;
 static gint delay_query, delay_apps, main_queries, query_started, query_returned;
 static gint suggested_started, suggested_returned, all_started;
 static gint release_query, release_apps;
+static guint workers_submitted;
 static char *missing;
 static char *selected_type, *launched_path;
 
@@ -30,6 +31,13 @@ GFileInfo *__real_g_file_query_info(GFile *file, const char *attrs, GFileQueryIn
 GList *__real_g_app_info_get_all_for_type(const char *type);
 GList *__real_g_app_info_get_all(void);
 gboolean __real_g_app_info_launch(GAppInfo *app, GList *files, GAppLaunchContext *ctx, GError **error);
+
+void __real_g_task_run_in_thread(GTask *task, GTaskThreadFunc func);
+void __wrap_g_task_run_in_thread(GTask *task, GTaskThreadFunc func)
+{
+  workers_submitted++;
+  __real_g_task_run_in_thread(task, func);
+}
 
 /* Never write MIME defaults on the host, even when this binary is run directly. */
 gboolean __wrap_g_app_info_set_as_default_for_type(GAppInfo *app, const char *type, GError **error)
@@ -368,7 +376,7 @@ static void test_close_during_target(AdwApplication *app)
   g_atomic_int_set(&delay_query, 0);
 }
 
-static void test_close_during_list(AdwApplication *app)
+static void test_close_during_list(AdwApplication *app, gboolean retain_window)
 {
   AdwApplicationWindow *win = new_window(app);
   reset_delays();
@@ -379,11 +387,14 @@ static void test_close_during_list(AdwApplication *app)
   g_object_add_weak_pointer(G_OBJECT(win), (gpointer *)&window_ref);
   AdwDialog *dialog = adw_application_window_get_visible_dialog(win);
   g_assert_nonnull(dialog);
-  /* A real window close must also cancel the remaining enumeration. */
+  /* A real close must stop enumeration even if another operation holds the window. */
+  if (retain_window) g_object_ref(win);
   gtk_window_destroy(GTK_WINDOW(win));
+  if (retain_window) g_assert_false(gtk_widget_get_realized(GTK_WIDGET(win)));
   g_atomic_int_set(&release_apps, 1);
   WAIT(g_atomic_int_get(&suggested_returned));
   pause_for(400000);
+  if (retain_window) g_object_unref(win);
   g_print("destroyed window during list: suggested calls=%d other calls=%d window retained=%d\n",
           suggested_started, all_started, window_ref != NULL);
   if (window_ref)
@@ -419,6 +430,39 @@ static void test_parent_detached(AdwApplication *app)
   g_atomic_int_set(&delay_apps, 0);
 }
 
+static void check_inert_parent(GtkWidget *parent)
+{
+  GListModel *windows = gtk_window_get_toplevels();
+  guint before = g_list_model_get_n_items(windows), requests = workers_submitted;
+  files_open_with(parent, note);
+  guint after = g_list_model_get_n_items(windows);
+  g_print("inactive parent: windows %u -> %u, new workers %u\n",
+          before, after, workers_submitted - requests);
+  g_assert_cmpuint(after, ==, before);
+  g_assert_cmpuint(workers_submitted, ==, requests);
+}
+
+static void test_inactive_parent(AdwApplication *app, gboolean closed_window)
+{
+  AdwApplicationWindow *win = new_window(app);
+  if (closed_window) {
+    g_object_ref(win);
+    gtk_window_destroy(GTK_WINDOW(win));
+    g_assert_false(gtk_widget_get_realized(GTK_WIDGET(win)));
+    check_inert_parent(GTK_WIDGET(win));
+    g_object_unref(win);
+  } else {
+    GtkWidget *parent = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    adw_application_window_set_content(win, parent);
+    g_object_ref(parent);
+    adw_application_window_set_content(win, gtk_label_new("Different tab"));
+    g_assert_null(gtk_widget_get_root(parent));
+    check_inert_parent(parent);
+    g_object_unref(parent);
+    gtk_window_destroy(GTK_WINDOW(win));
+  }
+}
+
 static void test_missing_target(AdwApplication *app)
 {
   AdwApplicationWindow *win = new_window(app);
@@ -440,7 +484,10 @@ static void activate(AdwApplication *app, gpointer data)
   if (selection) {
     if (!strcmp(selection, "slow")) test_slow_target(app);
     if (!strcmp(selection, "target-close")) test_close_during_target(app);
-    if (!strcmp(selection, "list-close")) test_close_during_list(app);
+    if (!strcmp(selection, "list-close")) test_close_during_list(app, FALSE);
+    if (!strcmp(selection, "retained-close")) test_close_during_list(app, TRUE);
+    if (!strcmp(selection, "initially-detached")) test_inactive_parent(app, FALSE);
+    if (!strcmp(selection, "initially-closed")) test_inactive_parent(app, TRUE);
     if (!strcmp(selection, "missing")) test_missing_target(app);
     if (!strcmp(selection, "detached")) test_parent_detached(app);
     g_timeout_add(20, finish, app);
@@ -475,7 +522,10 @@ static void activate(AdwApplication *app, gpointer data)
   test_open_with_close_while_loading(app);
   test_slow_target(app);
   test_close_during_target(app);
-  test_close_during_list(app);
+  test_close_during_list(app, FALSE);
+  test_close_during_list(app, TRUE);
+  test_inactive_parent(app, FALSE);
+  test_inactive_parent(app, TRUE);
   test_parent_detached(app);
   test_missing_target(app);
 
