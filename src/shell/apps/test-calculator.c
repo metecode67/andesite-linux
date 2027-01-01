@@ -110,11 +110,26 @@ static void test_history_recall_is_fresh(void)
   close_calculator(&f);
 }
 
+static void test_keypad_equal_evaluates(void)
+{
+  Fixture f = open_calculator("org.andesite.TestCalculatorKeypad");
+  Calc *c = f.calc;
+
+  set_text(c, "2+3");
+  g_assert_true(on_key(NULL, GDK_KEY_KP_Equal, 0, 0, c));
+  g_assert_cmpstr(entry_text(c), ==, "5");
+  g_assert_true(c->fresh);
+  g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(c->history), 0));
+
+  close_calculator(&f);
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
   adw_init();
   g_test_add_func("/calculator/edit-after-result", test_edit_after_result);
   g_test_add_func("/calculator/history-recall-is-fresh", test_history_recall_is_fresh);
+  g_test_add_func("/calculator/keypad-equal-evaluates", test_keypad_equal_evaluates);
   return g_test_run();
 }
