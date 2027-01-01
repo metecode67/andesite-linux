@@ -1,12 +1,12 @@
 name=sysklogd
 version=2.8.0
-release=2
+release=3
 summary="System and kernel logger with log rotation"
 url="https://github.com/troglobit/sysklogd"
 license="BSD-3-Clause"
 sources=("https://github.com/troglobit/sysklogd/releases/download/v$version/sysklogd-$version.tar.gz")
 sha256=("67f49c6b2e9d75ce15202db815112719f4af0db8901032f0c3a0cec1b9f65551")
-depends=(musl andesite-base)
+depends=(musl andesite-base bash gzip)
 conffiles=(/etc/syslog.conf)
 
 build() {
