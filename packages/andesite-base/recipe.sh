@@ -1,9 +1,11 @@
 name=andesite-base
 version=$DISTRO_VERSION
-release=13
+release=14
 summary="Directory tree, accounts and default configuration of Andesite"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
+# install.sh and the installed service and sysuser scripts need these tools.
+depends=(bash coreutils sed grep gawk dinit)
 conffiles=(
 	/etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/fstab /etc/hostname /etc/hosts
 	/etc/shells /etc/profile /etc/locale.conf /etc/vconsole.conf
