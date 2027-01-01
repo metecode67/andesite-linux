@@ -61,6 +61,8 @@ QUERIES = [
     ("start with the system", "services"),
     ("my devices", "bluetooth"),
     ("near you", "bluetooth"),
+    ("Playing now", "sound"),
+    ("Reading and motion", "look"),
 ]
 
 
