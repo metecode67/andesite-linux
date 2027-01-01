@@ -31,6 +31,7 @@ typedef struct {
   gboolean loading, saving, close_after, language_chosen;
   gboolean reloading, long_lines;
   GFileMonitor *monitor;
+  GCancellable *read_cancel;
 } Doc;
 
 struct _Editor {
@@ -279,6 +280,23 @@ typedef struct {
   gboolean ok;
 } Loaded;
 
+/* Only an abandoned load is cancelled. Saves and the old buffer during
+ * a failed reload are independent of this token. The callback owns the
+ * root until the loader (or the subsequent scanner) has finished. */
+static void cancel_file_read(Doc *d)
+{
+  if (d->read_cancel)
+    g_cancellable_cancel(d->read_cancel);
+}
+
+static void start_file_read(Doc *d, GAsyncReadyCallback callback, gpointer data)
+{
+  d->read_cancel = g_cancellable_new();
+  g_autoptr(GtkSourceFileLoader) loader = gtk_source_file_loader_new(d->incoming, d->file);
+  gtk_source_file_loader_load_async(loader, G_PRIORITY_DEFAULT, d->read_cancel,
+                                    NULL, NULL, NULL, callback, data);
+}
+
 static void finish_load(Loaded *l, gboolean long_lines)
 {
   Doc *d = l->d;
@@ -288,6 +306,7 @@ static void finish_load(Loaded *l, gboolean long_lines)
   gboolean ok = l->ok, reloading = d->reloading;
   g_free(l->path);
   g_free(l);
+  g_clear_object(&d->read_cancel);
   d->reloading = FALSE;
   d->loading = FALSE;
   if (!d->page)
@@ -356,13 +375,15 @@ static void finish_load(Loaded *l, gboolean long_lines)
 static void scan_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
 {
   Loaded *l = data;
+  if (g_task_return_error_if_cancelled(task))
+    return;
   gboolean long_lines = FALSE;
   int fd = open(l->path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
   struct stat st;
   if (fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
     gchar buf[65536];
     gsize line = 0;
-    for (;;) {
+    while (!g_cancellable_is_cancelled(cancellable)) {
       ssize_t n = read(fd, buf, sizeof buf);
       if (n < 0 && errno == EINTR)
         continue;
@@ -382,7 +403,8 @@ static void scan_worker(GTask *task, gpointer source, gpointer data, GCancellabl
   }
   if (fd >= 0)
     close(fd);
-  g_task_return_boolean(task, long_lines);
+  if (!g_task_return_error_if_cancelled(task))
+    g_task_return_boolean(task, long_lines);
 }
 
 static void scan_done(GObject *source, GAsyncResult *res, gpointer data)
@@ -411,7 +433,7 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer root)
     finish_load(l, FALSE);
     return;
   }
-  GTask *task = g_task_new(NULL, NULL, scan_done, l);
+  GTask *task = g_task_new(NULL, d->read_cancel, scan_done, l);
   g_task_set_task_data(task, l, NULL);
   g_task_run_in_thread(task, scan_worker);
   g_object_unref(task);
@@ -432,8 +454,7 @@ static void load(Doc *d, GFile *f)
     update_count(d->editor);
   gtk_text_view_set_editable(GTK_TEXT_VIEW(d->view), FALSE);
   adw_tab_page_set_loading(d->page, TRUE);
-  g_autoptr(GtkSourceFileLoader) l = gtk_source_file_loader_new(d->incoming, d->file);
-  gtk_source_file_loader_load_async(l, G_PRIORITY_DEFAULT, NULL, NULL, NULL, NULL, on_loaded, g_object_ref(d->root));
+  start_file_read(d, on_loaded, g_object_ref(d->root));
   g_autofree char *uri = g_file_get_uri(f);
   gtk_recent_manager_add_item(gtk_recent_manager_get_default(), uri);
   update_title(d);
@@ -598,15 +619,41 @@ static void on_close_answer(AdwAlertDialog *a, const char *response, gpointer da
   }
 }
 
+/* An accepted close invalidates the UI before cancelling the read, even
+ * if the loader/scanner has already arranged to deliver its result. */
+static void detach_doc(Doc *d)
+{
+  d->page = NULL;
+  cancel_file_read(d);
+  clear_doc_search(d);
+  g_clear_object(&d->monitor);
+}
+
+static void on_doc_window_destroy(GtkWidget *window, GtkWidget *root)
+{
+  /* The in-flight callback holds the root, not the editor window. Do not
+   * inspect widgets or the editor here, including on forced destruction. */
+  Doc *d = g_object_get_data(G_OBJECT(root), "doc");
+  if (d)
+    detach_doc(d);
+}
+
+static void on_doc_window_unrealize(GtkWidget *window, GtkWidget *root)
+{
+  /* gtk_window_destroy releases the application, then unrealizes the
+   * window. A retained window may not emit destroy until later. Merely
+   * hiding or unrealizing an application window is not an accepted close. */
+  if (!gtk_window_get_application(GTK_WINDOW(window)))
+    on_doc_window_destroy(window, root);
+}
+
 static gboolean on_close_page(AdwTabView *t, AdwTabPage *p, gpointer data)
 {
   Editor *e = data;
   Doc *d = page_doc(p);
   cancel_search_actions(d);
   if (!modified(d) && !d->saving) {
-    d->page = NULL;
-    clear_doc_search(d);
-    g_clear_object(&d->monitor);
+    detach_doc(d);
     adw_tab_view_close_page_finish(t, p, TRUE);
     return GDK_EVENT_STOP;
   }
@@ -640,7 +687,9 @@ static gboolean on_close_window(GtkWindow *w, gpointer data)
     AdwTabPage *p = adw_tab_view_get_nth_page(t, i);
     Doc *d = page_doc(p);
     cancel_search_actions(d);
-    if (d->incoming)
+    /* A modified reload must keep its old buffer until the read finishes.
+     * A window containing only unmodified reads can close immediately. */
+    if (d->loading && modified(d))
       return TRUE;
     if (modified(d) || d->saving) {
       e->quitting = TRUE; /* continues after the answer */
@@ -653,9 +702,7 @@ static gboolean on_close_window(GtkWindow *w, gpointer data)
   e->quitting = TRUE;
   for (int i = 0; i < adw_tab_view_get_n_pages(t); i++) {
     Doc *d = page_doc(adw_tab_view_get_nth_page(t, i));
-    d->page = NULL;
-    clear_doc_search(d);
-    g_clear_object(&d->monitor);
+    detach_doc(d);
   }
   return FALSE;
 }
@@ -666,6 +713,8 @@ static void doc_free(gpointer data)
 {
   Doc *d = data;
   g_clear_object(&d->monitor);
+  cancel_file_read(d);
+  g_clear_object(&d->read_cancel);
   clear_doc_search(d);
   g_clear_object(&d->incoming);
   g_signal_handlers_disconnect_by_data(d->buffer, d);
@@ -786,6 +835,8 @@ static Doc *doc_new(Editor *e)
   gtk_box_append(GTK_BOX(d->root), d->banner);
   gtk_box_append(GTK_BOX(d->root), scroll);
   g_object_set_data_full(G_OBJECT(d->root), "doc", d, doc_free);
+  g_signal_connect_object(e->window, "unrealize", G_CALLBACK(on_doc_window_unrealize), d->root, 0);
+  g_signal_connect_object(e->window, "destroy", G_CALLBACK(on_doc_window_destroy), d->root, 0);
   connect_buffer(d);
   d->page = adw_tab_view_append(ADW_TAB_VIEW(e->tabs), d->root);
   adw_tab_view_set_selected_page(ADW_TAB_VIEW(e->tabs), d->page);
