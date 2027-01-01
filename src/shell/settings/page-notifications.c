@@ -162,10 +162,12 @@ static void on_apps_ready(GObject *source, GAsyncResult *result, gpointer data)
     }
     s->apps = apps;
     s->next = 0;
-    if (s->apps->len)
+    if (s->apps->len) {
         s->idle_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, add_rows, apps_state_ref(s), apps_state_unref);
-    else
+    } else {
+        adw_preferences_group_set_description(s->group, "No applications were found.");
         g_clear_pointer(&s->apps, g_ptr_array_unref);
+    }
     apps_state_unref(s);
 }
 

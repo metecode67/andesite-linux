@@ -194,15 +194,18 @@ static int run_without_apps(void)
     GtkWidget *page = page_notifications_new();
     gtk_window_set_child(GTK_WINDOW(window), page);
     gtk_window_present(GTK_WINDOW(window));
-    gint64 end = g_get_monotonic_time() + 500 * G_TIME_SPAN_MILLISECOND;
-    while (g_get_monotonic_time() < end) {
-        while (g_main_context_iteration(NULL, FALSE))
-            ;
-        g_usleep(1000);
-    }
-
     GtkWidget *group = find_apps_group(page);
     g_assert_nonnull(group);
+    /* An empty list exists before the worker has even started. Wait for the
+     * completed empty result, not for a machine-dependent pause. */
+    AdwPreferencesGroup *apps = ADW_PREFERENCES_GROUP(group);
+    gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    while (g_strcmp0(adw_preferences_group_get_description(apps), "No applications were found.") != 0 &&
+           g_get_monotonic_time() < end) {
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(1000);
+    }
+    g_assert_cmpstr(adw_preferences_group_get_description(apps), ==, "No applications were found.");
     GtkWidget *list = find_listbox(group);
     g_assert_nonnull(list);
     g_assert_cmpuint(count_rows(list), ==, 0);
