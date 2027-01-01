@@ -53,8 +53,11 @@ EOF
 	pid=$!
 	for _ in {1..100}; do
 		if [ "$(redis-cli -h 127.0.0.1 -p 16379 ping 2>/dev/null || true)" = PONG ]; then
-			redis-cli -h 127.0.0.1 -p 16379 shutdown nosave >/dev/null 2>&1 || true
-			wait "$pid" || true
+			# Stop only the child we launched, never a server reached by a client.
+			if ! kill -TERM "$pid" || ! wait "$pid"; then
+				echo "Redis did not stop cleanly" >&2
+				return 1
+			fi
 			pid=
 			echo "OK redis: PONG on 127.0.0.1:16379"
 			return 0
@@ -221,10 +224,24 @@ INNER
 chown 1000:1000 "$root/home/test/servers/run"
 chmod 755 "$root/home/test/servers/run"
 
+# inside() isolates mounts, not network sockets. Run each server and its client
+# in a fresh network namespace; the fixed loopback ports must never reach a
+# listener on the host. If unshare or bringing up this namespace's lo fails,
+# do not fall back to the host network.
+run_server() {
+	unshare --net -- bash -c '
+		set -eu
+		here=$1 root=$2 name=$3
+		ip link set dev lo up
+		. "$here/inside.sh"
+		inside test "bash /home/test/servers/run $name"
+	' _ "$here" "$root" "$1"
+}
+
 failed=0
 for name in redis postgresql mariadb mosquitto nginx; do
 	printf '== %s\n' "$name"
-	if ! inside test "bash /home/test/servers/run $name"; then
+	if ! run_server "$name"; then
 		printf 'FAILED %s\n' "$name" >&2
 		failed=1
 	fi
