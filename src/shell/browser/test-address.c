@@ -67,7 +67,10 @@ int main(void)
         { "nas:8080", "https://nas:8080" }, { "3.14", Q("3.14") }, { "hello", Q("hello") }, { "node.js tutorial", Q("node.js%20tutorial") },
         { "a&b=c", Q("a%26b%3Dc") }, { "javascript:alert(1)", Q("javascript%3Aalert%281%29") }, { "me@example.org", Q("me%40example.org") },
         { "about:blank", "about:blank" }, { "münchen.de", "https://münchen.de" }, { "what is example.org", Q("what%20is%20example.org") },
-        { "1.2.3.4.5", Q("1.2.3.4.5") }, { "..", Q("..") }, { "HTTPS://A.B/", "HTTPS://A.B/" } };
+        { "1.2.3.4.5", Q("1.2.3.4.5") }, { "..", Q("..") }, { "HTTPS://A.B/", "HTTPS://A.B/" },
+        /* Absolute paths become file URIs without a blocking stat, even when missing. */
+        { "/nonexistent/address-test", "file:///nonexistent/address-test" }, { "/", "file:///" },
+        { "/a b", "file:///a%20b" } };
     for (gsize i = 0; i < G_N_ELEMENTS(input); i++) {
         g_autofree char *r = address_from_input(input[i][0], S);
         g_assert_cmpstr(r, ==, input[i][1]);
