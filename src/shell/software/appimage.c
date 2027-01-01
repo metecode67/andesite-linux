@@ -13,6 +13,7 @@ typedef struct {
     char *error, *busy; /* busy: what is going on */
     GCancellable *cancel;
     gboolean wait_runtime, ask_remove;
+    gboolean passing; /* the page shows something that is going on */
     const char *libraries; /* the package with those that the program expects */
 } Page;
 
@@ -27,7 +28,8 @@ static void run(Page *p, const char *action, GAsyncReadyCallback done)
         g_clear_pointer(&p->busy, g_free);
         p->error = g_strdup(error->message);
     }
-    fill(p);
+    if (p->busy || p->error || !p->details)
+        fill(p);
 }
 
 /* What the tool said, or NULL if the page has gone. */
@@ -185,6 +187,7 @@ static void on_remove(GtkButton *button, gpointer data)
 static void fill(Page *p)
 {
     GVariant *d = p->details;
+    p->passing = p->busy || store_job(p->libraries);
     widget_clear(p->box);
     if (!d) {
         GtkWidget *w;
@@ -275,13 +278,16 @@ static void on_inspected(GObject *source, GAsyncResult *result, gpointer data)
     if (!out)
         return;
     Page *p = data;
-    g_clear_pointer(&p->details, g_variant_unref);
+    g_autoptr(GVariant) before = g_steal_pointer(&p->details);
     g_clear_pointer(&p->error, g_free);
     if (ok)
         p->details = with_name(out, "");
     else
         p->error = g_steal_pointer(&message);
-    fill(p);
+    /* Most news from the package manager changes nothing here. Drawing the page again would take
+     * away the button that somebody is pressing. */
+    if (!ok || !before || p->passing || !g_variant_equal(before, p->details))
+        fill(p);
     if (ok && p->wait_runtime && has_runtime(p)) { /* go on with what was asked for */
         p->wait_runtime = FALSE;
         if (g_str_equal(andesite_dict_string(p->details, "kind"), "appimage"))

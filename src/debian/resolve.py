@@ -34,6 +34,9 @@ ALSO = {
     **dict.fromkeys(("texstudio", "texmaker", "kile", "gummi", "lyx"), ("texlive-latex-recommended",)),
     "wine": (I386 + "wine32",),  # most Windows programs still are, or bring, a 32-bit one
 }
+# Downloaded .deb files still ask for these. Later releases have renamed them, or nothing is lost without them
+RENAMED = {"libgdk-pixbuf2.0-0": "libgdk-pixbuf-2.0-0", "libappindicator1": "libayatana-appindicator1", "libappindicator3-1": "libayatana-appindicator3-1",
+           "gconf2": None, "gconf-service": None, "libgconf-2-4": None, "libgconf2-4": None, "kde-cli-tools": None, "kde-runtime": None, "trash-cli": None, "gvfs-bin": None}
 ONCE = ("xwayland", "libc-bin")  # programs, which serve the 32-bit ones as well
 
 # A name that needs the list of 32-bit packages, besides those that begin with i386-
@@ -85,6 +88,13 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
                     return None
                 take(rec)
                 return rec["name"]
+        for name, _, _ in choice:
+            if name in RENAMED:
+                rec = catalogue.get(variant(RENAMED[name], by)) if RENAMED[name] else None
+                if rec is not None:
+                    take(rec)
+                if rec is not None or RENAMED[name] is None:
+                    return rec and rec["name"]
         text = " | ".join(f"{n} ({o} {v})" if o else n for n, o, v in choice)
         raise Unavailable(f"{by} needs {text}, which {title} does not have")
 
