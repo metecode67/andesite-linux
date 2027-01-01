@@ -129,27 +129,28 @@ def pack_sources(directory, found):
                 os.link(path, backup, follow_symlinks=False)
                 old_files[path] = backup
 
-        replaced, removed = [], []
+        # Record each path first. A signal can arrive after the filesystem
+        # changes but before the next Python statement. If nothing changed,
+        # renaming a hard link over the same inode is a no-op.
+        touched = []
         try:
             for i, (tmp, _) in enumerate(built):
                 final = finals[i]
+                touched.append(final)
                 os.replace(tmp, final)
-                replaced.append(final)
                 andesite.say(f"{final.name}: {len(parts[i])} archives, {final.stat().st_size >> 20} MiB")
+            touched.append(listing_final)
             os.replace(listing, listing_final)
-            replaced.append(listing_final)
             for old in stale:
+                touched.append(old)
                 old.unlink()
-                removed.append(old)
         except BaseException:
-            for path in reversed(replaced):
+            for path in reversed(touched):
                 backup = old_files.get(path)
                 if backup is not None:
                     os.rename(backup, path)
                 else:
                     path.unlink(missing_ok=True)
-            for path in reversed(removed):
-                os.rename(old_files[path], path)
             raise
 
 
