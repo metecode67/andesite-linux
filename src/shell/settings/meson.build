@@ -33,6 +33,13 @@ if desktop_tests
 endif
 
 if desktop_tests
+  bluetooth_test = executable('test-bluetooth', 'test-bluetooth.c', 'page-bluetooth.c', 'rows.c',
+    dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
+  test('settings bluetooth', test_session, args: [bluetooth_test],
+    env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data', 'G_DEBUG=fatal-criticals'], timeout: 60)
+endif
+
+if desktop_tests
   about_focus_test = executable('test-about-focus', 'test-about-focus.c', 'page-about.c', 'rows.c',
     c_args: ['-Dandesite_watch=fixture_watch', '-Dandesite_get_string=fixture_string',
              '-Dandesite_get_int=fixture_int'],
