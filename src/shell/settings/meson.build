@@ -46,3 +46,12 @@ if desktop_tests
   test('settings slider keyfile', test_session, args: [slider_ui_test], timeout: 45,
        env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'])
 endif
+
+if desktop_tests
+  brightness_ui_test = executable('test-brightness-ui', 'test-brightness-ui.c', 'page-display.c', 'rows.c',
+    c_args: ['-Dandesite_watch=fixture_watch', '-Dandesite_get_bool=fixture_bool',
+             '-Dandesite_get_double=fixture_double', '-Dandesite_run=fixture_run'],
+    dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
+  test('settings brightness coalescing', test_session, args: [brightness_ui_test], timeout: 45,
+    env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data', 'GSETTINGS_BACKEND=memory'])
+endif

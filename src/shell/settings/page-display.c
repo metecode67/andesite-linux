@@ -293,9 +293,9 @@ static void on_monitors(GListModel *monitors, guint pos, guint removed, guint ad
 
 typedef struct {
     GtkRange *scale;
-    double pending;
+    double pending, sent, observed;
     guint timer;
-    gboolean pending_valid;
+    gboolean pending_valid, have_observed, awaiting;
 } Brightness;
 
 static void brightness_cancel(Brightness *b)
@@ -308,6 +308,9 @@ static void brightness_send(Brightness *b)
     if (!b->pending_valid)
         return;
     b->pending_valid = FALSE;
+    b->sent = b->pending;
+    /* A no-op need not produce a PropertiesChanged. */
+    b->awaiting = b->awaiting || !b->have_observed || b->observed != b->sent;
     andesite_run(GTK_WIDGET(b->scale), "Backlight", "SetBrightness", g_variant_new("(d)", b->pending), NULL);
 }
 
@@ -319,7 +322,7 @@ static gboolean brightness_commit(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-static void brightness_destroy(GtkWidget *widget, gpointer data)
+static void brightness_flush(GtkWidget *widget, gpointer data)
 {
     Brightness *b = data;
     brightness_cancel(b);
@@ -340,8 +343,10 @@ static void on_brightness(GtkRange *range, gpointer data)
         return;
     b->pending = gtk_range_get_value(range);
     b->pending_valid = TRUE;
-    brightness_cancel(b);
-    b->timer = g_timeout_add(BRIGHTNESS_COMMIT_MS, brightness_commit, b);
+    /* Flush on the first event's deadline, not the last: a long continuous
+     * drag should move the backlight while the user is still choosing. */
+    if (!b->timer)
+        b->timer = g_timeout_add(BRIGHTNESS_COMMIT_MS, brightness_commit, b);
 }
 
 static void brightness_bind(GtkRange *scale)
@@ -349,23 +354,47 @@ static void brightness_bind(GtkRange *scale)
     Brightness *b = g_new0(Brightness, 1);
     b->scale = scale;
     g_object_set_data_full(G_OBJECT(scale), "brightness", b, brightness_free);
-    g_signal_connect(scale, "destroy", G_CALLBACK(brightness_destroy), b);
+    g_signal_connect(scale, "unmap", G_CALLBACK(brightness_flush), b);
+    g_signal_connect(scale, "destroy", G_CALLBACK(brightness_flush), b);
     g_signal_connect(scale, "value-changed", G_CALLBACK(on_brightness), NULL);
 }
 
 static void update_brightness(gpointer scale)
 {
-    gtk_widget_set_visible(g_object_get_data(scale, "row"), andesite_get_bool("Backlight", "Available", FALSE));
-    if (!(gtk_widget_get_state_flags(GTK_WIDGET(scale)) & GTK_STATE_FLAG_ACTIVE)) {
-        Brightness *b = g_object_get_data(G_OBJECT(scale), "brightness");
-        if (b) {
-            brightness_cancel(b);
-            b->pending_valid = FALSE;
-        }
-        g_object_set_data(scale, "updating", GINT_TO_POINTER(1));
-        gtk_range_set_value(GTK_RANGE(scale), andesite_get_double("Backlight", "Brightness", 1));
-        g_object_set_data(scale, "updating", NULL);
+    Brightness *b = g_object_get_data(G_OBJECT(scale), "brightness");
+    /* A client can retain the scale after its window and row are gone. */
+    GtkWidget *row = gtk_widget_get_ancestor(GTK_WIDGET(scale), ADW_TYPE_ACTION_ROW);
+    if (!row)
+        return;
+    gboolean available = andesite_get_bool("Backlight", "Available", FALSE);
+    if (!available) {
+        /* Hiding the row unmaps the scale; do not flush a vanished device. */
+        brightness_cancel(b);
+        b->pending_valid = b->have_observed = b->awaiting = FALSE;
     }
+    gtk_widget_set_visible(row, available);
+    if (!available)
+        return;
+
+    double value = andesite_get_double("Backlight", "Brightness", 1);
+    gboolean changed = !b->have_observed || value != b->observed;
+    gboolean feedback = b->awaiting;
+    b->observed = value;
+    b->have_observed = TRUE;
+    if (value == b->sent || (!b->pending_valid && changed))
+        b->awaiting = FALSE;
+    /* The daemon reports hardware steps (not necessarily the exact requested
+     * double) and no origin. An older write's readback must not erase a newer
+     * unsent keyboard/scroll edit. A repeated snapshot isn't an edit either. */
+    if ((gtk_widget_get_state_flags(GTK_WIDGET(scale)) & GTK_STATE_FLAG_ACTIVE) ||
+        (b->pending_valid && (feedback || !changed)))
+        return;
+
+    brightness_cancel(b);
+    b->pending_valid = FALSE;
+    g_object_set_data(scale, "updating", GINT_TO_POINTER(1));
+    gtk_range_set_value(GTK_RANGE(scale), value);
+    g_object_set_data(scale, "updating", NULL);
 }
 
 static void on_schedule(GSettings *s, const char *key, gpointer row) { gtk_widget_set_visible(row, g_settings_get_boolean(s, "night-light-schedule")); }
@@ -387,7 +416,6 @@ GtkWidget *page_display_new(void)
     adw_action_row_add_prefix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name("display-brightness-symbolic"));
     adw_action_row_add_suffix(ADW_ACTION_ROW(row), scale);
     adw_preferences_group_add(light, row);
-    g_object_set_data(G_OBJECT(scale), "row", row);
     brightness_bind(GTK_RANGE(scale));
     andesite_watch("Backlight", scale, update_brightness, scale);
 

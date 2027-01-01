@@ -34,6 +34,8 @@ static void range_class_init(RangeClass *klass)
 {
     range_value_changed_signal = g_signal_new("value-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
                                               0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+    g_signal_new("unmap", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+                 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
     range_destroy_signal = g_signal_new("destroy", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
                                         0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
@@ -45,6 +47,12 @@ static void range_init(Range *range)
 #define GTK_WIDGET(w) ((GtkWidget *)(w))
 #define GTK_RANGE(w) ((GtkRange *)(w))
 #define GTK_STATE_FLAG_ACTIVE (1u << 0)
+
+#define ADW_TYPE_ACTION_ROW G_TYPE_OBJECT
+static GtkWidget *gtk_widget_get_ancestor(GtkWidget *widget, GType type)
+{
+    return widget;
+}
 
 static guint gtk_widget_get_state_flags(GtkWidget *widget)
 {
