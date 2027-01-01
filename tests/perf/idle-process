@@ -17,8 +17,11 @@ def sample(procdir, seconds):
     def cpu():
         with open("stat", "rb", opener=openat) as f:
             # comm (field 2) can contain spaces, newlines and right parentheses.
-            tail = f.read().rsplit(b") ", 1)[1].split()
-        return time.monotonic_ns(), int(tail[11]), int(tail[12])  # fields 14, 15
+            started = time.monotonic_ns()
+            raw = f.read()
+            finished = time.monotonic_ns()
+        tail = raw.rsplit(b") ", 1)[1].split()
+        return started, finished, int(tail[11]), int(tail[12])  # fields 14, 15
 
     def memory():
         pss = swap_pss = None
@@ -44,14 +47,19 @@ def sample(procdir, seconds):
     try:
         # Walk page tables only at the endpoints, outside the CPU interval.
         p0, swap0 = memory()
-        t0, u0, s0 = cpu()
+        start0, end0, u0, s0 = cpu()
         time.sleep(seconds)
-        t1, u1, s1 = cpu()
+        start1, end1, u1, s1 = cpu()
         p1, swap1 = memory()
     finally:
         os.close(directory)
     hz = os.sysconf("SC_CLK_TCK")
-    return {"elapsed_ns": t1 - t0, "ticks_per_second": hz,
+    # The kernel samples the counters during each read, not necessarily at
+    # its return. A scheduled-out reader can introduce asymmetric delay.
+    shortest = start1 - end0
+    longest = end1 - start0
+    return {"elapsed_ns": (shortest + longest) // 2,
+            "elapsed_ns_bounds": [shortest, longest], "ticks_per_second": hz,
             "user_ticks": [u0, u1], "system_ticks": [s0, s1],
             "cpu_seconds": ((u1 - u0) + (s1 - s0)) / hz, "pss_kib": [p0, p1],
             "swap_pss_kib": [swap0, swap1]}

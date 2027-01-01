@@ -168,19 +168,32 @@ is grub initramfs-2.img initramfs-3.img vmlinuz-2
 rm "$TMP/bin/mktemp"
 
 # The early uncompressed microcode archive must also catch upstream failure.
-mkdir -p "$TMP/usr/lib/firmware/intel-ucode"
-echo microcode >"$TMP/usr/lib/firmware/intel-ucode/test.bin"
+mkdir -p "$TMP/usr/lib/firmware/intel-ucode" "$TMP/usr/lib/firmware/amd-ucode"
+echo intel >"$TMP/usr/lib/firmware/intel-ucode/test.bin"
+echo amd >"$TMP/usr/lib/firmware/amd-ucode/microcode_amd_test.bin"
 stub find "case \$PWD:\$1 in */early:.) echo .; exit 1 ;; esac; exec '$real_find' \"\$@\""
 archive_failure "microcode find" "the microcode archive"
 rm "$TMP/bin/find"
-# Failure to write the microcode prefix cannot replace the previous image.
-stub cat "case \$* in *early.cpio) echo part; exit 1 ;; esac; exec $(command -v cat) \"\$@\""
-if "$TMP/bin/mkinitramfs" -k 3 2>"$TMP/err"; then echo "prefix failure went unnoticed"; exit 1; fi
-cmp "$TMP/complete.img" "$archive"
-grep -Fq "cannot write " "$TMP/err"
-is grub initramfs-2.img initramfs-3.img vmlinuz-2
-[ -z "$(ls -A "$TMPDIR")" ]
-rm "$TMP/bin/cat"
+# A partially written microcode prefix must not replace the previous image.
+stub cpio 'cat >/dev/null; case $PWD in */early) echo part; exit 1 ;; esac; echo archive'
+archive_failure "microcode cpio/write" "the microcode archive"
+
+# A constrained TMPDIR can hold the concatenated firmware, but not another
+# full early archive. Check the output of the actual early cpio stage.
+stub cpio "cat >/dev/null
+case \$PWD in
+*/early)
+	dest=\$(readlink /proc/\$\$/fd/1)
+	case \$dest in
+	'$TMP/boot/initramfs-3.img.new.'*) ;;
+	*) echo 'extra microcode archive in TMPDIR' >&2; exit 1 ;;
+	esac ;;
+esac
+echo archive"
+# The concatenated firmware is no longer needed while compressing the root.
+stub zstd 'for f in "$TMPDIR"/mkinitramfs.*/early/kernel/x86/microcode/*.bin; do
+	[ ! -e "$f" ] || { echo "unused firmware staging file" >&2; exit 1; }
+done; cat'
 "$TMP/bin/mkinitramfs" -k 3 >/dev/null
 [ "$(cat "$archive")" = "$(printf 'archive\narchive')" ]
 [ "$(stat -c %a "$archive")" = 600 ]

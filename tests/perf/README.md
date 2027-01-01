@@ -22,7 +22,11 @@ Each successful invocation prints one JSON line:
   `ticks_per_second` gives the CPU clock-tick unit; a zero delta means no
   *measurable* CPU time, not proof that there were no wakeups.
 - `cpu_seconds` is the sum of the two tick deltas divided by
-  `ticks_per_second`. `elapsed_ns` is the actual monotonic wall interval;
+  `ticks_per_second`. `elapsed_ns_bounds` gives the shortest and longest
+  possible monotonic intervals in nanoseconds, bracketing the two counter
+  reads; `elapsed_ns` is their midpoint. A scheduling delay during one
+  read can widen the bounds, so neither is an exact kernel sample timestamp.
+  Use the same sampler version and note wide bounds when comparing CPU rates.
   CPU time may exceed wall time for multithreaded work.
 - `pss_kib` gives **before, after** resident readings in KiB, counting
   shared pages proportionately. A lower PSS can coincide with pages moving

@@ -17,6 +17,10 @@ on:
         description: Publish the result for everyone, including live package updates. Leave off for a trial build
         type: boolean
         default: false
+      prefer-llvm:
+        description: Experimental trial only; prefer LLVM when ready during the self-host pass
+        type: boolean
+        default: false
       version:
         description: Name of the release
         default: 1.0-test2
@@ -153,6 +157,8 @@ jobs:
         with: { name: sources, path: build/sources }
       - name: Build packages
         if: steps.plan.outputs.ready != 'true'
+        env:
+          PREFER_LLVM: ${{ !inputs.publish && inputs.prefer-llvm }}
         # GitHub's machines compile at about half the speed of a desktop computer: LLVM needs two and a half
         # hours or more there, the web engine nearly four. Either may start just before the limit, and has to
         # be done before the job's time is over, or the work is lost.
@@ -165,8 +171,12 @@ jobs:
             sudo --preserve-env=ANDESITE_UNSIGNED,ANDESITE_JOBS tools/buildall --time-limit "$left" "$@"
           }
           rc=0
+          self_host=(--self-host)
+          if [ "${PREFER_LLVM:-false}" = true ]; then
+            self_host+=(--prefer llvm)
+          fi
           # The compiler and its tools first: only what is built before them has to be built twice.
-          { build base-devel && build --self-host; } || rc=$?
+          { build base-devel && build "${self_host[@]}"; } || rc=$?
           # 3: out of time, the next part goes on.
           [ $rc = 0 ] || [ $rc = 3 ] || exit $rc
       - if: always()
