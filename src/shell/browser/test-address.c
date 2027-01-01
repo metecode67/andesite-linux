@@ -9,6 +9,11 @@ gboolean address_is_web(const char *uri);
 char *address_file_name(const char *suggested);
 char *address_download_path(const char *dir, const char *name);
 char *address_download_path_available(const char *dir, const char *name, GHashTable *taken);
+void address_download_path_async(const char *dir, const char *name, GHashTable *taken,
+                                 GAsyncReadyCallback callback, gpointer user_data);
+char *address_download_path_finish(GAsyncResult *result, GError **error);
+
+static GThread *main_thread;
 
 static void expect_download_path(const char *dir, const char *suggested, const char *wanted)
 {
@@ -50,8 +55,72 @@ static void test_download_paths(void)
     g_rmdir(dir);
 }
 
+typedef struct {
+    GMainLoop *loop;
+    char *path;
+    gboolean done, timed_out;
+} AsyncPath;
+
+static gboolean async_path_timeout(gpointer data)
+{
+    AsyncPath *state = data;
+    state->timed_out = TRUE;
+    g_main_loop_quit(state->loop);
+    return G_SOURCE_REMOVE;
+}
+
+static void async_path_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    AsyncPath *state = data;
+    g_assert_true(g_thread_self() == main_thread);
+    state->path = address_download_path_finish(result, NULL);
+    state->done = TRUE;
+    g_main_loop_quit(state->loop);
+}
+
+static char *wait_async_path(const char *dir, const char *suggested, GHashTable *taken)
+{
+    AsyncPath state = { .loop = g_main_loop_new(NULL, FALSE) };
+    g_assert_nonnull(state.loop);
+    address_download_path_async(dir, suggested, taken, async_path_ready, &state);
+    g_assert_false(state.done); /* the filesystem work must not run in the caller */
+    guint timeout = g_timeout_add_seconds(5, async_path_timeout, &state);
+    g_main_loop_run(state.loop);
+    if (!state.timed_out)
+        g_source_remove(timeout);
+    g_assert_false(state.timed_out);
+    g_assert_true(state.done);
+    g_main_loop_unref(state.loop);
+    return state.path;
+}
+
+static void test_async_download_paths(void)
+{
+    g_autofree char *base = g_dir_make_tmp("address-async-XXXXXX", NULL);
+    g_assert_nonnull(base);
+    g_autofree char *dir = g_build_filename(base, "Downloads", NULL);
+    g_autofree char *first = g_build_filename(dir, "a.pdf", NULL);
+    g_autofree char *got = wait_async_path(dir, "a.pdf", NULL);
+    g_assert_cmpstr(got, ==, first);
+    g_assert_true(g_file_test(dir, G_FILE_TEST_IS_DIR));
+
+    /* Existing files and names promised to another download are skipped. */
+    g_assert_true(g_file_set_contents(first, "x", 1, NULL));
+    GHashTable *taken = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    g_autofree char *second = g_build_filename(dir, "a (2).pdf", NULL);
+    g_hash_table_add(taken, g_strdup(second));
+    g_autofree char *got2 = wait_async_path(dir, "a.pdf", taken);
+    g_autofree char *third = g_build_filename(dir, "a (3).pdf", NULL);
+    g_assert_cmpstr(got2, ==, third);
+    g_hash_table_unref(taken);
+    g_remove(first);
+    g_rmdir(dir);
+    g_rmdir(base);
+}
+
 int main(void)
 {
+    main_thread = g_thread_self();
 #define S "https://s/?q=%s&x=1"
 #define Q(q) "https://s/?q=" q "&x=1"
     static const char *const input[][2] = {
@@ -109,5 +178,6 @@ int main(void)
     g_assert_false(address_is_web("mailto:a@b"));
     g_assert_false(address_is_web("javascript:1"));
     test_download_paths();
+    test_async_download_paths();
     return 0;
 }
