@@ -25,9 +25,10 @@ executable('andesite-shell',
     cc.find_library('m')],
   install: true)
 
-executable('andesite-session', 'session.c', 'session-config.c', dependencies: gio, install: true)
+executable('andesite-session', 'session.c', 'session-config.c', 'portal.c', dependencies: gio, install: true)
 test('screenshot-file', executable('test-screenshot-file', 'test-screenshot-file.c', 'screenshot-file.c', dependencies: gio))
 test('notify-timeout', executable('test-notify-timeout', 'test-notify-timeout.c', dependencies: gio))
+test('portal', executable('test-portal', 'test-portal.c', 'portal.c', dependencies: gio))
 test('calc', executable('test-calc', 'test-calc.c', '../apps/calc.c', dependencies: [gio, cc.find_library('m')]))
 install_data('data/andesite.desktop', install_dir: get_option('datadir') / 'wayland-sessions')
 install_data('data/andesite-mimeapps.list', install_dir: get_option('datadir') / 'applications')
