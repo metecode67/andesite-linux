@@ -39,3 +39,81 @@ test -s "$tmp/raw"
 cmp "$tmp/raw" "$tmp/copy"
 "$tool" -rc "$tmp/input" "$tmp/copy"
 cmp "$tmp/raw" "$tmp/copy"
+
+# A dry run must not damage even a *valid* backup. The metadata writer,
+# metadata installer, and QCOW2-to-raw converter cannot report block lists.
+reject_preview() {
+	status=0
+	"$tool" "$@" >"$tmp/plan" 2>"$tmp/error" || status=$?
+	if [ "$status" != 1 ] || [ -s "$tmp/plan" ] ||
+	   ! grep -Fq -- '-n can only list blocks' "$tmp/error"; then
+		echo "expected unsupported dry run: $*" >&2
+		cat "$tmp/error" >&2
+		return 1
+	fi
+}
+
+"$tool" "$tmp/input" "$tmp/metadata"
+cp "$tmp/metadata" "$tmp/existing"
+reject_preview -n "$tmp/input" "$tmp/existing"
+cmp "$tmp/metadata" "$tmp/existing"
+reject_preview -n "$tmp/input" "$tmp/missing"
+test ! -e "$tmp/missing"
+
+# Restore takes its destination first. Never pass the source fixture there.
+cp "$tmp/input" "$tmp/restore-target"
+reject_preview -nI "$tmp/restore-target" "$tmp/metadata"
+cmp "$tmp/input" "$tmp/restore-target"
+reject_preview -nI "$tmp/missing" "$tmp/metadata"
+test ! -e "$tmp/missing"
+
+# The reference from the QCOW2 pass above is an actual QCOW2 image.
+reject_preview -rn "$tmp/reference" "$tmp/existing"
+cmp "$tmp/metadata" "$tmp/existing"
+reject_preview -rn "$tmp/reference" "$tmp/missing"
+test ! -e "$tmp/missing"
+
+# For a new raw file and for QCOW2, zero blocks are omitted. These two
+# different writers should predict exactly the same source block numbers.
+"$tool" -rn "$tmp/input" "$tmp/missing" >"$tmp/raw.plan"
+test ! -e "$tmp/missing"
+# The upstream fixture uses 1 KiB filesystem blocks.
+blocks=$(( $(wc -c <"$tmp/input") / 1024 ))
+awk -v blocks="$blocks" '$1 != "Writing" || $2 != "block" || NF != 3 || $3 !~ /^[0-9]+$/ ||
+     $3 >= blocks || (NR > 1 && $3 <= last) { exit 1 }
+     { last = $3 }
+     END { if (!NR) exit 1 }' "$tmp/raw.plan"
+"$tool" -Qn "$tmp/input" "$tmp/missing" >"$tmp/plan"
+cmp "$tmp/raw.plan" "$tmp/plan"
+test ! -e "$tmp/missing"
+cp "$tmp/reference" "$tmp/existing"
+"$tool" -Qn "$tmp/input" "$tmp/existing" >"$tmp/plan"
+cmp "$tmp/raw.plan" "$tmp/plan"
+cmp "$tmp/reference" "$tmp/existing"
+
+# The real raw writer may truncate a trailing hole. A preview may not
+# discard a pre-existing suffix (or create even an empty output with -c).
+printf 'keep this suffix' >>"$tmp/copy"
+"$tool" -rn "$tmp/input" "$tmp/copy" >"$tmp/plan"
+test "$(tail -c 16 "$tmp/copy")" = 'keep this suffix'
+cp "$tmp/raw" "$tmp/copy"
+"$tool" -rcn "$tmp/input" "$tmp/missing" >"$tmp/plan"
+test ! -e "$tmp/missing"
+test "$(tail -n 1 "$tmp/plan")" = '0 blocks already contained the data to be copied'
+sed '$d' "$tmp/plan" >"$tmp/compared"
+cmp "$tmp/raw.plan" "$tmp/compared"
+
+# With a raw destination, -c must still see its contents. A matching image
+# has no changed blocks. A short target (even partway through a block) must
+# not loop at EOF, lose its contents or grow merely because of a preview.
+"$tool" -rcn "$tmp/input" "$tmp/copy" >"$tmp/plan"
+test "$(wc -l <"$tmp/plan")" -eq 1
+grep -Eq '^[1-9][0-9]* blocks already contained' "$tmp/plan"
+cmp "$tmp/raw" "$tmp/copy"
+head -c 1537 "$tmp/raw" >"$tmp/short"
+cp "$tmp/short" "$tmp/existing"
+timeout 60 "$tool" -rcn "$tmp/input" "$tmp/short" >"$tmp/plan"
+grep -Eq '^Writing block [0-9]+$' "$tmp/plan"
+cmp "$tmp/existing" "$tmp/short"
+timeout 60 "$tool" -rc "$tmp/input" "$tmp/short" >"$tmp/log"
+cmp "$tmp/raw" "$tmp/short"

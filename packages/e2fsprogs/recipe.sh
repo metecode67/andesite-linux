@@ -1,6 +1,6 @@
 name=e2fsprogs
 version=1.47.4
-release=3
+release=4
 summary="Tools for ext2, ext3 and ext4 file systems"
 url="https://e2fsprogs.sourceforge.net/"
 license="GPL-2.0-only AND LGPL-2.0-only AND MIT AND BSD-3-Clause"
