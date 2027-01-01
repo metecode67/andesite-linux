@@ -52,10 +52,10 @@ class Repository(unittest.TestCase):
         with (self.repo / f"{name}-{version}.x86_64.qpk").open("wb") as out:
             subprocess.run(["zstd", "-qc"], input=raw.getvalue(), stdout=out, check=True)
 
-    def run_mkrepo(self):
+    def run_mkrepo(self, timeout=30):
         return subprocess.run([str(TOP / "tools/mkrepo"), "--check", str(self.repo)],
                               env=dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_UNSIGNED="1"),
-                              text=True, capture_output=True, timeout=30)
+                              text=True, capture_output=True, timeout=timeout)
 
     def check_repo(self, ok):
         run = self.run_mkrepo()
@@ -63,6 +63,80 @@ class Repository(unittest.TestCase):
         if not ok:
             self.assertIn(f"/{SHARED}", run.stdout)
         return run.stdout
+
+    def test_reject_nonregular_archive_without_changing_index(self):
+        self.pkg("a")
+        self.check_repo(True)
+        index = self.repo / "andesite.db"
+        cache = self.repo / ".cache.json"
+        original = (index.read_bytes(), cache.read_bytes())
+        invalid = self.repo / "broken-1-1.x86_64.qpk"
+
+        for make in (os.mkfifo, Path.mkdir):
+            with self.subTest(kind=make.__name__):
+                make(invalid)
+                try:
+                    result = self.run_mkrepo(timeout=5)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(invalid.name, result.stderr)
+                    self.assertIn("not a regular file", result.stderr)
+                    self.assertEqual((index.read_bytes(), cache.read_bytes()), original)
+                finally:
+                    if invalid.is_dir():
+                        invalid.rmdir()
+                    else:
+                        invalid.unlink()
+
+    def test_archive_replaced_by_fifo_after_initial_stat(self):
+        self.pkg("a")
+        self.check_repo(True)
+        index = self.repo / "andesite.db"
+        cache = self.repo / ".cache.json"
+        original = (index.read_bytes(), cache.read_bytes())
+        self.pkg("b")
+        victim = self.repo / "b-1-1.x86_64.qpk"
+        # Simulate a concurrent external change just after the indexer's stat,
+        # before it attempts to touch the archive. Do not depend on timing.
+        script = r"""
+import os, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+tool, repo, victim = sys.argv[1:]
+victim = Path(victim)
+old_stat = Path.stat
+replaced = False
+def swapping_stat(self, *args, **kwargs):
+    global replaced
+    result = old_stat(self, *args, **kwargs)
+    if self == victim and not replaced:
+        replaced = True
+        self.rename(self.with_suffix(".saved"))
+        os.mkfifo(self)
+    return result
+sys.argv = [tool, "--check", repo]
+with patch.object(Path, "stat", swapping_stat):
+    runpy.run_path(tool, run_name="__main__")
+"""
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script, str(TOP / "tools/mkrepo"), str(self.repo), str(victim)],
+            env=dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_UNSIGNED="1"),
+            text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("not a regular file", result.stderr)
+        self.assertIn(victim.name, result.stderr)
+        self.assertTrue(victim.is_fifo())
+        self.assertEqual((index.read_bytes(), cache.read_bytes()), original)
+
+    def test_regular_archive_symlink_still_works(self):
+        self.pkg("a")
+        archive = self.repo / "a-1-1.x86_64.qpk"
+        shared = self.build / "shared.qpk"
+        archive.rename(shared)
+        archive.symlink_to(shared)
+        self.check_repo(True)
+        self.assertIn(f"file = {archive.name}\n", (self.repo / "andesite.db").read_text())
+        self.assertIn(f"sha256 = {hashlib.sha256(shared.read_bytes()).hexdigest()}\n",
+                      (self.repo / "andesite.db").read_text())
 
     def test_serial_survives_a_clock_correction(self):
         db = self.repo / "andesite.db"
