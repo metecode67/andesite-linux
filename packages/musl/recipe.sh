@@ -32,6 +32,7 @@ check() {
 	[ "$(./getconf PAGESIZE)" = 4096 ]
 	[ "$(printf 'na\303\257ve' | ./iconv -f UTF-8 -t ISO-8859-1 | od -An -tx1 | tr -d ' ')" = 6e61ef7665 ]
 	sh "$RECIPE/test-iconv.sh" ./iconv
+	sh "$RECIPE/test-loader.sh" ./lib/libc.so
 	! grep -q musl ../ldd  # see there
 }
 package() {
