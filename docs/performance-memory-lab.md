@@ -136,24 +136,45 @@ echo $((limit * 1024 * 1024)) > "$cg/memory.max"
 echo $((64 * 1024 * 1024)) > "$cg/memory.swap.max"
 echo 1 > "$cg/memory.oom.group"
 
+invalid() { printf 'INVALID trial: %s; do not continue\n' "$*" >&2; exit 1; }
+
 snapshot() {
-    for resource in memory io; do
-        awk -v r="$resource" '{
-            for (i=2;i<=NF;i++) if ($i ~ /^total=/) {
-                sub(/^total=/,"",$i); print r "." $1, $i
-            }
-        }' "$cg/$resource.pressure"
-    done
-    awk '{print "event." $1, $2}' "$cg/memory.events"
-    awk '$1=="pgmajfault" {print "stat." $1, $2}' "$cg/memory.stat"
+    # One reader: a failed open/read cannot be masked by a later successful awk.
+    awk '
+        function add(k,v) {
+            if (k in value || v !~ /^[0-9]+$/) bad=1
+            else {order[++n]=k; value[k]=v}
+        }
+        FILENAME==ARGV[1] || FILENAME==ARGV[2] {
+            if ($1!="some" && $1!="full") next
+            k=(FILENAME==ARGV[1] ? "memory." : "io.") $1
+            count=0
+            for (i=2;i<=NF;i++) if ($i ~ /^total=/) {add(k,substr($i,7)); count++}
+            if (count!=1) bad=1
+            next
+        }
+        FILENAME==ARGV[3] {if (NF!=2) bad=1; add("event." $1,$2); next}
+        $1=="pgmajfault" {if (NF!=2) bad=1; add("stat.pgmajfault",$2)}
+        END {
+            split("memory.some memory.full io.some io.full event.low event.high event.max event.oom event.oom_kill stat.pgmajfault", required)
+            for (i in required) if (!(required[i] in value)) bad=1
+            if (bad) exit 1
+            for (i=1;i<=n;i++) print order[i], value[order[i]]
+        }' "$cg/memory.pressure" "$cg/io.pressure" "$cg/memory.events" "$cg/memory.stat"
 }
 delta() {
     printf '%s\n---\n%s\n' "$1" "$2" |
         awk '$0=="---" {after=1;next} !after {before[$1]=$2;next}
-             $1 in before {print $1, $2-before[$1]}'
+             {if (!($1 in before) || $2+0 < before[$1]+0) bad=1
+              order[++n]=$1; last[$1]=$2}
+             END {
+                 for (k in before) if (!(k in last)) bad=1
+                 if (bad) exit 1
+                 for (i=1;i<=n;i++) {k=order[i]; print k, last[k]-before[k]}
+             }'
 }
 
-before=$(snapshot)
+before=$(snapshot) || invalid 'incomplete or invalid initial counters'
 rc=0
 # Join the cgroup before any allocation; timeout stays outside it.
 timeout --kill-after=2s 25s bash -c \
@@ -183,15 +204,16 @@ with mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS) as buf:
           "touch_p99_ns", samples[math.ceil(.99 * len(samples))-1],
           "check", check)
 PY
-delta "$before" "$(snapshot)"
+after=$(snapshot) || invalid 'incomplete or invalid final counters'
+changes=$(delta "$before" "$after") || invalid 'changed counter set or decreasing counter'
+printf '%s\n' "$changes"
 for f in memory.peak memory.swap.peak; do
-    if [[ -r $cg/$f ]]; then printf '%s %s\n' "$f" "$(cat "$cg/$f")"
-    else printf '%s unavailable\n' "$f"; fi
+    if [[ ! -e $cg/$f ]]; then printf '%s unavailable\n' "$f"; continue; fi
+    IFS= read -r peak < "$cg/$f" && [[ $peak =~ ^[0-9]+$ ]] || invalid "cannot read $f"
+    printf '%s %s\n' "$f" "$peak"
 done
-if ((rc != 0)) || awk '$1 ~ /^oom/ && $2 > 0 {bad=1} END {exit !bad}' "$cg/memory.events"; then
-    printf 'INVALID trial: timeout, error or OOM; do not continue\n' >&2
-    exit 1
-fi
+((rc == 0)) || invalid "worker/timeout status $rc"
+awk '$1 ~ /^event\.oom/ && $2+0 > 0 {exit 1}' <<<"$after" || invalid 'OOM event'
 ```
 
 ## Read the results
@@ -200,7 +222,10 @@ Collect at least five paired trials per variant/guest allocation, alternating
 baseline and candidate boots. Use identical caps and pattern seed; if
 `physical_limit_mib` changes, don't compare those trials. Stop if the guest
 becomes unresponsive, a trial times out or reports an OOM; do not raise the
-limits to force a passing result. Keep failed trials visible in the report.
+limits to force a passing result. Missing or malformed required counters,
+counter resets, or a change in the available event keys invalidate the pair of
+snapshots. A missing optional peak is unavailable, not zero. Only compare runs
+that exited successfully; retain rejected trials and their reason in the report.
 
 The worker reports elapsed milliseconds and p95/p99 of synthetic random page
 accesses in nanoseconds. The pattern is chosen for a mix of compressible and
@@ -213,7 +238,10 @@ tail latency as well as stalls and failures.
 
 Separately measure input-to-visible-action latency in the desktop under
 the same load (same scripted action and measurement method), idle CPU time,
-application RSS/Pss and time to complete a representative parallel task.
+application resident PSS and proportional swap (`SwapPss`, when available), and
+time to complete a representative parallel task. A drop in resident PSS can mean
+pages were swapped, not that an app needed less memory. Neither figure measures
+compressed storage or disk traffic.
 For disk comparison distinguish NVMe/SSD and rotational devices and record
 the scheduler. A per-cgroup memory lab is not a device throughput test, nor
 a physical machine or GPU benchmark. Keep tuning experiments opt-in until
