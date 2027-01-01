@@ -1,6 +1,6 @@
 name=musl
 version=1.2.6
-release=1
+release=4
 summary="The C library, with the dynamic linker"
 url="https://musl.libc.org/"
 license="MIT"
