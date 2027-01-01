@@ -1,5 +1,12 @@
 #include "settings.h"
 
+/* A widget that stays while a dialog or call is in flight, even if its list row is replaced. */
+static GtkWidget *owner_of(GtkWidget *widget)
+{
+    GtkWidget *page = gtk_widget_get_ancestor(widget, ADW_TYPE_PREFERENCES_PAGE);
+    return g_object_ref(page ? page : widget);
+}
+
 static void show_done(GObject *source, GAsyncResult *result, gpointer data)
 {
     g_autoptr(GtkWidget) widget = data;
@@ -12,16 +19,17 @@ static void show_done(GObject *source, GAsyncResult *result, gpointer data)
 
 /* --- Wi-Fi ---------------------------------------------------------------- */
 
-static void on_password(GtkButton *ok, gpointer row)
+static void on_password(GtkButton *ok, gpointer data)
 {
     AdwDialog *dialog = g_object_get_data(G_OBJECT(ok), "dialog");
-    GtkWidget *entry = g_object_get_data(G_OBJECT(dialog), "entry");
+    GtkWidget *entry = g_object_get_data(G_OBJECT(dialog), "entry"), *owner = g_object_get_data(G_OBJECT(dialog), "owner");
     const char *password = gtk_editable_get_text(GTK_EDITABLE(entry));
     if (strlen(password) < 8 || strlen(password) > 63) {
         andesite_toast(entry, "A Wi-Fi password has 8 to 63 characters");
         return;
     }
-    andesite_call("Network", "ConnectWifi", g_variant_new("(ss)", g_object_get_data(row, "ssid"), password), NULL, NULL, show_done, g_object_ref(row));
+    andesite_call("Network", "ConnectWifi", g_variant_new("(ss)", g_object_get_data(G_OBJECT(dialog), "ssid"), password),
+                  NULL, NULL, show_done, g_object_ref(owner));
     adw_dialog_close(dialog);
 }
 
@@ -35,7 +43,7 @@ static void on_wifi(GtkWidget *row, gpointer data)
         return;
     }
     if (g_str_equal(security, "open") || g_object_get_data(G_OBJECT(row), "known")) {
-        andesite_call("Network", "ConnectWifi", g_variant_new("(ss)", ssid, ""), NULL, NULL, show_done, g_object_ref(row));
+        andesite_call("Network", "ConnectWifi", g_variant_new("(ss)", ssid, ""), NULL, NULL, show_done, owner_of(row));
         return;
     }
     AdwPreferencesPage *page = page_new();
@@ -43,7 +51,9 @@ static void on_wifi(GtkWidget *row, gpointer data)
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(entry), "Password");
     adw_preferences_group_add(group_new(page, NULL, NULL), entry);
     g_autofree char *title = g_strdup_printf("Connect to %s", ssid);
-    AdwDialog *dialog = form_dialog(title, "Connect", GTK_WIDGET(page), G_CALLBACK(on_password), row);
+    AdwDialog *dialog = form_dialog(title, "Connect", GTK_WIDGET(page), G_CALLBACK(on_password), NULL);
+    g_object_set_data_full(G_OBJECT(dialog), "ssid", g_strdup(ssid), g_free);
+    g_object_set_data_full(G_OBJECT(dialog), "owner", owner_of(row), g_object_unref);
     g_object_set_data(G_OBJECT(dialog), "entry", entry);
     g_signal_connect_swapped(entry, "entry-activated", G_CALLBACK(gtk_widget_activate), g_object_get_data(G_OBJECT(dialog), "ok"));
     adw_dialog_present(dialog, row);
@@ -52,7 +62,7 @@ static void on_wifi(GtkWidget *row, gpointer data)
 
 static void on_forget(GtkButton *button, gpointer row)
 {
-    andesite_call("Network", "ForgetWifi", g_variant_new("(s)", g_object_get_data(row, "ssid")), NULL, NULL, show_done, g_object_ref(row));
+    andesite_call("Network", "ForgetWifi", g_variant_new("(s)", g_object_get_data(row, "ssid")), NULL, NULL, show_done, owner_of(row));
 }
 
 static void fill_wifi(GtkWidget *group, GVariant *list)
@@ -90,7 +100,7 @@ static void reload_wifi(GVariant *params, gpointer group) { load_list(group, "Ne
 
 static void on_scan(GtkButton *button, gpointer data)
 {
-    andesite_call("Network", "ScanWifi", NULL, NULL, NULL, show_done, g_object_ref(button));
+    andesite_call("Network", "ScanWifi", NULL, NULL, NULL, show_done, owner_of(GTK_WIDGET(button)));
 }
 
 static void update_wifi(gpointer group)
@@ -102,7 +112,7 @@ static void update_wifi(gpointer group)
 
 /* --- Devices -------------------------------------------------------------- */
 
-static void on_addressing(GtkButton *ok, gpointer row)
+static void on_addressing(GtkButton *ok, gpointer data)
 {
     AdwDialog *dialog = g_object_get_data(G_OBJECT(ok), "dialog");
     gboolean dhcp = adw_combo_row_get_selected(g_object_get_data(G_OBJECT(dialog), "mode")) == 0;
@@ -145,7 +155,8 @@ static void on_addressing(GtkButton *ok, gpointer row)
         g_variant_builder_add(&b, "{sv}", "address", g_variant_new_string(address));
         g_variant_builder_add(&b, "{sv}", "gateway", g_variant_new_string(gateway));
     }
-    andesite_call("Network", "SetAddressing", g_variant_new("(sa{sv})", g_object_get_data(row, "device"), &b), "Change the network addresses", NULL, show_done, g_object_ref(row));
+    andesite_call("Network", "SetAddressing", g_variant_new("(sa{sv})", g_object_get_data(G_OBJECT(dialog), "device"), &b),
+                  "Change the network addresses", NULL, show_done, g_object_ref(g_object_get_data(G_OBJECT(dialog), "owner")));
     adw_dialog_close(dialog);
 }
 
@@ -180,7 +191,9 @@ static void on_edit(GtkButton *button, gpointer row)
     GtkWidget *address = entry_in(fixed, "Address and prefix, such as 192.168.1.20/24", addresses[0] ? addresses[0] : "");
     GtkWidget *gateway = entry_in(fixed, "Router", andesite_dict_string(v, "gateway"));
     GtkWidget *dns_row = entry_in(names, "Servers, separated by commas", servers);
-    AdwDialog *dialog = form_dialog(andesite_dict_string(v, "name"), "Apply", GTK_WIDGET(page), G_CALLBACK(on_addressing), row);
+    AdwDialog *dialog = form_dialog(andesite_dict_string(v, "name"), "Apply", GTK_WIDGET(page), G_CALLBACK(on_addressing), NULL);
+    g_object_set_data_full(G_OBJECT(dialog), "device", g_strdup(andesite_dict_string(v, "name")), g_free);
+    g_object_set_data_full(G_OBJECT(dialog), "owner", owner_of(row), g_object_unref);
     g_object_set_data(G_OBJECT(dialog), "mode", mode);
     g_object_set_data(G_OBJECT(dialog), "address", address);
     g_object_set_data(G_OBJECT(dialog), "gateway", gateway);

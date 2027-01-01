@@ -22,12 +22,30 @@ typedef struct {
 
 static long double sum(Parser *s);
 
+/* In current GLib, g_str_has_prefix() calls strlen() on the remaining input
+ * for constant prefixes, which made parsing quadratic on long expressions. */
+static const char *after_token(const char *p, const char *token)
+{
+  while (*token) {
+    if (*p != *token)
+      return NULL;
+    p++;
+    token++;
+  }
+  return p;
+}
+
+static gboolean starts_with(const char *p, const char *token)
+{
+  return after_token(p, token) != NULL;
+}
+
 static void skip(Parser *s)
 {
   for (;;) {
     if (g_ascii_isspace(*s->p) || *s->p == '_')
       s->p++;
-    else if (g_str_has_prefix(s->p, "\u00a0") || g_str_has_prefix(s->p, "\u2009") || g_str_has_prefix(s->p, "\u202f"))
+    else if (starts_with(s->p, "\u00a0") || starts_with(s->p, "\u2009") || starts_with(s->p, "\u202f"))
       s->p = g_utf8_next_char(s->p);
     else
       return;
@@ -37,9 +55,10 @@ static void skip(Parser *s)
 static gboolean take(Parser *s, const char *token)
 {
   skip(s);
-  if (!g_str_has_prefix(s->p, token))
+  const char *p = after_token(s->p, token);
+  if (!p)
     return FALSE;
-  s->p += strlen(token);
+  s->p = p;
   return TRUE;
 }
 
@@ -117,7 +136,7 @@ static long double number(Parser *s)
       g_string_append_c(digits, '.');
     } else if (*s->p == '_' && any) {
       continue;
-    } else if (any && g_str_has_prefix(s->p, "\u202f") && g_ascii_isdigit(s->p[3])) {
+    } else if (any && starts_with(s->p, "\u202f") && g_ascii_isdigit(s->p[3])) {
       s->p += 2; /* the separator calc_format uses */
     } else {
       break;
@@ -179,7 +198,7 @@ static long double parse_atom(Parser *s)
     if (!strcmp(name, "e")) return expl(1.0L);
     if (!strcmp(name, "ans") && !s->search) return s->ans;
     skip(s);
-    if (*s->p != '(' && !g_ascii_isdigit(*s->p) && !g_str_has_prefix(s->p, "π"))
+    if (*s->p != '(' && !g_ascii_isdigit(*s->p) && !starts_with(s->p, "π"))
       return fail(s, "Unknown name");
     return call(s, name, atom(s));
   }
@@ -273,7 +292,7 @@ static long double product(Parser *s, gboolean *percent)
         v /= 100;
         *percent = TRUE;
       }
-    } else if (!g_str_has_prefix(s->p, "**") && (take(s, "*") || take(s, "×") || take(s, "·"))) {
+    } else if (!starts_with(s->p, "**") && (take(s, "*") || take(s, "×") || take(s, "·"))) {
       v *= unary(s);
       *percent = FALSE;
     } else if (take(s, "/") || take(s, "÷") || take(s, ":")) {
@@ -282,7 +301,7 @@ static long double product(Parser *s, gboolean *percent)
         return fail(s, s->error ? s->error : "Dividing by zero is not possible");
       v /= d;
       *percent = FALSE;
-    } else if (*s->p == '(' || g_str_has_prefix(s->p, "π") || g_str_has_prefix(s->p, "√") || g_ascii_isalpha(*s->p)) {
+    } else if (*s->p == '(' || starts_with(s->p, "π") || starts_with(s->p, "√") || g_ascii_isalpha(*s->p)) {
       v *= power(s); /* 2(3+4), 2π */
       *percent = FALSE;
     } else {

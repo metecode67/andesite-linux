@@ -37,6 +37,7 @@ GtkWidget *page_taskbar_new(void)
 
     AdwPreferencesGroup *spaces = group_new(page, "Workspaces", "Super+Ctrl+Left and Right switch between them; with Shift, they take the window along.");
     row_choice(spaces, "Number of workspaces", NULL, "workspaces",
-               (const char *[]){ "1", "2", "3", "4", "6", "9", NULL }, (const char *[]){ "1", "2", "3", "4", "6", "9", NULL });
+               (const char *[]){ "1", "2", "3", "4", "5", "6", "7", "8", "9", NULL },
+               (const char *[]){ "1", "2", "3", "4", "5", "6", "7", "8", "9", NULL });
     return GTK_WIDGET(page);
 }

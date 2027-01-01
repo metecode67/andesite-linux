@@ -1,7 +1,7 @@
 #include "settings.h"
 
 static const char *const locales[] = {
-    "en_US.UTF-8", "en_GB.UTF-8", "ar_SA.UTF-8", "bg_BG.UTF-8", "ca_ES.UTF-8", "cs_CZ.UTF-8", "da_DK.UTF-8", "de_AT.UTF-8", "de_CH.UTF-8", "de_DE.UTF-8",
+    "C.UTF-8", "en_US.UTF-8", "en_GB.UTF-8", "ar_SA.UTF-8", "bg_BG.UTF-8", "ca_ES.UTF-8", "cs_CZ.UTF-8", "da_DK.UTF-8", "de_AT.UTF-8", "de_CH.UTF-8", "de_DE.UTF-8",
     "el_GR.UTF-8", "es_AR.UTF-8", "es_ES.UTF-8", "es_MX.UTF-8", "et_EE.UTF-8", "fa_IR.UTF-8", "fi_FI.UTF-8", "fr_CA.UTF-8", "fr_CH.UTF-8", "fr_FR.UTF-8",
     "ga_IE.UTF-8", "he_IL.UTF-8", "hi_IN.UTF-8", "hr_HR.UTF-8", "hu_HU.UTF-8", "id_ID.UTF-8", "is_IS.UTF-8", "it_IT.UTF-8", "ja_JP.UTF-8", "ka_GE.UTF-8",
     "ko_KR.UTF-8", "lt_LT.UTF-8", "lv_LV.UTF-8",
@@ -9,7 +9,7 @@ static const char *const locales[] = {
     "sr_RS.UTF-8", "sv_SE.UTF-8", "th_TH.UTF-8", "tr_TR.UTF-8", "uk_UA.UTF-8", "vi_VN.UTF-8", "zh_CN.UTF-8", "zh_TW.UTF-8",
 };
 static const char *const names[] = {
-    "English (United States)", "English (United Kingdom)", "العربية", "Български", "Català", "Čeština", "Dansk", "Deutsch (Österreich)", "Deutsch (Schweiz)", "Deutsch (Deutschland)",
+    "System default (C.UTF-8)", "English (United States)", "English (United Kingdom)", "العربية", "Български", "Català", "Čeština", "Dansk", "Deutsch (Österreich)", "Deutsch (Schweiz)", "Deutsch (Deutschland)",
     "Ελληνικά", "Español (Argentina)", "Español (España)", "Español (México)", "Eesti", "فارسی", "Suomi", "Français (Canada)", "Français (Suisse)", "Français (France)",
     "Gaeilge", "עברית", "हिन्दी", "Hrvatski", "Magyar", "Bahasa Indonesia", "Íslenska", "Italiano", "日本語", "ქართული", "한국어", "Lietuvių", "Latviešu",
     "Norsk bokmål", "Nederlands (België)", "Nederlands (Nederland)", "Polski", "Português (Brasil)", "Português (Portugal)", "Română", "Русский", "Slovenčina", "Slovenščina",
@@ -19,11 +19,23 @@ G_STATIC_ASSERT(G_N_ELEMENTS(locales) == G_N_ELEMENTS(names));
 
 static void update(gpointer row)
 {
-    g_autofree char *now = andesite_get_string("Locale", "Language", "en_US.UTF-8");
-    g_object_set_data(row, "updating", GINT_TO_POINTER(1));
+    g_autofree char *now = andesite_get_string("Locale", "Language", "C.UTF-8");
+    guint selected = GTK_INVALID_LIST_POSITION;
     for (guint i = 0; i < G_N_ELEMENTS(locales); i++)
-        if (g_str_equal(locales[i], now))
-            adw_combo_row_set_selected(row, i);
+        if (g_str_equal(locales[i], now)) {
+            selected = i;
+            break;
+        }
+    if (selected == GTK_INVALID_LIST_POSITION && (!g_strcmp0(now, "C") || !g_strcmp0(now, "POSIX")))
+        selected = 0;
+    g_object_set_data(row, "updating", GINT_TO_POINTER(1));
+    adw_combo_row_set_selected(row, selected);
+    if (selected == GTK_INVALID_LIST_POSITION) {
+        g_autofree char *subtitle = g_strdup_printf("Current locale: %s", now);
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
+    } else {
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), NULL);
+    }
     g_object_set_data(row, "updating", NULL);
 }
 

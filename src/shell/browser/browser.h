@@ -12,6 +12,7 @@ char *address_for_display(const char *uri);
 gboolean address_is_web(const char *uri);        /* http, https, file, about, blob, data */
 char *address_file_name(const char *suggested);
 char *address_download_path(const char *dir, const char *suggested);  /* free name, never a dangling symlink */
+char *address_download_path_available(const char *dir, const char *suggested, GHashTable *taken);
 
 /* --- main.c --------------------------------------------------------------- */
 GtkApplication *browser_app(void);

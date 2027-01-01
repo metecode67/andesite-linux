@@ -12,28 +12,67 @@ static const char manager_xml[] =
   "<method name='ShowItemProperties'><arg type='as' name='uris' direction='in'/><arg type='s' name='startup_id' direction='in'/></method>"
   "</interface></node>";
 
-static void open_file(GtkApplication *app, GFile *f, gboolean show_item)
+typedef struct { char *location, *select; gboolean not_local; } OpenLocation;
+
+static void add_file(GArray *open, GFile *f, gboolean show_item)
 {
   g_autofree char *path = g_file_get_path(f), *uri = g_file_get_uri(f);
-  FilesWindow *w = files_window_new(app);
+  const char *location;
+  g_autofree char *dir = NULL;
+  const char *select = NULL;
+  gboolean not_local = FALSE;
   if (!path) {
     gboolean trash = g_str_has_prefix(uri, "trash:");
-    files_window_open(w, trash ? FILES_TRASH : g_get_home_dir(), NULL);
-    if (!trash)
-      andesite_toast(GTK_WIDGET(w), "Files can only show folders of this computer");
+    location = trash ? FILES_TRASH : g_get_home_dir();
+    not_local = !trash;
   } else if (!show_item && g_file_test(path, G_FILE_TEST_IS_DIR)) {
-    files_window_open(w, path, NULL);
+    location = path;
   } else {
-    g_autofree char *dir = g_path_get_dirname(path);
-    files_window_open(w, dir, path);
+    dir = g_path_get_dirname(path);
+    location = dir;
+    select = path;
   }
-  gtk_window_present(GTK_WINDOW(w));
+  /* One window per folder: showing several files or repeating a folder must not
+   * build the same view and its monitor once for every URI. */
+  for (guint i = 0; i < open->len; i++) {
+    OpenLocation *o = &g_array_index(open, OpenLocation, i);
+    if (strcmp(o->location, location))
+      continue;
+    if (!o->select && select)
+      o->select = g_strdup(select);
+    o->not_local |= not_local;
+    return;
+  }
+  OpenLocation o = { g_strdup(location), g_strdup(select), not_local };
+  g_array_append_val(open, o);
+}
+
+static void show_opens(GtkApplication *app, GArray *open)
+{
+  for (guint i = 0; i < open->len; i++) {
+    OpenLocation *o = &g_array_index(open, OpenLocation, i);
+    FilesWindow *w = files_window_new(app);
+    files_window_open(w, o->location, o->select);
+    if (o->not_local)
+      andesite_toast(GTK_WIDGET(w), "Files can only show folders of this computer");
+    gtk_window_present(GTK_WINDOW(w));
+    g_free(o->location);
+    g_free(o->select);
+  }
+  g_array_free(open, TRUE);
+}
+
+static void open_files(GtkApplication *app, GFile **files, int n, gboolean show_item)
+{
+  GArray *open = g_array_new(FALSE, FALSE, sizeof(OpenLocation));
+  for (int i = 0; i < n; i++)
+    add_file(open, files[i], show_item);
+  show_opens(app, open);
 }
 
 static void on_open(GApplication *app, GFile **files, int n, const char *hint, gpointer data)
 {
-  for (int i = 0; i < n; i++)
-    open_file(GTK_APPLICATION(app), files[i], FALSE);
+  open_files(GTK_APPLICATION(app), files, n, FALSE);
 }
 
 static void on_activate(GApplication *app, gpointer data)
@@ -48,10 +87,12 @@ static void on_manager_call(GDBusConnection *c, const char *sender, const char *
 {
   g_autofree const char **uris = NULL;
   g_variant_get(params, "(^a&s&s)", &uris, NULL);
+  GArray *open = g_array_new(FALSE, FALSE, sizeof(OpenLocation));
   for (int i = 0; uris[i] && i < 10; i++) {
     g_autoptr(GFile) f = g_file_new_for_uri(uris[i]);
-    open_file(app, f, strcmp(method, "ShowFolders") != 0);
+    add_file(open, f, strcmp(method, "ShowFolders") != 0);
   }
+  show_opens(app, open);
   g_dbus_method_invocation_return_value(inv, NULL);
 }
 
