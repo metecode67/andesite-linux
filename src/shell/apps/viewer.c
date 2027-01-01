@@ -201,6 +201,7 @@ typedef struct {
   GCancellable *loading, *listing;
   GdkPixbufAnimationIter *animation;
   guint frame;
+  gboolean animation_visible;
 } Viewer;
 
 typedef struct { GdkTexture *texture; GdkPixbufAnimation *animation; } Loaded;
@@ -278,7 +279,7 @@ static void show_frame(Viewer *v, GdkPixbufAnimation *first)
     canvas_set_texture(v->canvas, t, first != NULL);
   }
   int delay = gdk_pixbuf_animation_iter_get_delay_time(v->animation);
-  if (delay >= 0)
+  if (delay >= 0 && v->animation_visible)
     v->frame = g_timeout_add(MAX(delay, 20), next_frame, v);
 }
 G_GNUC_END_IGNORE_DEPRECATIONS
@@ -289,6 +290,37 @@ static gboolean next_frame(gpointer data)
   v->frame = 0;
   show_frame(v, NULL);
   return G_SOURCE_REMOVE;
+}
+
+/* GTK may keep a minimized or occluded window mapped. Use both the canvas
+ * mapping and the compositor's suspension state; never poll visibility. */
+static void set_animation_visible(Viewer *v, gboolean visible)
+{
+  if (visible == v->animation_visible)
+    return;
+  v->animation_visible = visible;
+  if (!visible)
+    g_clear_handle_id(&v->frame, g_source_remove);
+  else if (v->animation)
+    show_frame(v, NULL); /* catch up to the iterator's clock, skipping unseen frames */
+}
+
+static void on_canvas_map(GtkWidget *w, gpointer data)
+{
+  Viewer *v = data;
+  set_animation_visible(v, !gtk_window_is_suspended(GTK_WINDOW(v->window)));
+}
+
+static void on_canvas_unmap(GtkWidget *w, gpointer data)
+{
+  set_animation_visible(data, FALSE);
+}
+
+static void on_suspended(GObject *w, GParamSpec *p, gpointer data)
+{
+  Viewer *v = data;
+  set_animation_visible(v, gtk_widget_get_mapped(GTK_WIDGET(v->canvas)) &&
+                           !gtk_window_is_suspended(GTK_WINDOW(w)));
 }
 
 static void stop(Viewer *v)
@@ -866,6 +898,9 @@ static Viewer *viewer_new(GtkApplication *app)
   v->canvas = g_object_new(TYPE_CANVAS, "hexpand", TRUE, "vexpand", TRUE, NULL);
   v->canvas->changed = update;
   v->canvas->data = v;
+  g_signal_connect(v->canvas, "map", G_CALLBACK(on_canvas_map), v);
+  g_signal_connect(v->canvas, "unmap", G_CALLBACK(on_canvas_unmap), v);
+  g_signal_connect(v->window, "notify::suspended", G_CALLBACK(on_suspended), v);
   v->status = adw_status_page_new();
   adw_status_page_set_icon_name(ADW_STATUS_PAGE(v->status), "image-x-generic-symbolic");
   adw_status_page_set_title(ADW_STATUS_PAGE(v->status), "No picture open");

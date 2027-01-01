@@ -124,7 +124,9 @@ jobs:
         part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
+      # Preserve space for the repo cache restore, even on a cache-only slice.
       - uses: ./.github/actions/prepare
+        with: { mode: space }
       - uses: actions/cache/restore@v6
         with:
           path: build/repo
@@ -135,6 +137,10 @@ jobs:
       - name: Check whether this package slice needs a build
         id: plan
         run: bash .github/scripts/package-slice-ready.sh >> "$GITHUB_OUTPUT"
+      # The readiness probe uses only tools already on the Ubuntu runner.
+      - if: steps.plan.outputs.ready != 'true'
+        uses: ./.github/actions/prepare
+        with: { mode: tools }
       - if: steps.plan.outputs.ready != 'true'
         uses: actions/cache/restore@v6
         with:
