@@ -36,10 +36,13 @@ Andesite system, and without it there can be no more updates for them.
    nothing, or tick it explicitly to publish. Leave *Test version* ticked to
    publish a prerelease rather than mark it as the latest release. A published
    test version **also updates the live package repository**.
-5. Press **Run workflow**.
+5. For a nonpublishing trial only, optionally tick `parallel-boot`
+   (Experimental trial only; boot and install both profiles on separate
+   runners). The default is off, and publishing always uses the serial
+   image job. Press **Run workflow**.
 
 A nonpublishing trial never uses the release signing key, even when it is
-configured. The image job makes a temporary key and rebuilds the package
+configured. The image-building job makes a temporary key and rebuilds the package
 that carries its public key. An installed system that trusts the official
 key will not accept indexes signed by the temporary one.
 
@@ -48,11 +51,23 @@ key will not accept indexes signed by the temporary one.
 | sources | Checks the release name and key if publishing, downloads the source archives |
 | bootstrap | The cross toolchain and the seed system |
 | packages 1 to 8 | The packages, in a chain of up to eight jobs. Each job stops starting new packages after 110 minutes so a long build can finish before its six-hour limit; jobs with nothing left to do end at once |
-| image | Signs the package index, builds the standard and desktop images, starts and installs them in virtual machines |
+| image | Default serial path: signs the package index, builds both images, then boots and installs each in virtual machines |
+| image_trial | Opt-in parallel trial only: signs one repository, builds both images and records the exact artifact handoff |
+| boot_desktop, boot_standard | Opt-in trial only: verify the matching inputs and run the same applicable graphical and text boot/install cases independently |
+| trial_verified | Opt-in trial only: requires both successful boot receipts, verifies their original inputs again and saves the verified artifact pair |
 | publish | Updates the live release `packages`, from which installed systems download, then uploads the ISO and source assets to the versioned release |
 
 The first run builds everything and takes most of a day. Later ones can start
 from cached packages from an earlier run and build what changed.
+
+The experimental parallel trial overlaps the two boot suites on separate
+runners; it does not shorten package compilation or omit any boot checks.
+For comparison, [serial Test build #16](https://github.com/metecode67/andesite-linux/actions/runs/52966519618)
+spent about 36 minutes on the graphical suite and 15 minutes on the text
+suite in its first attempt. Parallel execution could overlap that time,
+but transferring and rechecking the artifacts and waiting for runners also
+take time. End-to-end savings for the experimental path have not yet been
+measured on hosted runners.
 
 ## If a run fails
 
@@ -80,9 +95,16 @@ equivalent GitHub CLI command is:
 gh workflow run build.yml --ref main -f publish=false
 ```
 
-The new run should be named **Test build**. Check its commit and both
-**Boot and install** steps in the `image` job (`Boot and install, the graphical
-image` and `Boot and install, the text image`). If a package failed and
+For an experimental parallel trial instead, leave **Publish** unticked
+and tick `parallel-boot`; the equivalent CLI command is:
+
+```sh
+gh workflow run build.yml --ref main -f publish=false -f parallel-boot=true
+```
+
+The new run should be named **Test build**. Check its commit. For a serial
+trial, check both **Boot and install** steps in the `image` job
+(`Boot and install, the graphical image` and `Boot and install, the text image`). If a package failed and
 `image` was skipped, neither ISO has been boot-tested by that run. When the
 boot steps run, their logs and screenshots are collected under `desktop/`
 and `standard/` in the `boot-tests-ATTEMPT` artifact. If the desktop boot fails,
@@ -95,6 +117,40 @@ repository. If both trial images were built but a boot test failed, the
 workflow also keeps the ISOs in `unverified-images-ATTEMPT` for three days for
 debugging in a disposable VM. They have not passed all boot tests and are not
 release assets; the workflow remains failed.
+
+For an opt-in parallel trial, check the `image_trial`, `boot_desktop`,
+`boot_standard` and `trial_verified` jobs. The producer's
+`unverified-trial-desktop-ATTEMPT`, `unverified-trial-standard-ATTEMPT`
+and `unverified-trial-repo-ATTEMPT` artifacts contain the candidate
+images and matching signed repository, with the producer's
+`trial-manifest.json`. They expire after three days and are **not**
+verified downloads, even when the producer succeeds. Each boot job
+checks its own image and the same repository and records a successful
+receipt only after its boot suite succeeds. Its logs and screenshots are
+saved separately as `boot-tests-desktop-ATTEMPT` or
+`boot-tests-standard-ATTEMPT` for 14 days.
+
+Both boot jobs must succeed on matching inputs before `trial_verified`
+runs. The verifier checks both receipts and all three original artifact
+inputs. The final `images` and `repo` artifacts each contain identical
+`verification.json` files; after both uploads it writes
+`verified-trial-ATTEMPT`, containing `complete.json` with the exact
+canonical artifact IDs, archive digests and verification-file digest.
+The images and completion record expire after 14 days; the repository
+expires after seven. Require a successful verifier job and that completion
+record, and use the exact pair it names. See [the build guide](building.md#boot-in-qemu)
+for how to identify and reuse a matching pair.
+
+On a failed or canceled parallel trial, the intermediate artifacts may
+remain for diagnosis in a disposable VM, but successful assembly or one
+successful boot is not verification. A failed rerun may also leave
+canonical artifacts from an earlier attempt or only one newly uploaded
+artifact. Do not assume the presence of `images` or `repo` proves success.
+**Re-run failed jobs** may reuse the earlier successful producer and
+one boot job, so their attempt numbers may differ from the verifier's.
+The verifier requires the receipts to match the exact same producer.
+If required artifacts have expired or receipts are missing or no longer
+match, rerun all jobs on the intended commit instead of combining trials.
 
 A failure **in** `publish` is different. The script updates the `packages`
 release first: it uploads new package files, replaces its index and signature,
