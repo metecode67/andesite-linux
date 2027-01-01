@@ -11,6 +11,7 @@ T=${ANDESITE_TARGET:-/mnt/install}
 KEYBOARDS_FILE=${ANDESITE_KEYBOARDS:-/usr/share/andesite/keyboards}
 KEYMAPS_DIR=${ANDESITE_KBD_KEYMAPS:-/usr/share/kbd/keymaps}
 XKB_RULES_FILE=${ANDESITE_XKB_RULES:-/usr/share/X11/xkb/rules/evdev.lst}
+if [[ -z ${ANDESITE_XKB_RULES:-} && ! -e $XKB_RULES_FILE ]]; then XKB_RULES_FILE=$LIB/evdev.lst; fi
 # shellcheck source=ui.sh
 . "$LIB/ui.sh"
 . /usr/lib/os-release
@@ -189,15 +190,30 @@ valid_keymap() {
 }
 
 known_keymap() { # name is in the shared keyboard table or kbd's keymaps
-	local name=$1 base=${1##*/}
-	if [[ -f $KEYBOARDS_FILE ]] && awk -F '\t' -v name="$name" -v base="$base" '
-		!/^#/ && $4 != "" && ($4 == name || $4 == base) { found = 1; exit }
+	local name=$1
+	if [[ -f $KEYBOARDS_FILE ]] && awk -F '\t' -v name="$name" '
+		!/^#/ && $4 != "" {
+			n = split($4, parts, "/")
+			if ($4 == name || parts[n] == name) { found = 1; exit }
+		}
 		END { exit found ? 0 : 1 }
 	' "$KEYBOARDS_FILE"; then
 		return 0
 	fi
 	[[ -d $KEYMAPS_DIR ]] || return 1
 	[[ -n $(find "$KEYMAPS_DIR" -path "*/$name.map.gz" -not -path '*/include/*' -print -quit 2>/dev/null) ]]
+}
+
+# Compute once per validation/configuration; never discard an explicit variant.
+resolve_xkb() {
+	local layout= variant=
+	if [[ -z $XKB_LAYOUT && -n $KEYMAP && -r $KEYBOARDS_FILE ]]; then
+		IFS='|' read -r layout variant < <(awk -F '\t' -v k="${KEYMAP##*/}" '
+			!/^#/ && $4 != "" { n = split($4, p, "/"); if (p[n] == k) { print $2 "|" $3; exit } }
+		' "$KEYBOARDS_FILE")
+	fi
+	RESOLVED_XKB_LAYOUT=${XKB_LAYOUT:-${layout:-us}}
+	RESOLVED_XKB_VARIANT=${XKB_VARIANT:-$variant}
 }
 
 # Comma-separated XKB layouts, each one in evdev.lst's ! layout section.
@@ -241,8 +257,8 @@ valid_xkb_variant() { # layouts variants
 			nv = split_keep(variants, va)
 			for (i = 1; i <= nv; i++) {
 				if (va[i] == "") continue
-				if (i <= nl && la[i] != "") need_pair[va[i] SUBSEP la[i]] = 1
-				else need_any[va[i]] = 1
+				if (i > nl || la[i] == "") bad = 1
+				else need_pair[va[i] SUBSEP la[i]] = 1
 			}
 		}
 		/^! variant/ { section = "variant"; next }
@@ -252,11 +268,10 @@ valid_xkb_variant() { # layouts variants
 			split(line, f, /[ \t]+/)
 			v = f[1]; l = f[2]; sub(/:$/, "", l)
 			if ((v SUBSEP l) in need_pair) seen_pair[v SUBSEP l] = 1
-			if (v in need_any) seen_any[v] = 1
 		}
 		END {
+			if (bad) exit 1
 			for (k in need_pair) if (!(k in seen_pair)) exit 1
-			for (v in need_any) if (!(v in seen_any)) exit 1
 		}
 	' "$XKB_RULES_FILE"
 }
@@ -410,8 +425,11 @@ validate() { # prints what is wrong
 	if [[ -n $XKB_LAYOUT ]] && { ! [[ $XKB_LAYOUT =~ ^[a-z]+(,[a-z]+)*$ ]] || ! valid_xkb_layout "$XKB_LAYOUT"; }; then
 		echo "bad keyboard layout $XKB_LAYOUT"
 	fi
-	if [[ -n $XKB_VARIANT ]] && { ! [[ $XKB_VARIANT =~ ^[A-Za-z0-9_,-]+$ ]] || ! valid_xkb_variant "$XKB_LAYOUT" "$XKB_VARIANT"; }; then
-		echo "bad keyboard variant $XKB_VARIANT"
+	if [[ -n $XKB_VARIANT ]]; then
+		resolve_xkb
+		if ! [[ $XKB_VARIANT =~ ^[A-Za-z0-9_,-]+$ ]] || ! valid_xkb_variant "$RESOLVED_XKB_LAYOUT" "$XKB_VARIANT"; then
+			echo "bad keyboard variant $XKB_VARIANT"
+		fi
 	fi
 	[[ -z $LANGUAGE || $LANGUAGE =~ ^[A-Za-z_]+\.UTF-8$ ]] || echo "LANGUAGE must look like de_DE.UTF-8"
 	[[ $USER_ADMIN == @(yes|no) ]] || echo "USER_ADMIN must be yes or no"
@@ -823,12 +841,9 @@ configure_system() {
 	hosts+=$(printf '127.0.1.1\t%s%s' "$HOSTNAME" "$([[ $HOSTNAME == *.* ]] && echo " ${HOSTNAME%%.*}")")
 	write_target "$T/etc/hosts" "$hosts"$'\n'
 	ln -sfn "../usr/share/zoneinfo/$TIMEZONE" "$T/etc/localtime" 2>>"$LOG" || target_fail /etc/localtime
-	if [[ -z $XKB_LAYOUT && -n $KEYMAP ]]; then
-		IFS='|' read -r XKB_LAYOUT XKB_VARIANT < <(grep -v '^#' "$KEYBOARDS_FILE" |
-			awk -F '\t' -v k="${KEYMAP##*/}" '{n = split($4, p, "/")} p[n] == k {print $2 "|" $3; exit}')
-	fi
-	vconsole=$(sed -e "s/^KEYMAP=.*/KEYMAP=${KEYMAP##*/}/" -e "s/^XKBLAYOUT=.*/XKBLAYOUT=${XKB_LAYOUT:-us}/" \
-		-e "s/^XKBVARIANT=.*/XKBVARIANT=$XKB_VARIANT/" "$T/etc/vconsole.conf" 2>>"$LOG") || target_fail /etc/vconsole.conf
+	resolve_xkb
+	vconsole=$(sed -e "s/^KEYMAP=.*/KEYMAP=${KEYMAP##*/}/" -e "s/^XKBLAYOUT=.*/XKBLAYOUT=$RESOLVED_XKB_LAYOUT/" \
+		-e "s/^XKBVARIANT=.*/XKBVARIANT=$RESOLVED_XKB_VARIANT/" "$T/etc/vconsole.conf" 2>>"$LOG") || target_fail /etc/vconsole.conf
 	write_target "$T/etc/vconsole.conf" "$vconsole"$'\n'
 	[[ -z $LANGUAGE ]] || write_target "$T/etc/locale.conf" "LANG=$LANGUAGE"$'\n'
 	# Network settings made in the live system.

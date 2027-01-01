@@ -1467,10 +1467,34 @@ awk() {
             with self.subTest(extra=extra):
                 self.assertIn(expected, self.validate(extra))
 
+    def test_text_registry_retains_layout_and_variant_ids(self):
+        recipe = LIB.parents[1] / "packages/andesite-installer/recipe.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            full = Path(keyboard_fixture(tmp)["ANDESITE_XKB_RULES"])
+            def registry():
+                return subprocess.run(["bash", "-c", '. "$1"; keyboard_registry "$2"',
+                                       "test", str(recipe), str(full)], text=True,
+                                      capture_output=True, timeout=5)
+            built = registry()
+            self.assertEqual(built.returncode, 0, built.stderr)
+            self.assertEqual(built.stdout.splitlines(), [
+                "! layout", "us", "de", "fr", "gb", "! variant", "intl us:", "dvorak us:",
+                "colemak us:", "nodeadkeys de:", "neo de:", "bepo fr:",
+            ])
+            compact = Path(tmp) / "compact.lst"
+            compact.write_text(built.stdout)
+            selection = "XKB_RULES_FILE=" + shlex.quote(str(compact)) + "\nXKB_LAYOUT=us,de\n"
+            self.assertEqual(self.validate(selection + "XKB_VARIANT=dvorak,neo"), "")
+            self.assertIn("bad keyboard variant neo,dvorak", self.validate(selection + "XKB_VARIANT=neo,dvorak"))
+            for broken in ("", "! layout\n  us English\n", "! variant\n  intl us: English\n"):
+                full.write_text(broken)
+                self.assertNotEqual(registry().returncode, 0)
+
     def test_keyboard_names_against_catalogs(self):
         valid = (
             "KEYMAP=us", "KEYMAP=de", "KEYMAP=neo", "KEYMAP=en-latin9", "KEYMAP=extra",
-            "KEYMAP=colemak/en-latin9",
+            "KEYMAP=colemak/en-latin9", "KEYMAP=en-latin9\nKEYMAPS_DIR=/missing",
+            "XKB_VARIANT=intl", "KEYMAP=de-latin1\nXKB_VARIANT=neo",
             "XKB_LAYOUT=us", "XKB_LAYOUT=de", "XKB_LAYOUT=us,de",
             "XKB_LAYOUT=de\nXKB_VARIANT=neo",
             "XKB_LAYOUT=us,de\nXKB_VARIANT=dvorak,neo",
@@ -1484,6 +1508,10 @@ awk() {
         invalid = (
             ("KEYMAP=not-a-keymap", "bad keymap name not-a-keymap"),
             ("KEYMAP=hidden", "bad keymap name hidden"),
+            ("KEYMAP=mistyped/us", "bad keymap name mistyped/us"),
+            ("XKB_LAYOUT=us\nXKB_VARIANT=,neo", "bad keyboard variant ,neo"),
+            ("XKB_VARIANT=neo", "bad keyboard variant neo"),
+            ("KEYMAP=de-latin1\nXKB_VARIANT=intl", "bad keyboard variant intl"),
             ("XKB_LAYOUT=zz", "bad keyboard layout zz"),
             ("XKB_LAYOUT=us,zz", "bad keyboard layout us,zz"),
             ("XKB_VARIANT=badvariant", "bad keyboard variant badvariant"),
@@ -1602,7 +1630,7 @@ HOSTNAME=andesite
 TIMEZONE=UTC
 KEYMAP=de-latin1
 XKB_LAYOUT=
-XKB_VARIANT=
+XKB_VARIANT=neo
 LANGUAGE=
 ROOT_PASSWORD=rootpw
 USER_NAME=bob
@@ -1611,17 +1639,18 @@ USER_PASSWORD=secret
 USER_ADMIN=no
 SSH=no
 T=$ANDESITE_TARGET
-grep() {
-    case "$*" in
-        *"/usr/share/andesite/keyboards"*) printf 'German\tde\t\tde-latin1\n' ;;
-        *) command grep "$@" ;;
-    esac
-}
+KEYBOARDS_FILE=$T/keyboards
+printf 'German\tde\t\tde-latin1\nGerman (Neo)\tde\tneo\tneo\n' > "$KEYBOARDS_FILE"
+# The non-default inferred variant is kept only when none was supplied.
+KEYMAP=neo XKB_VARIANT= resolve_xkb
+[[ $RESOLVED_XKB_LAYOUT == de && $RESOLVED_XKB_VARIANT == neo ]] || exit 1
+KEYMAP=de-latin1 XKB_VARIANT= resolve_xkb
+[[ $RESOLVED_XKB_LAYOUT == de && -z $RESOLVED_XKB_VARIANT ]] || exit 1
 in_target() { echo "CHROOT $*"; }
 set_password() { echo "PASS $*"; }
 configure_system
 ''')
-        for line in ("KEYMAP=de-latin1\n", "FONT=lat0-16\n", "XKBLAYOUT=de\n", "XKBVARIANT=\n"):
+        for line in ("KEYMAP=de-latin1\n", "FONT=lat0-16\n", "XKBLAYOUT=de\n", "XKBVARIANT=neo\n"):
             self.assertIn(line, files["etc/vconsole.conf"])
         self.assertEqual(files["etc/locale.conf"], "LANG=C.UTF-8\n")
         self.assertEqual(files["etc/hosts"],
