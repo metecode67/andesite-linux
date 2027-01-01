@@ -1,6 +1,6 @@
 name=dillo
 version=3.3.0
-release=1
+release=2
 summary="Small and fast graphical web browser"
 url="https://dillo-browser.org/"
 license="GPL-3.0-or-later"
@@ -8,7 +8,7 @@ sources=("dillo-$version.tar.gz::https://ftp.debian.org/debian/pool/main/d/dillo
 sha256=("db1863261d5efbd27b090e430c88064082b891cea1edf7a14e234cca51754f60")
 provides=(web-browser)
 conffiles=(/etc/dillo/dillorc /etc/dillo/domainrc /etc/dillo/dpidrc /etc/dillo/hsts_preload /etc/dillo/keysrc)
-depends=(fltk openssl libpng libjpeg-turbo libwebp zlib ca-certificates)
+depends=(fltk openssl libpng libjpeg-turbo libwebp zlib ca-certificates perl coreutils)
 
 build() {
 	./configure --prefix=/usr --sbindir=/usr/bin --sysconfdir=/etc --enable-experimental-fltk \
