@@ -169,6 +169,14 @@ class Lint(unittest.TestCase):
         self.recipe("tree-dir", 'sources=("tree::src/fixture")\ndepends=(bash)\n' + package)
         self.lint("tree-dir")
 
+    def test_recipe_is_read_once_per_lint_run(self):
+        # Command substitution forces the Bash recipe reader instead of the fast path.
+        self.recipe("app", 'parses=$(cat "$RECIPE/parses" 2>/dev/null || echo 0)\n'
+                    'echo $((parses + 1)) > "$RECIPE/parses"\n'
+                    'package() { :; }')
+        self.lint("app")
+        self.assertEqual((self.packages / "app" / "parses").read_text().strip(), "1")
+
 
 if __name__ == "__main__":
     unittest.main()
