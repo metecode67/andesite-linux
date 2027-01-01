@@ -45,8 +45,10 @@ class TilingBrightness(unittest.TestCase):
         b.chmod(brightness_mode)
         return d
 
-    def run_script(self, *args, unprivileged=False):
-        env = dict(os.environ, PATH=f"{self.bin}:/usr/bin:/bin", OUT=str(self.output))
+    def run_script(self, *args, unprivileged=False, path=None):
+        if path is None:
+            path = f"{self.bin}:/usr/bin:/bin"
+        env = dict(os.environ, PATH=path, OUT=str(self.output))
         kwargs = {}
         if unprivileged and os.geteuid() == 0:
             nobody = pwd.getpwnam("nobody")
@@ -76,6 +78,33 @@ class TilingBrightness(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((d / "brightness").read_text(), "150\n")
         self.assertIn("Brightness 15%", notifications)
+
+    def test_repeated_keys_need_only_the_notification_helper(self):
+        d = self.add_device("intel_backlight", 1000, 100)
+        # Preserve the previous reader's handling of final newlines.
+        (d / "max_brightness").write_text("1000")
+        (d / "brightness").write_text("100\n\n")
+        for direction, expected in (("up", 150), ("up", 200), ("down", 150)):
+            with self.subTest(direction=direction, expected=expected):
+                result, notifications = self.run_script(direction, path=str(self.bin))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((d / "brightness").read_text(), f"{expected}\n")
+                self.assertIn(f"Brightness {expected // 10}%", notifications.splitlines()[-1])
+
+    def test_malformed_attribute_never_updates_brightness(self):
+        d = self.add_device("intel_backlight", 1000, 100)
+        for attr, value, message in (("max_brightness", "1000\njunk", "backlight settings"),
+                                     ("brightness", "100\n200\n", "brightness"),
+                                     ("brightness", "", "brightness")):
+            with self.subTest(attr=attr, value=value):
+                (d / "max_brightness").write_text("1000\n")
+                (d / "brightness").write_text("100\n")
+                (d / attr).write_text(value)
+                original = (d / "brightness").read_bytes()
+                result, notifications = self.run_script("up")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"Cannot read the {message}", notifications.splitlines()[-1])
+                self.assertEqual((d / "brightness").read_bytes(), original)
 
     def test_write_failure_is_reported(self):
         d = self.add_device("intel_backlight", 1000, 500, brightness_mode=0o444)

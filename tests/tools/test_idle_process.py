@@ -1,0 +1,95 @@
+"""Rootless tests for the manual, two-endpoint desktop benchmark."""
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+
+TOOL = Path(__file__).resolve().parents[1] / "perf" / "idle-process"
+sample = runpy.run_path(str(TOOL))["sample"]
+
+
+def fixture(path, user, kernel, pss):
+    path.mkdir(exist_ok=True)
+    # Include a false delimiter, a newline and a non-UTF-8 byte in comm.
+    (path / "stat").write_bytes(b"12 (odd) S \xff\n)) R " + b"0 " * 10
+                                + f"{user} {kernel} 88 99\n".encode())
+    (path / "smaps_rollup").write_text(f"Pss_Anon: 100 kB\nPss: {pss} kB\n")
+
+
+class IdleProcess(unittest.TestCase):
+    def test_original_directory_and_endpoint_counters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / "12"
+            retired = Path(tmp) / "retired"
+            fixture(proc, 11, 22, 3072)
+
+            def advance(seconds):
+                self.assertEqual(seconds, 12)
+                proc.rename(retired)
+                fixture(proc, 999, 888, 777)  # same path, different process
+                fixture(retired, 18, 25, 2048)
+
+            with mock.patch("time.sleep", side_effect=advance), \
+                    mock.patch("time.monotonic_ns", side_effect=[1000, 1500]):
+                result = sample(proc, 12)
+        self.assertEqual(result["elapsed_ns"], 500)
+        self.assertEqual(result["user_ticks"], [11, 18])
+        self.assertEqual(result["system_ticks"], [22, 25])
+        self.assertEqual(result["pss_kib"], [3072, 2048])
+        self.assertEqual(result["cpu_seconds"], 10 / os.sysconf("SC_CLK_TCK"))
+
+    def test_missing_final_pss_is_not_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            fixture(proc, 1, 2, 1024)
+            with mock.patch("time.sleep", side_effect=lambda _: (proc / "smaps_rollup").write_text("")):
+                with self.assertRaisesRegex(ValueError, "no Pss"):
+                    sample(proc, 0.1)
+
+    @unittest.skipUnless(Path("/proc/self/smaps_rollup").is_file(), "needs Linux smaps_rollup")
+    def test_exit_between_real_snapshots(self):
+        target = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+        try:
+            def retire(_):
+                target.terminate()
+                target.wait(timeout=5)
+
+            with mock.patch("time.sleep", side_effect=retire):
+                with self.assertRaises(OSError):
+                    sample(f"/proc/{target.pid}", 1)
+            self.assertIsNotNone(target.returncode)  # the first snapshot succeeded
+        finally:
+            target.kill()
+            target.wait()
+
+    @unittest.skipUnless(Path("/proc/self/smaps_rollup").is_file(), "needs Linux smaps_rollup")
+    def test_cli_on_a_real_pid(self):
+        # exec keeps the PID; only the sampler's own /proc entries are accessed.
+        wrapper = 'import os, sys; os.execv(sys.argv[1], [sys.argv[1], str(os.getpid()), "--seconds", ".02"])'
+        run = subprocess.run([sys.executable, "-c", wrapper, str(TOOL)], check=True,
+                             capture_output=True, text=True, timeout=10)
+        data = json.loads(run.stdout)
+        self.assertGreater(data["pid"], 0)
+        self.assertGreaterEqual(data["elapsed_ns"], 20_000_000)
+        self.assertEqual(data["ticks_per_second"], os.sysconf("SC_CLK_TCK"))
+        self.assertTrue(all(n > 0 for n in data["pss_kib"]))
+        for key in ("user_ticks", "system_ticks"):
+            self.assertGreaterEqual(data[key][1], data[key][0])
+
+    def test_cli_errors_emit_no_sample(self):
+        for args in (["2147483647", "--seconds", ".01"], ["0"], ["1", "--seconds", "nan"]):
+            with self.subTest(args=args):
+                run = subprocess.run([str(TOOL), *args], capture_output=True, timeout=5)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(run.stdout, b"")
+                self.assertTrue(run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

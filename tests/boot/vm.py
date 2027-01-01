@@ -37,12 +37,12 @@ def drive_path(path):
 
 class VM:
     def __init__(self, work, name, uefi=False, iso=None, usb=None, disks=(), memory=2048, vga="virtio", log=print,
-                 extra=()):
+                 extra=(), *, cpus=2):
         self.dir = Path(work) / name
         self.dir.mkdir(parents=True, exist_ok=True)
         self.name, self.log = name, log
         self.buf = ""
-        cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", str(memory), "-smp", "2", "-display", "none", "-no-reboot",
+        cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", str(memory), "-smp", str(cpus), "-display", "none", "-no-reboot",
                # QEMU 8.2 emulates AVX2 gather loads wrongly now and then: Mesa's llvmpipe crashes, and with it pages with WebGL.
                "-cpu", "host" if KVM else "max,avx2=off", "-accel", "kvm" if KVM else "tcg,thread=multi",
                "-vga", vga,
@@ -77,6 +77,7 @@ class VM:
             (self.dir / "command").write_text(shlex.join(map(str, cmd)) + "\n")
             self.serial_log = resources.enter_context(open(self.dir / "serial.log", "ab"))
             self.err = resources.enter_context(open(self.dir / "qemu.err", "wb"))
+            self.launch_time = time.monotonic()
             self.proc = subprocess.Popen(list(map(str, cmd)), stdin=subprocess.DEVNULL, stdout=self.err, stderr=self.err)
             resources.callback(self._stop)
             self.ser = resources.enter_context(self._connect(ser))
