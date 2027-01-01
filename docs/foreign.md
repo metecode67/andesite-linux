@@ -132,6 +132,11 @@ since then. The others:
 * GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
   a graphics card or a system service that the test does not have. They were not tried elsewhere.
 
+Programs from their projects' own pages were tried too: of 11 `.deb` files and 5 AppImages, all but
+Cura opened (it needs OpenGL through X11, which the test does not have). Those made with Electron go
+through Xwayland when there is no 3D, as in most virtual machines, because many of them show no
+window on Wayland then (`andesite-electron`).
+
 ## What it costs
 
 Measured on GitHub's machines with Debian 13 (1 January 2027):

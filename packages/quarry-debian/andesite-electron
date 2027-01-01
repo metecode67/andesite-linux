@@ -1,5 +1,6 @@
 #!/bin/sh
-# Starts a program made with Electron. Where there is no 3D, some of its versions wait for the
-# graphics card for ever instead of drawing without it. The session sets the variable then.
-[ -z "$LIBGL_ALWAYS_SOFTWARE" ] || set -- "$@" --disable-gpu
+# Starts a program made with Electron. Where there is no 3D, many of them never show their window on
+# Wayland: they wait for a first picture that does not come. Through Xwayland it does. The session
+# sets the variable when it has found no 3D.
+[ -z "$LIBGL_ALWAYS_SOFTWARE" ] || set -- "$@" --ozone-platform=x11 --disable-gpu
 exec "$@"
