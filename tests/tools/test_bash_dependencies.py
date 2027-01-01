@@ -92,7 +92,7 @@ class BashDependencies(unittest.TestCase):
                 self.assertIn(package, self.closure)
 
     def test_supported_systems_supply_grep_for_bashbug(self):
-        # Ordinary systems and build roots still have the full helper tool set.
+        # Ordinary systems and build roots still supply grep.
         for profile in ("base", "base-devel"):
             with self.subTest(profile=profile):
                 self.assertIn("grep", dependency_closure(profile, self.known, self.recipes))

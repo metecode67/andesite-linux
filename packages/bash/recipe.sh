@@ -52,7 +52,7 @@ sha256=(
 	"df217ed3a9122aa2286d9b67bbe348661b6a9db262b580c29150dae55d532896"
 )
 # grep depends on Bash (and PCRE2 also needs Bash for pcre2-config).
-# bashbug uses grep, supplied by base and base-devel; keep the shell bootstrap acyclic.
+# bashbug uses grep, supplied by base and base-devel; avoid the Bash/grep runtime dependency cycle.
 depends=(musl readline ncurses coreutils diffutils sed)
 provides=(sh)
 conffiles=(/etc/bash/bashrc)
