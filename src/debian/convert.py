@@ -15,10 +15,10 @@ import subprocess
 import tarfile
 import tempfile
 
-from archive import member
+from archive import I386, member
 from versions import for_quarry
 
-LIBS = "usr/lib/x86_64-linux-gnu"
+LIBS, LIBS32 = "usr/lib/x86_64-linux-gnu", "usr/lib/i386-linux-gnu"
 PLACES = ("usr/", "etc/", "opt/")
 MERGED = (("bin/", "usr/bin/"), ("sbin/", "usr/bin/"), ("lib/", "usr/lib/"), ("lib64/", "usr/lib/"),
           ("usr/sbin/", "usr/bin/"), ("usr/games/", "usr/bin/"), ("usr/lib64/", "usr/lib/"))
@@ -39,7 +39,7 @@ PERL = re.compile(rb"#!\s*(?:/usr/bin/env\s+perl|/usr/bin/perl)(?=\s)")
 SEARCH, NOWHERE = b"/lib/\0/usr/lib/\0", b"/-no/\0/-no/-no/\0"
 
 
-def place(name):
+def place(name, libs=LIBS):
     """Where a file goes: the merged directories of Andesite, without a leading slash."""
     path = posixpath.normpath(name.lstrip("/") if name.startswith("/") else name)
     if path == ".":
@@ -51,7 +51,7 @@ def place(name):
             path = new + path[len(old):]
             break
     if re.fullmatch(r"usr/lib/lib[^/]*\.so[^/]*", path):  # musl's loader looks there
-        path = f"{LIBS}/{path[8:]}"
+        path = f"{libs}/{path[8:]}"
     return path
 
 
@@ -99,7 +99,7 @@ class System:
         return os.path.join(self.root, path)
 
 
-def unpack(deb, system, work):
+def unpack(deb, system, work, libs=LIBS):
     """Reads a .deb. Returns its files as {path: (kind, mode, (offset, size, sha256), target)}, its
     menu entries, and a temporary file with the contents. Several can run at once."""
     entries, app, state = {}, [], {}
@@ -117,7 +117,7 @@ def unpack(deb, system, work):
 
     with member(deb, "data") as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
         for m in tar:
-            raw, path = posixpath.normpath(m.name), place(m.name)
+            raw, path = posixpath.normpath(m.name), place(m.name, libs)
             if path.startswith("var/lib/") and m.isreg() and m.size < 1 << 22:
                 state["/" + path] = "f", 0o644, store(tar.extractfile(m)), None
             if not path.startswith(PLACES) or DROP.match(path):
@@ -126,8 +126,8 @@ def unpack(deb, system, work):
                 continue  # quarry removes empty ones; the files below bring their own
             if m.issym():
                 target = m.linkname
-                if path.startswith(LIBS) and raw.startswith("./usr/lib/lib") or "\n" in target or "\t" in target:
-                    target = "/" + place(posixpath.join(posixpath.dirname(raw), target))
+                if path.startswith(libs) and raw.startswith("./usr/lib/lib") or "\n" in target or "\t" in target:
+                    target = "/" + place(posixpath.join(posixpath.dirname(raw), target), libs)
                 entries[path] = ("l", 0o777, None, target)
                 continue
             mode = m.mode & 0o755
@@ -137,7 +137,7 @@ def unpack(deb, system, work):
                     raise ValueError(f"{deb}: /{path} is a link to a file that is not there")
             elif m.isreg():
                 file, first = tar.extractfile(m), b""
-                if m.size < 1 << 22 and path.endswith("/ld-linux-x86-64.so.2"):
+                if m.size < 1 << 22 and path.endswith(("/ld-linux-x86-64.so.2", "/ld-linux.so.2")):
                     first = file.read()
                     if SEARCH not in first:
                         raise ValueError("this glibc looks for libraries in another way than expected")
@@ -158,6 +158,14 @@ def unpack(deb, system, work):
                 continue  # a device or a pipe
             origin[raw] = data
             entries[path] = ("f", mode, data, None)
+            # Wine's install script makes its own copy of this library, marked as belonging to it
+            if m := re.fullmatch(r"usr/(i686|x86_64)-w64-mingw32/lib/(zlib[^/]*\.dll)", path):
+                blob.seek(data[0])
+                dll = blob.read(data[1])
+                blob.seek(0, os.SEEK_END)
+                dll = store(io.BytesIO(dll[:64] + b"Wine builtin DLL" + bytes(16) + dll[96:]))
+                for where in (LIBS, LIBS32):
+                    entries[f"{where}/wine/{m[1].replace('i686', 'i386')}-windows/{m[2]}"] = ("f", 0o644, dll, None)
             # LibreOffice's install script copies these where its own links point to
             if path.startswith("usr/lib/libreoffice/share/.registry/"):
                 entries["etc/libreoffice/registry/" + posixpath.basename(path)] = ("f", 0o644, data, None)
@@ -173,6 +181,9 @@ def unpack(deb, system, work):
                     path = place(link)
                     if path.startswith(PLACES) and not DROP.match(path) and place(target) in entries:
                         entries.setdefault(path, ("l", 0o777, None, "/" + place(target)))
+    for path in list(entries):  # Wine's commands, which get their usual names from a tool of Debian's
+        if m := re.fullmatch(r"usr/bin/([^/]+)-stable", path):
+            entries.setdefault("usr/bin/" + m[1], ("l", 0o777, None, m[1] + "-stable"))
     return _through_links(entries), app, blob
 
 
@@ -242,7 +253,7 @@ def write(unpacked, rec, needs, natives, prefix, out_dir):
     clean = lambda s: re.sub(r"[\x00-\x1f\x7f]", " ", s or "")
     version = for_quarry(rec["version"])
     info = [("name", name), ("version", version), ("arch", "x86_64"), ("base", f"{prefix}-{(rec['source'] or rec['name']).split(' ')[0]}"),
-            ("summary", clean(rec["summary"])), ("url", clean(rec["homepage"])), ("license", f"see /usr/share/doc/{rec['name']}/copyright"),
+            ("summary", clean(rec["summary"])), ("url", clean(rec["homepage"])), ("license", f"see /usr/share/doc/{rec['name'].removeprefix(I386)}/copyright"),
             ("size", size), ("origin", rec["origin"]), ("debversion", rec["version"]), ("debsha256", rec["sha256"])]
     info += [("depend", f"{prefix}-{n}>={for_quarry(r)}") for n, r in needs] + [("depend", n) for n in natives]
     info += [("conffile", "/" + p) for p, e in sorted(entries.items()) if p.startswith("etc/") and e[0] == "f"]

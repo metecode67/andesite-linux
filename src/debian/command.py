@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from archive import Catalogue  # noqa: E402
+from archive import I386, Catalogue  # noqa: E402
 from resolve import NATIVE, Unavailable, resolve  # noqa: E402
 from worker import With, local  # noqa: E402
 
@@ -73,10 +73,11 @@ def main():
         if r is None:
             sys.exit(f"{title} has no package {name}")
         origin = f"{title}, {r['origin']}"
+    small = name.startswith(I386) and not cat.has_i386()  # the list comes with the first one that is installed
     try:
         if name in NATIVE:
             raise Unavailable(f"Andesite has its own {name}")
-        chosen, _, _ = resolve(With(cat, files), [name], title)
+        chosen = {name: r} if small else resolve(With(cat, files), [name], title)[0]
         new = [c for c in chosen.values() if c["name"] in files or not installed(c["name"])]
         problem = ""
     except Unavailable as e:

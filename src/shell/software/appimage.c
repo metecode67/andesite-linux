@@ -5,7 +5,6 @@
 #include <string.h>
 
 #define TOOL "andesite-appimage"
-#define RUNTIME "debian-runtime" /* the libraries that such programs expect */
 
 typedef struct {
     char *file, *id; /* one of them: a file, or a program that is in Start already */
@@ -14,6 +13,7 @@ typedef struct {
     char *error, *busy; /* busy: what is going on */
     GCancellable *cancel;
     gboolean wait_runtime, ask_remove;
+    const char *libraries; /* the package with those that the program expects */
 } Page;
 
 static void fill(Page *p);
@@ -66,7 +66,13 @@ static void on_added(GObject *source, GAsyncResult *result, gpointer data)
     }
 }
 
-static gboolean has_runtime(Page *p) { return !g_str_equal(andesite_dict_string(p->details, "problem"), "runtime"); }
+static gboolean has_runtime(Page *p)
+{
+    const char *problem = andesite_dict_string(p->details, "problem");
+    if (g_str_has_prefix(problem, "runtime"))
+        p->libraries = g_str_equal(problem, "runtime32") ? "debian-runtime32" : "debian-runtime";
+    return !g_str_has_prefix(problem, "runtime");
+}
 
 static void on_add(GtkButton *button, gpointer data)
 {
@@ -76,9 +82,9 @@ static void on_add(GtkButton *button, gpointer data)
         run(p, "add", on_added);
         return;
     }
-    const char *names[] = { RUNTIME, NULL };
+    const char *names[] = { p->libraries, NULL };
     p->wait_runtime = TRUE;
-    store_start(p->box, "Install", names, RUNTIME, "Install the libraries that this program needs");
+    store_start(p->box, "Install", names, p->libraries, "Install the libraries that this program needs");
 }
 
 static void on_updated(GObject *source, GAsyncResult *result, gpointer data)
@@ -205,14 +211,14 @@ static void fill(Page *p)
     }
 
     gboolean image = g_str_equal(andesite_dict_string(d, "kind"), "appimage");
-    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *job = job_bar_new(RUNTIME), *state = NULL;
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *job = job_bar_new(p->libraries), *state = NULL;
     if (p->busy) {
         GtkWidget *spinner = gtk_spinner_new();
         state = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
         gtk_spinner_start(GTK_SPINNER(spinner));
         gtk_box_append(GTK_BOX(state), spinner);
         gtk_box_append(GTK_BOX(state), gtk_label_new(p->busy));
-    } else if (store_job(RUNTIME)) {
+    } else if (store_job(p->libraries)) {
         /* the bar says what is going on */
     } else if (p->id) {
         page_button(buttons, "Open", "suggested-action", G_CALLBACK(on_open), p);
@@ -304,9 +310,9 @@ static void on_store(gpointer data)
 {
     Page *p = data;
     gboolean ok;
-    if (p->wait_runtime && store_take_result(RUNTIME, &ok) && !ok)
+    if (p->wait_runtime && store_take_result(p->libraries, &ok) && !ok)
         p->wait_runtime = FALSE;
-    if (!p->busy && !store_job(RUNTIME))
+    if (!p->busy && !store_job(p->libraries))
         inspect(p);
     else
         fill(p);
@@ -328,6 +334,7 @@ static void page_free(gpointer data)
 AdwNavigationPage *appimage_page_new(const char *file, const char *id, gboolean ask_remove)
 {
     Page *p = g_new0(Page, 1);
+    p->libraries = "debian-runtime";
     g_autofree char *title = file ? g_path_get_basename(file) : NULL;
     App *app = id ? store_app_of(id) : NULL;
     p->file = g_strdup(file);

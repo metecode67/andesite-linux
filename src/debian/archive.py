@@ -21,7 +21,7 @@ from urllib.request import Request, urlopen
 from versions import NAME, accepts, compare, dependencies
 
 MAX_FILE = 4 << 30
-FORMAT = "2"  # of the catalogue; another number makes it anew
+FORMAT = "3"  # of the catalogue; another number makes it anew
 
 
 def transfer(url, out, limit):
@@ -123,6 +123,7 @@ def records(file):
 
 
 FIELDS = ("Package", "Version", "Description", "Section", "Source", "Homepage", "Depends", "Pre-Depends", "Replaces", "Installed-Size")
+I386 = "i386-"  # the 32-bit package of a name; only those that exist for no other kind of computer are listed so
 
 
 def applications(file):
@@ -204,7 +205,7 @@ class Catalogue:
                 PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;
                 CREATE TABLE IF NOT EXISTS meta (key PRIMARY KEY, value) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS packages (name, version, summary, section, source, homepage, depends, predepends, replaces,
-                    installed INTEGER, url, size INTEGER, sha256, origin, part);
+                    installed INTEGER, url, size INTEGER, sha256, origin, part, shared INTEGER);
                 CREATE TABLE IF NOT EXISTS provides (name, version, package, pversion, part);
                 CREATE TABLE IF NOT EXISTS apps (package, id, name, summary, categories, icon, part);""")
 
@@ -215,16 +216,21 @@ class Catalogue:
     def set_meta(self, key, value):
         self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
 
-    def add(self, file, base, origin, part):
+    def has_i386(self):
+        return bool(self.db.execute("SELECT 1 FROM meta WHERE key LIKE 'part % i386'").fetchone())
+
+    def add(self, file, base, origin, part, i386=False):
+        prefix = I386 if i386 else ""
         for r in records(file):
-            if r.get("Architecture") not in ("amd64", "all"):
+            if r.get("Architecture") not in (("i386",) if i386 else ("amd64", "all")):
                 continue
-            self.db.execute("INSERT INTO packages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-                *(r.get(f, "") for f in FIELDS[:-1]), int(r.get("Installed-Size") or 0) * 1024,
-                f"{base}/{r['Filename']}", int(r["Size"]), r["SHA256"], origin, part))
+            # "shared": it serves programs of every kind, 32-bit ones too
+            self.db.execute("INSERT INTO packages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                prefix + r["Package"], *(r.get(f, "") for f in FIELDS[1:-1]), int(r.get("Installed-Size") or 0) * 1024,
+                f"{base}/{r['Filename']}", int(r["Size"]), r["SHA256"], origin, part, r["Architecture"] == "all" or r.get("Multi-Arch") == "foreign"))
             for group in dependencies(r.get("Provides")):
                 for name, _, version in group:
-                    self.db.execute("INSERT INTO provides VALUES (?,?,?,?,?)", (name, version, r["Package"], r["Version"], part))
+                    self.db.execute("INSERT INTO provides VALUES (?,?,?,?,?)", (prefix + name, version, prefix + r["Package"], r["Version"], part))
 
     def add_apps(self, file, icons, part):
         for a in applications(file):
@@ -261,9 +267,10 @@ class Catalogue:
         return [self.get(r[0]) for r in rows]
 
 
-def refresh(path, name, dist, note=lambda text: None):
+def refresh(path, name, dist, note=lambda text: None, i386=False):
     """Brings the catalogue up to date. Only the indexes that have changed are read again: the
-    large ones change every few months, the one for security updates nearly every day."""
+    large ones change every few months, the one for security updates nearly every day. The 32-bit
+    packages are as many again, so they are only in it if something needs them."""
     with tempfile.TemporaryDirectory(dir=path.parent) as t:
         t, now = Path(t), {}
         for base, suite, code, days in dist.sources:
@@ -277,6 +284,9 @@ def refresh(path, name, dist, note=lambda text: None):
                 if index not in files:
                     raise ValueError(f"{suite} has no signed index {index}")
                 now[f"{suite}/{component}"] = (base, suite, index, *files[index], None)
+                index = f"{component}/binary-i386/Packages.xz"
+                if i386 and index in files:
+                    now[f"{suite}/{component} i386"] = (base, suite, index, *files[index], None)
                 apps, icons = f"{component}/dep11/Components-amd64.yml.xz", f"{component}/dep11/icons-64x64.tar.gz"
                 if apps in files:
                     now[f"{suite}/{component} programs"] = (base, suite, apps, *files[apps], (icons, *files[icons]) if icons in files else None)
@@ -308,7 +318,7 @@ def refresh(path, name, dist, note=lambda text: None):
             note(f"Reading {part}")
             if not part.endswith(" programs"):
                 with lzma.open(fetch(base, suite, file, size, digest), "rt", encoding="utf-8", errors="replace", newline="\n") as f:
-                    new.add(f, base, suite, part)
+                    new.add(f, base, suite, part, part.endswith(" i386"))
             else:
                 folder = path.parent.absolute() / "icons" / re.sub(r"[^a-z0-9.-]", "-", part)
                 if icons and icons[1]:

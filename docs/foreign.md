@@ -18,7 +18,9 @@ about 3 ms at the start of a session ([What it costs](#what-it-costs)).
 * **An AppImage** opens in Software the first time, with a warning that nobody has checked it.
   *Add to Start* unpacks it. From then on a double click on the file starts it at once.
 * **Another downloaded program** runs when its libraries are here: `quarry install debian-runtime`
-  gets those that most need, and so does the first AppImage.
+  gets those that most need, and so does the first AppImage. A 32-bit one needs `debian-runtime32`.
+* **A Windows program** (`.exe`, `.msi`) opens with Wine, or shows Wine's page in Software when it
+  is not installed.
 
 On the command line:
 
@@ -43,6 +45,9 @@ Debian keeps its libraries in `/usr/lib/x86_64-linux-gnu`, and starts programs w
 `/lib64/ld-linux-x86-64.so.2`. Andesite has neither: its own libraries are in `/usr/lib`, and its
 loader is `/lib/ld-musl-x86_64.so.1`. The two never meet. So a Debian package can be installed at
 the places that it was made for, and the kernel starts its programs as it starts any other.
+
+32-bit programs are the same again: their libraries are in `/usr/lib/i386-linux-gnu`, their loader is
+`/lib/ld-linux.so.2`, and Andesite's kernel can start them.
 
 What is left is to turn a Debian package into an Andesite one:
 
@@ -72,6 +77,11 @@ What the worker changes in a package (`src/debian/convert.py`):
   done here: links that a script makes with `ln -s` or `update-alternatives`, LibreOffice's
   configuration, and the caches of GTK 3 and the translations of glibc (a trigger makes those, as
   the user `quarry-debian`).
+* A 32-bit package is called `debian-i386-…`. Debian lets both of one library be installed at once
+  and keeps what they share the same, so both can have the same file of documentation: the first one
+  has it. A 32-bit package gets 32-bit libraries, and shares the packages that are the same for both
+  (`Architecture: all`, `Multi-Arch: foreign`). The list of 32-bit packages is read the first time
+  that something needs it, which Wine does.
 * A script that begins with `#!/usr/bin/python3` or `perl` gets the distribution's own version,
   because its modules are for that one.
 * The loader looks in `/usr/lib` last. That entry is taken out of it, so that it never takes a
@@ -112,6 +122,7 @@ Measured on GitHub's machines with Debian 13 (1 January 2027):
 | Turning it on | 6 s from the click in Software, with the list of 68,922 packages and 2,045 programs |
 | GIMP, LibreOffice Writer and Calc, VLC, Inkscape, Meld, FeatherPad, Chromium, Firefox and xterm at once | 589 packages, 2.1 GiB on the disk, about a minute with the download |
 | GIMP alone, from Software | 183 MB to download, 776 MB on the disk, 18 s |
+| Wine, with its 32-bit half | 197 packages, 171 of them 32-bit, 1.9 GiB on the disk |
 | Starting a program | as on Debian: nothing stands between the kernel and the program |
 | A system that never turns it on | no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
 
@@ -151,7 +162,8 @@ programs, as everywhere, but not those of Wayland programs.
 * **Packages of Fedora, Arch and others.** Their libraries are in `/usr/lib64` or `/usr/lib`, where
   Andesite has its own. Their programs still run if somebody only downloads the program: the
   libraries of `debian-runtime` serve it as well.
-* **32-bit programs**, so Steam and Wine's 32-bit half.
+* **Steam** has not been tried: installing it accepts terms. The 32-bit libraries that it asks for
+  can be installed.
 * **AppImages of the first format** (before 2017).
 * **Plug-ins across the two.** A GTK or Qt theme engine, an input method or a sound plug-in of
   Andesite's is built for musl and does not load into these programs. Dark and light, fonts, icons,

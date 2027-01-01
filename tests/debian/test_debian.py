@@ -217,6 +217,18 @@ update-alternatives --install /usr/bin/$NAME x /usr/share/code/bin/code 5
         self.assertEqual(lines["usr/share/units/gone"][0], "l")
         self.assertFalse([p for p in lines if p.startswith("var")])
 
+    def test_usual_names(self):
+        lines, info, _ = self.make({"usr/bin/wine-stable": (b"1", 0o755), "usr/bin/a-stable": (b"1", 0o755), "usr/bin/a": (b"2", 0o755)})
+        self.assertEqual((lines["usr/bin/wine"][5], lines["usr/bin/a"][0]), ("wine-stable", "f"))
+        self.assertEqual(info["command"], ["a", "a-stable", "wine", "wine-stable"])
+
+    def test_wine_library(self):
+        dll = bytes(range(200))
+        _, _, content = self.make({"usr/i686-w64-mingw32/lib/zlib1.dll": dll, "usr/share/after": b"after"})
+        made = content["usr/lib/i386-linux-gnu/wine/i386-windows/zlib1.dll"]
+        self.assertEqual((made[:64], made[64:96], made[96:]), (dll[:64], b"Wine builtin DLL" + bytes(16), dll[96:]))
+        self.assertEqual((content["usr/i686-w64-mingw32/lib/zlib1.dll"], content["usr/share/after"]), (dll, b"after"))
+
     def test_files_below_own_links(self):
         lines, _, _ = self.make({"usr/share/x/data": (tarfile.SYMTYPE, "../real"), "usr/share/x/data/file": b"1"})
         self.assertIn("usr/share/real/file", lines)
@@ -276,16 +288,15 @@ class Archive(Base):
         pool = self.www / "pool"
         pool.mkdir(exist_ok=True)
         fields = {"Package": name, "Version": version, "Architecture": "amd64"} | {k.replace("_", "-"): v for k, v in control.items()}
-        path = deb(pool / f"{name}_{version.replace(':', '.')}.deb", fields, files if files is not None else {f"usr/bin/{name}": (name.encode(), 0o755)})
+        path = deb(pool / f"{name}_{version.replace(':', '.')}{'_i386' * (fields['Architecture'] == 'i386')}.deb", fields, files if files is not None else {f"usr/bin/{name}": (name.encode(), 0o755)})
         data = path.read_bytes()
-        self.packages.setdefault(suite, {})[name] = fields | {"Filename": f"pool/{path.name}", "Size": len(data), "SHA256": hashlib.sha256(data).hexdigest()}
+        self.packages.setdefault(suite, {})[name, fields["Architecture"]] = fields | {"Filename": f"pool/{path.name}", "Size": len(data), "SHA256": hashlib.sha256(data).hexdigest()}
 
     def publish(self, suite, key=None, when=None, tamper=lambda text: text, extra=(), **fields):
-        index = "\n".join("".join(f"{k}: {v}\n" for k, v in p.items()) for p in self.packages.get(suite, {}).values()).encode()
-        d = self.www / "dists" / suite / "main/binary-amd64"
-        d.mkdir(parents=True, exist_ok=True)
-        xz = lzma.compress(index)
-        files = {"main/binary-amd64/Packages.xz": xz} | dict(extra)
+        files = dict(extra)
+        for arch, others in (("amd64", ("amd64", "all")), ("i386", ("i386", "all"))):
+            files.setdefault(f"main/binary-{arch}/Packages.xz", lzma.compress("\n".join(
+                "".join(f"{k}: {v}\n" for k, v in p.items()) for p in self.packages.get(suite, {}).values() if p["Architecture"] in others).encode()))
         for path, data in files.items():
             (self.www / "dists" / suite / path).parent.mkdir(parents=True, exist_ok=True)
             (self.www / "dists" / suite / path).write_bytes(data)
@@ -300,8 +311,8 @@ class Archive(Base):
         self.publish("one")
         self.publish("one-security")
 
-    def refresh(self):
-        archive.refresh(self.t / "catalogue.db", "test", self.dist)
+    def refresh(self, i386=False):
+        archive.refresh(self.t / "catalogue.db", "test", self.dist, i386=i386)
         return archive.Catalogue(self.t / "catalogue.db")
 
     def refused(self, why, **kw):
@@ -464,9 +475,9 @@ class Programs(Archive):
 
 
 class Choosing(Archive):
-    def names(self, *wanted):
+    def names(self, *wanted, i386=False):
         self.publish_all()
-        chosen, needs, native = resolve.resolve(self.refresh(), wanted, "Test")
+        chosen, needs, native = resolve.resolve(self.refresh(i386), wanted, "Test")
         return set(chosen), needs, native
 
     def test_choices(self):
@@ -494,6 +505,26 @@ class Choosing(Archive):
         for name, why in (("bash", "itself"), ("nothing", "no package"), ("../x", "not the name")):
             with self.subTest(name), self.assertRaisesRegex(resolve.Unavailable, why):
                 self.names(name)
+
+    def test_32_bit(self):
+        """A 32-bit package gets 32-bit libraries, and shares what serves both."""
+        self.add("app", Architecture="i386", Depends="lib (>= 1), data, tool, virtual, bash, procps")
+        for arch in ("amd64", "i386"):
+            self.add("lib", Architecture=arch, Depends="libx11-6")
+            self.add("libx11-6", Architecture=arch)
+            self.add("real", Architecture=arch, Provides="virtual")
+            self.add("xwayland", Architecture=arch)
+        self.add("data", Architecture="all", Depends="tool")
+        self.add("tool", Multi_Arch="foreign", Depends="lib")
+        self.add("wine")
+        self.add("wine32", Architecture="i386", Depends="lib")
+        chosen, needs, native = self.names("i386-app", i386=True)
+        self.assertEqual(chosen, {"i386-app", "i386-lib", "i386-libx11-6", "i386-real", "data", "tool", "lib", "libx11-6", "xwayland"})
+        self.assertEqual(native, {"i386-app": {"procps-ng"}})
+        self.assertEqual(set(self.names("wine", i386=True)[0]), {"wine", "i386-wine32", "i386-lib", "i386-libx11-6", "xwayland"})
+        self.assertEqual(set(self.names("wine")[0]), {"wine"})
+        with self.assertRaisesRegex(resolve.Unavailable, "no package"):
+            self.names("i386-app")
 
     def test_circles(self):
         self.add("a", Depends="b")
@@ -546,6 +577,28 @@ class Whole(Archive):
         for control in ({"Package": "x", "Version": "1", "Architecture": "arm64"}, {"Package": "../x", "Version": "1", "Architecture": "amd64"}, {"Package": "x"}):
             deb(f, control, {})
             self.worker("prepare", f.name, ok=False)
+
+    def test_32_bit(self):
+        """The long list of 32-bit packages is only there while something needs it."""
+        self.add("lib", {"usr/lib/i386-linux-gnu/libx.so.1": b"32", "usr/lib/liby.so.1": b"32", "usr/share/doc/lib/copyright": b"c"}, Architecture="i386")
+        self.add("small", {"usr/games/small": (b"32", 0o755)}, Architecture="i386", Depends="lib")
+        self.publish("one")
+        db = lambda: archive.Catalogue(self.work / "catalogue.db")
+        self.worker("prepare", "app")
+        self.assertFalse(db().has_i386())
+        self.worker("prepare", "i386-small")
+        self.assertEqual(self.index(), [("debian-i386-lib", "1.0-1"), ("debian-i386-small", "1.0-1")])
+        self.assertIn("\nlicense = see /usr/share/doc/small/copyright\n", (self.repo / "andesite.db").read_text())
+        files = subprocess.run(["tar", "-I", "zstd -dq", "-xOf", str(self.repo / "debian-i386-lib-1.0-1.x86_64.qpk"), ".FILES"], capture_output=True, text=True).stdout
+        self.assertEqual(re.findall(r"\S+\.so\.1", files), ["usr/lib/i386-linux-gnu/libx.so.1", "usr/lib/i386-linux-gnu/liby.so.1"])
+        f = deb(self.work / "local.deb", {"Package": "game", "Version": "1", "Architecture": "i386", "Depends": "lib"}, {"opt/game/x": b"x"})
+        self.worker("prepare", f.name)
+        self.assertEqual((self.repo / "requested").read_text(), "debian-i386-game\n")
+        self.assertTrue(db().has_i386())
+        self.worker("sync")
+        self.assertFalse(db().has_i386())
+        self.worker("prepare", "runtime32")  # nothing of that list is in this archive
+        self.assertEqual(self.index(), [("debian-runtime32", "1-1")])
 
     def test_interrupted(self):
         self.worker("prepare", "lib")

@@ -117,6 +117,20 @@ class AppImages(unittest.TestCase):
         self.run_tool("remove", "sea-chart", ok=False)
         self.run_tool("remove", "../../x", ok=False)
 
+    def test_windows_programs(self):
+        file, tools = self.t / "Setup.exe", self.t / "tools"
+        file.write_bytes(b"MZ and more")
+        tools.mkdir()
+        for name in ("andesite-software", "wine"):
+            (tools / name).write_text(f'#!/bin/sh\necho {name} "$@"\n')
+            (tools / name).chmod(0o755)
+            with mock.patch.dict(self.env, PATH=f"{tools}:/bin:/usr/bin") if name == "wine" else mock.patch.dict(self.env, PATH=str(tools)):
+                if name == "andesite-software":  # Wine is not here yet
+                    (tools / "sh").symlink_to("/bin/sh")
+                    self.assertEqual(self.run_tool("open", file), "andesite-software --details debian-wine\n")
+                else:
+                    self.assertEqual(self.run_tool("open", file, "/S"), f"wine start /unix {file} /S\n")
+
     def test_electron_without_3d(self):
         """Its own way out can end without a window. Nothing changes for other programs, or where there is 3D."""
         run, env = appimage.APPS / "sea-chart/run", dict(self.env, LIBGL_ALWAYS_SOFTWARE="1")
@@ -206,8 +220,15 @@ class AppImages(unittest.TestCase):
                 appimage.peek(self.t / name)
         (self.t / "tool").write_bytes(elf(image=b"", interpreter=b"/lib64/ld-linux-x86-64.so.2"))
         about = dict(x.split("\t") for x in self.run_tool("--porcelain", "info", self.t / "tool").splitlines())
-        self.assertEqual((about["kind"], about["problem"]), ("program", "" if appimage.LOADER.exists() else "runtime"))
+        self.assertEqual((about["kind"], about["problem"]), ("program", "" if os.path.exists("/lib64/ld-linux-x86-64.so.2") else "runtime"))
         self.run_tool("add", self.t / "tool", ok=False)
+
+    def test_32_bit_programs(self):
+        path = b"/lib/ld-linux.so.2\0"
+        head = b"\x7fELF\1\1\1".ljust(16, b"\0") + struct.pack("<HHIIIIIHHHHHH", 2, 3, 1, 0, 52, 0, 0, 52, 32, 1, 40, 0, 0)
+        (self.t / "old").write_bytes(head + struct.pack("<IIIIIIII", 3, 84, 0, 0, len(path), 0, 4, 1) + path)
+        about = dict(x.split("\t") for x in self.run_tool("--porcelain", "info", self.t / "old").splitlines())
+        self.assertEqual((about["kind"], about["problem"]), ("program", "" if os.path.exists("/lib/ld-linux.so.2") else "runtime32"))
 
     def test_updates(self):
         image = self.make("Up", update=b"gh-releases-zsync|sea|chart|latest|Chart-*.AppImage.zsync")

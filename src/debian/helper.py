@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 STATE, WORK, HERE = Path("/var/lib/quarry-debian"), Path("/var/cache/quarry-debian"), Path(__file__).resolve().parent
-LIBS = "/usr/lib/x86_64-linux-gnu"
+LIBS = ("/usr/lib/x86_64-linux-gnu", "/usr/lib/i386-linux-gnu")
 USER = "quarry-debian"
 
 
@@ -100,8 +100,8 @@ def generate():
             new.chmod(0o644)
             new.rename(path)
 
-    for program, result in ((f"{LIBS}/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders", f"{LIBS}/gdk-pixbuf-2.0/2.10.0/loaders.cache"),
-                            (f"{LIBS}/libgtk-3-0t64/gtk-query-immodules-3.0", f"{LIBS}/gtk-3.0/3.0.0/immodules.cache")):
+    for program, result in [x for d in LIBS for x in ((f"{d}/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders", f"{d}/gdk-pixbuf-2.0/2.10.0/loaders.cache"),
+                                                       (f"{d}/libgtk-3-0t64/gtk-query-immodules-3.0", f"{d}/gtk-3.0/3.0.0/immodules.cache"))]:
         if os.access(program, os.X_OK) and Path(result).parent.is_dir():
             r = without_rights([program], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if r.returncode == 0:

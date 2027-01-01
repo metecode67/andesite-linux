@@ -1,6 +1,7 @@
 """Chooses the packages that a program needs. Andesite does for some of them itself."""
 import re
 
+from archive import I386
 from versions import NAME, accepts, dependencies
 
 # What Andesite provides, and the package that has it, if that may not be installed. Two copies of
@@ -29,7 +30,12 @@ ALSO = {
     "libgtk-3-0t64": ("librsvg2-common",),
     "libgtk-4-1": ("librsvg2-common",),
     "libreoffice-core": ("libreoffice-gtk3",),
+    "wine": (I386 + "wine32",),  # most Windows programs still are, or bring, a 32-bit one
 }
+ONCE = ("xwayland", "libc-bin")  # programs, which serve the 32-bit ones as well
+
+# A name that needs the list of 32-bit packages, besides those that begin with i386-
+WIDE = ("wine", "runtime32")
 
 # "debian-runtime" is for programs that come from elsewhere: AppImages and downloads
 RUNTIME = """libc6 libc-bin libstdc++6 libgcc-s1 zlib1g libgtk-3-0t64 libgl1 libegl1 libgles2 libopengl0 libglx0 libgbm1 libdrm2 libvulkan1
@@ -47,11 +53,20 @@ class Unavailable(ValueError):
 def resolve(catalogue, wanted, title="the distribution", also=()):
     """Returns ({name: record}, {name: [names it needs]}, {native packages needed})."""
     chosen, needs, native = {}, {}, {}
+
+    def variant(name, by):
+        """The package that serves `by`: a 32-bit one needs 32-bit libraries."""
+        if not by.startswith(I386) or name.startswith(I386):
+            return name
+        rec = catalogue.get(name)
+        return name if rec is not None and rec["shared"] or name in ONCE else I386 + name
+
     later = []  # choices wait: something else may settle them
     queue = []
 
     def pick(choice, by):
         for name, op, version in choice:
+            name = variant(name, by)
             if name in chosen and accepts(chosen[name]["version"], op, version):
                 return name
         for name, op, version in choice:
@@ -59,11 +74,12 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
                 if NATIVE[name]:
                     native.setdefault(by, set()).add(NATIVE[name])
                 return None
+            name = variant(name, by)
             rec = catalogue.get(name)
             if rec is None or not accepts(rec["version"], op, version):
                 rec = catalogue.provider(name, op, version)
             if rec is not None:
-                if rec["name"] in NATIVE:
+                if rec["name"].removeprefix(I386) in NATIVE:
                     return None
                 take(rec)
                 return rec["name"]
@@ -77,15 +93,16 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
         chosen[name], needs[name] = rec, []
         for group in dependencies(rec["predepends"]) + dependencies(rec["depends"]):
             (later if len(group) > 1 else queue).append((name, group))
-        for extra in ALSO.get(name, ()) + (tuple(also) if name == "libc6" else ()):
+        for extra in ALSO.get(name.removeprefix(I386), ()) + (tuple(also) if name == "libc6" else ()):
+            extra = variant(extra, name)
             if catalogue.get(extra) is not None:
                 queue.append((name, [(extra, None, None)]))
 
     for name in dict.fromkeys(wanted):
         if not re.fullmatch(NAME, name):
             raise Unavailable(f"'{name}' is not the name of a package")
-        if name in NATIVE:
-            raise Unavailable(f"Andesite has {name} itself")
+        if name.removeprefix(I386) in NATIVE:
+            raise Unavailable(f"Andesite has {name.removeprefix(I386)} itself")
         rec = catalogue.get(name)
         if rec is None:
             rec = catalogue.provider(name, None, None)

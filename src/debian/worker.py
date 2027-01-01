@@ -11,14 +11,15 @@ import sys
 import tarfile
 import time
 
-from archive import FIELDS, Catalogue, download, member, records, refresh
-from convert import System, settle, unpack, write
+from archive import FIELDS, I386, Catalogue, download, member, records, refresh
+from convert import LIBS, LIBS32, System, settle, unpack, write
 import distributions
-from resolve import RUNTIME, Unavailable, resolve
+from resolve import RUNTIME, WIDE, Unavailable, resolve
 from versions import NAME, compare, for_quarry
 
 INSTALLED, INDEXES, REPO = Path("var/lib/quarry/installed"), Path("var/lib/quarry/repos"), Path("var/lib/quarry-debian/repo")
 CATALOGUE, DEBS, OUT = Path("catalogue.db"), Path("debs"), Path("out")
+RUNTIMES = {"runtime": "", "runtime32": I386}  # packages of our own, and the kind of package that they bring
 PORCELAIN = bool(os.environ.get("QUARRY_PORCELAIN"))
 
 
@@ -61,14 +62,15 @@ def local(path):
                 break
         else:
             raise ValueError("this is not a Debian package")
-    if r.get("Architecture") not in ("amd64", "all"):
+    if r.get("Architecture") not in ("amd64", "all", "i386"):
         raise Unavailable(f"this package is for {r.get('Architecture')} computers")
     if not re.fullmatch(NAME, r.get("Package", "")) or not r.get("Version"):
         raise ValueError("this is not a Debian package")
     with open(path, "rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     rec = {k.lower().replace("-", ""): r.get(k, "") for k in FIELDS[1:]}
-    return rec | dict(name=r["Package"], summary=r.get("Description", ""), url=path, size=os.path.getsize(path), sha256=digest, origin="file",
+    return rec | dict(name=(I386 if r["Architecture"] == "i386" else "") + r["Package"], shared=r["Architecture"] == "all" or r.get("Multi-Arch") == "foreign",
+                      summary=r.get("Description", ""), url=path, size=os.path.getsize(path), sha256=digest, origin="file",
                       installed=int(rec["installedsize"] or 0) * 1024)
 
 
@@ -90,11 +92,12 @@ class Work:
         for info in (self.root / INSTALLED).glob(f"{prefix}-*/info"):
             self.installed[info.parent.name.removeprefix(prefix + "-")] = fields(info.read_text())
 
-    def load(self, fresh):
+    def load(self, fresh, names):
         """The catalogue; `fresh` looks for a newer one even if there is one."""
-        if fresh or not CATALOGUE.exists():
+        i386 = any(n.startswith(I386) or n in WIDE for n in (*self.installed, *names))
+        if fresh or not CATALOGUE.exists() or i386 and not Catalogue(CATALOGUE).has_i386():
             say(f"Looking up the packages of {self.dist.title}")
-            refresh(CATALOGUE, self.distribution, self.dist, say)
+            refresh(CATALOGUE, self.distribution, self.dist, say, i386)
         return Catalogue(CATALOGUE)
 
     def system(self, catalogue):
@@ -132,23 +135,20 @@ class Work:
             return False
         return True
 
-    def make(self, catalogue, wanted):
+    def make(self, catalogue, wanted, files):
         """Downloads and converts what `wanted` needs and this system lacks."""
         system = self.system(catalogue)
-        runtime, names, files = "runtime" in wanted, [], {}
+        runtimes, names = [n for n in RUNTIMES if n in wanted], []
         for n in wanted:
-            if n.endswith(".deb"):
-                rec = local(n)
-                files[rec["name"]] = rec
-                n = rec["name"]
             if n in system.commands and n not in self.installed and n not in files:
                 raise Unavailable(f"Andesite has {n} itself, in the package {system.commands[n]}")
-            if n != "runtime":
+            if n not in RUNTIMES:
                 names.append(n)
         self.requested = [n for n in files]
         source = With(catalogue, files)
-        if runtime:
-            names += [n for n in RUNTIME if catalogue.get(n) is not None]
+        content = {r: [RUNTIMES[r] + n for n in RUNTIME if catalogue.get(RUNTIMES[r] + n) is not None] for r in runtimes}
+        for r in runtimes:
+            names += content[r]
         chosen, needs, native = resolve(source, names, self.dist.title, ("locales",) if languages(self.root) else ())
         if "libc6" in chosen:  # without this package there would be no updates and no languages
             native.setdefault("libc6", set()).add("quarry-debian")
@@ -169,7 +169,7 @@ class Work:
             while left:
                 batch, left = left[:count * 2], left[count * 2:]
                 say("Preparing", 40 + 20 * (1 - len(left) / len(todo)))
-                opened = list(pool.map(lambda r: unpack(paths[r["name"]], system, OUT), batch))
+                opened = list(pool.map(lambda r: unpack(paths[r["name"]], system, OUT, LIBS32 if r["name"].startswith(I386) else LIBS), batch))
                 natives = [settle(u, r, native.get(r["name"], ()), system) for u, r in zip(opened, batch)]
                 done_blocks = pool.map(lambda x: write(x[0], x[1], [(d, chosen[d]["version"]) for d in needs[x[1]["name"]]], x[2],
                                                        self.prefix, OUT), zip(opened, batch, natives))
@@ -178,10 +178,11 @@ class Work:
                 for (_, _, blob), r in zip(opened, batch):
                     blob.close()
                     paths[r["name"]].unlink()
-        if runtime and "runtime" not in self.installed:
-            rec = dict(name="runtime", version="1-1", source="", homepage="", origin=self.distribution, sha256="",
-                       summary=f"Libraries of {self.dist.title} for AppImages and programs from elsewhere")
-            blocks["runtime"] = write(({}, [], None), rec, [(n, chosen[n]["version"]) for n in names if n in chosen], [], self.prefix, OUT)
+        for r in runtimes:
+            if r not in self.installed:
+                rec = dict(name=r, version="1-1", source="", homepage="", origin=self.distribution, sha256="",
+                           summary=f"{'32-bit libraries' if RUNTIMES[r] else 'Libraries'} of {self.dist.title} for AppImages and programs from elsewhere")
+                blocks[r] = write(({}, [], None), rec, [(n, chosen[n]["version"]) for n in content[r] if n in chosen], [], self.prefix, OUT)
         return blocks
 
     def index(self, blocks):
@@ -219,21 +220,22 @@ def main(action, names):
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir()
     work = Work()
-    catalogue = work.load(action == "sync")
-    wanted = names
+    files = {r["name"]: r for r in (local(n) for n in names if n.endswith(".deb"))}
+    wanted = [n for n in names if not n.endswith(".deb")] + list(files)
+    catalogue = work.load(action == "sync", wanted)
     if action == "sync":
         # everything that is installed keeps its place, even if nothing asks for it any more
-        wanted = [n for n, f in work.installed.items() if n == "runtime" or (f.get("origin") != ["file"] and catalogue.get(n) is not None)]
+        wanted = [n for n, f in work.installed.items() if n in RUNTIMES or (f.get("origin") != ["file"] and catalogue.get(n) is not None)]
         if not wanted:
             return work.index({})
     try:
-        blocks = work.make(catalogue, wanted)
+        blocks = work.make(catalogue, wanted, files)
     except OSError as e:
         if action == "sync":
             raise
         # the catalogue may be older than the archive, which drops superseded packages at once
         say(f"Looking again: {e}")
-        blocks = work.make(work.load(True), wanted)
+        blocks = work.make(work.load(True, wanted), wanted, files)
     work.index(blocks)
 
 
