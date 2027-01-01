@@ -14,6 +14,7 @@ void app_free(gpointer app);
 
 GPtrArray *store_apps(void);                 /* App *, by name; valid until the next change */
 App *store_app_of(const char *package);      /* the first app of a package, or NULL */
+App *store_app_for(const char *package, const char *id); /* exact app when id is set; never fall back */
 gboolean store_ready(void);
 /* Call fn now and after every change, until `lifetime` is finalized. */
 void store_watch(gpointer lifetime, AndesiteFunc fn, gpointer data);
@@ -70,10 +71,12 @@ GtkWidget *search_new(void);
 void search_set_text(GtkWidget *page, const char *text);
 AdwNavigationPage *category_page_new(const Category *c);
 AdwNavigationPage *details_page_new(const char *package, gboolean ask_remove);
+AdwNavigationPage *details_page_for_app(const char *package, const char *id, gboolean ask_remove);
 AdwNavigationPage *file_page_new(const char *path); /* a .qpk or .deb file */
 AdwNavigationPage *appimage_page_new(const char *file, const char *package, gboolean ask_remove); /* one of the two */
 
 /* --- main.c --- */
 
 void show_details(const char *package);
+void show_app_details(const char *package, const char *id);
 void push_page(AdwNavigationPage *page);

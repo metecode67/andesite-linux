@@ -2,13 +2,17 @@
 #include "software.h"
 
 typedef struct {
-    char *package, *file; /* file: the .qpk or .deb this page is about */
+    char *package, *file, *app_id; /* app_id: selected desktop entry, or NULL for package/file pages */
     GtkWidget *box, *buttons, *progress;
     GVariant *details;
     char *error;
     GCancellable *cancel;
     gboolean shown, ask_remove, installing, need_foreign; /* need_foreign: a .deb, and quarry-debian is not here */
 } Page;
+
+/* Store updates replace App objects. Resolve the retained identity again, not
+ * the first app of its package (which could be a different application). */
+static App *page_app(Page *p) { return p->package ? store_app_for(p->package, p->app_id) : NULL; }
 
 static const char *title_of(Page *p, App *app)
 {
@@ -21,15 +25,18 @@ static void on_install(GtkButton *button, gpointer data)
 {
     Page *p = data;
     const char *names[] = { p->file ? p->file : p->package, NULL };
-    g_autofree char *reason = g_strdup_printf("Install %s", title_of(p, store_app_of(p->package)));
+    g_autofree char *reason = g_strdup_printf("Install %s", title_of(p, page_app(p)));
     store_start(GTK_WIDGET(p->box), "Install", names, p->package, reason);
 }
 
 static void on_open(GtkButton *button, gpointer data)
 {
-    App *app = store_app_of(((Page *)data)->package);
+    Page *p = data;
+    App *app = page_app(p);
     if (app && !andesite_launch(app->id, NULL))
         andesite_toast(GTK_WIDGET(button), "%s could not be started", app->name);
+    else if (!app && p->app_id)
+        andesite_toast(GTK_WIDGET(button), "This app is no longer available");
 }
 
 static void on_remove_answer(AdwAlertDialog *dialog, const char *answer, gpointer data)
@@ -38,14 +45,14 @@ static void on_remove_answer(AdwAlertDialog *dialog, const char *answer, gpointe
     if (!g_str_equal(answer, "remove"))
         return;
     const char *names[] = { p->package, NULL };
-    g_autofree char *reason = g_strdup_printf("Remove %s", title_of(p, store_app_of(p->package)));
+    g_autofree char *reason = g_strdup_printf("Remove %s", title_of(p, page_app(p)));
     store_start(p->box, "Remove", names, p->package, reason);
 }
 
 static void on_remove(GtkButton *button, gpointer data)
 {
     Page *p = data;
-    App *app = store_app_of(p->package);
+    App *app = page_app(p);
     g_auto(GStrv) by = p->details ? andesite_dict_strv(p->details, "required_by") : NULL;
     if (by && *by) {
         g_autofree char *list = g_strjoinv(", ", by);
@@ -157,7 +164,7 @@ void page_note(GtkWidget *box, const char *icon, const char *css, const char *ti
 static void fill(gpointer data)
 {
     Page *p = data;
-    App *app = p->package ? store_app_of(p->package) : NULL;
+    App *app = page_app(p);
     GVariant *d = p->details;
     GtkWidget *focus = gtk_widget_get_root(p->box) ? gtk_root_get_focus(gtk_widget_get_root(p->box)) : NULL;
     gboolean take = !p->shown || !focus || gtk_widget_is_ancestor(focus, p->box);
@@ -360,6 +367,7 @@ static void page_free(gpointer data)
     g_free(p->error);
     g_free(p->package);
     g_free(p->file);
+    g_free(p->app_id);
     g_free(p);
 }
 
@@ -373,17 +381,23 @@ static AdwNavigationPage *page_new(Page *p, const char *title)
     return adw_navigation_page_new(view, title);
 }
 
-AdwNavigationPage *details_page_new(const char *package, gboolean ask_remove)
+AdwNavigationPage *details_page_for_app(const char *package, const char *id, gboolean ask_remove)
 {
     if (g_str_has_prefix(package, "appimage-"))
         return appimage_page_new(NULL, package, ask_remove);
     Page *p = g_new0(Page, 1);
-    App *app = store_app_of(package);
     p->package = g_strdup(package);
+    p->app_id = g_strdup(id);
+    App *app = page_app(p);
     p->ask_remove = ask_remove;
     AdwNavigationPage *page = page_new(p, app ? app->name : package);
     store_watch(p->box, reload, p);
     return page;
+}
+
+AdwNavigationPage *details_page_new(const char *package, gboolean ask_remove)
+{
+    return details_page_for_app(package, NULL, ask_remove);
 }
 
 /* --- a .qpk or .deb file: quarry or quarry-debian reads it, as the person who opened it --- */

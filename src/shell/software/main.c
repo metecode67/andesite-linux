@@ -10,6 +10,7 @@ static struct {
 
 void push_page(AdwNavigationPage *page) { adw_navigation_view_push(ui.nav, page); }
 void show_details(const char *package) { push_page(details_page_new(package, FALSE)); }
+void show_app_details(const char *package, const char *id) { push_page(details_page_for_app(package, id, FALSE)); }
 
 static void on_refresh_action(GSimpleAction *action, GVariant *param, gpointer data)
 {
@@ -129,13 +130,14 @@ static void open_wanted(gpointer data)
     if (!store_ready() || !(wanted.app || wanted.package) || !ui.window)
         return;
     g_autofree char *app = g_steal_pointer(&wanted.app), *package = g_steal_pointer(&wanted.package);
+    const char *id = package ? NULL : app; /* an explicit package still takes precedence */
     for (guint i = 0; app && !package && i < store_apps()->len; i++) {
         App *a = g_ptr_array_index(store_apps(), i);
         if (g_str_equal(a->id, app))
             package = g_strdup(a->package);
     }
     if (package)
-        push_page(details_page_new(package, wanted.remove));
+        push_page(details_page_for_app(package, id, wanted.remove));
     else
         andesite_toast(GTK_WIDGET(ui.nav), "This app did not come from a package");
 }

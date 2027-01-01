@@ -79,6 +79,14 @@ apps = [dict(package="mpv", id="mpv.desktop", name="mpv Media Player", summary="
              categories=["Network", "WebBrowser"], icon="org.andesite.Browser", version="3.2.0", installed=True, size=2 << 20),
         dict(package="foot", id="org.andesite.Terminal.desktop", name="Terminal", summary="Use the command line",
              categories=["System", "TerminalEmulator"], icon="org.andesite.Terminal", version="1.26.0", installed=True, size=1 << 20)]
+# Only the app-identity test asks for these already-installed, inert launchers.
+if os.environ.get("MOCK_APP_IDENTITY") == "1":
+    fixture = "debian-fixture-suite"
+    packages[fixture] = dict(name=fixture, version="1", summary="Fixture suite package", installed=True, update="", size=1 << 20)
+    for slug in ("alpha", "zeta"):
+        apps.append(dict(package=fixture, id=f"org.andesite.FixtureSuite.{slug}.desktop",
+                         name=f"{slug.title()} Fixture Suite", summary=f"{slug.title()} fixture description",
+                         categories=["Office"], icon="application-x-executable", version="1", installed=True, size=1 << 20))
 services = [dict(name="sshd", description="OpenSSH server", state="stopped", enabled=False, protected=False),
             dict(name="chronyd", description="Network time", state="running", enabled=True, protected=False),
             dict(name="dbus", description="Message bus", state="running", enabled=True, protected=True),

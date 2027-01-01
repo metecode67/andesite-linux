@@ -49,13 +49,17 @@ static int by_name(gconstpointer a, gconstpointer b)
 GPtrArray *store_apps(void) { return apps; }
 gboolean store_ready(void) { return ready; }
 
-App *store_app_of(const char *package)
+App *store_app_for(const char *package, const char *id)
 {
-    for (guint i = 0; i < apps->len; i++)
-        if (g_str_equal(((App *)g_ptr_array_index(apps, i))->package, package))
-            return g_ptr_array_index(apps, i);
+    for (guint i = 0; apps && i < apps->len; i++) {
+        App *a = g_ptr_array_index(apps, i);
+        if (g_strcmp0(a->package, package) == 0 && (!id || g_strcmp0(a->id, id) == 0))
+            return a;
+    }
     return NULL;
 }
+
+App *store_app_of(const char *package) { return store_app_for(package, NULL); }
 
 static void notify(void)
 {
@@ -289,7 +293,7 @@ void widget_clear(GtkWidget *box)
 
 static void on_card(GtkButton *button, gpointer data)
 {
-    show_details(g_object_get_data(G_OBJECT(button), "package"));
+    show_app_details(g_object_get_data(G_OBJECT(button), "package"), g_object_get_data(G_OBJECT(button), "app-id"));
 }
 
 static GtkWidget *card(const App *a)
@@ -338,6 +342,7 @@ static GtkWidget *card(const App *a)
     gtk_widget_set_size_request(button, 250, 84);
     gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, a->name, -1);
     g_object_set_data_full(G_OBJECT(button), "package", g_strdup(a->package), g_free);
+    g_object_set_data_full(G_OBJECT(button), "app-id", g_strdup(a->id), g_free);
     g_signal_connect(button, "clicked", G_CALLBACK(on_card), NULL);
     return button;
 }
