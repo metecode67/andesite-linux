@@ -89,6 +89,15 @@ class Harness(unittest.TestCase):
         self.assertEqual(vm.colors("probe"), 2)
         self.assertTrue(vm.is_text_console())
 
+        # A splash can also have a small palette and contrasting strokes.
+        # The known logo sample must reject it on the same captured frame.
+        rect(w // 2 - 10, h * 105 // 800 - 3, bytes((244, 128, 45)))
+        vm = self.probe(header + pixels)
+        self.assertTrue(vm.is_splash())
+        vm.command = Mock(wraps=vm.command)
+        self.assertFalse(vm.is_text_console())
+        vm.command.assert_called_once()
+
         # Blank, one stray pixel, low-contrast and high-palette splash-like
         # images must not satisfy the visual console check.
         small = b"P6\n32 32\n255\n"
@@ -101,44 +110,92 @@ class Harness(unittest.TestCase):
                 self.assertFalse(self.probe(small + data).is_text_console())
 
     def test_text_console_wait_is_bounded(self):
+        w, h = 640, 480
+        header = f"P6\n{w} {h}\n255\n".encode()
+        blank = bytes(w * h * 3)
+        def rect(x0, y0, color):
+            pixels = bytearray(blank)
+            for y in range(y0, y0 + 10):
+                for x in range(x0, x0 + 40):
+                    off = (y * w + x) * 3
+                    pixels[off:off + 3] = color
+            return header + pixels
+        splash = rect(w // 2 - 10, h * 105 // 800 - 3, bytes((244, 128, 45)))
+        text = rect(8, 20, b"\xaa\xaa\xaa")
+        blank = header + blank
+
         vm = self.probe(b"")
         vm.proc = SimpleNamespace(poll=lambda: None)
-        vm.is_text_console = Mock(side_effect=[False, True])
-        vm.screenshot = Mock()
-        with patch("vm.time.monotonic", side_effect=[0, 1, 2]), patch("vm.time.sleep"):
-            vm.wait_text_console("console", 30)
-        vm.screenshot.assert_called_once_with("console")
+        frames = iter((blank, splash, text))
+        vm.command = Mock(side_effect=lambda cmd, filename: Path(filename).write_bytes(next(frames)))
+        vm.screenshot, vm.log = Mock(), Mock()
+        with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 0.5, 1.5, 2.5]), \
+             patch("vm.time.sleep"):
+            evidence = vm.wait_text_console("console", 3)
+        self.assertEqual(vm.command.call_count, 3)
+        self.assertEqual(evidence, vm.dir / "console.ppm")
+        self.assertEqual(evidence.read_bytes(), text)
+        self.assertEqual(list(vm.dir.iterdir()), [evidence])
+        vm.screenshot.assert_not_called()  # no racing second capture
+        vm.log.assert_called_once_with(f"{vm.name}: screenshot {evidence}")
 
-        vm.is_text_console = Mock(return_value=False)
-        vm.screenshot.reset_mock()
-        with patch("vm.time.monotonic", side_effect=[0, 1, 1000]), patch("vm.time.sleep"):
-            with self.assertRaisesRegex(Failure, "text console"):
-                vm.wait_text_console("console", 30)
-        vm.screenshot.assert_called_once_with("console-timeout")
+        for name, invalid in (("blank", blank), ("stuck splash", splash)):
+            with self.subTest(name=name):
+                vm = self.probe(invalid)
+                vm.proc = SimpleNamespace(poll=lambda: None)
+                vm.command = Mock(wraps=vm.command)
+                vm.screenshot = Mock()
+                with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 0.5, 1.5, 3]), \
+                     patch("vm.time.sleep"):
+                    with self.assertRaisesRegex(Failure, "text console"):
+                        vm.wait_text_console("console", 3)
+                self.assertEqual(vm.command.call_count, 2)
+                vm.screenshot.assert_called_once_with("console-timeout")
+                self.assertEqual(list(vm.dir.iterdir()), [])
 
     def test_live_splash_checks_keyboard_marker_before_shutdown(self):
-        for shell_ok in (True, False):
-            with self.subTest(shell_ok=shell_ok):
+        for case, problem in (
+            ("success", None), ("no console", "no visible console"),
+            ("no response", "no keyboard response"), ("shutdown fails", "shutdown failed"),
+            ("no splash", "splash did not stay"),
+        ):
+            with self.subTest(case=case):
                 vm = Mock()
-                vm.colors.return_value = 250
-                vm.expect.side_effect = None if shell_ok else Failure("no keyboard response")
+                vm.colors.return_value = 0 if case == "no splash" else 250
+                if case == "no console":
+                    vm.wait_text_console.side_effect = Failure(problem)
+                if case == "no response":
+                    vm.expect.side_effect = Failure(problem)
                 ctx = Mock()
                 ctx.vm.return_value = nullcontext(vm)
                 poweroff = Mock()
+                if case == "shutdown fails":
+                    poweroff.side_effect = Failure(problem)
                 token = "0123456789abcdef"
                 with patch.dict(boot["live_splash"].__globals__,
                                 {"SLOW": 1, "time": Mock(), "power_off_seen": poweroff,
                                  "secrets": SimpleNamespace(token_hex=lambda n: token)}):
-                    if shell_ok:
+                    if problem is None:
                         boot["live_splash"](ctx, HERE)
-                        poweroff.assert_called_once_with(vm)
                     else:
-                        with self.assertRaisesRegex(Failure, "keyboard response"):
+                        with self.assertRaisesRegex(Failure, problem):
                             boot["live_splash"](ctx, HERE)
-                        poweroff.assert_not_called()
-                vm.wait_text_console.assert_called_once_with("console", 30)
-                self.assertIn("echo splash-shell-" + token, vm.type.call_args.args[0])
-                vm.expect.assert_called_once_with("^splash-shell-" + token + "$", 30)
+                if case == "no splash":
+                    vm.wait_text_console.assert_not_called()
+                    vm.screenshot.assert_not_called()
+                else:
+                    vm.wait_text_console.assert_called_once_with("console", 3)
+                    self.assertEqual(vm.screenshot.call_count, 9)
+                if case in ("no console", "no splash"):
+                    vm.type.assert_not_called()
+                    vm.expect.assert_not_called()
+                else:
+                    self.assertIn("echo splash-shell-" + token, vm.type.call_args.args[0])
+                    vm.expect.assert_called_once_with("^splash-shell-" + token + "$", 30)
+                if case in ("success", "shutdown fails"):
+                    poweroff.assert_called_once_with(vm)
+                else:
+                    poweroff.assert_not_called()
 
     def test_bad_screendump(self):
         for data in (b"", b"P6\n0 0\n255\n", b"P6\n800 600\n255\nabc"):
