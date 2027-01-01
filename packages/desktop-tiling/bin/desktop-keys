@@ -12,8 +12,19 @@ files=$(mktemp) || exit 1
 seen=
 trap 'rm -f "$files"' EXIT
 
+collect_include() { # pattern: recurse into matching files without splitting spaces
+	local pattern=$1 file saved_ifs=$IFS
+	IFS=
+	# shellcheck disable=SC2086 # pathname expansion; IFS= keeps spaces in paths
+	for file in $pattern; do
+		[ -f "$file" ] || continue
+		collect_config "$file"
+	done
+	IFS=$saved_ifs
+}
+
 collect_config() {
-	local path=$1 real dir line trimmed rest pat file words
+	local path=$1 real dir line trimmed rest pat words
 	real=$(readlink -f -- "$path" 2>/dev/null) || return 0
 	[ -f "$real" ] || return 0
 	case "
@@ -82,10 +93,7 @@ $real
 			/*) ;;
 			*) pat=$dir/$pat ;;
 			esac
-			for file in $pat; do
-				[ -f "$file" ] || continue
-				collect_config "$file"
-			done
+			collect_include "$pat"
 		done <<EOF
 $words
 EOF
