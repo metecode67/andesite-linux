@@ -207,8 +207,13 @@ static gboolean alpha_is_visible(Monitor *m) { return has_alpha_label(m->list); 
 static void test_catalogue_after_sample(gconstpointer search)
 {
   begin_catalogue_fixture();
-  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestMonitorLabels", G_APPLICATION_NON_UNIQUE);
-  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  /* Each fixture exports its own GTK application object on a real session bus. */
+  const char *id = search ? "org.andesite.TestMonitorSearch" : "org.andesite.TestMonitorSort";
+  g_autoptr(AdwApplication) app = adw_application_new(id, G_APPLICATION_NON_UNIQUE);
+  g_autoptr(GError) error = NULL;
+  gboolean registered = g_application_register(G_APPLICATION(app), NULL, &error);
+  g_assert_no_error(error);
+  g_assert_true(registered);
   on_activate(G_APPLICATION(app), NULL);
   GtkWindow *w = gtk_application_get_windows(GTK_APPLICATION(app))->data;
   Monitor *m = g_object_get_data(G_OBJECT(w), "monitor");
