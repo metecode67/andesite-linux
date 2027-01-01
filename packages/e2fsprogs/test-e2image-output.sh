@@ -67,6 +67,12 @@ cmp "$tmp/input" "$tmp/restore-target"
 reject_preview -nI "$tmp/missing" "$tmp/metadata"
 test ! -e "$tmp/missing"
 
+# Listing an in-place raw move must not seek or write the report stream,
+# or resize the regular file used as both source and target.
+"$tool" -ran -O 1048576 "$tmp/restore-target" >"$tmp/plan"
+grep -Eq '^Writing block [0-9]+$' "$tmp/plan"
+cmp "$tmp/input" "$tmp/restore-target"
+
 # The reference from the QCOW2 pass above is an actual QCOW2 image.
 reject_preview -rn "$tmp/reference" "$tmp/existing"
 cmp "$tmp/metadata" "$tmp/existing"
