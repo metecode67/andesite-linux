@@ -9,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -122,6 +123,45 @@ class MkSources(unittest.TestCase):
         rows = (self.out / "andesite-1.0-sources.txt").read_text().splitlines()
         self.assertEqual(rows[-3:], [f"{digest}  alpha.tar  alpha 1.0", f"{digest}  alpha.tar  beta 1.0",
                                      f"{digest}  copy.tar  gamma 1.0"])
+
+    def test_failed_publish_restores_previous_parts_and_listing(self):
+        # Three small sources exceed a lowered part limit, producing three
+        # parts. The old release has two parts and a listing; a failure while
+        # publishing any part or the listing must leave all of them untouched.
+        found = []
+        for index in range(3):
+            name = f"part{index}.tar"
+            digest = self.source(name, bytes([65 + index]) * 1500)
+            found.append((SimpleNamespace(name=f"pkg{index}", version="1.0"),
+                          [(self.sources / name, digest)]))
+        old_files = {
+            "andesite-1.0-sources-1.tar": b"old complete part one\n",
+            "andesite-1.0-sources-2.tar": b"old complete part two\n",
+            "andesite-1.0-sources.txt": b"old complete listing\n",
+            "keep-me.tar": b"unrelated\n",
+        }
+        self.out.mkdir()
+        for name, data in old_files.items():
+            (self.out / name).write_bytes(data)
+
+        module = runpy.run_path(str(TOP / "tools/mksources"))
+        pack = module["pack_sources"]
+        old_limit = pack.__globals__["LIMIT"]
+        self.addCleanup(pack.__globals__.__setitem__, "LIMIT", old_limit)
+        pack.__globals__["LIMIT"] = 2200
+        real_replace = os.replace
+        for failing in ("andesite-1.0-sources-2.tar", "andesite-1.0-sources.txt"):
+            with self.subTest(failing=failing):
+                def fail_replace(src, dst, *args, _failing=failing, **kwargs):
+                    if Path(dst).name == _failing:
+                        raise OSError(f"simulated publish failure on {_failing}")
+                    return real_replace(src, dst, *args, **kwargs)
+                with mock.patch("os.replace", side_effect=fail_replace):
+                    with self.assertRaisesRegex(OSError, "simulated publish failure"):
+                        pack(self.out, found)
+                for name, data in old_files.items():
+                    self.assertEqual((self.out / name).read_bytes(), data, name)
+                self.assertEqual({p.name for p in self.out.iterdir()}, set(old_files))
 
     def test_pack_failure_on_stale_file_or_content_record_preserves_the_previous_set(self):
         # Fixed inputs from two ordinary revisions exercise the packing stage
