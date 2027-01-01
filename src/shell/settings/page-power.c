@@ -66,8 +66,10 @@ static void on_profile_called(GObject *source, GAsyncResult *result, gpointer da
     g_free(weak);
 }
 
-static void on_profile(GtkCheckButton *check, const char *nick)
+static void toggle_profile(gpointer data)
 {
+    GtkCheckButton *check = data;
+    const char *nick = g_object_get_data(G_OBJECT(check), "profile-nick");
     g_autofree char *now = andesite_get_string("Power", "Profile", "");
     if (!gtk_check_button_get_active(check) || g_str_equal(now, nick))
         return;
@@ -77,6 +79,11 @@ static void on_profile(GtkCheckButton *check, const char *nick)
     GWeakRef *weak = g_new0(GWeakRef, 1);
     g_weak_ref_init(weak, G_OBJECT(group));
     andesite_call("Power", "SetProfile", g_variant_new("(s)", nick), NULL, NULL, on_profile_called, weak);
+}
+
+static void on_profile(GtkCheckButton *check, const char *nick)
+{
+    andesite_when_ready("Power", check, toggle_profile, check, NULL);
 }
 
 static const char *const minutes[] = { "1", "3", "5", "10", "15", "30", "60", "0", NULL };
@@ -111,6 +118,7 @@ GtkWidget *page_power_new(void)
         adw_action_row_add_prefix(ADW_ACTION_ROW(r), check);
         adw_action_row_set_activatable_widget(ADW_ACTION_ROW(r), check);
         g_object_set_data(G_OBJECT(mode), profile_titles[i][0], check);
+        g_object_set_data(G_OBJECT(check), "profile-nick", (gpointer)profile_titles[i][0]);
         g_object_set_data(G_OBJECT(check), "profile-group", mode);
         g_object_set_data(G_OBJECT(check), "profile-row", r);
         g_signal_connect(check, "toggled", G_CALLBACK(on_profile), (gpointer)profile_titles[i][0]);

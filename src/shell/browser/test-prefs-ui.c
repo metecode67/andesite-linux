@@ -49,6 +49,8 @@ void store_title(const char *uri, const char *title) { (void)uri; (void)title; }
 char *andesite_get_string(const char *iface, const char *prop, const char *fallback)
 { (void)iface; (void)prop; return g_strdup(fallback); }
 gboolean andesite_system_available(void) { return FALSE; }
+void andesite_when_ready(const char *iface, gpointer lifetime, void (*fn)(gpointer), gpointer data, GDestroyNotify destroy)
+{ (void)iface; (void)lifetime; fn(data); if (destroy) destroy(data); }
 void andesite_label(gpointer widget, const char *text) { (void)widget; (void)text; }
 void andesite_toast(GtkWidget *widget, const char *format, ...)
 {

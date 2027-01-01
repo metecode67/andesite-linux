@@ -83,6 +83,11 @@ static void g_object_set_data(gpointer p, const char *key, gpointer value)
         r->n_data++;
     }
 }
+static void g_object_set_data_full(gpointer p, const char *key, gpointer value, GDestroyNotify destroy)
+{
+    (void)destroy;
+    g_object_set_data(p, key, value);
+}
 static gpointer g_object_get_data(gpointer p, const char *key)
 {
     Row *r = p;
@@ -191,6 +196,12 @@ static void andesite_watch(const char *iface, gpointer lifetime, AndesiteFunc fn
         watches[n_watches].data = user_data;
         n_watches++;
     }
+    fn(user_data);
+}
+static void andesite_when_ready(const char *iface, gpointer lifetime, AndesiteFunc fn,
+                                gpointer user_data, GDestroyNotify destroy)
+{
+    (void)iface; (void)lifetime; (void)destroy;
     fn(user_data);
 }
 static void fire_host(void)

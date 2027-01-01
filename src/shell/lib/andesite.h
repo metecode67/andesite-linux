@@ -30,9 +30,9 @@ gboolean andesite_is_dock_style(void);
 
 /* --- andesited ------------------------------------------------------------ */
 
-/* Shared proxy for one interface: "Network", "Power", ... NULL only
- * when there is no system bus at all; when just the daemon is missing, the proxy has no name owner.
- * The functions below handle both. */
+/* Shared proxy for one interface: "Network", "Power", ... NULL while it is still being
+ * created or when there is no system bus at all; when just the daemon is missing, the proxy
+ * has no name owner. The functions below handle both. */
 GDBusProxy *andesite_system(const char *iface);
 gboolean    andesite_system_available(void);
 
@@ -43,9 +43,17 @@ gint64   andesite_get_int   (const char *iface, const char *prop, gint64 fallbac
 char    *andesite_get_string(const char *iface, const char *prop, const char *fallback); /* free it */
 
 /* Call `fn` now and whenever a property of the interface or the daemon's presence
- * changes, until `lifetime` is finalized. */
+ * changes, and again when the proxy finishes loading if it was still being created,
+ * until `lifetime` is finalized. */
 typedef void (*AndesiteFunc)(gpointer user_data);
 void andesite_watch(const char *iface, gpointer lifetime, AndesiteFunc fn, gpointer user_data);
+
+/* Call `fn` once when the shared proxy for `iface` has loaded its properties (immediately
+ * when it already has, or when the service cannot be reached), unless `lifetime` is
+ * finalized first. Unlike andesite_watch, later property changes do not call it again.
+ * `user_data` is given to `fn` and freed with `destroy` after it, or when dropped. */
+void andesite_when_ready(const char *iface, gpointer lifetime, AndesiteFunc fn,
+                         gpointer user_data, GDestroyNotify destroy);
 
 /* Call `fn` for a D-Bus signal of the interface, until `lifetime` is finalized. */
 typedef void (*AndesiteSignalFunc)(GVariant *params, gpointer user_data);

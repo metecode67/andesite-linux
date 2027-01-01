@@ -21,23 +21,22 @@ static gboolean name_has_focus(GtkWidget *row)
     return (gtk_widget_get_state_flags(row) & GTK_STATE_FLAG_FOCUS_WITHIN) != 0;
 }
 
-static void show_name(GtkWidget *row, gboolean force)
+static void refresh_name(GtkWidget *row, gboolean force)
 {
     g_autofree char *name = andesite_get_string("Host", "Hostname", "");
+    g_object_set_data_full(G_OBJECT(row), "hostname", g_strdup(name), g_free);
     if (force || !name_has_focus(row))
         gtk_editable_set_text(GTK_EDITABLE(row), name);
 }
 
-static void set_name(gpointer row)
-{
-    show_name(row, FALSE);
-}
+static void set_name(gpointer row) { refresh_name(row, FALSE); }
 
 static gboolean resync_name(gpointer data)
 {
     GtkWidget *row = data;
+    const char *name = g_object_get_data(G_OBJECT(row), "hostname");
     if (!g_object_get_data(G_OBJECT(row), "sending") && !name_has_focus(row))
-        show_name(row, TRUE);
+        gtk_editable_set_text(GTK_EDITABLE(row), name ? name : "");
     return G_SOURCE_REMOVE;
 }
 
@@ -58,7 +57,7 @@ static void on_name_called(GObject *source, GAsyncResult *result, gpointer data)
     g_autofree char *text = andesite_error_text(error);
     if (text)
         andesite_toast(row, "%s", text);
-    show_name(row, TRUE);
+    refresh_name(row, TRUE);
 }
 
 static void on_name(AdwEntryRow *row, gpointer data)
@@ -70,8 +69,9 @@ static void on_name(AdwEntryRow *row, gpointer data)
                   "Rename this device", NULL, on_name_called, g_object_ref(row));
 }
 
-static void on_copy(GtkButton *button, gpointer page)
+static void copy_facts(gpointer data)
 {
+    GtkButton *button = data;
     static const char *const facts[][2] = { { "OsName", "System" }, { "OsVersion", "Version" }, { "Kernel", "Kernel" },
         { "Model", "Model" }, { "Cpu", "Processor" }, { "Gpu", "Graphics" }, { "Firmware", "Firmware" } };
     g_autoptr(GString) text = g_string_new(NULL);
@@ -83,6 +83,11 @@ static void on_copy(GtkButton *button, gpointer page)
     g_string_append_printf(text, "Memory: %s\n", memory);
     gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(button)), text->str);
     andesite_toast(GTK_WIDGET(button), "Copied");
+}
+
+static void on_copy(GtkButton *button, gpointer page)
+{
+    andesite_when_ready("Host", button, copy_facts, button, NULL);
 }
 
 GtkWidget *page_about_new(void)

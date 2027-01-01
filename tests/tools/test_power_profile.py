@@ -76,6 +76,14 @@ static char *andesite_get_string(const char *iface, const char *prop, const char
     (void)prop;
     return g_strdup(daemon_profile ? daemon_profile : fallback);
 }
+static void andesite_when_ready(const char *iface, gpointer lifetime, void (*fn)(gpointer),
+                                gpointer user_data, GDestroyNotify destroy)
+{
+    (void)iface;
+    (void)lifetime;
+    (void)destroy;
+    fn(user_data);
+}
 static gboolean gtk_check_button_get_active(GtkCheckButton *check)
 {
     return check->active;
@@ -186,6 +194,7 @@ int main(void)
     for (guint i = 0; i < 3; i++) {
         Widget *check = g_object_new(widget_get_type(), NULL);
         g_object_set_data(G_OBJECT(group), profile_titles[i][0], check);
+        g_object_set_data(G_OBJECT(check), "profile-nick", (gpointer)profile_titles[i][0]);
         g_object_set_data(G_OBJECT(check), "profile-group", group);
         g_object_set_data(G_OBJECT(check), "profile-row", g_object_new(widget_get_type(), NULL));
     }

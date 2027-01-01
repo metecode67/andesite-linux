@@ -1,60 +1,220 @@
 /* Talking to andesited, with the permission prompt built in. */
 #include "private.h"
 
-static GHashTable *proxies; /* interface suffix -> GDBusProxy */
+/* --- Bus connections, made without waiting on the main loop ---------------- */
 
-static GDBusConnection *bus(GBusType type, GDBusConnection **cache, gboolean *tried)
+typedef struct {
+    AndesiteBusFunc fn;
+    gpointer data;
+} BusWaiter;
+
+typedef struct {
+    GBusType type;
+    GDBusConnection *conn;
+    gboolean started, done;
+    GPtrArray *waiters;
+} Bus;
+
+static Bus system_bus = { .type = G_BUS_TYPE_SYSTEM };
+static Bus session_bus = { .type = G_BUS_TYPE_SESSION };
+
+static void on_bus(GObject *source, GAsyncResult *result, gpointer data)
 {
-    if (!*cache && !*tried) {
-        g_autoptr(GError) error = NULL;
-        *tried = TRUE;
-        *cache = g_bus_get_sync(type, NULL, &error);
-        if (*cache)
-            g_dbus_connection_set_exit_on_close(*cache, FALSE);
-        else
-            g_message("no %s bus: %s", type == G_BUS_TYPE_SYSTEM ? "system" : "session", error->message);
+    Bus *b = data;
+    g_autoptr(GError) error = NULL;
+    b->conn = g_bus_get_finish(result, &error);
+    b->done = TRUE;
+    if (b->conn)
+        g_dbus_connection_set_exit_on_close(b->conn, FALSE);
+    else
+        g_message("no %s bus: %s", b->type == G_BUS_TYPE_SYSTEM ? "system" : "session", error->message);
+
+    GPtrArray *waiters = b->waiters;
+    b->waiters = NULL;
+    if (!waiters)
+        return;
+    for (guint i = 0; i < waiters->len; i++) {
+        BusWaiter *w = g_ptr_array_index(waiters, i);
+        w->fn(b->conn, w->data);
+        g_free(w);
     }
-    return *cache;
+    g_ptr_array_unref(waiters);
 }
 
-GDBusConnection *andesite_system_bus(void)
+static void bus_get(Bus *b, AndesiteBusFunc fn, gpointer data)
 {
-    static GDBusConnection *c; static gboolean tried;
-    return bus(G_BUS_TYPE_SYSTEM, &c, &tried);
+    if (b->done) {
+        fn(b->conn, data);
+        return;
+    }
+    if (!b->started) {
+        b->started = TRUE;
+        b->waiters = g_ptr_array_new();
+        g_bus_get(b->type, NULL, on_bus, b);
+    }
+    BusWaiter *w = g_new(BusWaiter, 1);
+    *w = (BusWaiter){ fn, data };
+    g_ptr_array_add(b->waiters, w);
 }
 
-GDBusConnection *andesite_session_bus(void)
+void andesite_system_bus_async(AndesiteBusFunc fn, gpointer data) { bus_get(&system_bus, fn, data); }
+void andesite_session_bus_async(AndesiteBusFunc fn, gpointer data) { bus_get(&session_bus, fn, data); }
+
+/* --- Proxies, created in the background ------------------------------------ */
+
+typedef struct {
+    AndesiteFunc func;
+    AndesiteSignalFunc signal_func;
+    char *signal;
+    gpointer data;
+} Watch;
+
+typedef struct {
+    Watch watch;
+    GWeakRef lifetime;
+    gboolean property;
+} PendingWatch;
+
+typedef struct {
+    AndesiteFunc fn;
+    gpointer data;
+    GDestroyNotify destroy;
+    GWeakRef lifetime;
+} Ready;
+
+typedef struct {
+    char *iface;
+    GDBusProxy *proxy;
+    gboolean creating;
+    GPtrArray *watches; /* PendingWatch* */
+    GPtrArray *ready;   /* Ready* */
+    GPtrArray *calls;   /* GTask* */
+} Iface;
+
+static GHashTable *ifaces;
+
+static void pending_watch_free(gpointer p)
 {
-    static GDBusConnection *c; static gboolean tried;
-    return bus(G_BUS_TYPE_SESSION, &c, &tried);
+    PendingWatch *w = p;
+    g_weak_ref_clear(&w->lifetime);
+    g_free(w->watch.signal);
+    g_free(w);
+}
+
+static void ready_free(gpointer p)
+{
+    Ready *r = p;
+    g_weak_ref_clear(&r->lifetime);
+    if (r->destroy)
+        r->destroy(r->data);
+    g_free(r);
+}
+
+static void drop_watches(Iface *st)
+{
+    g_clear_pointer(&st->watches, g_ptr_array_unref);
+}
+
+/* Deliver every one-shot ready callback once, with the current (or fallback) state. */
+static void drain_ready(Iface *st)
+{
+    GPtrArray *ready = st->ready;
+    st->ready = NULL;
+    if (!ready)
+        return;
+    for (guint i = 0; i < ready->len; i++) {
+        Ready *r = g_ptr_array_index(ready, i);
+        g_autoptr(GObject) lifetime = g_weak_ref_get(&r->lifetime);
+        if (!lifetime)
+            continue;
+        AndesiteFunc fn = r->fn;
+        gpointer data = r->data;
+        GDestroyNotify destroy = r->destroy;
+        r->data = NULL;
+        r->destroy = NULL;
+        fn(data);
+        if (destroy)
+            destroy(data);
+    }
+    g_ptr_array_unref(ready);
+}
+
+static void fail_calls(Iface *st)
+{
+    GPtrArray *calls = st->calls;
+    st->calls = NULL;
+    if (!calls)
+        return;
+    for (guint i = 0; i < calls->len; i++) {
+        GTask *task = g_ptr_array_index(calls, i);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED, "The system service is not running");
+        g_object_unref(task);
+    }
+    g_ptr_array_unref(calls);
+}
+
+static void iface_free(gpointer p)
+{
+    Iface *st = p;
+    drop_watches(st);
+    g_clear_pointer(&st->ready, g_ptr_array_unref);
+    g_clear_pointer(&st->calls, g_ptr_array_unref);
+    g_clear_object(&st->proxy);
+    g_free(st->iface);
+    g_free(st);
+}
+
+static Iface *iface_state(const char *iface)
+{
+    if (!ifaces)
+        ifaces = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, iface_free);
+    Iface *st = g_hash_table_lookup(ifaces, iface);
+    if (st)
+        return st;
+    st = g_new0(Iface, 1);
+    st->iface = g_strdup(iface);
+    g_hash_table_insert(ifaces, st->iface, st);
+    return st;
+}
+
+static void on_system_bus(GDBusConnection *bus, gpointer data);
+
+static void start_proxy(Iface *st)
+{
+    if (st->proxy || st->creating)
+        return;
+    st->creating = TRUE;
+    andesite_system_bus_async(on_system_bus, st);
 }
 
 GDBusProxy *andesite_system(const char *iface)
 {
-    if (!proxies)
-        proxies = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
-    GDBusProxy *proxy = g_hash_table_lookup(proxies, iface);
-    if (proxy || !andesite_system_bus())
-        return proxy;
-
-    g_autoptr(GError) error = NULL;
-    g_autofree char *full = g_strconcat(SYSTEM_NAME ".", iface, NULL);
-    proxy = g_dbus_proxy_new_sync(andesite_system_bus(), G_DBUS_PROXY_FLAGS_GET_INVALIDATED_PROPERTIES, NULL,
-                                  SYSTEM_NAME, SYSTEM_PATH, full, NULL, &error);
-    if (!proxy) {
-        g_warning("%s: %s", full, error->message);
-        return NULL;
-    }
-    g_dbus_proxy_set_default_timeout(proxy, 60 * 1000);
-    g_hash_table_insert(proxies, g_strdup(iface), proxy);
-    return proxy;
+    Iface *st = iface_state(iface);
+    start_proxy(st);
+    return st->proxy;
 }
 
 gboolean andesite_system_available(void)
 {
-    GDBusProxy *proxy = andesite_system("Host");
-    g_autofree char *owner = proxy ? g_dbus_proxy_get_name_owner(proxy) : NULL;
-    return owner != NULL;
+    Iface *host = iface_state("Host");
+    start_proxy(host);
+    if (host->proxy) {
+        g_autofree char *owner = g_dbus_proxy_get_name_owner(host->proxy);
+        return owner != NULL;
+    }
+    /* The Host proxy may still be connecting, but another one already has the owner. */
+    GHashTableIter it;
+    gpointer value;
+    g_hash_table_iter_init(&it, ifaces);
+    while (g_hash_table_iter_next(&it, NULL, &value)) {
+        Iface *st = value;
+        if (st->proxy) {
+            g_autofree char *owner = g_dbus_proxy_get_name_owner(st->proxy);
+            if (owner)
+                return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 /* --- Properties ----------------------------------------------------------- */
@@ -108,13 +268,6 @@ char *andesite_get_string(const char *iface, const char *prop, const char *fallb
 
 /* --- Watching ------------------------------------------------------------- */
 
-typedef struct {
-    AndesiteFunc func;
-    AndesiteSignalFunc signal_func;
-    char *signal;
-    gpointer data;
-} Watch;
-
 static void watch_free(gpointer p, GClosure *closure)
 {
     Watch *w = p;
@@ -141,30 +294,95 @@ static void connect_watch(GDBusProxy *proxy, const char *signal, GCallback cb, c
     g_signal_connect_closure(proxy, signal, closure, FALSE);
 }
 
+static void queue_watch(Iface *st, gboolean property, AndesiteFunc func, AndesiteSignalFunc signal_func,
+                        const char *signal, gpointer lifetime, gpointer data)
+{
+    PendingWatch *p = g_new0(PendingWatch, 1);
+    p->property = property;
+    p->watch.func = func;
+    p->watch.signal_func = signal_func;
+    p->watch.signal = g_strdup(signal);
+    p->watch.data = data;
+    g_weak_ref_init(&p->lifetime, G_OBJECT(lifetime));
+    if (!st->watches)
+        st->watches = g_ptr_array_new_with_free_func(pending_watch_free);
+    g_ptr_array_add(st->watches, p);
+}
+
+static void attach_pending_watches(Iface *st)
+{
+    GPtrArray *watches = st->watches;
+    st->watches = NULL;
+    if (!watches)
+        return;
+    for (guint i = 0; i < watches->len; i++) {
+        PendingWatch *p = g_ptr_array_index(watches, i);
+        g_autoptr(GObject) lifetime = g_weak_ref_get(&p->lifetime);
+        if (!lifetime)
+            continue;
+        if (p->property) {
+            connect_watch(st->proxy, "g-properties-changed", G_CALLBACK(on_properties), &p->watch, lifetime);
+            connect_watch(st->proxy, "notify::g-name-owner", G_CALLBACK(on_owner), &p->watch, lifetime);
+            p->watch.func(p->watch.data);
+        } else {
+            connect_watch(st->proxy, "g-signal", G_CALLBACK(on_signal), &p->watch, lifetime);
+        }
+    }
+    g_ptr_array_unref(watches);
+}
+
 void andesite_watch(const char *iface, gpointer lifetime, AndesiteFunc fn, gpointer user_data)
 {
-    GDBusProxy *proxy = andesite_system(iface);
-    if (proxy) {
+    Iface *st = iface_state(iface);
+    if (st->proxy) {
         Watch w = { .func = fn, .data = user_data };
-        connect_watch(proxy, "g-properties-changed", G_CALLBACK(on_properties), &w, lifetime);
-        connect_watch(proxy, "notify::g-name-owner", G_CALLBACK(on_owner), &w, lifetime);
+        connect_watch(st->proxy, "g-properties-changed", G_CALLBACK(on_properties), &w, lifetime);
+        connect_watch(st->proxy, "notify::g-name-owner", G_CALLBACK(on_owner), &w, lifetime);
+        fn(user_data);
+        return;
     }
+    queue_watch(st, TRUE, fn, NULL, NULL, lifetime, user_data);
+    start_proxy(st);
     fn(user_data);
+}
+
+void andesite_when_ready(const char *iface, gpointer lifetime, AndesiteFunc fn,
+                         gpointer user_data, GDestroyNotify destroy)
+{
+    Iface *st = iface_state(iface);
+    if (st->proxy) {
+        fn(user_data);
+        if (destroy)
+            destroy(user_data);
+        return;
+    }
+    Ready *r = g_new0(Ready, 1);
+    r->fn = fn;
+    r->data = user_data;
+    r->destroy = destroy;
+    g_weak_ref_init(&r->lifetime, G_OBJECT(lifetime));
+    if (!st->ready)
+        st->ready = g_ptr_array_new_with_free_func(ready_free);
+    g_ptr_array_add(st->ready, r);
+    start_proxy(st);
 }
 
 void andesite_on_signal(const char *iface, const char *signal, gpointer lifetime, AndesiteSignalFunc fn, gpointer user_data)
 {
-    GDBusProxy *proxy = andesite_system(iface);
-    if (proxy) {
+    Iface *st = iface_state(iface);
+    if (st->proxy) {
         Watch w = { .signal_func = fn, .signal = (char *)signal, .data = user_data };
-        connect_watch(proxy, "g-signal", G_CALLBACK(on_signal), &w, lifetime);
+        connect_watch(st->proxy, "g-signal", G_CALLBACK(on_signal), &w, lifetime);
+        return;
     }
+    queue_watch(st, FALSE, NULL, fn, signal, lifetime, user_data);
+    start_proxy(st);
 }
 
 /* --- Calls ---------------------------------------------------------------- */
 
 typedef struct {
-    char *iface, *method, *reason;
+    char *iface, *method, *reason, *self;
     GVariant *params;
     gboolean asked;
 } Call;
@@ -175,6 +393,7 @@ static void call_free(gpointer p)
     g_free(c->iface);
     g_free(c->method);
     g_free(c->reason);
+    g_free(c->self);
     g_clear_pointer(&c->params, g_variant_unref);
     g_free(c);
 }
@@ -207,6 +426,21 @@ static void on_authenticated(GObject *source, GAsyncResult *result, gpointer dat
                                 "This needs an administrator's permission, and the desktop could not ask for it");
 }
 
+static void on_auth_bus(GDBusConnection *bus, gpointer data)
+{
+    g_autoptr(GTask) task = data;
+    Call *c = g_task_get_task_data(task);
+    if (!bus) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+                                "This needs an administrator's permission, and the desktop could not ask for it");
+        return;
+    }
+    g_dbus_connection_call(bus, SHELL_NAME, SHELL_PATH, SHELL_NAME, "Authenticate",
+                           g_variant_new("(ss)", c->self ? c->self : "", c->reason ? c->reason : "Change system settings"),
+                           G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, G_MAXINT,
+                           g_task_get_cancellable(task), on_authenticated, g_object_ref(task));
+}
+
 static void on_called(GObject *source, GAsyncResult *result, gpointer data)
 {
     g_autoptr(GTask) task = data;
@@ -216,28 +450,84 @@ static void on_called(GObject *source, GAsyncResult *result, gpointer data)
 
     if (reply) {
         g_task_return_pointer(task, reply, (GDestroyNotify)g_variant_unref);
-    } else if (is_remote(error, "AuthRequired") && !c->asked && andesite_session_bus()) {
-        const char *self = g_dbus_connection_get_unique_name(g_dbus_proxy_get_connection(G_DBUS_PROXY(source)));
+    } else if (is_remote(error, "AuthRequired") && !c->asked) {
         c->asked = TRUE;
-        g_dbus_connection_call(andesite_session_bus(), SHELL_NAME, SHELL_PATH, SHELL_NAME, "Authenticate",
-                               g_variant_new("(ss)", self, c->reason ? c->reason : "Change system settings"),
-                               G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, G_MAXINT,
-                               g_task_get_cancellable(task), on_authenticated, g_object_ref(task));
+        c->self = g_strdup(g_dbus_connection_get_unique_name(g_dbus_proxy_get_connection(G_DBUS_PROXY(source))));
+        andesite_session_bus_async(on_auth_bus, g_object_ref(task));
     } else {
         g_task_return_error(task, g_steal_pointer(&error));
     }
 }
 
+static void call_with_proxy(GTask *task, GDBusProxy *proxy)
+{
+    Call *c = g_task_get_task_data(task);
+    g_dbus_proxy_call(proxy, c->method, c->params, G_DBUS_CALL_FLAGS_NONE, -1,
+                      g_task_get_cancellable(task), on_called, g_object_ref(task));
+}
+
 static void call_start(GTask *task)
 {
     Call *c = g_task_get_task_data(task);
-    GDBusProxy *proxy = andesite_system(c->iface);
-    if (!proxy) {
-        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED, "The system service is not running");
+    Iface *st = iface_state(c->iface);
+    if (st->proxy) {
+        call_with_proxy(task, st->proxy);
         return;
     }
-    g_dbus_proxy_call(proxy, c->method, c->params, G_DBUS_CALL_FLAGS_NONE, -1,
-                      g_task_get_cancellable(task), on_called, g_object_ref(task));
+    if (!st->calls)
+        st->calls = g_ptr_array_new();
+    g_ptr_array_add(st->calls, g_object_ref(task));
+    start_proxy(st);
+}
+
+static void dispatch_pending_calls(Iface *st)
+{
+    GPtrArray *calls = st->calls;
+    st->calls = NULL;
+    if (!calls)
+        return;
+    for (guint i = 0; i < calls->len; i++) {
+        GTask *task = g_ptr_array_index(calls, i);
+        call_with_proxy(task, st->proxy);
+        g_object_unref(task);
+    }
+    g_ptr_array_unref(calls);
+}
+
+static void on_proxy(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Iface *st = data;
+    g_autoptr(GError) error = NULL;
+    st->creating = FALSE;
+    GDBusProxy *proxy = g_dbus_proxy_new_finish(result, &error);
+    if (!proxy) {
+        g_autofree char *full = g_strconcat(SYSTEM_NAME ".", st->iface, NULL);
+        g_warning("%s: %s", full, error->message);
+        drop_watches(st);
+        fail_calls(st);
+        drain_ready(st);
+        return;
+    }
+    g_dbus_proxy_set_default_timeout(proxy, 60 * 1000);
+    st->proxy = proxy;
+    attach_pending_watches(st);
+    drain_ready(st);
+    dispatch_pending_calls(st);
+}
+
+static void on_system_bus(GDBusConnection *bus, gpointer data)
+{
+    Iface *st = data;
+    if (!bus) {
+        st->creating = FALSE;
+        drop_watches(st);
+        fail_calls(st);
+        drain_ready(st);
+        return;
+    }
+    g_autofree char *full = g_strconcat(SYSTEM_NAME ".", st->iface, NULL);
+    g_dbus_proxy_new(bus, G_DBUS_PROXY_FLAGS_GET_INVALIDATED_PROPERTIES, NULL,
+                     SYSTEM_NAME, SYSTEM_PATH, full, NULL, on_proxy, st);
 }
 
 void andesite_call(const char *iface, const char *method, GVariant *params, const char *reason,

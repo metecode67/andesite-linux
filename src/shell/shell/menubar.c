@@ -137,8 +137,9 @@ static void section(GMenu *menu, const char *const *items)
 }
 #define SECTION(menu, ...) section(menu, (const char *const[]){ __VA_ARGS__, NULL })
 
-static void on_system(GtkButton *b, gpointer data)
+static void open_system_menu(gpointer data)
 {
+    GtkButton *b = data;
     g_autoptr(GMenu) menu = g_menu_new();
     SECTION(menu, "About this computer", "bar.do::about");
     SECTION(menu, "Settings…", "bar.do::settings", "Software…", "bar.do::software");
@@ -149,6 +150,11 @@ static void on_system(GtkButton *b, gpointer data)
         SECTION(menu, "Restart…", "bar.do::restart", "Power off…", "bar.do::off");
     SECTION(menu, "Lock screen", "bar.do::lock", "Log out…", "bar.do::log-out");
     popup(GTK_WIDGET(b), menu);
+}
+
+static void on_system(GtkButton *b, gpointer data)
+{
+    andesite_when_ready("Power", b, open_system_menu, b, NULL);
 }
 
 static void on_program(GtkButton *b, gpointer data)

@@ -30,6 +30,7 @@ static GtkWidget *saver_tile = &box, *battery_icon = &battery_a, *battery_label 
 static Tile tile = { &toggle, &icon, &title, &state };
 static gboolean updating, proxy_on = TRUE, reply_ok;
 static const char *profile = "";
+static char *power_profile;
 static GVariant *profiles;
 static guint calls, notifications, arrangements;
 static GAsyncReadyCallback pending[2];

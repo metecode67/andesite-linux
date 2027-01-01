@@ -105,9 +105,13 @@ static void on_choice(GtkButton *b, gpointer data)
     }
 }
 
-static void on_opened(gpointer p)
+static void update_suspend(gpointer data)
 {
     gtk_widget_set_visible(suspend, andesite_get_bool("Power", "CanSuspend", FALSE));
+}
+
+static void on_opened(gpointer p)
+{
     gtk_widget_add_css_class(GTK_WIDGET(panel_window(menu)), "shade-behind");
     gtk_widget_grab_focus(first);
 }
@@ -135,6 +139,7 @@ void power_menu(void)
             if (i == 1) suspend = b;
         }
         menu = panel_new("power", "Power", row, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, on_opened, NULL);
+        andesite_watch("Power", suspend, update_suspend, NULL);
     }
     panel_toggle(menu, NULL);
 }
