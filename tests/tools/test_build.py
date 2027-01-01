@@ -286,6 +286,26 @@ class BuildCheck(unittest.TestCase):
                                     "--ignore-missing", "app", "--check"],
                                    [sys.executable, str(TOP / "tools/mkpkg"), "app", "--check"]])
 
+class MkpkgEnvironment(unittest.TestCase):
+    def run_mkpkg(self, *args, **environment):
+        return subprocess.run([str(TOP / "tools/mkpkg"), *args],
+                              env=dict(os.environ, **environment), text=True, capture_output=True, timeout=10)
+
+    def test_bad_environment_is_a_usage_error_not_a_traceback(self):
+        for variable, message in (("ANDESITE_JOBS", "ANDESITE_JOBS must be an integer"),
+                                  ("ANDESITE_LOAD", "ANDESITE_LOAD must be a number")):
+            with self.subTest(variable=variable):
+                helped = self.run_mkpkg("--help", **{variable: "bad"})
+                self.assertEqual(helped.returncode, 0, helped.stderr)
+                self.assertIn("usage:", helped.stdout.lower())
+                self.assertNotIn("Traceback", helped.stderr)
+
+                rejected = self.run_mkpkg("somepackage", **{variable: "bad"})
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn(message, rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+
+
 @unittest.skipUnless(os.geteuid() == 0 and (a.STAGE1 / "usr/bin/gcc").is_file(),
                      "native build test needs root and a stage1 seed")
 class NativeBuild(unittest.TestCase):

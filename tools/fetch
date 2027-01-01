@@ -17,7 +17,7 @@ def main():
     a = ap.parse_args()
 
     def fetch(name):
-        """Whether it worked"""
+        """(whether it worked, hash text to print)"""
         try:
             r = andesite.Recipe(name)
             if a.hash:
@@ -26,16 +26,21 @@ def main():
             files = andesite.fetch(r, verify=not a.hash)
             if a.hash:
                 sums = [h for _, h in files if h]
-                print("sha256=(" + "\n        ".join(f'"{h}"' for h in sums) + ")")
+                return True, "sha256=(" + "\n        ".join(f'"{h}"' for h in sums) + ")"
         except andesite.Error as e:
             print(f"error: {e}", file=sys.stderr)
-            return False
-        return True
+            return False, None
+        return True, None
 
     names = a.name or andesite.all_recipes()
     # One slow server must not hold up the others. Printed hashes stay in order.
-    with ThreadPoolExecutor(1 if a.hash else 4) as pool:
-        failed = [n for n, ok in zip(names, pool.map(fetch, names)) if not ok]
+    failed = []
+    with ThreadPoolExecutor(4) as pool:
+        for name, (ok, hashes) in zip(names, pool.map(fetch, names)):
+            if hashes is not None:
+                print(hashes)
+            if not ok:
+                failed.append(name)
     if failed:
         raise andesite.Error("failed: " + " ".join(failed))
 
