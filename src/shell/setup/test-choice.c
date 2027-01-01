@@ -182,11 +182,63 @@ static void iterate(void)
 	g_usleep(1000);
 }
 
+static void check_pending_filter(void)
+{
+	const char *titles[] = {"Alpha", "Bravo", "Charlie", NULL};
+	Flow flow = {0};
+	guint before = chosen_count;
+	g_autoptr(GtkWidget) window = g_object_ref_sink(gtk_window_new());
+	GtkWidget *box = choice_list(&flow, titles, NULL, chosen);
+	gtk_window_set_child(GTK_WINDOW(window), box);
+	gtk_window_present(GTK_WINDOW(window));
+	GtkWidget *entry = find_widget(box, GTK_TYPE_SEARCH_ENTRY);
+	GtkWidget *view = find_widget(box, GTK_TYPE_LIST_VIEW);
+	GtkSingleSelection *selection = GTK_SINGLE_SELECTION(gtk_list_view_get_model(GTK_LIST_VIEW(view)));
+	gtk_search_entry_set_search_delay(GTK_SEARCH_ENTRY(entry), 200);
+
+	/* GtkSearchEntry has not yet delivered its deferred search-changed.
+	 * The selected default must survive that notification. */
+	choice_list_select(box, 1);
+	gtk_editable_set_text(GTK_EDITABLE(entry), "Charlie");
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(selection)), ==, 3);
+	choice_list_select(box, 0);
+	gint64 end = g_get_monotonic_time() + 350 * G_TIME_SPAN_MILLISECOND;
+	while (g_get_monotonic_time() < end)
+		iterate();
+	g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(entry)), ==, "");
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(selection)), ==, 3);
+	g_assert_cmpuint(gtk_single_selection_get_selected(selection), ==, 0);
+	g_assert_cmpuint(chosen_count, ==, before);
+
+	/* A matching pending query should remain, apply immediately, and
+	 * only be folded once even when GTK later sends its notification. */
+	gtk_editable_set_text(GTK_EDITABLE(entry), "Charlie");
+	guint folds = query_folds;
+	choice_list_select(box, G_MAXUINT); /* invalid selection must do nothing */
+	g_assert_cmpuint(query_folds, ==, folds);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(selection)), ==, 3);
+	choice_list_select(box, 2);
+	g_assert_cmpuint(query_folds, ==, folds + 1);
+	g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(entry)), ==, "Charlie");
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(selection)), ==, 1);
+	g_assert_cmpuint(gtk_single_selection_get_selected(selection), ==, 0);
+	end = g_get_monotonic_time() + 350 * G_TIME_SPAN_MILLISECOND;
+	while (g_get_monotonic_time() < end)
+		iterate();
+	g_assert_cmpuint(query_folds, ==, folds + 1);
+	GObject *item = gtk_single_selection_get_selected_item(selection);
+	g_assert_nonnull(item);
+	g_assert_cmpuint(GPOINTER_TO_UINT(g_object_get_data(item, "index")), ==, 2);
+	g_assert_cmpuint(chosen_count, ==, before);
+	gtk_window_destroy(GTK_WINDOW(window));
+}
+
 int main(void)
 {
 	adw_init();
 	check_search_cache();
 	check_filtered_select();
+	check_pending_filter();
 	const char *titles[101] = {0};
 	char labels[100][16];
 	for (guint i = 0; i < 100; i++) {

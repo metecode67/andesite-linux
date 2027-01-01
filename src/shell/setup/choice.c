@@ -11,6 +11,7 @@ typedef struct {
 	GtkSingleSelection *sel;
 	GtkWidget *view, *search;
 	char **terms;
+	char *query;
 	gboolean quiet;
 	guint scroll_id;
 } Choice;
@@ -72,8 +73,12 @@ static gboolean match(gpointer item, gpointer data)
 
 static void search_changed(GtkEditable *e, Choice *c)
 {
-	g_clear_pointer(&c->terms, g_strfreev);
 	const char *text = gtk_editable_get_text(e);
+	if (g_strcmp0(c->query, text) == 0)
+		return;
+	g_free(c->query);
+	c->query = g_strdup(text);
+	g_clear_pointer(&c->terms, g_strfreev);
 	if (*text)
 		c->terms = g_str_tokenize_and_fold(text, NULL, NULL);
 	gtk_filter_changed(GTK_FILTER(c->filter), GTK_FILTER_CHANGE_DIFFERENT);
@@ -119,6 +124,7 @@ static void choice_free(gpointer p)
 	Choice *c = p;
 	g_clear_handle_id(&c->scroll_id, g_source_remove);
 	g_strfreev(c->terms);
+	g_free(c->query);
 	g_free(c);
 }
 
@@ -190,13 +196,14 @@ void choice_list_select(GtkWidget *box, guint index)
 		return;
 	guint pos = GTK_INVALID_LIST_POSITION;
 	c->quiet = TRUE;
+	/* GtkSearchEntry debounces search-changed; the displayed query may
+	 * be newer than the model when the wizard re-selects a default. */
+	search_changed(GTK_EDITABLE(c->search), c);
 	if (!filtered_position(c, index, &pos)) {
 		/* The search hides the requested item: clear the filter so the
 		 * selection and the visible list agree on the full index. */
-		g_clear_pointer(&c->terms, g_strfreev);
-		if (c->search)
-			gtk_editable_set_text(GTK_EDITABLE(c->search), "");
-		gtk_filter_changed(GTK_FILTER(c->filter), GTK_FILTER_CHANGE_DIFFERENT);
+		gtk_editable_set_text(GTK_EDITABLE(c->search), "");
+		search_changed(GTK_EDITABLE(c->search), c);
 		if (!filtered_position(c, index, &pos)) {
 			c->quiet = FALSE;
 			return;
