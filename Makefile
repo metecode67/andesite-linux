@@ -18,7 +18,7 @@ help:
 	@echo '  make test        lint, image planning, installer, initramfs, splash, sysuser, service, quarry'
 	@echo '                   also boot tests if there is an image and daemon tests as root'
 	@echo '  Quick checks without root or an ISO'
-	@echo '  make test-image test-installer test-installer-ui test-initramfs test-boot-tools test-sysuser test-service test-splash'
+	@echo '  make test-image test-installer test-installer-ui test-initramfs test-boot-tools test-sysuser test-service test-splash test-debian'
 	@echo '  make clean       remove work directories and images; keeps sources, seed and packages'
 	@echo '  make distclean   remove build/ altogether'
 	@echo
@@ -50,7 +50,12 @@ iso: $(QUARRY)
 test-image:
 	python3 tests/image/test_plan.py
 
-test: test-image test-tools test-sysuser test-service test-splash
+test: test-image test-tools test-sysuser test-service test-splash test-debian
+
+# Needs gpg, gpgv, curl, and zstd. With QUARRY=PATH it installs what it made, too.
+.PHONY: test-debian
+test-debian:
+	python3 -B tests/debian/test_debian.py
 
 .PHONY: test-tools
 test-tools:

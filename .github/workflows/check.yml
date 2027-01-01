@@ -99,7 +99,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends shellcheck meson ninja-build pkg-config zstd curl patch \
-            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl bubblewrap
+            libzstd-dev libudev-dev libcrypt-dev libglib2.0-dev dbus python3-gi python3-dbus busybox-static file openssl bubblewrap gpg gpgv
       - name: Recipes, shell scripts and image planning
         run: make lint test-image test-tools
       - name: Package account provisioning
@@ -120,6 +120,8 @@ jobs:
           busybox sh tests/initramfs/test_cmdline.sh
       - name: quarry
         run: sudo tests/quarry/run.sh
+      - name: Programs from Debian
+        run: make test-debian QUARRY="$PWD/build/test/quarry-plain/quarry"
       - name: andesited
         run: |
           sudo git config --global --add safe.directory "$PWD"

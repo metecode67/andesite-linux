@@ -1,0 +1,100 @@
+"""Chooses the packages that a program needs. Andesite does for some of them itself."""
+import re
+
+from versions import NAME, accepts, dependencies
+
+# What Andesite provides, and the package that has it, if that may not be installed. Two copies of
+# these would fight over the same files and the same job, or they make no sense without systemd.
+NATIVE = dict.fromkeys("""
+adduser apparmor apt base-files base-passwd bash bsdutils bubblewrap ca-certificates coreutils cron cron-daemon-common dash dbus dbus-bin
+dbus-daemon dbus-session-bus-common dbus-system-bus-common dbus-user-session dbus-x11 default-dbus-session-bus default-dbus-system-bus
+dbus-session-bus dbus-system-bus debconf debconf-2.0 debianutils desktop-file-utils diffutils dmsetup dpkg e2fsprogs findutils
+fontconfig fontconfig-config grep gtk-update-icon-cache gzip hicolor-icon-theme adwaita-icon-theme hostname init init-system-helpers
+initscripts install-info kmod login login.defs logrotate logsave lsb-base mount ncurses-base ncurses-bin passwd pipewire pipewire-alsa
+pipewire-bin pipewire-pulse pkexec policykit-1 polkitd pulseaudio pulseaudio-utils rtkit sed sensible-utils shared-mime-info systemd
+systemd-sysv systemd-timesyncd systemd-resolved systemd-cryptsetup sysvinit-core sysvinit-utils tar tzdata ucf udev util-linux
+uuid-runtime wireplumber xdg-desktop-portal xdg-user-dirs xkb-data libpam-modules libpam-modules-bin libpam-runtime libpam-systemd
+default-logind logind dconf-cli
+""".split()) | {"openssl": "openssl", "procps": "procps-ng", "psmisc": "psmisc", "gawk": "gawk", "mawk": "gawk", "iproute2": "iproute2"}
+
+# Programs find these through a file in another package, or only say that they would be nice to have
+ALSO = {
+    "libc6": ("libc-bin",),
+    "libqt6gui6": ("qt6-wayland", "qt6-gtk-platformtheme"),
+    "libqt5gui5t64": ("qtwayland5", "qt5-gtk-platformtheme"),
+    "libegl1": ("libegl-mesa0", "libgl1-mesa-dri"),
+    "libgl1": ("libgl1-mesa-dri",),
+    "libx11-6": ("xwayland",),  # it may be all that the program can do
+    "libvulkan1": ("mesa-vulkan-drivers",),
+    "libgtk-3-0t64": ("librsvg2-common",),
+    "libgtk-4-1": ("librsvg2-common",),
+    "libreoffice-core": ("libreoffice-gtk3",),
+}
+
+# "debian-runtime" is for programs that come from elsewhere: AppImages and downloads
+RUNTIME = """libc6 libc-bin libstdc++6 libgcc-s1 zlib1g libgtk-3-0t64 libgl1 libegl1 libgles2 libopengl0 libglx0 libgbm1 libdrm2 libvulkan1
+libnss3 libnspr4 libasound2t64 libpulse0 libfontconfig1 libfreetype6 libdbus-1-3 libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libxkbcommon-x11-0
+libxss1 libxtst6 libxrandr2 libxinerama1 libxcursor1 libxi6 libxft2 libsm6 libice6 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1
+libxcb-render-util0 libxcb-xinerama0 libxcb-shape0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libcups2t64 libsecret-1-0 libnotify4
+libatspi2.0-0t64 libusb-1.0-0 libudev1 libfuse2t64 libgmp10 libgpg-error0 libharfbuzz0b libfribidi0 libjack-jackd2-0 libp11-kit0 libcurl4t64
+libbz2-1.0 libexpat1 libuuid1 libcom-err2 libkeyutils1 librsvg2-common""".split()
+
+
+class Unavailable(ValueError):
+    pass
+
+
+def resolve(catalogue, wanted, title="the distribution", also=()):
+    """Returns ({name: record}, {name: [names it needs]}, {native packages needed})."""
+    chosen, needs, native = {}, {}, {}
+    later = []  # choices wait: something else may settle them
+    queue = []
+
+    def pick(choice, by):
+        for name, op, version in choice:
+            if name in chosen and accepts(chosen[name]["version"], op, version):
+                return name
+        for name, op, version in choice:
+            if name in NATIVE:
+                if NATIVE[name]:
+                    native.setdefault(by, set()).add(NATIVE[name])
+                return None
+            rec = catalogue.get(name)
+            if rec is None or not accepts(rec["version"], op, version):
+                rec = catalogue.provider(name, op, version)
+            if rec is not None:
+                if rec["name"] in NATIVE:
+                    return None
+                take(rec)
+                return rec["name"]
+        text = " | ".join(f"{n} ({o} {v})" if o else n for n, o, v in choice)
+        raise Unavailable(f"{by} needs {text}, which {title} does not have")
+
+    def take(rec):
+        name = rec["name"]
+        if name in chosen:
+            return
+        chosen[name], needs[name] = rec, []
+        for group in dependencies(rec["predepends"]) + dependencies(rec["depends"]):
+            (later if len(group) > 1 else queue).append((name, group))
+        for extra in ALSO.get(name, ()) + (tuple(also) if name == "libc6" else ()):
+            if catalogue.get(extra) is not None:
+                queue.append((name, [(extra, None, None)]))
+
+    for name in dict.fromkeys(wanted):
+        if not re.fullmatch(NAME, name):
+            raise Unavailable(f"'{name}' is not the name of a package")
+        if name in NATIVE:
+            raise Unavailable(f"Andesite has {name} itself")
+        rec = catalogue.get(name)
+        if rec is None:
+            rec = catalogue.provider(name, None, None)
+        if rec is None:
+            raise Unavailable(f"{title} has no package {name}")
+        take(rec)
+    while queue or later:
+        by, group = queue.pop() if queue else later.pop(0)
+        got = pick(group, by)
+        if got and got != by and got not in needs[by]:
+            needs[by].append(got)
+    return chosen, needs, native

@@ -1,0 +1,179 @@
+#!/usr/bin/python3 -I
+"""What quarry calls for the repository "debian":
+
+    helper.py prepare NAME|FILE.deb...   make these packages and what they need
+    helper.py sync                       look for newer versions of what is installed, and make them
+    helper.py clean                      forget what has been installed
+    helper.py generate                   a trigger: write the files that programs need about each other
+
+It runs as root and does as little as possible itself: it starts worker.py without rights and
+moves the finished packages to where quarry reads them. quarry checks them again."""
+import ctypes
+import fcntl
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+
+STATE, WORK, HERE = Path("/var/lib/quarry-debian"), Path("/var/cache/quarry-debian"), Path(__file__).resolve().parent
+LIBS = "/usr/lib/x86_64-linux-gnu"
+USER = "quarry-debian"
+
+
+def without_rights(argv, **kw):
+    me = pwd.getpwnam(USER)
+    libc = ctypes.CDLL(None)
+
+    def prepare():
+        libc.prctl(38, 1, 0, 0, 0)  # PR_SET_NO_NEW_PRIVS
+        libc.prctl(1, signal.SIGTERM, 0, 0, 0)  # PR_SET_PDEATHSIG
+
+    env = {"PATH": "/usr/bin", "LANG": "C.UTF-8", "HOME": str(WORK)}
+    env |= {k: v for k, v in os.environ.items() if k in ("http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "QUARRY_PORCELAIN")}
+    return subprocess.run(argv, user=me.pw_uid, group=me.pw_gid, extra_groups=[], umask=0o022, cwd=WORK, env=env, preexec_fn=prepare,
+                          start_new_session=True, **kw)
+
+
+def publish():
+    """Takes the worker's results. Nothing of that user runs any more, and only plain files count."""
+    out, repo = WORK / "out", STATE / "repo"
+    repo.mkdir(mode=0o755, parents=True, exist_ok=True)
+    d = os.open(out, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    new, keep = [], set()
+    for name in os.listdir(d):
+        st = os.stat(name, dir_fd=d, follow_symlinks=False)
+        if stat.S_ISLNK(st.st_mode):
+            keep.add(name)
+        elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and (name in ("andesite.db", "requested") or re.fullmatch(r"[a-z0-9][A-Za-z0-9._-]*\.qpk", name)):
+            new.append(name)
+    if "andesite.db" not in new:
+        raise OSError("the packages were not finished")
+    for old in repo.iterdir():
+        if old.name not in keep and old.name != "andesite.db":
+            old.unlink()
+    for name in sorted(new, key=lambda n: n == "andesite.db"):  # the index comes last
+        os.chown(name, 0, 0, dir_fd=d, follow_symlinks=False)
+        os.chmod(name, 0o644, dir_fd=d)
+        try:
+            os.rename(name, repo / name, src_dir_fd=d)
+        except OSError:  # another file system
+            shutil.copyfile(out / name, repo / (name + ".new"), follow_symlinks=False)
+            os.rename(repo / (name + ".new"), repo / name)
+    os.close(d)
+
+
+def clean():
+    """Packages that wait as updates stay; the others have done their duty."""
+    repo = STATE / "repo"
+    have = {}
+    for info in Path("/var/lib/quarry/installed").glob("debian-*/info"):
+        have[info.parent.name] = re.search(r"^version = (.*)$", info.read_text(), re.M)[1]
+    try:
+        blocks = (repo / "andesite.db").read_text().split("\n\n")[1:]
+    except OSError:
+        return
+    for block in blocks:
+        f = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
+        if have.get(f["name"]) == f["version"]:
+            (repo / os.path.basename(f["file"])).unlink(missing_ok=True)
+    shutil.rmtree(WORK / "out", ignore_errors=True)
+
+
+def generate():
+    """Files that Debian's install scripts would write. Its programs write them here too, but
+    without rights and only to a pipe or to the working directory."""
+    done = STATE / "generated"
+    before = set(done.read_text().splitlines()) if done.exists() else set()
+    now = set()
+
+    def keep(path, data):
+        now.add(str(path))
+        if not path.is_file() or path.read_bytes() != data:
+            path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            new = path.with_name(path.name + ".new")
+            new.write_bytes(data)
+            new.chmod(0o644)
+            new.rename(path)
+
+    for program, result in ((f"{LIBS}/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders", f"{LIBS}/gdk-pixbuf-2.0/2.10.0/loaders.cache"),
+                            (f"{LIBS}/libgtk-3-0t64/gtk-query-immodules-3.0", f"{LIBS}/gtk-3.0/3.0.0/immodules.cache")):
+        if os.access(program, os.X_OK) and Path(result).parent.is_dir():
+            r = without_rights([program], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if r.returncode == 0:
+                keep(Path(result), r.stdout)
+    sources = Path("/usr/share/i18n/locales")
+    (WORK / "locale").is_dir() and shutil.rmtree(WORK / "locale")
+    for name in languages() if sources.is_dir() and os.access("/usr/bin/localedef", os.X_OK) else ():
+        target = Path("/usr/lib/locale") / f"{name}.utf8"
+        if not (target / "LC_CTYPE").exists():
+            without_rights(["/usr/bin/mkdir", "-p", "locale"])
+            without_rights(["/usr/bin/localedef", "--no-archive", "-i", name, "-f", "UTF-8", f"{WORK}/locale/{name}.utf8"], stderr=subprocess.DEVNULL)
+            for f in sorted((WORK / "locale" / f"{name}.utf8").rglob("*")):
+                if f.is_file() and not f.is_symlink():
+                    keep(target / f.relative_to(WORK / "locale" / f"{name}.utf8"), f.read_bytes())
+        now |= {str(f) for f in target.rglob("*") if f.is_file()}
+    for old in before - now:
+        path = Path(old)
+        path.unlink(missing_ok=True)
+        for up in path.parents:
+            try:
+                up.rmdir()
+            except OSError:
+                break
+    if now != before:
+        done.write_text("".join(f"{p}\n" for p in sorted(now)))
+
+
+def languages():
+    try:
+        text = Path("/etc/locale.conf").read_text()
+    except OSError:
+        return []
+    return sorted(set(re.findall(r"^(?:LANG|LC_[A-Z]+)=[\"']?([a-z]{2,3}_[A-Z]{2}(?:@[a-z]+)?)\.(?:UTF-8|utf8)", text, re.M)))
+
+
+def main(action, *names):
+    if os.geteuid() != 0:
+        raise PermissionError("this is called by quarry")
+    me = pwd.getpwnam(USER)
+    for d in (STATE, WORK):
+        d.mkdir(mode=0o755, parents=True, exist_ok=True)
+    os.chown(WORK, me.pw_uid, me.pw_gid)
+    if action == "generate":
+        return generate()
+    lock = os.open(STATE / "lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if action == "clean":
+        return clean()
+    if action not in ("sync", "prepare"):
+        raise ValueError("unknown action")
+    args = []
+    for i, name in enumerate(names):
+        if name.startswith("/"):  # the worker cannot read everything that the user can
+            copy = f"local-{i}.deb"
+            (WORK / copy).unlink(missing_ok=True)
+            with open(name, "rb") as source, open(WORK / copy, "xb") as out:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise ValueError(f"{name} is not a file")
+                shutil.copyfileobj(source, out, 1 << 20)
+            os.chown(WORK / copy, me.pw_uid, me.pw_gid)
+            name = copy
+        args.append(name)
+    r = without_rights([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(HERE)!r}); import runpy; "
+                        f"runpy.run_path({str(HERE / 'worker.py')!r}, run_name='__main__')", action, *args])
+    if r.returncode:
+        return 1
+    publish()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        sys.exit(f"quarry-debian: {e}")
