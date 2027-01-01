@@ -534,7 +534,7 @@ def all_recipes():
 
 # --- sources ------------------------------------------------------------------
 
-def candidate_urls(url):
+def candidate_urls(url, filename, *, pinned):
     urls = [url]
     # The checksum decides what is accepted, so the order is free: ftp.gnu.org is often out of reach.
     gnu, mirror = "https://ftp.gnu.org/gnu/", "https://mirrors.kernel.org/gnu/"
@@ -549,7 +549,15 @@ def candidate_urls(url):
             urls.append(a + url[len(b):])
     mirror = os.environ.get("ANDESITE_SOURCE_MIRROR")
     if mirror:
-        urls.append(mirror.rstrip("/") + "/" + os.path.basename(url))
+        base = mirror.rstrip("/") + "/"
+        # A source bundle has the cache filenames, including NAME::URL aliases.
+        cache_name = urllib.parse.quote(filename, safe="")
+        urls.append(base + cache_name)
+        # Legacy mirrors use upstream basenames. For an alias, only a pin can
+        # distinguish another project's archive with the same basename.
+        upstream_name = os.path.basename(urllib.parse.urlsplit(url).path)
+        if upstream_name and upstream_name != cache_name and (pinned or upstream_name == filename):
+            urls.append(base + upstream_name)
     return urls
 
 
@@ -598,7 +606,7 @@ def download(url, dest, want=None):
     bad = dest.with_name(dest.name + ".mismatch")
     mismatched = False
     try:
-        candidates = candidate_urls(url)
+        candidates = candidate_urls(url, dest.name, pinned=want is not None)
         for u in candidates:
             say(f"fetching {u}")
             for attempt in range(6):
