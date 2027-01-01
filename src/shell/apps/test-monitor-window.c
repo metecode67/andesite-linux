@@ -20,6 +20,9 @@ static void test_window_sampling(void)
   g_assert_cmpint(m->last_time, >, 0);
   g_assert_cmpuint(m->timer, !=, 0);
   guint old_timer = m->timer;
+  GtkWidget *graphs[] = { m->cpu.area, m->memory.area, m->disk.area, m->net.area };
+  for (guint i = 0; i < G_N_ELEMENTS(graphs); i++)
+    g_assert_cmpstr(gtk_widget_get_tooltip_text(graphs[i]), ==, history_note);
 
   gtk_widget_set_visible(GTK_WIDGET(w), FALSE);
   g_assert_null(g_main_context_find_source_by_id(NULL, old_timer));

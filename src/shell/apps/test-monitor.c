@@ -292,11 +292,69 @@ static void test_sampling_sources(void)
   set_sampling(&m, FALSE);
 }
 
+/* Window pauses reset rates, not the user's place in a populated list. */
+static void test_list_top_after_pause(void)
+{
+  Monitor *m = monitor_new_for_test();
+  g_autoptr(GtkAdjustment) a = g_object_ref_sink(gtk_adjustment_new(42, 0, 100, 1, 10, 10));
+  Machine now = { .all_total = 1000 };
+
+  /* First population, and then a user looking farther down the list. */
+  g_assert_true(list_should_follow_top(m, a, !m->gen));
+  queue_proc(42, 1, "work", "work", alice_uid(), 100, 4096, 'R');
+  refresh_processes(m, TRUE, &now);
+  g_assert_cmpuint(m->gen, !=, 0);
+  m->last_time = 12345;
+  g_assert_false(list_should_follow_top(m, a, !m->gen));
+
+  pause_sampling(m);
+  g_assert_cmpint(m->last_time, ==, 0);
+  g_assert_cmpuint(m->old_total, ==, 0);
+  g_assert_false(list_should_follow_top(m, a, !m->gen));
+
+  /* Resuming on a hidden Process tab leaves the populated list untouched.
+   * The first visible sample establishes a new CPU baseline. */
+  read_called = FALSE;
+  now.all_total = 2000;
+  refresh_processes(m, FALSE, &now);
+  g_assert_false(read_called);
+  queue_proc(42, 1, "work", "work", alice_uid(), 800, 4096, 'R');
+  refresh_processes(m, TRUE, &now);
+  g_autoptr(Item) it = one_item(m);
+  g_assert_cmpfloat(it->cpu, ==, 0);
+  g_assert_false(list_should_follow_top(m, a, !m->gen));
+
+  now.all_total += 100;
+  queue_proc(42, 1, "work", "work", alice_uid(), 825, 4096, 'R');
+  refresh_processes(m, TRUE, &now);
+  g_assert_cmpfloat(it->cpu, ==, 25);
+
+  /* The row-generation counter skips zero on wrap, so an established list
+   * never looks like its first population again. */
+  m->gen = G_MAXUINT;
+  g_assert_false(list_should_follow_top(m, a, !m->gen));
+  now.all_total += 100;
+  queue_proc(42, 1, "work", "work", alice_uid(), 850, 4096, 'R');
+  refresh_processes(m, TRUE, &now);
+  g_assert_cmpuint(m->gen, ==, 1);
+  g_assert_false(list_should_follow_top(m, a, !m->gen));
+
+  /* Keep the deliberate follow-top cases, even after resuming. */
+  m->at_top = TRUE;
+  g_assert_true(list_should_follow_top(m, a, !m->gen));
+  m->at_top = FALSE;
+  gtk_adjustment_set_value(a, 0);
+  g_assert_true(list_should_follow_top(m, a, !m->gen));
+  g_assert_true(list_should_follow_top(m, NULL, !m->gen));
+  monitor_free_for_test(m);
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/monitor/cpu-baseline", test_cpu_baseline);
   g_test_add_func("/monitor/sampling-sources", test_sampling_sources);
+  g_test_add_func("/monitor/list-top-after-pause", test_list_top_after_pause);
   g_test_add_func("/monitor/hidden-interval", test_hidden_interval);
   g_test_add_func("/monitor/recycled-process", test_recycled_process_and_exit);
   g_test_add_func("/monitor/only-changed-notify", test_only_changed_values_notify);

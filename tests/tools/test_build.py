@@ -127,6 +127,16 @@ class BuildDeadline(unittest.TestCase):
 
 
 class BuildDispatch(unittest.TestCase):
+    def test_less_waits_for_ncurses_when_breaking_bootstrap_cycles(self):
+        with mock.patch.object(a, "main"), mock.patch.object(a, "warn"):
+            planner = runpy.run_path(str(TOP / "tools/buildall"))
+            recipes, graph, errors, roots = planner["load_graph"](["less"])
+            self.assertEqual(errors, {})
+            order, edges = planner["order"](graph, roots)
+        self.assertIn("ncurses", recipes["less"].depends)
+        self.assertIn("ncurses", edges["less"])
+        self.assertLess(order.index("ncurses"), order.index("less"))
+
     def test_fill_slots_and_wait_for_dependencies(self):
         with mock.patch.object(a, "main"):
             main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
