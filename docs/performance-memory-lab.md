@@ -55,7 +55,6 @@ discard the guest instead of attempting repair. Reboot or discard each guest
 after its trial; no zram administration is necessary outside the lab.
 
 ```bash
-#!/bin/bash
 set -euo pipefail
 skip() { printf 'SKIP: %s\n' "$*" >&2; exit 77; }
 [[ ${ANDESITE_PERF_GUEST:-no} == yes && $(id -u) == 0 ]] || skip 'not opted in as guest root'
@@ -80,7 +79,6 @@ This is lab setup only; it requires a usable cgroup v2 mount and the actual
 memory controller. Do not edit dinit configuration to enable this experiment.
 
 ```bash
-#!/bin/bash
 set -euo pipefail
 skip() { printf 'SKIP: %s\n' "$*" >&2; exit 77; }
 [[ ${ANDESITE_PERF_GUEST:-no} == yes && $(id -u) == 0 ]] || skip 'not opted in as guest root'
@@ -103,7 +101,6 @@ nonzero worker status invalidates it. No writes to normal sysctl or storage
 settings. The cleanup only kills tasks in, and removes, the new private group.
 
 ```bash
-#!/bin/bash
 set -euo pipefail
 skip() { printf 'SKIP: %s\n' "$*" >&2; exit 77; }
 [[ ${ANDESITE_PERF_GUEST:-no} == yes && $(id -u) == 0 ]] || skip 'not opted in as guest root'
