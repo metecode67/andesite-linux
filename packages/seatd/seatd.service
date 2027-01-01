@@ -4,5 +4,6 @@ command = /usr/bin/seatd -g seat -n 3
 depends-on: sysinit
 log-type = buffer
 restart = on-failure
-smooth-recovery = no
+# The greeter depends on this: a crash must not stop it for good.
+smooth-recovery = yes
 ready-notification = pipefd:3

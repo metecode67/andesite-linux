@@ -4,7 +4,8 @@ command = /usr/bin/andesite-sessiond tty1
 depends-on: sysinit
 depends-on: splash
 waits-for: dbus
-waits-for: seatd
+# Not waits-for: only this keeps seatd until the session has ended. A compositor that loses it aborts.
+depends-on: seatd
 waits-for: andesited
 log-type = buffer
 restart = false
