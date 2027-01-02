@@ -138,8 +138,11 @@ you supply its path (or boots an existing disk if there is no ISO). It creates
 a 12 GiB disk only when an ISO is available and reuses the file if it already
 exists. Paths you supply are relative to your current directory. Use `-s` for
 a serial console and `--` for extra QEMU options, as in
-`image/run -s -- -snapshot`. KVM is used when available by both `image/run`
-and `tests/boot/run`. Set `ANDESITE_NO_KVM=1` to run with software emulation.
+`image/run -s -- -snapshot`. `image/run` forwards host TCP port 2222 on
+127.0.0.1 to the guest's SSH port 22; choose another port with `-p PORT` or
+`ANDESITE_SSH_PORT`, or disable the forward with `-p 0`. KVM is used when
+available by both `image/run` and `tests/boot/run`. Set `ANDESITE_NO_KVM=1` to
+run with software emulation.
 
 To see the available tests and run a single BIOS boot against the newest
 image, use
