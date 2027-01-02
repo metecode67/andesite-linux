@@ -1,0 +1,17 @@
+60 (setsid andesite-browser $H/gl.html >/tmp/br.log 2>&1 &); sleep 20; shot 1-browser; curl -s $H/r.txt; tail -3 /tmp/br.log
+20 pkill andesite-browse; sleep 1
+400 doas quarry --yes install quarry-debian 2>&1 | tail -1; doas quarry sync 2>&1 | tail -1
+600 doas quarry --yes install debian-vkmark debian-glmark2-wayland debian-glmark2-x11 debian-vainfo 2>&1 | tail -3; quarry list | grep -E 'vulkan|va-driver|mesa'
+60 timeout 50 vkmark -b vertex:duration=3 2>&1 | grep -v ontconfig | tail -12
+60 timeout 50 glmark2-wayland -b texture:duration=4 -b shading:duration=4 2>&1 | tail -12
+60 timeout 50 glmark2 -b texture:duration=4 -b shading:duration=4 2>&1 | tail -12
+30 ls /usr/lib/x86_64-linux-gnu/dri/ | tr '\n' ' '; du -shc /usr/lib/x86_64-linux-gnu/dri/* | tail -1; timeout 20 vainfo --display drm 2>&1 | tail -7; LIBVA_DRIVER_NAME=iHD timeout 20 vainfo --display drm 2>&1 | grep -iE 'libva' | tail -4; LIBVA_DRIVER_NAME=i965 timeout 20 vainfo --display drm 2>&1 | grep -iE 'libva' | tail -4
+900 doas quarry --yes install debian-chromium 2>&1 | tail -2
+60 (setsid chromium --no-first-run --no-default-browser-check chrome://gpu >/tmp/ch.log 2>&1 &); sleep 20; shot 2-chromium-gpu; pgrep -af 'type=gpu-process' | grep -oE 'use-gl=[^ ]*|use-angle=[^ ]*|ozone-platform=[^ ]*|disable-gpu[^ ]*' | sort -u; tail -5 /tmp/ch.log
+60 pkill chromium; sleep 2; (setsid chromium --no-first-run --no-default-browser-check $H/gl.html >/tmp/ch.log 2>&1 &); sleep 15; shot 3-chromium-video; curl -s $H/r.txt
+900 pkill chromium; doas quarry --yes install debian-i386-mesa-utils debian-wine 2>&1 | tail -2; ls /usr/bin | grep -E 'glx(info|gears)'
+30 timeout 25 glxinfo.i386-linux-gnu -B 2>&1 | grep -E 'Device|Accel|renderer' ; timeout 25 /usr/bin/glxinfo.i686-linux-gnu -B 2>&1 | grep -E 'Device|Accel|renderer'
+60 cd /tmp; curl -s -O $H/d3d32.exe; (timeout 50 wine d3d32.exe 2>&1 & sleep 32; shot 4-wine32; wait) | grep -v ontconfig | tail -4
+60 mkdir -p /tmp/dx && cd /tmp/dx && curl -sL https://github.com/doitsujin/dxvk/releases/download/v2.6.1/dxvk-2.6.1.tar.gz | tar xz --strip-components=1 && cp x32/d3d9.dll /tmp/dx/ && cp /tmp/d3d32.exe . && ls
+90 cd /tmp/dx; (WINEDLLOVERRIDES=d3d9=n timeout 60 wine d3d32.exe 2>&1 & sleep 22; shot 5-dxvk32; wait) | grep -v ontconfig | tail -25
+20 doas dmesg | grep -iE 'virtio_gpu|drm|segfault|trap' | tail; tail -5 ~/.local/state/andesite/session.log

@@ -33,6 +33,7 @@ ALSO = {
     "libx11-6": ("xwayland",),  # it may be all that the program can do
     "xwayland": ("libegl1",),  # without it the server ends at once
     "libvulkan1": ("mesa-vulkan-drivers",),
+    "libva2": ("va-driver-all",),  # without the card's driver the processor decodes every video
     "libgtk-3-0t64": ("librsvg2-common",),
     "libgtk-4-1": ("librsvg2-common",),
     "libreoffice-core": ("libreoffice-gtk3",),
