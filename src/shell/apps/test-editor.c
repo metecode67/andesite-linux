@@ -4,6 +4,7 @@
 #include "editor.c"
 #undef main
 #include <glib/gstdio.h>
+#include <time.h>
 
 static void wait_for_io(Doc *d)
 {
@@ -17,6 +18,26 @@ static void check_text(Doc *d, const char *want)
   gtk_text_buffer_get_bounds(GTK_TEXT_BUFFER(d->buffer), &a, &b);
   g_autofree char *text = gtk_text_buffer_get_text(GTK_TEXT_BUFFER(d->buffer), &a, &b, TRUE);
   g_assert_cmpstr(text, ==, want);
+}
+
+static gboolean text_starts(Doc *d, const char *prefix)
+{
+  GtkTextIter a, b;
+  gtk_text_buffer_get_bounds(GTK_TEXT_BUFFER(d->buffer), &a, &b);
+  g_autofree char *text = gtk_text_buffer_get_text(GTK_TEXT_BUFFER(d->buffer), &a, &b, TRUE);
+  return g_str_has_prefix(text, prefix);
+}
+
+static void set_mtime(const char *path, time_t seconds)
+{
+  struct timespec times[2] = {{seconds, 0}, {seconds, 0}};
+  g_assert_cmpint(utimensat(AT_FDCWD, path, times, 0), ==, 0);
+}
+
+static gboolean banner_has_button(Doc *d)
+{
+  const char *label = adw_banner_get_button_label(ADW_BANNER(d->banner));
+  return label && *label;
 }
 
 static void check_file_error(AdwDialog *dialog, const char *heading, const char *name)
@@ -141,6 +162,94 @@ static void test_reload(void)
   g_assert_cmpint(g_unlink(dest), ==, 0);
   gtk_window_close(GTK_WINDOW(e->window));
   g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+static void test_reload_lossy(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestEditorLossy", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  Editor *e = editor_new(GTK_APPLICATION(app));
+  Doc *d = doc_new(e);
+  gtk_window_present(GTK_WINDOW(e->window));
+  g_autofree char *dir = g_dir_make_tmp("andesite-editor-lossy-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = g_build_filename(dir, "latin1.txt", NULL);
+  g_autoptr(GFile) file = g_file_new_for_path(path);
+  static const char first[] = "first caf\xe9\n";
+  static const char second[] = "second caf\xe9\n";
+  g_assert_true(g_file_set_contents(path, first, sizeof first - 1, NULL));
+  set_mtime(path, 1700000000);
+  load(d, file);
+  wait_for_io(d);
+  g_assert_true(text_starts(d, "first"));
+  g_assert_false(gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)));
+  g_assert_false(modified(d));
+  g_assert_true(adw_banner_get_revealed(ADW_BANNER(d->banner)));
+  g_assert_cmpstr(adw_banner_get_title(ADW_BANNER(d->banner)), ==,
+                  "This is not a text file. It is shown, but cannot be changed here");
+  g_assert_false(banner_has_button(d));
+
+  /* Reload another lossy version after an external change. */
+  g_autoptr(GtkSourceBuffer) old = g_object_ref(d->buffer);
+  g_assert_true(g_file_set_contents(path, second, sizeof second - 1, NULL));
+  set_mtime(path, 1700000100);
+  on_monitor(NULL, NULL, NULL, G_FILE_MONITOR_EVENT_CHANGED, d);
+  g_assert_true(adw_banner_get_revealed(ADW_BANNER(d->banner)));
+  g_assert_cmpstr(adw_banner_get_title(ADW_BANNER(d->banner)), ==, "The file was changed by another program");
+  g_assert_cmpstr(adw_banner_get_button_label(ADW_BANNER(d->banner)), ==, "_Reload");
+  on_reload(ADW_BANNER(d->banner), d);
+  g_assert_true(d->loading);
+  wait_for_io(d);
+  g_assert_null(adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window)));
+  g_assert_true(old != d->buffer);
+  g_assert_true(text_starts(d, "second"));
+  g_assert_false(gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)));
+  g_assert_false(modified(d));
+  g_assert_true(adw_banner_get_revealed(ADW_BANNER(d->banner)));
+  g_assert_cmpstr(adw_banner_get_title(ADW_BANNER(d->banner)), ==,
+                  "This is not a text file. It is shown, but cannot be changed here");
+  g_assert_false(banner_has_button(d));
+
+  /* Reloading valid UTF-8 makes the document editable again. */
+  g_assert_true(g_file_set_contents(path, "plain\n", -1, NULL));
+  set_mtime(path, 1700000200);
+  on_monitor(NULL, NULL, NULL, G_FILE_MONITOR_EVENT_CHANGED, d);
+  g_assert_cmpstr(adw_banner_get_button_label(ADW_BANNER(d->banner)), ==, "_Reload");
+  on_reload(ADW_BANNER(d->banner), d);
+  g_assert_true(d->loading);
+  wait_for_io(d);
+  check_text(d, "plain");
+  g_assert_true(gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)));
+  g_assert_false(modified(d));
+  g_assert_false(adw_banner_get_revealed(ADW_BANNER(d->banner)));
+
+  /* A failed reload of a lossy document keeps the old read-only buffer. */
+  g_assert_true(g_file_set_contents(path, second, sizeof second - 1, NULL));
+  set_mtime(path, 1700000300);
+  on_monitor(NULL, NULL, NULL, G_FILE_MONITOR_EVENT_CHANGED, d);
+  on_reload(ADW_BANNER(d->banner), d);
+  wait_for_io(d);
+  g_assert_true(text_starts(d, "second"));
+  g_assert_false(gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)));
+  g_assert_true(g_file_set_contents(path, first, sizeof first - 1, NULL));
+  set_mtime(path, 1700000400);
+  on_monitor(NULL, NULL, NULL, G_FILE_MONITOR_EVENT_CHANGED, d);
+  g_assert_cmpstr(adw_banner_get_button_label(ADW_BANNER(d->banner)), ==, "_Reload");
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_autoptr(GtkSourceBuffer) lossy = g_object_ref(d->buffer);
+  on_reload(ADW_BANNER(d->banner), d);
+  g_assert_true(d->loading);
+  wait_for_io(d);
+  g_assert_true(lossy == d->buffer);
+  g_assert_true(text_starts(d, "second"));
+  g_assert_false(gtk_text_view_get_editable(GTK_TEXT_VIEW(d->view)));
+  AdwDialog *error = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(e->window));
+  g_assert_true(ADW_IS_ALERT_DIALOG(error));
+  g_assert_cmpstr(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(error)), ==, "Cannot reload the file");
+  adw_dialog_force_close(error);
+
+  gtk_window_close(GTK_WINDOW(e->window));
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
@@ -953,6 +1062,7 @@ int main(int argc, char **argv)
   adw_init();
   gtk_source_init();
   g_test_add_func("/editor/reload", test_reload);
+  g_test_add_func("/editor/reload-lossy", test_reload_lossy);
   g_test_add_func("/editor/close-loading", test_close_loading);
   g_test_add_func("/editor/home-directory", test_home_directory);
   g_test_add_func("/editor/open-failure", test_open_failure);

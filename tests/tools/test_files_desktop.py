@@ -101,6 +101,16 @@ class FilesDesktop(unittest.TestCase):
             self.assertIn(DESKTOP_ID, self.probe(root, "all"))
             self.assertEqual(self.probe(root, "type"), [DESKTOP_ID])
 
+    def test_desktop_entry_startup_notification_matches_exec(self):
+        desktop = configparser.ConfigParser(interpolation=None, strict=True)
+        desktop.optionxform = str  # desktop-entry keys are case-sensitive
+        desktop.read(DESKTOP, encoding="utf-8")
+        entry = desktop["Desktop Entry"]
+        self.assertEqual(entry.get("StartupNotify"), "true")
+        executable = shlex.split(entry["Exec"])[0].rsplit("/", 1)[-1]
+        self.assertEqual(entry.get("StartupWMClass"), executable,
+                         "StartupWMClass must match the X11 WM_CLASS of andesite-files")
+
     def test_desktop_actions_match_declared_names_and_exec(self):
         desktop = configparser.ConfigParser(interpolation=None, strict=True)
         desktop.optionxform = str  # desktop-entry keys are case-sensitive
