@@ -70,6 +70,134 @@ static void test_png(void)
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+
+static void solid_rgba_png(const char *path, int width, int height)
+{
+    FILE *file = g_fopen(path, "wb");
+    g_assert_nonnull(file);
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    g_assert_nonnull(png);
+    png_infop info = png_create_info_struct(png);
+    g_assert_nonnull(info);
+    if (setjmp(png_jmpbuf(png)))
+        g_error("Could not generate PNG fixture");
+    png_init_io(png, file);
+    png_set_IHDR(png, info, width, height, 8, PNG_COLOR_TYPE_RGBA,
+                 PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_BASE, PNG_FILTER_TYPE_BASE);
+    png_write_info(png, info);
+    g_autofree guchar *row = g_malloc0((gsize)width * 4);
+    for (int x = 0; x < width; x++) {
+        row[x * 4] = 37;
+        row[x * 4 + 1] = 82;
+        row[x * 4 + 2] = 113;
+        row[x * 4 + 3] = 128;
+    }
+    for (int y = 0; y < height; y++)
+        png_write_row(png, row);
+    png_write_end(png, info);
+    png_destroy_write_struct(&png, &info);
+    g_assert_cmpint(fclose(file), ==, 0);
+}
+
+static void solid_palette_png(const char *path, int width, int height)
+{
+    FILE *file = g_fopen(path, "wb");
+    g_assert_nonnull(file);
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    g_assert_nonnull(png);
+    png_infop info = png_create_info_struct(png);
+    g_assert_nonnull(info);
+    if (setjmp(png_jmpbuf(png)))
+        g_error("Could not generate PNG fixture");
+    png_init_io(png, file);
+    png_set_IHDR(png, info, width, height, 8, PNG_COLOR_TYPE_PALETTE,
+                 PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_BASE, PNG_FILTER_TYPE_BASE);
+    png_color palette[] = { { 37, 82, 113 }, { 255, 0, 0 } };
+    png_set_PLTE(png, info, palette, 2);
+    png_byte alpha[] = { 128, 255 };
+    png_set_tRNS(png, info, alpha, 2, NULL);
+    png_write_info(png, info);
+    g_autofree guchar *row = g_malloc0((gsize)width);
+    for (int y = 0; y < height; y++)
+        png_write_row(png, row);
+    png_write_end(png, info);
+    png_destroy_write_struct(&png, &info);
+    g_assert_cmpint(fclose(file), ==, 0);
+}
+
+
+static void solid_gray_png(const char *path, int width, int height)
+{
+    FILE *file = g_fopen(path, "wb");
+    g_assert_nonnull(file);
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    g_assert_nonnull(png);
+    png_infop info = png_create_info_struct(png);
+    g_assert_nonnull(info);
+    if (setjmp(png_jmpbuf(png)))
+        g_error("Could not generate PNG fixture");
+    png_init_io(png, file);
+    png_set_IHDR(png, info, width, height, 8, PNG_COLOR_TYPE_GRAY,
+                 PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_BASE, PNG_FILTER_TYPE_BASE);
+    png_write_info(png, info);
+    g_autofree guchar *row = g_malloc0((gsize)width);
+    memset(row, 82, (gsize)width);
+    for (int y = 0; y < height; y++)
+        png_write_row(png, row);
+    png_write_end(png, info);
+    png_destroy_write_struct(&png, &info);
+    g_assert_cmpint(fclose(file), ==, 0);
+}
+
+static void test_png_modes(void)
+{
+    g_autofree char *dir = directory(), *path = g_build_filename(dir, "picture.png", NULL);
+    g_autoptr(GError) error = NULL;
+    solid_rgba_png(path, 640, 360);
+    g_autoptr(GdkPixbuf) p = wallpaper_preview(path, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(p);
+    g_assert_cmpint(gdk_pixbuf_get_width(p), ==, 340);
+    g_assert_cmpint(gdk_pixbuf_get_height(p), ==, 191);
+    g_assert_cmpint(gdk_pixbuf_get_n_channels(p), ==, 4);
+    const guchar *px = gdk_pixbuf_read_pixels(p);
+    g_assert_cmpint(abs((int)px[0] - 37), <=, 5);
+    g_assert_cmpint(abs((int)px[1] - 82), <=, 5);
+    g_assert_cmpint(abs((int)px[2] - 113), <=, 5);
+    g_assert_cmpint(abs((int)px[3] - 128), <=, 5);
+    g_assert_cmpint(g_unlink(path), ==, 0);
+    g_clear_object(&p);
+
+    solid_palette_png(path, 500, 300);
+    p = wallpaper_preview(path, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(p);
+    g_assert_cmpint(gdk_pixbuf_get_width(p), ==, 340);
+    g_assert_cmpint(gdk_pixbuf_get_height(p), ==, 204);
+    g_assert_cmpint(gdk_pixbuf_get_n_channels(p), ==, 4);
+    px = gdk_pixbuf_read_pixels(p);
+    g_assert_cmpint(abs((int)px[0] - 37), <=, 5);
+    g_assert_cmpint(abs((int)px[1] - 82), <=, 5);
+    g_assert_cmpint(abs((int)px[2] - 113), <=, 5);
+    g_assert_cmpint(abs((int)px[3] - 128), <=, 5);
+    g_assert_cmpint(g_unlink(path), ==, 0);
+    g_clear_object(&p);
+
+    solid_gray_png(path, 800, 600);
+    p = wallpaper_preview(path, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(p);
+    g_assert_cmpint(gdk_pixbuf_get_width(p), ==, 293);
+    g_assert_cmpint(gdk_pixbuf_get_height(p), ==, 220);
+    g_assert_cmpint(gdk_pixbuf_get_n_channels(p), ==, 3);
+    px = gdk_pixbuf_read_pixels(p);
+    g_assert_cmpint(abs((int)px[0] - 82), <=, 5);
+    g_assert_cmpint(abs((int)px[1] - 82), <=, 5);
+    g_assert_cmpint(abs((int)px[2] - 82), <=, 5);
+    g_assert_cmpint(g_unlink(path), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void test_format(gconstpointer data)
 {
     const char *format = data;
@@ -200,6 +328,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/wallpaper/4k-and-oversize", test_png);
+    g_test_add_func("/wallpaper/png-modes", test_png_modes);
     g_test_add_data_func("/wallpaper/jpeg", "jpeg", test_format);
     g_test_add_data_func("/wallpaper/tiff", "tiff", test_format);
     g_test_add_data_func("/wallpaper/webp", "webp", test_format);

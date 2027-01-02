@@ -2,12 +2,14 @@
 #include <gio/gunixinputstream.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <png.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Restrict the preview to loaders which honor set_size(0, 0) before
- * allocating their raster. The bundled XPM loader, for example, does not.
+/* PNGs are decoded row by row below, so a large picture never allocates its
+ * full raster. Other formats use loaders which honor set_size(0, 0) before
+ * allocating their raster; the bundled XPM loader, for example, does not.
  * Animated WebP can cache every frame; preview only its static variants.
  * This does not constrain which image can be selected as the wallpaper. */
 static const char *preview_type(const guchar *b, gsize n)
@@ -23,6 +25,194 @@ static const char *preview_type(const guchar *b, gsize n)
          (!memcmp(b + 12, "VP8X", 4) && !(b[20] & 2))))
         return "webp";
     return NULL;
+}
+
+
+typedef struct {
+    GInputStream *stream;
+    GCancellable *cancel;
+    GError *io_error;
+    GdkPixbuf *pixbuf;
+    guchar *rows[2];
+    gsize bytes;
+    gboolean cancelled, too_large, oom;
+    char message[160];
+} PngJob;
+
+static void png_read_error(png_structp png, png_const_charp message)
+{
+    PngJob *job = png_get_error_ptr(png);
+    if (job && !job->message[0])
+        g_strlcpy(job->message, message ? message : "Cannot read PNG", sizeof job->message);
+    longjmp(png_jmpbuf(png), 1);
+}
+
+static void png_read_warning(png_structp png, png_const_charp message)
+{
+    (void)png;
+    (void)message;
+}
+
+static void png_read_data(png_structp png, png_bytep out, png_size_t length)
+{
+    PngJob *job = png_get_io_ptr(png);
+    gsize done = 0;
+    while (done < length) {
+        if (job->cancel && g_cancellable_is_cancelled(job->cancel)) {
+            job->cancelled = TRUE;
+            png_error(png, "Cancelled");
+        }
+        if (job->bytes >= WALLPAPER_PREVIEW_BYTES) {
+            job->too_large = TRUE;
+            png_error(png, "Picture too large to preview");
+        }
+        gsize take = MIN((gsize)length - done, (gsize)WALLPAPER_PREVIEW_BYTES - job->bytes);
+        gsize got = 0;
+        g_autoptr(GError) error = NULL;
+        if (!g_input_stream_read_all(job->stream, out + done, take, &got, job->cancel, &error) || got < take) {
+            if (error) {
+                if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+                    job->cancelled = TRUE;
+                else
+                    job->io_error = g_error_copy(error);
+            }
+            png_error(png, got < take ? "Truncated PNG" : "Cannot read PNG");
+        }
+        done += got;
+        job->bytes += got;
+    }
+}
+
+static GdkPixbuf *png_preview(GInputStream *stream, GCancellable *cancel, GError **error)
+{
+    PngJob *job = g_new0(PngJob, 1);
+    job->stream = stream;
+    job->cancel = cancel;
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, job, png_read_error, png_read_warning);
+    if (!png) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot initialize PNG");
+        g_free(job);
+        return NULL;
+    }
+    png_infop info = png_create_info_struct(png);
+    if (!info) {
+        png_destroy_read_struct(&png, NULL, NULL);
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot initialize PNG");
+        g_free(job);
+        return NULL;
+    }
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, NULL);
+        g_clear_object(&job->pixbuf);
+        g_free(job->rows[0]);
+        g_free(job->rows[1]);
+        if (job->cancelled || (cancel && g_cancellable_is_cancelled(cancel)))
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+        else if (job->too_large)
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE, "Picture too large to preview");
+        else if (job->io_error) {
+            g_propagate_error(error, job->io_error);
+            job->io_error = NULL;
+        } else if (job->oom)
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot allocate picture preview");
+        else
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "%s",
+                        job->message[0] ? job->message : "Cannot read picture preview");
+        g_clear_error(&job->io_error);
+        g_free(job);
+        return NULL;
+    }
+    png_set_read_fn(png, job, png_read_data);
+    png_read_info(png, info);
+    png_uint_32 width, height;
+    int bit_depth, color_type, interlace;
+    png_get_IHDR(png, info, &width, &height, &bit_depth, &color_type, &interlace, NULL, NULL);
+    if (!width || !height || width > 16384 || height > 16384 ||
+        (guint64)width * height > WALLPAPER_PREVIEW_PIXELS) {
+        job->too_large = TRUE;
+        png_error(png, "Picture too large to preview");
+    }
+    if (interlace != PNG_INTERLACE_NONE)
+        png_error(png, "Interlaced PNG");
+    if (bit_depth == 16)
+        png_set_strip_16(png);
+    if (color_type == PNG_COLOR_TYPE_PALETTE)
+        png_set_palette_to_rgb(png);
+    if (color_type == PNG_COLOR_TYPE_GRAY && bit_depth < 8)
+        png_set_expand_gray_1_2_4_to_8(png);
+    if (png_get_valid(png, info, PNG_INFO_tRNS))
+        png_set_tRNS_to_alpha(png);
+    if (color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_GRAY_ALPHA)
+        png_set_gray_to_rgb(png);
+    png_read_update_info(png, info);
+    int channels = png_get_channels(png, info);
+    gsize rowbytes = png_get_rowbytes(png, info);
+    if ((channels != 3 && channels != 4) || rowbytes != (gsize)width * channels)
+        png_error(png, "Unsupported PNG format");
+    double scale = MIN(340.0 / width, 220.0 / height);
+    int out_w = MAX(1, (int)(width * scale + 0.5)), out_h = MAX(1, (int)(height * scale + 0.5));
+    job->rows[0] = g_malloc(rowbytes);
+    job->rows[1] = g_malloc(rowbytes);
+    job->pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, channels == 4, 8, out_w, out_h);
+    if (!job->rows[0] || !job->rows[1] || !job->pixbuf) {
+        job->oom = TRUE;
+        png_error(png, "Out of memory");
+    }
+    guchar *next = job->rows[0], *last = job->rows[1];
+    int last_y = -1;
+    guchar *pixels = gdk_pixbuf_get_pixels(job->pixbuf);
+    int rowstride = gdk_pixbuf_get_rowstride(job->pixbuf);
+    for (int oy = 0; oy < out_h; oy++) {
+        if (cancel && g_cancellable_is_cancelled(cancel)) {
+            job->cancelled = TRUE;
+            png_error(png, "Cancelled");
+        }
+        double fy = ((double)(2 * oy + 1) * height) / (2.0 * out_h) - 0.5;
+        if (fy < 0)
+            fy = 0;
+        if (fy > height - 1)
+            fy = height - 1;
+        int y0 = (int)fy, y1 = y0 + 1 < (int)height ? y0 + 1 : y0;
+        double wy = y1 == y0 ? 0 : fy - y0;
+        while (last_y < y1) {
+            if (cancel && g_cancellable_is_cancelled(cancel)) {
+                job->cancelled = TRUE;
+                png_error(png, "Cancelled");
+            }
+            png_read_row(png, next, NULL);
+            guchar *swap = last;
+            last = next;
+            next = swap;
+            last_y++;
+        }
+        const guchar *r0 = y0 == y1 ? last : next;
+        guchar *out = pixels + (gsize)oy * rowstride;
+        for (int ox = 0; ox < out_w; ox++) {
+            double fx = ((double)(2 * ox + 1) * width) / (2.0 * out_w) - 0.5;
+            if (fx < 0)
+                fx = 0;
+            if (fx > width - 1)
+                fx = width - 1;
+            int x0 = (int)fx, x1 = x0 + 1 < (int)width ? x0 + 1 : x0;
+            double wx = x1 == x0 ? 0 : fx - x0;
+            const guchar *a = r0 + (gsize)x0 * channels, *b = r0 + (gsize)x1 * channels;
+            const guchar *c = last + (gsize)x0 * channels, *d = last + (gsize)x1 * channels;
+            guchar *dst = out + (gsize)ox * channels;
+            for (int k = 0; k < channels; k++) {
+                double top = a[k] + (b[k] - a[k]) * wx;
+                double bottom = c[k] + (d[k] - c[k]) * wx;
+                dst[k] = (guchar)(top + (bottom - top) * wy + 0.5);
+            }
+        }
+    }
+    png_read_end(png, NULL);
+    png_destroy_read_struct(&png, &info, NULL);
+    GdkPixbuf *result = job->pixbuf;
+    job->pixbuf = NULL;
+    g_free(job->rows[0]);
+    g_free(job->rows[1]);
+    g_free(job);
+    return result;
 }
 
 typedef struct {
@@ -69,14 +259,26 @@ GdkPixbuf *wallpaper_preview(const char *path, GCancellable *cancel, GError **er
     }
 
     guchar buf[4096];
-    gsize n;
-    if (!g_input_stream_read_all(stream, buf, sizeof buf, &n, cancel, error))
+    gssize peek;
+    do {
+        peek = pread(fd, buf, sizeof buf, 0);
+    } while (peek < 0 && errno == EINTR);
+    if (peek < 0) {
+        int saved = errno;
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(saved), "%s", g_strerror(saved));
         return NULL;
-    const char *type = preview_type(buf, n);
+    }
+    const char *type = preview_type(buf, (gsize)peek);
     if (!type) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "No preview for this picture format");
         return NULL;
     }
+    /* The PNG loader cannot scale before allocating; decode those row by row. */
+    if (g_str_equal(type, "png") && ((gsize)peek < 29 || buf[28] == 0))
+        return png_preview(stream, cancel, error);
+    gsize n;
+    if (!g_input_stream_read_all(stream, buf, sizeof buf, &n, cancel, error))
+        return NULL;
     g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new_with_type(type, error);
     if (!loader)
         return NULL;

@@ -13,7 +13,7 @@ test('settings local time', executable('test-local-time', 'test-local-time.c', d
 
 if desktop_tests
   wallpaper_ui_test = executable('test-wallpaper-ui', 'test-wallpaper-ui.c', 'wallpaper-preview.c', 'rows.c',
-    dependencies: [andesite_dep, meson.get_compiler('c').find_library('m')])
+    dependencies: [andesite_dep, dependency('libpng'), meson.get_compiler('c').find_library('m')])
   test('wallpaper selection without preview', test_session, args: [wallpaper_ui_test],
     env: ['GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'], timeout: 20)
 endif
