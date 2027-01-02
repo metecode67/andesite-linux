@@ -14,8 +14,8 @@ python3 -m http.server --directory site
 
 * **Say only what is true.** The page may promise no more than `README.md` and the documentation
   do. If you change a feature that the page names, change the page too.
-* **Keep it small.** In a current browser, the first screen takes less than 75 kB and the whole page less than 250 kB. Compress pictures (AVIF, with WebP
-  for older browsers), give each its `width` and `height`, and load those further down with `loading="lazy"`.
+* **Keep it small.** In a current browser, the first screen takes less than 75 kB and the whole page less than 250 kB. Compress page pictures (AVIF, with WebP
+  for older browsers; the social preview in [Pictures](#pictures) is the one JPEG exception), give each its `width` and `height`, and load those further down with `loading="lazy"`.
 * It has to work at a width of 320 pixels, in light and dark, with the keyboard and with a
   screen reader. A picture needs a text that says what it shows.
 * When the first finished release is out, rewrite the line under the headline and the start
@@ -26,8 +26,10 @@ python3 -m http.server --directory site
 They show the real desktop programs, built from `main` as in [shell.md](shell.md#test-the-desktop-on-a-development-host),
 in a whole `andesite-session` on an invisible display (`WLR_BACKENDS=headless`, scale 2, captured
 with `grim`), with the wallpapers of the package `andesite-artwork`. `tests/mock/andesited-mock` stands in for the system service.
-Each exists in dark and light. Do not draw or retouch one. The icons are copies from
-`src/shell/data/icons`, the logo from `docs/logo`.
+Each page picture exists in dark and light. Do not draw or retouch one. `site/img/card.jpg` is the
+separate 1200×630 JPEG named by `og:image` in `site/index.html` for link previews; it is not loaded by
+the page, has no dark and light pair and must stay a JPEG, so keep it in sync when the page pictures change.
+The icons are copies from `src/shell/data/icons`, the logo from `docs/logo`.
 
 `site/fonts/inter.woff2` is Inter, the font of the desktop, reduced to the characters that the page
 uses. A new character, such as an accented letter, needs a new subset.
