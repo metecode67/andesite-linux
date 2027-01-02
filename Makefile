@@ -49,6 +49,7 @@ iso: $(QUARRY)
 .PHONY: test-image
 test-image:
 	python3 tests/image/test_plan.py
+	python3 -B tests/image/test_run.py
 
 test: test-image test-tools test-sysuser test-service test-splash test-debian
 

@@ -30,11 +30,15 @@ typedef GObject AdwPreferencesRow;
 typedef GObject AdwComboRow;
 typedef GObject AdwSwitchRow;
 typedef GObject BrowserWindow;
+typedef GObject BrowserTab;
+typedef GObject AdwTabView;
+typedef GObject AdwTabPage;
 
 #define GTK_ALIGN_CENTER 0
 #define GTK_WIDGET(w) ((GtkWidget *)(w))
 #undef G_OBJECT
 #define G_OBJECT(w) ((GObject *)(w))
+#define GTK_APPLICATION(w) ((GApplication *)(w))
 #define ADW_PREFERENCES_DIALOG(w) ((AdwPreferencesDialog *)(w))
 #define ADW_PREFERENCES_PAGE(w) ((AdwPreferencesPage *)(w))
 #define ADW_PREFERENCES_GROUP(w) ((AdwPreferencesGroup *)(w))
@@ -42,6 +46,9 @@ typedef GObject BrowserWindow;
 #define ADW_ACTION_ROW(w) ((AdwActionRow *)(w))
 #define ADW_COMBO_ROW(w) ((AdwComboRow *)(w))
 #define ADW_SWITCH_ROW(w) ((AdwSwitchRow *)(w))
+#define BROWSER_IS_WINDOW(w) ((w) != NULL && GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "is-window")))
+#define BROWSER_WINDOW(w) ((BrowserWindow *)(w))
+#define BROWSER_TAB(w) ((BrowserTab *)(w))
 #define G_LIST_MODEL(w) ((GObject *)(w))
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkStringList, g_object_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkWidget, g_object_unref)
@@ -53,13 +60,18 @@ const struct SearchEngine search_engines[] = {
 };
 
 static GObject *action_rows[16];
-static guint n_action_rows;
-static char *last_toast;
+static GObject *switch_rows[16];
+static guint n_action_rows, n_switch_rows;
+static char *last_toast, *last_pref_key, *last_pref_value;
 static GThread *main_thread;
 static gint fake_default = 1;
 static gint delay_us;
 static gint fail_writes;
 static gint lookup_calls, write_calls, desktop_calls, sync_on_main;
+static GList *fake_windows;
+static AdwTabView *fake_tabs;
+static guint blocking_refreshes;
+static GString *blocking_refreshed;
 
 static void record_row(GObject *row)
 {
@@ -73,7 +85,13 @@ static GtkWidget *adw_action_row_new(void)
     record_row(row);
     return (GtkWidget *)row;
 }
-static GtkWidget *adw_switch_row_new(void) { return (GtkWidget *)g_object_new(G_TYPE_OBJECT, NULL); }
+static GtkWidget *adw_switch_row_new(void)
+{
+    GObject *row = g_object_new(G_TYPE_OBJECT, NULL);
+    if (n_switch_rows < G_N_ELEMENTS(switch_rows))
+        switch_rows[n_switch_rows++] = row;
+    return (GtkWidget *)row;
+}
 static GtkWidget *adw_combo_row_new(void) { return (GtkWidget *)g_object_new(G_TYPE_OBJECT, NULL); }
 static GtkWidget *gtk_button_new_with_label(const char *label)
 {
@@ -101,8 +119,8 @@ static void adw_action_row_set_subtitle(AdwActionRow *r, const char *t)
     g_object_set_data_full(G_OBJECT(r), "subtitle", g_strdup(t), g_free);
 }
 static void adw_action_row_add_suffix(AdwActionRow *r, GtkWidget *w) { (void)r; (void)w; }
-static void adw_switch_row_set_active(AdwSwitchRow *r, gboolean on) { (void)r; (void)on; }
-static gboolean adw_switch_row_get_active(AdwSwitchRow *r) { (void)r; return FALSE; }
+static void adw_switch_row_set_active(AdwSwitchRow *r, gboolean on) { g_object_set_data(G_OBJECT(r), "active", GINT_TO_POINTER(on)); }
+static gboolean adw_switch_row_get_active(AdwSwitchRow *r) { return GPOINTER_TO_INT(g_object_get_data(G_OBJECT(r), "active")); }
 static void adw_combo_row_set_model(AdwComboRow *r, GObject *m) { (void)r; (void)m; }
 static void adw_combo_row_set_selected(AdwComboRow *r, guint i) { (void)r; (void)i; }
 static guint adw_combo_row_get_selected(AdwComboRow *r) { (void)r; return 0; }
@@ -115,8 +133,43 @@ static void gtk_widget_set_sensitive(GtkWidget *w, gboolean v) G_GNUC_UNUSED;
 static void gtk_widget_set_sensitive(GtkWidget *w, gboolean v) { g_object_set_data(G_OBJECT(w), "sensitive", GINT_TO_POINTER(v)); }
 static char *pref_get(const char *key, const char *fallback) { (void)key; return g_strdup(fallback); }
 static gboolean pref_bool(const char *key, gboolean fallback) { (void)key; return fallback; }
-static void pref_set(const char *key, const char *value) { (void)key; (void)value; }
+static void pref_set(const char *key, const char *value)
+{
+    g_free(last_pref_key);
+    g_free(last_pref_value);
+    last_pref_key = g_strdup(key);
+    last_pref_value = g_strdup(value);
+}
 static void session_changed(void) {}
+G_GNUC_UNUSED static GList *gtk_application_get_windows(GApplication *app) { (void)app; return fake_windows; }
+G_GNUC_UNUSED static AdwTabView *browser_window_tabs(BrowserWindow *w)
+{
+    AdwTabView *tabs = g_object_get_data(G_OBJECT(w), "tabs");
+    return tabs ? tabs : fake_tabs;
+}
+G_GNUC_UNUSED static int adw_tab_view_get_n_pages(AdwTabView *tabs)
+{
+    return GPOINTER_TO_INT(g_object_get_data(G_OBJECT(tabs), "n-pages"));
+}
+G_GNUC_UNUSED static AdwTabPage *adw_tab_view_get_nth_page(AdwTabView *tabs, int i)
+{
+    g_autofree char *key = g_strdup_printf("page%d", i);
+    return (AdwTabPage *)g_object_get_data(G_OBJECT(tabs), key);
+}
+G_GNUC_UNUSED static GtkWidget *adw_tab_page_get_child(AdwTabPage *page)
+{
+    return (GtkWidget *)g_object_get_data(G_OBJECT(page), "child");
+}
+G_GNUC_UNUSED static void browser_tab_refresh_filter(BrowserTab *tab)
+{
+    blocking_refreshes++;
+    if (blocking_refreshed) {
+        if (blocking_refreshed->len)
+            g_string_append_c(blocking_refreshed, ',');
+        const char *name = g_object_get_data(G_OBJECT(tab), "name");
+        g_string_append(blocking_refreshed, name ? name : "?");
+    }
+}
 static GApplication *browser_app(void)
 {
     static GApplication *app;
@@ -151,6 +204,9 @@ static gulong test_connect(gpointer instance, const char *signal, GCallback call
     if (g_strcmp0(signal, "clicked") == 0) {
         g_object_set_data(G_OBJECT(instance), "click-cb", cb_ptr(callback));
         g_object_set_data(G_OBJECT(instance), "click-data", data);
+    } else {
+        g_object_set_data(G_OBJECT(instance), "signal-cb", cb_ptr(callback));
+        g_object_set_data(G_OBJECT(instance), "signal-data", data);
     }
     return 0;
 }
@@ -227,6 +283,69 @@ static GtkWidget *find_default_row(void)
     return NULL;
 }
 
+static GtkWidget *find_switch_row(const char *wanted)
+{
+    for (guint i = 0; i < n_switch_rows; i++) {
+        const char *title = g_object_get_data(switch_rows[i], "title");
+        if (g_strcmp0(title, wanted) == 0)
+            return (GtkWidget *)switch_rows[i];
+    }
+    return NULL;
+}
+
+static void add_fake_tab(AdwTabView *tabs, const char *name, int index)
+{
+    GObject *page = g_object_new(G_TYPE_OBJECT, NULL);
+    GObject *tab = g_object_new(G_TYPE_OBJECT, NULL);
+    g_object_set_data_full(G_OBJECT(tab), "name", g_strdup(name), g_free);
+    g_object_set_data_full(G_OBJECT(page), "child", tab, g_object_unref);
+    g_autofree char *key = g_strdup_printf("page%d", index);
+    g_object_set_data_full(G_OBJECT(tabs), key, page, g_object_unref);
+}
+
+static AdwTabView *make_fake_tabs(int pages)
+{
+    GObject *tabs = g_object_new(G_TYPE_OBJECT, NULL);
+    g_object_set_data(G_OBJECT(tabs), "n-pages", GINT_TO_POINTER(pages));
+    return (AdwTabView *)tabs;
+}
+
+static GObject *make_fake_window(AdwTabView *tabs)
+{
+    GObject *window = g_object_new(G_TYPE_OBJECT, NULL);
+    g_object_set_data(G_OBJECT(window), "is-window", GINT_TO_POINTER(1));
+    g_object_set_data_full(G_OBJECT(window), "tabs", tabs, g_object_unref);
+    return window;
+}
+
+static void setup_fake_windows(void)
+{
+    AdwTabView *first = make_fake_tabs(2);
+    add_fake_tab(first, "w1t0", 0);
+    add_fake_tab(first, "w1t1", 1);
+    AdwTabView *second = make_fake_tabs(1);
+    add_fake_tab(second, "w2t0", 0);
+    fake_windows = g_list_append(fake_windows, make_fake_window(first));
+    /* A window of the application that is not a browser window must be skipped. */
+    fake_windows = g_list_append(fake_windows, g_object_new(G_TYPE_OBJECT, NULL));
+    fake_windows = g_list_append(fake_windows, make_fake_window(second));
+}
+
+static void trigger_block_switch(GtkWidget *row, gboolean active, const char *prefix)
+{
+    GCallback cb = ptr_cb(g_object_get_data(G_OBJECT(row), "signal-cb"));
+    gpointer data = g_object_get_data(G_OBJECT(row), "signal-data");
+    blocking_refreshes = 0;
+    g_string_truncate(blocking_refreshed, 0);
+    adw_switch_row_set_active(ADW_SWITCH_ROW(row), active);
+    ((void (*)(AdwSwitchRow *, GParamSpec *, gpointer))(void *)cb)(
+        (AdwSwitchRow *)row, NULL, data);
+    printf("%s_refreshes=%u\n", prefix, blocking_refreshes);
+    printf("%s_order=%s\n", prefix, blocking_refreshed->str);
+    printf("%s_key=%s\n", prefix, last_pref_key ? last_pref_key : "");
+    printf("%s_value=%s\n", prefix, last_pref_value ? last_pref_value : "");
+}
+
 static gboolean wait_until(gboolean (*done)(GtkWidget *), GtkWidget *row, gint64 timeout_us)
 {
     gint64 end = g_get_monotonic_time() + timeout_us;
@@ -276,12 +395,25 @@ int main(int argc, char **argv)
     delay_us = argc > 3 ? atoi(argv[3]) : 0;
     fail_writes = argc > 4 ? atoi(argv[4]) : 0;
     BrowserWindow *window = (BrowserWindow *)g_object_new(G_TYPE_OBJECT, NULL);
+    if (g_str_equal(mode, "block"))
+        setup_fake_windows();
     gint64 start = g_get_monotonic_time();
     prefs_show(window);
     gint64 show_us = g_get_monotonic_time() - start;
     GtkWidget *row = find_default_row();
     if (!row || !wait_until(status_ready, row, 5 * G_USEC_PER_SEC))
         return 3;
+    if (g_str_equal(mode, "block")) {
+        GtkWidget *block = find_switch_row("Block ads and trackers");
+        if (!block)
+            return 7;
+        if (!ptr_cb(g_object_get_data(G_OBJECT(block), "signal-cb")))
+            return 8;
+        blocking_refreshed = g_string_new(NULL);
+        trigger_block_switch(block, FALSE, "block_off");
+        trigger_block_switch(block, TRUE, "block_on");
+        return 0;
+    }
     if (g_str_equal(mode, "check")) {
         print_result("check", row, show_us);
         return 0;
@@ -391,6 +523,15 @@ class BrowserPrefs(unittest.TestCase):
         self.assertEqual(out["click_subtitle"], "Another browser opens links")
         self.assertEqual(out["click_visible"], "1")
         self.assertEqual(out["click_sensitive"], "1")
+
+    def test_block_switch_refreshes_open_tabs_in_every_window(self):
+        out = self.run_harness("block", "1")
+        for state, value in (("off", "false"), ("on", "true")):
+            prefix = f"block_{state}"
+            self.assertEqual(out[f"{prefix}_key"], "block")
+            self.assertEqual(out[f"{prefix}_value"], value)
+            self.assertEqual(out[f"{prefix}_refreshes"], "3")
+            self.assertEqual(out[f"{prefix}_order"], "w1t0,w1t1,w2t0")
 
 
 if __name__ == "__main__":

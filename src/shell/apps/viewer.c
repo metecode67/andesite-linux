@@ -213,11 +213,19 @@ static void loaded_free(gpointer p)
   g_free(l);
 }
 
-/* The old picture stays visible while its replacement is decoded. */
-static void sync_trash(Viewer *v)
+/* The old picture stays visible while its replacement is decoded. Actions for
+ * the picture wait until the file they name has loaded. */
+static gboolean wallpaper_ready(Viewer *v)
 {
-  GAction *action = g_action_map_lookup_action(G_ACTION_MAP(v->window), "trash");
-  g_simple_action_set_enabled(G_SIMPLE_ACTION(action), v->file && !v->loading);
+  return v->file && !v->loading && v->canvas && v->canvas->texture && g_file_peek_path(v->file);
+}
+
+static void sync_actions(Viewer *v)
+{
+  GAction *trash = g_action_map_lookup_action(G_ACTION_MAP(v->window), "trash");
+  g_simple_action_set_enabled(G_SIMPLE_ACTION(trash), v->file && !v->loading);
+  GAction *wallpaper = g_action_map_lookup_action(G_ACTION_MAP(v->window), "wallpaper");
+  g_simple_action_set_enabled(G_SIMPLE_ACTION(wallpaper), wallpaper_ready(v));
 }
 
 static void set_title(Viewer *v, const char *name)
@@ -605,7 +613,7 @@ static void on_loaded(GObject *source, GAsyncResult *res, gpointer data)
     gtk_stack_set_visible_child_name(GTK_STACK(v->stack), "picture");
   }
   update(v);
-  sync_trash(v);
+  sync_actions(v);
 }
 
 static void show(Viewer *v, GFile *f)
@@ -613,7 +621,7 @@ static void show(Viewer *v, GFile *f)
   stop(v);
   g_set_object(&v->file, f);
   v->loading = g_cancellable_new();
-  sync_trash(v);
+  sync_actions(v);
   g_autoptr(GTask) t = g_task_new(NULL, v->loading, on_loaded, v);
   g_task_set_task_data(t, g_object_ref(f), g_object_unref);
   g_task_run_in_thread(t, load_thread);
@@ -821,9 +829,12 @@ static void act_open(GSimpleAction *a, GVariant *p, gpointer data)
 static void act_wallpaper(GSimpleAction *a, GVariant *p, gpointer data)
 {
   Viewer *v = data;
-  if (!v->file || !g_file_peek_path(v->file))
+  if (!wallpaper_ready(v))
     return;
-  g_settings_set_string(andesite_settings(), "wallpaper", g_file_peek_path(v->file));
+  const char *path = g_file_peek_path(v->file);
+  if (!path)
+    return;
+  g_settings_set_string(andesite_settings(), "wallpaper", path);
   andesite_toast(v->view, "This is your wallpaper now");
 }
 
@@ -860,7 +871,7 @@ static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
     return;
   stop(v);
   g_clear_object(&v->file);
-  sync_trash(v);
+  sync_actions(v);
   canvas_set_texture(v->canvas, NULL, TRUE);
   adw_status_page_set_icon_name(ADW_STATUS_PAGE(v->status), "image-x-generic-symbolic");
   adw_status_page_set_title(ADW_STATUS_PAGE(v->status), "No picture open");
@@ -922,7 +933,7 @@ static Viewer *viewer_new(GtkApplication *app)
   gtk_window_set_icon_name(GTK_WINDOW(v->window), "org.andesite.ImageViewer");
   gtk_window_set_default_size(GTK_WINDOW(v->window), 900, 640);
   g_action_map_add_action_entries(G_ACTION_MAP(v->window), actions, G_N_ELEMENTS(actions), v);
-  sync_trash(v);
+  sync_actions(v);
 
   v->canvas = g_object_new(TYPE_CANVAS, "hexpand", TRUE, "vexpand", TRUE, NULL);
   v->canvas->changed = update;

@@ -46,11 +46,11 @@ class BootstrapFetch(unittest.TestCase):
         self.cache = self.build / "sources/linux-1.tar"
         self.cache.parent.mkdir()
 
-    def stage0(self, ok, jobs="1"):
+    def stage0(self, ok, jobs="1", env=None):
+        run_env = {**os.environ, "MAKEFLAGS": "", "ANDESITE_BUILD": self.build.name,
+                   "ANDESITE_JOBS": jobs, **(env or {})}
         p = subprocess.run([str(self.top / "bootstrap/stage0.sh")], cwd=self.top,
-                           env={**os.environ, "MAKEFLAGS": "", "ANDESITE_BUILD": self.build.name,
-                                "ANDESITE_JOBS": jobs}, capture_output=True,
-                           text=True, timeout=15)
+                           env=run_env, capture_output=True, text=True, timeout=15)
         self.assertEqual(p.returncode, 0 if ok else 1, p.stdout + p.stderr)
         self.assertFalse((self.top / "build").exists())
         self.assertEqual((self.stamps / "headers").exists(), ok)
@@ -69,6 +69,30 @@ class BootstrapFetch(unittest.TestCase):
         self.cache.write_bytes(self.archive)
         self.upstream.unlink()
         self.stage0(True)
+
+    def test_fetch_passes_timeout_and_low_speed_options(self):
+        bin_dir = self.top / "bin"
+        bin_dir.mkdir()
+        args_file = self.top / "curl-args"
+        curl = bin_dir / "curl"
+        curl.write_text('''#!/bin/sh
+printf '%s\\n' "$@" >"$CURL_ARGS"
+out= url= prev=
+for arg in "$@"; do
+    [ "$prev" = "-o" ] && out=$arg
+    prev=$arg
+    url=$arg
+done
+cp -- "${url#file://}" "$out"
+''')
+        curl.chmod(0o755)
+        self.stage0(True, env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "CURL_ARGS": str(args_file)})
+        args = args_file.read_text().splitlines()
+        for option in ("--connect-timeout", "--speed-limit", "--speed-time"):
+            self.assertIn(option, args)
+            self.assertGreater(float(args[args.index(option) + 1]), 0)
+        self.assertIn("--retry", args)
+        self.assertEqual(self.cache.read_bytes(), self.archive)
 
     def test_repairs_corrupt_cache(self):
         self.cache.write_bytes(b"corrupt cache")

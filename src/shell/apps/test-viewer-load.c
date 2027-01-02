@@ -2,6 +2,7 @@
  * API calls, cancelling just before closing a TIFF's buffered stream. */
 #include "andesite.h"
 #include <glib/gstdio.h>
+#include <string.h>
 
 typedef struct {
   GCancellable *cancel_at_close;
@@ -32,6 +33,36 @@ static gboolean observe_close(GdkPixbufLoader *loader, GError **error)
   return gdk_pixbuf_loader_close(loader, error);
 }
 
+typedef struct {
+  GCancellable *cancel;
+  gsize bytes;
+  guint reads, writes;
+} StreamProbe;
+
+static StreamProbe *stream_probe;
+
+static gssize counted_stream_read(GInputStream *stream, void *buffer, gsize count,
+                                  GCancellable *cancel, GError **error)
+{
+  gssize n = g_input_stream_read(stream, buffer, count, cancel, error);
+  if (stream_probe && n > 0) {
+    stream_probe->bytes += (gsize)n;
+    stream_probe->reads++;
+    if (stream_probe->cancel)
+      g_cancellable_cancel(stream_probe->cancel);
+  }
+  return n;
+}
+
+static gboolean observe_write(GdkPixbufLoader *loader, const guchar *buf, gsize count, GError **error)
+{
+  if (stream_probe)
+    stream_probe->writes++;
+  return gdk_pixbuf_loader_write(loader, buf, count, error);
+}
+
+#define g_input_stream_read counted_stream_read
+#define gdk_pixbuf_loader_write observe_write
 #define gdk_pixbuf_loader_set_size observe_set_size
 #define gdk_pixbuf_loader_close observe_close
 #define main viewer_main
@@ -39,6 +70,8 @@ static gboolean observe_close(GdkPixbufLoader *loader, GError **error)
 #undef main
 #undef gdk_pixbuf_loader_close
 #undef gdk_pixbuf_loader_set_size
+#undef gdk_pixbuf_loader_write
+#undef g_input_stream_read
 
 static char *make_tiff(const char *dir)
 {
@@ -103,6 +136,40 @@ static void test_tiff_late_cancel(void)
   g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
   assert_cancelled_decode(&o);
 
+  g_assert_cmpint(g_unlink(path), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+static void test_tiff_stream_cancel(void)
+{
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-stream-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *path = make_tiff(dir);
+  g_autofree char *contents = NULL;
+  gsize len = 0;
+  g_assert_true(g_file_get_contents(path, &contents, &len, NULL));
+  gsize padded = 128 * 1024;
+  g_assert_cmpuint(len, <, padded);
+  g_autofree guchar *data = g_malloc0(padded);
+  memcpy(data, contents, len);
+  g_assert_true(g_file_set_contents(path, (const char *)data, padded, NULL));
+  g_autoptr(GFile) file = g_file_new_for_path(path);
+  g_autoptr(GCancellable) cancel = g_cancellable_new();
+  g_autoptr(GError) error = NULL;
+  Loaded partial = {0};
+  StreamProbe probe = { .cancel = cancel };
+  stream_probe = &probe;
+  gboolean ok = load_with_loader(file, path, &partial, &error, cancel);
+  stream_probe = NULL;
+  g_assert_false(ok);
+  g_assert_true(g_cancellable_is_cancelled(cancel));
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  g_assert_cmpuint(probe.reads, ==, 1);
+  g_assert_cmpuint(probe.writes, ==, 0);
+  g_assert_cmpuint(probe.bytes, >, 0);
+  g_assert_cmpuint(probe.bytes, <=, 32768);
+  g_assert_null(partial.texture);
+  g_assert_null(partial.animation);
   g_assert_cmpint(g_unlink(path), ==, 0);
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
@@ -219,6 +286,7 @@ int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/viewer-load/tiff-late-cancel", test_tiff_late_cancel);
+  g_test_add_func("/viewer-load/tiff-stream-cancel", test_tiff_stream_cancel);
   g_test_add_func("/viewer-load/tiff-active", test_tiff_active);
   g_test_add_func("/viewer-load/cancelled-scale-rows", test_cancelled_scale_rows);
   g_test_add_func("/viewer-load/scale-active-and-cancelled", test_scale_active_and_cancelled);

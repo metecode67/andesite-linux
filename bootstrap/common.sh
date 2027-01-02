@@ -42,7 +42,7 @@ fetch() (
 	# fetches must not see or remove each other's partial downloads.
 	part=$(mktemp "$SOURCES/.$file.part.XXXXXX")
 	trap 'rm -f -- "$part"' EXIT
-	curl -fSL --retry 5 --retry-delay 5 -o "$part" "$url" || die "could not fetch $file"
+	curl -fSL --connect-timeout 30 --speed-limit 500 --speed-time 60 --retry 5 --retry-delay 5 -o "$part" "$url" || die "could not fetch $file"
 	printf '%s  %s\n' "$sum" "$part" | sha256sum --check --status ||
 		die "$file does not match its pinned sha256"
 	chmod 0644 "$part"

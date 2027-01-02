@@ -1,5 +1,10 @@
 #include "prefs.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <glib/gstdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static GKeyFile *file;
 static char *path;
@@ -97,6 +102,43 @@ static void cache_value(const char *key, int value, gboolean present)
   g_hash_table_replace(values, g_strdup(key), p);
 }
 
+#define PREFS_MAX_BYTES (64 << 10)
+
+/* Read the preference file through one bounded regular file, so a FIFO,
+ * device, symlink or huge file cannot block or exhaust the UI thread. */
+static gboolean read_prefs_file(const char *file_path, char **contents, gsize *length)
+{
+  int fd = g_open(file_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0);
+  if (fd < 0)
+    return FALSE;
+  GStatBuf st;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > PREFS_MAX_BYTES) {
+    close(fd);
+    return FALSE;
+  }
+  gsize size = (gsize)st.st_size, got = 0;
+  g_autofree char *bytes = g_malloc(size + 1);
+  while (got <= size) {
+    ssize_t n = read(fd, bytes + got, size + 1 - got);
+    if (n < 0) {
+      if (errno == EINTR)
+        continue;
+      close(fd);
+      return FALSE;
+    }
+    if (n == 0)
+      break;
+    got += (gsize)n;
+  }
+  close(fd);
+  if (got != size)
+    return FALSE;   /* shrank or grew while it was read */
+  bytes[got] = '\0';
+  *contents = g_steal_pointer(&bytes);
+  *length = got;
+  return TRUE;
+}
+
 static void load(void)
 {
   if (file)
@@ -104,7 +146,10 @@ static void load(void)
   file = g_key_file_new();
   values = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
   path = g_build_filename(g_get_user_config_dir(), "andesite", "files.ini", NULL);
-  g_key_file_load_from_file(file, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+  g_autofree char *data = NULL;
+  gsize length = 0;
+  if (read_prefs_file(path, &data, &length))
+    g_key_file_load_from_data(file, data, length, G_KEY_FILE_KEEP_COMMENTS, NULL);
   atexit(flush);
 }
 

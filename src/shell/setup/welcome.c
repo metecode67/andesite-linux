@@ -4,6 +4,21 @@
 
 static void try_it(GtkButton *b, GtkWindow *w) { gtk_window_destroy(w); }
 
+static gboolean focus_try_it(gpointer data)
+{
+	GtkWidget *button = data;
+	GtkRoot *root = gtk_widget_get_root(button);
+	if (root && GTK_IS_WINDOW(root) && gtk_widget_grab_focus(button))
+		gtk_window_set_focus_visible(GTK_WINDOW(root), TRUE);
+	return G_SOURCE_REMOVE;
+}
+
+static void mapped(GtkWindow *w, GtkWidget *button)
+{
+	/* Wait until the window is mapped and the card is focusable. */
+	g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, focus_try_it, g_object_ref(button), g_object_unref);
+}
+
 static void install(GtkButton *b, GtkWindow *w)
 {
 	if (andesite_launch("org.andesite.Installer.desktop", NULL))
@@ -55,8 +70,9 @@ static void activate(GApplication *app, gpointer data)
 	gtk_widget_add_css_class(l, "andesite-lead");
 	gtk_widget_set_halign(row, GTK_ALIGN_CENTER);
 	gtk_widget_set_margin_top(row, 26);
-	gtk_box_append(GTK_BOX(row), card("applications-graphics-symbolic", _("Try it"),
-					  _("Nothing on this computer is changed. Your work is gone after a restart."), G_CALLBACK(try_it), w));
+	GtkWidget *try_card = card("applications-graphics-symbolic", _("Try it"),
+				   _("Nothing on this computer is changed. Your work is gone after a restart."), G_CALLBACK(try_it), w);
+	gtk_box_append(GTK_BOX(row), try_card);
 	gtk_box_append(GTK_BOX(row), card("drive-harddisk-symbolic", _("Install"),
 					  _("A few questions, a few minutes. It needs no internet connection."), G_CALLBACK(install), w));
 	gtk_box_append(GTK_BOX(box), logo);
@@ -70,6 +86,8 @@ static void activate(GApplication *app, gpointer data)
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), bar);
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), toasts);
 	adw_application_window_set_content(ADW_APPLICATION_WINDOW(w), view);
+	gtk_window_set_default_widget(w, try_card);
+	g_signal_connect(w, "map", G_CALLBACK(mapped), try_card);
 	gtk_window_present(w);
 }
 

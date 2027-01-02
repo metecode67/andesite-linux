@@ -17,6 +17,169 @@ static void show_done(GObject *source, GAsyncResult *result, gpointer data)
         andesite_toast(widget, "%s", text);
 }
 
+static void fill_wifi(GtkWidget *group, GVariant *list);
+static void fill_devices(GtkWidget *group, GVariant *list);
+
+typedef struct {
+    GtkWidget *page, *wifi, *devices;
+    gboolean mapped, wifi_dirty, devices_dirty;
+    gboolean wifi_loading, devices_loading;
+    guint wifi_serial, devices_serial;
+    GCancellable *wifi_cancel, *devices_cancel;
+} NetworkPage;
+
+typedef struct {
+    GWeakRef page;
+    gboolean wifi;
+    guint serial;
+} NetworkLoad;
+
+static void network_state_free(gpointer data)
+{
+    NetworkPage *s = data;
+    if (s->wifi_cancel)
+        g_cancellable_cancel(s->wifi_cancel);
+    if (s->devices_cancel)
+        g_cancellable_cancel(s->devices_cancel);
+    g_clear_object(&s->wifi_cancel);
+    g_clear_object(&s->devices_cancel);
+    g_free(s);
+}
+
+static void on_network_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    NetworkLoad *load = data;
+    GtkWidget *page = g_weak_ref_get(&load->page);
+    gboolean wifi = load->wifi;
+    guint serial = load->serial;
+    g_weak_ref_clear(&load->page);
+    g_free(load);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!page)
+        return;
+    NetworkPage *s = g_object_get_data(G_OBJECT(page), "network-state");
+    if (!s || serial != (wifi ? s->wifi_serial : s->devices_serial)) {
+        g_object_unref(page);
+        return;
+    }
+    if (wifi)
+        s->wifi_loading = FALSE;
+    else
+        s->devices_loading = FALSE;
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        if (wifi)
+            s->wifi_dirty = TRUE;
+        else
+            s->devices_dirty = TRUE;
+        g_object_unref(page);
+        return;
+    }
+    if (!s->mapped) {
+        if (wifi)
+            s->wifi_dirty = TRUE;
+        else
+            s->devices_dirty = TRUE;
+        g_object_unref(page);
+        return;
+    }
+    if (reply) {
+        g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
+        if (wifi)
+            fill_wifi(s->wifi, list);
+        else
+            fill_devices(s->devices, list);
+    } else {
+        g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_array(G_VARIANT_TYPE_VARDICT, NULL, 0));
+        g_autofree char *text = andesite_error_text(error);
+        if (text)
+            g_message("%s", text);
+        if (wifi)
+            fill_wifi(s->wifi, none);
+        else
+            fill_devices(s->devices, none);
+    }
+    if (wifi)
+        g_clear_object(&s->wifi_cancel);
+    else
+        g_clear_object(&s->devices_cancel);
+    g_object_unref(page);
+}
+
+static void request_network_list(NetworkPage *s, gboolean wifi)
+{
+    GCancellable **cancel = wifi ? &s->wifi_cancel : &s->devices_cancel;
+    guint *serial = wifi ? &s->wifi_serial : &s->devices_serial;
+    gboolean *dirty = wifi ? &s->wifi_dirty : &s->devices_dirty;
+    gboolean *loading = wifi ? &s->wifi_loading : &s->devices_loading;
+    if (*cancel) {
+        g_cancellable_cancel(*cancel);
+        g_clear_object(cancel);
+    }
+    *serial += 1;
+    *cancel = g_cancellable_new();
+    *dirty = FALSE;
+    *loading = TRUE;
+    NetworkLoad *load = g_new0(NetworkLoad, 1);
+    g_weak_ref_init(&load->page, s->page);
+    load->wifi = wifi;
+    load->serial = *serial;
+    andesite_call("Network", wifi ? "ListWifi" : "ListDevices", NULL, NULL, *cancel, on_network_loaded, load);
+}
+
+static void cancel_network_load(GCancellable **cancel, guint *serial, gboolean *dirty, gboolean *loading)
+{
+    if (!*loading)
+        return;
+    *serial += 1;
+    g_cancellable_cancel(*cancel);
+    g_clear_object(cancel);
+    *loading = FALSE;
+    *dirty = TRUE;
+}
+
+static void on_network_map(GtkWidget *page, NetworkPage *s)
+{
+    (void)page;
+    s->mapped = TRUE;
+    if (s->wifi_dirty)
+        request_network_list(s, TRUE);
+    if (s->devices_dirty)
+        request_network_list(s, FALSE);
+}
+
+static void on_network_unmap(GtkWidget *page, NetworkPage *s)
+{
+    (void)page;
+    s->mapped = FALSE;
+    cancel_network_load(&s->wifi_cancel, &s->wifi_serial, &s->wifi_dirty, &s->wifi_loading);
+    cancel_network_load(&s->devices_cancel, &s->devices_serial, &s->devices_dirty, &s->devices_loading);
+}
+
+static void on_wifi_changed(GVariant *params, gpointer page)
+{
+    (void)params;
+    NetworkPage *s = g_object_get_data(G_OBJECT(page), "network-state");
+    if (!s)
+        return;
+    if (s->mapped)
+        request_network_list(s, TRUE);
+    else
+        s->wifi_dirty = TRUE;
+}
+
+static void on_devices_changed(GVariant *params, gpointer page)
+{
+    (void)params;
+    NetworkPage *s = g_object_get_data(G_OBJECT(page), "network-state");
+    if (!s)
+        return;
+    if (s->mapped)
+        request_network_list(s, FALSE);
+    else
+        s->devices_dirty = TRUE;
+}
+
 /* --- Wi-Fi ---------------------------------------------------------------- */
 
 static void on_password(GtkButton *ok, gpointer data)
@@ -95,8 +258,6 @@ static void fill_wifi(GtkWidget *group, GVariant *list)
         group_track(ADW_PREFERENCES_GROUP(group), row);
     }
 }
-
-static void reload_wifi(GVariant *params, gpointer group) { load_list(group, "Network", "ListWifi", fill_wifi); }
 
 static void on_scan(GtkButton *button, gpointer data)
 {
@@ -248,8 +409,6 @@ static void fill_devices(GtkWidget *group, GVariant *list)
     gtk_widget_set_visible(group, g_variant_n_children(list) > 0);
 }
 
-static void reload_devices(GVariant *params, gpointer group) { load_list(group, "Network", "ListDevices", fill_devices); }
-
 static void update_status(gpointer row)
 {
     g_autofree char *state = andesite_get_string("Network", "State", "offline"), *type = andesite_get_string("Network", "PrimaryType", ""), *ssid = andesite_get_string("Network", "Ssid", "");
@@ -280,11 +439,17 @@ GtkWidget *page_network_new(void)
     adw_preferences_group_set_header_suffix(wifi, scan);
     g_object_set_data(G_OBJECT(wifi), "switch-group", power);
     andesite_watch("Network", wifi, update_wifi, wifi);
-    andesite_on_signal("Network", "WifiChanged", wifi, reload_wifi, wifi);
-    reload_wifi(NULL, wifi);
 
     AdwPreferencesGroup *devices = group_new(page, "Adapters", NULL);
-    andesite_on_signal("Network", "DevicesChanged", devices, reload_devices, devices);
-    reload_devices(NULL, devices);
+    NetworkPage *s = g_new0(NetworkPage, 1);
+    s->page = GTK_WIDGET(page);
+    s->wifi = GTK_WIDGET(wifi);
+    s->devices = GTK_WIDGET(devices);
+    s->wifi_dirty = s->devices_dirty = TRUE;
+    g_object_set_data_full(G_OBJECT(page), "network-state", s, network_state_free);
+    g_signal_connect(page, "map", G_CALLBACK(on_network_map), s);
+    g_signal_connect(page, "unmap", G_CALLBACK(on_network_unmap), s);
+    andesite_on_signal("Network", "WifiChanged", page, on_wifi_changed, page);
+    andesite_on_signal("Network", "DevicesChanged", page, on_devices_changed, page);
     return GTK_WIDGET(page);
 }

@@ -72,6 +72,50 @@ class ReleaseGuard(unittest.TestCase):
         return dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"],
                     REAL_TOOL=shutil.which(name), TMPDIR=str(tmp))
 
+    def test_duplicate_package_errors_are_preserved(self):
+        self.recipe("app", source="src/app", extra="subpackages=(shared)")
+        self.recipe("config", source="src/config", extra="subpackages=(shared)")
+        self.commit()
+        output = self.guard(status=1)
+        self.assertIn("duplicate package shared in ", output)
+
+    def test_recipe_errors_follow_sorted_name_order(self):
+        self.write("packages/a-bad/recipe.sh", "name=a-bad\nversion=bad-version\nrelease=1\n")
+        self.write("packages/z-bad/recipe.sh", "name=z-bad\nversion=bad-version\nrelease=1\n")
+        self.commit()
+        output = self.guard(status=1)
+        self.assertIn("error: a-bad: bad version bad-version-1", output)
+        self.assertNotIn("z-bad: bad version", output)
+
+    def test_snapshot_reads_recipes_in_parallel(self):
+        probe = self.root / "probe"
+        lib = self.root / "tools/lib/andesite.py"
+        lib.write_text(lib.read_text() + r'''
+
+if os.environ.get("TEST_RECIPE_CONCURRENCY"):
+    import threading, time
+    _BaseRecipe = Recipe
+    class Recipe(_BaseRecipe):
+        _lock = threading.Lock()
+        _active = 0
+        _max = 0
+        def __init__(self, name):
+            with Recipe._lock:
+                Recipe._active += 1
+                Recipe._max = max(Recipe._max, Recipe._active)
+            try:
+                time.sleep(0.08)
+                super().__init__(name)
+            finally:
+                with Recipe._lock:
+                    Recipe._active -= 1
+                    with open(os.environ["TEST_RECIPE_CONCURRENCY"], "w") as f:
+                        f.write(str(Recipe._max))
+''')
+        env = dict(os.environ, TEST_RECIPE_CONCURRENCY=str(probe))
+        self.guard(env=env)
+        self.assertGreaterEqual(int(probe.read_text()), 2)
+
     def test_snapshots_use_one_tree_and_no_staged_archive(self):
         env = self.wrap_tool("tar", """
             test -z "$(find "$TMPDIR" -type f -print -quit)" || exit 22

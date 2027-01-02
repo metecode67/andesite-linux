@@ -287,12 +287,18 @@ static void test_keys_linux_function_sequences(void)
 	}
 }
 
+static void run_command(int fd, const char *line)
+{
+	char b[512];
+	snprintf(b, sizeof b, "%s", line);
+	command(fd, b);
+}
+
 static ssize_t simple_command(const char *line, char *reply, size_t size)
 {
 	int c[2];
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, c) == 0);
-	assert(write(c[1], line, strlen(line)) == (ssize_t)strlen(line));
-	command(c[0]); /* closes c[0] */
+	run_command(c[0], line); /* closes c[0] */
 	ssize_t n = read_all(c[1], reply, size);
 	close(c[1]);
 	return n;
@@ -330,8 +336,7 @@ static void test_commands(void)
 	tty = tin[0];
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, c) == 0);
 	const char *request = "password Unlock the disk\n";
-	assert(write(c[1], request, strlen(request)) == (ssize_t)strlen(request));
-	command(c[0]);
+	run_command(c[0], request);
 	assert(asker == c[0]);
 	assert(strcmp(prompt, "Unlock the disk") == 0);
 	assert(!wrong_answer);
@@ -347,8 +352,7 @@ static void test_commands(void)
 	tty = tin[0];
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, c) == 0);
 	const char *retry = "retry\n";
-	assert(write(c[1], retry, strlen(retry)) == (ssize_t)strlen(retry));
-	command(c[0]);
+	run_command(c[0], retry);
 	assert(asker == c[0]);
 	assert(strcmp(prompt, "Passphrase") == 0);
 	assert(wrong_answer);
@@ -482,12 +486,11 @@ static void test_quit_command(const char *line)
 	reset_globals();
 	hidden = true; /* keep tty operations away from the test terminal */
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, c) == 0);
-	assert(write(c[1], line, strlen(line)) == (ssize_t)strlen(line));
 	p = fork();
 	assert(p >= 0);
 	if (p == 0) {
 		close(c[1]);
-		command(c[0]);
+		run_command(c[0], line);
 		_exit(1); /* quit and retain do not return */
 	}
 	close(c[0]);

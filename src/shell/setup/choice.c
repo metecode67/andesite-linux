@@ -7,6 +7,7 @@ typedef struct {
 	ChosenFunc chosen;
 	const char *const *titles, *const *details;
 	GtkCustomFilter *filter;
+	GListStore *store;
 	GtkSingleSelection *sel;
 	GtkWidget *view, *search;
 	char **terms;
@@ -126,6 +127,7 @@ GtkWidget *choice_list(Flow *flow, const char *const *titles, const char *const 
 	Choice *c = g_new0(Choice, 1);
 	c->flow = flow, c->chosen = chosen, c->titles = titles, c->details = details;
 	GListStore *store = g_list_store_new(G_TYPE_OBJECT);
+	c->store = store;
 	for (guint i = 0; titles[i]; i++) {
 		g_autoptr(GObject) o = g_object_new(G_TYPE_OBJECT, NULL);
 		g_object_set_data(o, "index", GUINT_TO_POINTER(i));
@@ -168,19 +170,40 @@ static gboolean scroll_later(gpointer data)
 	return G_SOURCE_REMOVE;
 }
 
-void choice_list_select(GtkWidget *box, guint index)
+static gboolean filtered_position(Choice *c, guint index, guint *pos)
 {
-	Choice *c = g_object_get_data(G_OBJECT(box), "choice");
 	guint n = g_list_model_get_n_items(G_LIST_MODEL(c->sel));
 	for (guint i = 0; i < n; i++) {
 		g_autoptr(GObject) o = g_list_model_get_item(G_LIST_MODEL(c->sel), i);
 		if (GPOINTER_TO_UINT(g_object_get_data(o, "index")) == index) {
-			c->quiet = TRUE;
-			gtk_single_selection_set_selected(c->sel, i);
+			*pos = i;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+void choice_list_select(GtkWidget *box, guint index)
+{
+	Choice *c = g_object_get_data(G_OBJECT(box), "choice");
+	if (index >= g_list_model_get_n_items(G_LIST_MODEL(c->store)))
+		return;
+	guint pos = GTK_INVALID_LIST_POSITION;
+	c->quiet = TRUE;
+	if (!filtered_position(c, index, &pos)) {
+		/* The search hides the requested item: clear the filter so the
+		 * selection and the visible list agree on the full index. */
+		g_clear_pointer(&c->terms, g_strfreev);
+		if (c->search)
+			gtk_editable_set_text(GTK_EDITABLE(c->search), "");
+		gtk_filter_changed(GTK_FILTER(c->filter), GTK_FILTER_CHANGE_DIFFERENT);
+		if (!filtered_position(c, index, &pos)) {
 			c->quiet = FALSE;
-			g_clear_handle_id(&c->scroll_id, g_source_remove);
-			c->scroll_id = g_timeout_add(60, scroll_later, c);
 			return;
 		}
 	}
+	gtk_single_selection_set_selected(c->sel, pos);
+	c->quiet = FALSE;
+	g_clear_handle_id(&c->scroll_id, g_source_remove);
+	c->scroll_id = g_timeout_add(60, scroll_later, c);
 }

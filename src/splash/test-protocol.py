@@ -11,6 +11,7 @@ import pty
 import select
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -155,6 +156,19 @@ def run(binary, run_dir, dev_dir, master, slave):
     assert t.socket.stat().st_ino == inode
     t.command("message", "still alive")
     t.expect_pty("still alive")
+
+    # A client that connects and sends nothing must not delay other commands.
+    idle = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    idle.connect(str(t.socket))
+    time.sleep(0.05)  # let the daemon accept the idle socket
+    try:
+        started = time.monotonic()
+        t.command("message", "after idle client")
+        elapsed = time.monotonic() - started
+    finally:
+        idle.close()
+    assert elapsed < 0.5, f"message waited {elapsed:.2f}s behind an idle connection"
+    t.expect_pty("after idle client")
 
     # Messages go to tty1 in text mode; control characters cannot inject lines.
     t.command("message", "one\ntwo\tthree")

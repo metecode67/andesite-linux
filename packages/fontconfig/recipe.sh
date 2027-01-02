@@ -1,11 +1,11 @@
 name=fontconfig
-version=2.18.4
-release=2
+version=2.19.0
+release=3
 summary="Font configuration and matching"
 url="https://www.freedesktop.org/wiki/Software/fontconfig/"
 license="MIT"
 sources=("https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/$version/fontconfig-$version.tar.gz")
-sha256=("content:872677825132d030e99e8e2e8aaae22dcf3aac3a67e76f446b6cf0d272fdf218")
+sha256=("content:f804b3479d7f7beb4e77056193e2b7f24f3e7d3e57d66ca3569afad8feee02f6")
 # The desktop already has Inter. Headless renderers need one proportional face too.
 depends=(freetype expat font-inter)
 conffiles=(/etc/fonts/fonts.conf /etc/fonts/conf.d/README)
