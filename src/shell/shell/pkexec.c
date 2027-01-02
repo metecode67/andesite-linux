@@ -43,7 +43,10 @@ static const char *x_server(void)
         return "";
     xcb_generic_error_t *error = xcb_connection_has_error(x) ? NULL
         : xcb_request_check(x, xcb_change_hosts_checked(x, XCB_HOST_MODE_INSERT, XCB_FAMILY_SERVER_INTERPRETED, sizeof who - 1, (const uint8_t *)who));
-    gboolean ok = !xcb_connection_has_error(x) && !error;
+    int broken = xcb_connection_has_error(x);
+    gboolean ok = !broken && !error;
+    if (!ok)
+        fprintf(stderr, "pkexec: X11 programs cannot be shown (connection %d, error %d)\n", broken, error ? error->error_code : 0);
     free(error);
     return ok ? name : "";
 }
