@@ -165,15 +165,19 @@ esac
 
         self.wait_for(lambda: self.pidfile.exists() and self.calls_now(), message="slow wpctl to start")
         slow_pid = int(self.pidfile.read_text())
+        after = len(status.frames)
         status.write_click("volume", 4)
         self.wait_for(lambda: self.clicks.exists() and self.clicks.read_text().strip() == "up",
                       timeout=0.5, message="click while wpctl is stuck")
         self.assertEqual(self.calls_now(), ["get-volume @DEFAULT_AUDIO_SINK@"])
 
         # The hung query is bounded, killed and not retried without a request.
+        # Wait for the frame drawn after the timeout instead of a fixed sleep:
+        # that proves the status process kept serving requests without retrying.
         self.wait_for(lambda: not Path(f"/proc/{slow_pid}").exists(), timeout=1.0,
                       message="hung wpctl to be killed")
-        time.sleep(0.2)
+        frame = status.wait_frame(timeout=1.5, after=after)
+        self.assertIn("clock", {block["name"] for block in frame})
         self.assertEqual(self.calls_now(), ["get-volume @DEFAULT_AUDIO_SINK@"])
 
     def test_volume_arrives_asynchronously_and_refreshes_only_on_signal(self):
@@ -201,7 +205,10 @@ esac
         self.assertEqual(self.calls_now(), ["get-volume @DEFAULT_AUDIO_SINK@"] * 3)
 
         # Clock redraws happen every second in this test build, but wpctl is not spawned again.
-        time.sleep(1.5)
+        # Observe the new frame so a missing redraw or an exited status cannot pass.
+        after = len(status.frames)
+        frame = status.wait_frame(lambda block_frame: blocks(block_frame, "clock"), timeout=1.5, after=after)
+        self.assertEqual(len(blocks(frame, "clock")), 1)
         self.assertEqual(self.calls_now(), ["get-volume @DEFAULT_AUDIO_SINK@"] * 3)
 
 

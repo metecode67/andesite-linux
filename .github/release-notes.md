@@ -11,7 +11,7 @@ Andesite is a Linux distribution compiled from upstream source, with a desktop, 
 | `SHA256SUMS` | To check that a download is complete |
 | `andesite-…-sources-….tar`, `andesite-…-sources.txt` | The source code of the software in it |
 
-It needs a 64-bit PC with BIOS or UEFI and 2 GB of memory. Write the ISO to a USB stick with balenaEtcher, or Rufus in DD mode, and start the computer from it. Turn Secure Boot off. More in the [installation guide](https://github.com/metecode67/andesite-linux/blob/main/docs/installation.md).
+It needs a 64-bit PC with BIOS or UEFI and 1 GB of memory for text mode or 2 GB for the desktop. Write the ISO to a USB stick with balenaEtcher, or Rufus in DD mode, and start the computer from it. Turn Secure Boot off. More in the [installation guide](https://github.com/metecode67/andesite-linux/blob/main/docs/installation.md).
 
 ## Tested automatically in virtual machines before publishing
 

@@ -23,6 +23,7 @@ static GThread *ui;
 static GMutex lock;
 static GCond go;
 static gboolean pause_writer, refuse_thread;
+static gint fail_next;
 
 GThread *__real_g_thread_try_new(const gchar *, GThreadFunc, gpointer, GError **);
 GThread *__wrap_g_thread_try_new(const gchar *name, GThreadFunc fn, gpointer arg, GError **error)
@@ -49,6 +50,8 @@ gboolean __real_g_file_set_contents(const gchar *, const gchar *, gssize, GError
 gboolean __wrap_g_file_set_contents(const gchar *path, const gchar *s, gssize len, GError **error)
 {
     before_write();
+    if (g_atomic_int_compare_and_exchange(&fail_next, 1, 0))
+        return FALSE;
     gboolean ok = __real_g_file_set_contents(path, s, len, error);
     g_atomic_int_inc(&completed);
     return ok;
@@ -60,6 +63,8 @@ gboolean __real_g_key_file_save_to_file(GKeyFile *, const gchar *, GError **);
 gboolean __wrap_g_key_file_save_to_file(GKeyFile *file, const gchar *path, GError **error)
 {
     before_write();
+    if (g_atomic_int_compare_and_exchange(&fail_next, 1, 0))
+        return FALSE;
     gboolean ok = __real_g_key_file_save_to_file(file, path, error);
     g_atomic_int_inc(&completed);
     return ok;
@@ -143,6 +148,52 @@ int main(int argc, char **argv)
         prefs_set_int("sort", 3);
         await_count(&completed, 1);
         g_assert_cmpint(g_rmdir(path), ==, 0);
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "retry-live")) {
+        g_autofree char *path = g_build_filename(g_get_user_config_dir(), "andesite", "files.ini", NULL);
+        g_autofree char *dir = g_path_get_dirname(path);
+        g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
+        g_assert_true(__real_g_file_set_contents(path, "[Files]\nsort=1\n# keep this comment\n", -1, NULL));
+        g_assert_cmpint(prefs_int("sort", -1), ==, 1);
+        g_atomic_int_set(&started, 0);
+        g_atomic_int_set(&completed, 0);
+
+        /* The first background write fails; the old file must stay as it was. */
+        g_atomic_int_set(&fail_next, 1);
+        prefs_set_int("sort", 3);
+        await_count(&started, 1);
+        pump(20); /* Let the worker record the failure and stop writing. */
+        g_assert_cmpint(g_atomic_int_get(&completed), ==, 0);
+        g_autofree char *text = NULL;
+        g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+        g_assert_nonnull(strstr(text, "sort=1"));
+        g_assert_nonnull(strstr(text, "# keep this comment"));
+
+        /* Once the failure is known, setting the same value again retries. */
+        prefs_set_int("sort", 3);
+        await_count(&completed, 1);
+        pump(20); /* Let the worker clear the failure flag. */
+        g_assert_cmpint(g_atomic_int_get(&on_main), ==, 0);
+        g_clear_pointer(&text, g_free);
+        g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+        g_assert_nonnull(strstr(text, "sort=3"));
+        g_assert_nonnull(strstr(text, "# keep this comment"));
+
+        /* After a successful retry the same value is not written again. */
+        g_atomic_int_set(&started, 0);
+        prefs_set_int("sort", 3);
+        pump(120);
+        g_assert_cmpint(g_atomic_int_get(&started), ==, 0);
+
+        /* A later change still saves normally. */
+        prefs_set_int("descending", 1);
+        await_count(&completed, 2);
+        g_clear_pointer(&text, g_free);
+        g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+        g_assert_nonnull(strstr(text, "sort=3"));
+        g_assert_nonnull(strstr(text, "descending=1"));
+        g_assert_nonnull(strstr(text, "# keep this comment"));
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "exit") == 0) {
@@ -236,6 +287,11 @@ class FilesPreferences(unittest.TestCase):
             saved = root / "config/andesite/files.ini"
             self.assertTrue(saved.is_file(), "closing Files lost a failed preference write")
             self.assertIn("sort=3", saved.read_text())
+
+    def test_failed_background_save_retries_on_next_setter(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.run_prefs(root, "retry-live")
 
     def test_thread_unavailable_keeps_pending_data_for_shutdown(self):
         with tempfile.TemporaryDirectory() as d:
