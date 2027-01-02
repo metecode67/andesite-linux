@@ -103,6 +103,7 @@ class FilesDesktop(unittest.TestCase):
 
     def test_desktop_actions_match_declared_names_and_exec(self):
         desktop = configparser.ConfigParser(interpolation=None, strict=True)
+        desktop.optionxform = str  # desktop-entry keys are case-sensitive
         desktop.read(DESKTOP, encoding="utf-8")
         entry = desktop["Desktop Entry"]
         binary = "andesite-files"
@@ -113,11 +114,14 @@ class FilesDesktop(unittest.TestCase):
 
         actions = [name for name in entry["Actions"].strip(";").split(";") if name]
         self.assertEqual(set(actions), {"home", "trash"})
+        self.assertEqual(len(actions), len(set(actions)), "duplicate desktop action identifier")
         sections = {section for section in desktop.sections() if section.startswith("Desktop Action ")}
         self.assertEqual(sections, {f"Desktop Action {name}" for name in actions})
 
         for name in actions:
             action = desktop[f"Desktop Action {name}"]
+            self.assertIn("Name", action)
+            self.assertIn("Exec", action)
             self.assertTrue(action["Name"].strip())
             argv = shlex.split(action["Exec"])
             self.assertEqual(argv[0], binary)
