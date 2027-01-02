@@ -166,6 +166,15 @@ def generate():
             for file, data in results(f"locale/{name}.utf8"):
                 keep(target / file, data)
         now |= {str(f) for f in target.rglob("*") if f.is_file()}
+    # GHC does not look at its packages' files without a list of them
+    ghc, packages = Path("/usr/bin/ghc-pkg"), Path("/usr/lib/ghc/lib/package.conf.d")
+    if os.access(ghc, os.X_OK) and any(packages.glob("*.conf")):
+        (WORK / "ghc").is_dir() and not (WORK / "ghc").is_symlink() and shutil.rmtree(WORK / "ghc")
+        without_rights(["/usr/bin/sh", "-c", 'mkdir ghc && cp "$1"/*.conf ghc/ && ghc-pkg recache --package-db=ghc', "sh", str(packages)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for file, data in results("ghc"):
+            if file == "package.cache":
+                keep(packages / file, data)
     sys.path.insert(0, str(HERE))
     import tex
     made = WORK / "tex"

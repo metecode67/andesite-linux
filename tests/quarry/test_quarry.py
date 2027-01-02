@@ -348,6 +348,37 @@ class Basics(Base):
         self.q("remove", "--autoremove", "app")
         self.assertEqual(set(self.installed()), {"other", "shared", "old"})
 
+    def test_remove_one_of_two_that_need_each_other(self):
+        """As a program and its data do, when the menu entry is with the data."""
+        self.pkg("leaf")
+        self.pkg("data", depend="program")
+        self.pkg("program", depend=["data", "leaf"])
+        self.pkg("user", depend="program")
+        self.install("data")
+        self.assertIn("program needs data", self.q("remove", "data", ok=False))
+        self.q("remove", "--autoremove", "data")
+        self.assertEqual(self.installed(), {})
+        for keep in ("asked for", "needed", "an older orphan"):
+            with self.subTest(keep):
+                self.install("data", *({"asked for": ["program"]}.get(keep, ["user"])))
+                if keep == "an older orphan":
+                    self.q("mark", "dependency", "user")
+                self.assertIn("program needs data", self.q("remove", "--autoremove", "data", ok=False))
+                self.assertIn("leaf", self.installed())
+                self.q("remove", "--cascade", "--autoremove", "data")
+                self.assertEqual(self.installed(), {})
+
+    def test_older_orphan_keeps_what_it_needs(self):
+        self.pkg("leaf")
+        self.pkg("app", depend="leaf")
+        self.pkg("old", depend="leaf")
+        self.install("app", "old")
+        self.q("mark", "dependency", "old")
+        self.q("remove", "--autoremove", "app")
+        self.assertEqual(set(self.installed()), {"old", "leaf"})
+        self.q("autoremove")
+        self.assertEqual(self.installed(), {})
+
     def test_dependency_cycle_and_missing(self):
         self.pkg("a", depend="b")
         self.pkg("b", depend="a")

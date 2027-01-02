@@ -75,7 +75,12 @@ def main():
     try:
         if name in NATIVE:
             raise Unavailable(f"Andesite has its own {name}")
-        chosen, _, _ = resolve(With(cat, files), [name], title)
+        try:
+            chosen = {name: r} if small else resolve(With(cat, files), [name], title)[0]
+        except Unavailable as e:
+            if not e.wide or cat.has_i386():
+                raise
+            chosen = {name: r}  # it names a 32-bit one
         new = []
         for c in chosen.values():
             if c["name"] in files:
