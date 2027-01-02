@@ -33,7 +33,7 @@ APPIMAGE = r"""#!/bin/sh
 # Sail is a 64-bit program, and Oars a 32-bit one
 shift
 name=Sail id=sail bits=
-case "$2" in *[Oo]ars*) name=Oars id=oars bits=32 ;; esac
+case "$*" in *[Oo]ars*) name=Oars id=oars bits=32 ;; esac
 case "$1" in
 list) for x in Sail Oars; do
 	l=$(echo $x | tr SO so)
@@ -107,7 +107,7 @@ def driver(result):
         assert (state / "runtime32").exists()
         assert (state / "adds").read_text() == "sail\noars\n"
         software("--installed")
-        see("Sail")
+        see("Sail", "Oars", "Apps")
         outcome = "ok"
     except (AssertionError, StopIteration) as e:
         outcome = f"{type(e).__name__}: {e}; after {steps}"
