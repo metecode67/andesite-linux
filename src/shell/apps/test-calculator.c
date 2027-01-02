@@ -104,9 +104,20 @@ static void test_preview_does_not_block_main_loop(void)
   set_text(c, "2+3");
   update(c);
   settle_preview(c, "5");
+  /* The previous valid result must not be copied during a newer edit. */
+  set_text(c, "4+6");
+  update(c);
+  g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(c->result)), ==, "");
+  g_assert_false(gtk_editable_get_selection_bounds(GTK_EDITABLE(c->entry), NULL, NULL));
+  g_assert_false(on_key(NULL, GDK_KEY_c, 0, GDK_CONTROL_MASK, c));
+  settle_preview(c, "10");
+  g_assert_true(on_key(NULL, GDK_KEY_c, 0, GDK_CONTROL_MASK, c));
   set_text(c, "2+");
   update(c);
+  g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(c->result)), ==, "");
+  g_assert_false(on_key(NULL, GDK_KEY_c, 0, GDK_CONTROL_MASK, c));
   settle_preview(c, "");
+  g_assert_false(on_key(NULL, GDK_KEY_c, 0, GDK_CONTROL_MASK, c));
 
   /* A long preview is parsed off the main thread; update returns with the
    * preview pending and other main-context work runs meanwhile. */
@@ -145,6 +156,8 @@ static void test_preview_does_not_block_main_loop(void)
   g_assert_cmpstr(entry_text(c), ==, "10");
   g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(c->result)), ==, "10");
   g_assert_true(c->fresh);
+  /* The answer from "=" is current even if a cancelled worker is unwinding. */
+  g_assert_true(on_key(NULL, GDK_KEY_c, 0, GDK_CONTROL_MASK, c));
   settle_preview_without(c, "10", long_shown);
   g_assert_true(c->fresh);
 
