@@ -250,7 +250,8 @@ what was there twice was the same in both: icons, MIME types, translations.
 line. On Debian 13 (1 January 2027) 242 did, and building a program with Debian's compiler works
 since then. The others:
 
-* BleachBit and GParted start through `pkexec`, which Andesite does not have.
+* GParted needs the administrator. Andesite starts it since 2 January, after a password ([shell.md](shell.md#programs-that-need-the-administrator)).
+* BleachBit's second menu entry wants to run as root too, and came first.
 * SuperTux looks for its files in the wrong place, and Yakuake crashes without Plasma.
 * Flameshot only has an icon in the tray, which the taskbar does not show.
 * GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
@@ -289,7 +290,8 @@ They are not paired application startup measurements against native Debian:
   script; names, provides and replacements outside `debian-…`; files that are setuid, setgid or
   writable for others; libraries in `/usr/lib` itself; and every place that the system starts
   something from: services, D-Bus and polkit files, udev rules, kernel modules, PAM, profile
-  scripts, cron, quarry's own files and more.
+  scripts, cron, what Andesite's Python loads by itself, quarry's own files and more. A link that
+  leads from an open place to one of these does not help.
 * Files of an Andesite package are never replaced. Where one of these packages has the same file,
   quarry keeps Andesite's in place, whichever of the two was installed first.
 * A `.deb` file or an AppImage that somebody downloaded has no signature that could be checked.
@@ -305,8 +307,8 @@ programs, as everywhere, but not those of Wayland programs.
 
 ## What does not work
 
-* **Programs that change the system as root** through `pkexec`, such as GParted and BleachBit's second
-  entry: Andesite has no polkit.
+* **Programs that change the system as root** through `pkexec`: only those in the list of `andesited`, which has
+  GParted ([shell.md](shell.md#programs-that-need-the-administrator)). BleachBit works for the user's own files.
 * **Services.** systemd units are left out. A package that is a server (`postgresql`, `docker.io`)
   installs its programs, and nothing starts them. Andesite's own packages have dinit services.
 * **Programs that need setuid** or file capabilities, unless Andesite has the tool itself.

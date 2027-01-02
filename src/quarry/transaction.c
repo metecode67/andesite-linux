@@ -780,6 +780,8 @@ static void replace_installed(pkg *p)
 static void install_one(pkg *p)
 {
 	pkg *old = db_find(p->name);
+	if (p->foreign)
+		foreign_check_links(p);
 	remove_tree_at(state_fd, "journal");
 	if (mkdirat(state_fd, "journal", 0755))
 		die("/" STATE_DIR "/journal: %s", strerror(errno));
