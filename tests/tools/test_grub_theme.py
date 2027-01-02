@@ -30,18 +30,24 @@ class GrubThemePixmaps(unittest.TestCase):
         self.assertIn("usage:", result.stderr.lower())
         self.assertNotIn("IndexError", result.stderr)
 
-    def fake_pillow(self, root):
+    def fake_pillow(self, root, fail_after=None):
         fake = root / "fake/PIL"
-        fake.mkdir(parents=True)
+        fake.mkdir(parents=True, exist_ok=True)
         (fake / "__init__.py").write_text("")
         (fake / "Image.py").write_text(
             "LANCZOS = 1\n"
+            f"FAIL_AFTER = {fail_after!r}\n"
+            "_saves = 0\n"
             "class _Image:\n"
             "    def resize(self, size, resample):\n"
             "        return self\n"
             "    def crop(self, box):\n"
             "        return self\n"
             "    def save(self, path):\n"
+            "        global _saves\n"
+            "        _saves += 1\n"
+            "        if FAIL_AFTER is not None and _saves >= FAIL_AFTER:\n"
+            "            raise OSError('disk full')\n"
             "        with open(path, 'w') as out:\n"
             "            out.write('pixmap')\n"
             "def new(mode, size):\n"
@@ -61,9 +67,40 @@ class GrubThemePixmaps(unittest.TestCase):
             env = self.fake_pillow(root)
             result = self.run_script(str(out), env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for name in ("menu_c.png", "menu_nw.png", "select_c.png", "select_se.png",
-                         "term_c.png", "term_sw.png"):
+            slices = ("n", "s", "w", "e", "c", "nw", "ne", "sw", "se")
+            names = [f"{box}_{part}.png" for box in ("menu", "select", "term") for part in slices]
+            self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(names))
+            for name in names:
                 self.assertEqual((out / name).read_text(), "pixmap")
+
+    def test_write_failure_leaves_existing_output_untouched(self):
+        with tempfile.TemporaryDirectory(prefix="andesite-grub-theme.") as tmp:
+            root = Path(tmp)
+            out = root / "theme"
+            out.mkdir()
+            old_slice = out / "menu_c.png"
+            old_slice.write_text("old slice")
+            sentinel = out / "keep.txt"
+            sentinel.write_text("keep")
+            result = self.run_script(str(out), env=self.fake_pillow(root, fail_after=5))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("cannot write theme pixmaps", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(old_slice.read_text(), "old slice")
+            self.assertEqual(sentinel.read_text(), "keep")
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ["keep.txt", "menu_c.png"])
+            self.assertFalse(any(p.name.startswith(".theme.") for p in root.iterdir()))
+
+    def test_failure_before_first_write_creates_no_target(self):
+        with tempfile.TemporaryDirectory(prefix="andesite-grub-theme.") as tmp:
+            root = Path(tmp)
+            out = root / "theme"
+            result = self.run_script(str(out), env=self.fake_pillow(root, fail_after=1))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("cannot write theme pixmaps", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertFalse(out.exists())
+            self.assertFalse(any(p.name.startswith(".theme.") for p in root.iterdir()))
 
     def test_existing_file_output_is_rejected_cleanly(self):
         with tempfile.TemporaryDirectory(prefix="andesite-grub-theme.") as tmp:
