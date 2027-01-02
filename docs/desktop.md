@@ -223,6 +223,25 @@ for its own EGL test contexts, not the compositor's renderer. Programs that use
 Vulkan pull in `vulkan-loader` and with it `mesa-vulkan`
 (Intel, AMD, virtual cards and the processor; there is no Vulkan for NVIDIA).
 
+### Video
+
+The graphics card decodes H.264, HEVC, VP9 and the other formats it knows, through
+VA-API. That leaves the processor free, which decides on a small laptop whether
+a video plays smoothly. Web pages use it (GStreamer's `va` elements), and so does mpv:
+`/etc/mpv/mpv.conf` sets `hwdec=auto-safe`, and your own `~/.config/mpv/mpv.conf`
+overrides it. What the card cannot decode, the processor does, and with most of NVIDIA's
+cards that is everything.
+
+| Graphics card | Package with the driver |
+|---------------|-------------------------|
+| Intel since 2014 (Broadwell and later) | `intel-media-driver` |
+| Intel from 2010 to 2014 | `intel-vaapi-driver` |
+| AMD | `mesa` |
+
+The live system has both Intel drivers, and the installer puts them on a computer
+with Intel graphics. On a system installed before that was so, or after changing
+the graphics card: `doas quarry install intel-media-driver intel-vaapi-driver`.
+
 ### Checking graphics performance
 
 A working picture alone does not tell whether a GPU is doing the drawing. From

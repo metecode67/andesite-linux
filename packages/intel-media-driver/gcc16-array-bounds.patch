@@ -1,0 +1,21 @@
+GCC 16.2's libstdc++ emits -Warray-bounds for an ordinary standard map
+initializer in media_ddi_encode_hevc.cpp when Intel's -fcheck-new is on.
+A standalone copy of the initializer reproduces the warning, and the
+lookup test succeeds when the warning remains nonfatal. Do not disable
+the warning, alter code generation, or relax warnings in any other file.
+This Andesite-authored patch modifies an MIT-licensed upstream CMake file.
+
+--- a/media_driver/media_top_cmake.cmake
++++ b/media_driver/media_top_cmake.cmake
+@@ -623,3 +623,11 @@
++# GCC 16.2 diagnoses a null array subscript inside libstdc++ for this
++# standard map initializer when the existing -fcheck-new is enabled.
++# Preserve the diagnostic and all other fatal warnings.
++if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "16.2.0")
++    set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/linux/common/codec/ddi/media_ddi_encode_hevc.cpp"
++        APPEND PROPERTY COMPILE_OPTIONS "-Wno-error=array-bounds")
++endif()
++
+ option(MEDIA_BUILD_FATAL_WARNINGS "Turn compiler warnings into fatal errors" ON)
+ if(MEDIA_BUILD_FATAL_WARNINGS)
+     set_target_properties(${LIB_NAME}_COMMON PROPERTIES COMPILE_FLAGS "-Werror")

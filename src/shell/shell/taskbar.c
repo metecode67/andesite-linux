@@ -757,6 +757,7 @@ static void taskbar_fill(Bar *bar)
     gtk_widget_add_css_class(corner, "corner");
     gtk_widget_set_tooltip_text(corner, "Show desktop");
     g_signal_connect(corner, "clicked", G_CALLBACK(on_corner), bar);
+    gtk_box_append(GTK_BOX(end), tray_new(20));
     gtk_box_append(GTK_BOX(end), status_new(bar->monitor, FALSE));
     gtk_box_append(GTK_BOX(end), corner);
     gtk_center_box_set_end_widget(GTK_CENTER_BOX(bar->box), end);

@@ -334,6 +334,7 @@ int main(int argc, char **argv)
 	users_init();
 	packages_init();
 	storage_init();
+	programs_init();
 
 	ifaces = g_ptr_array_new();
 	g_ptr_array_add(ifaces, asd_system1_auth_interface_info());
@@ -347,6 +348,7 @@ int main(int argc, char **argv)
 	g_ptr_array_add(ifaces, asd_system1_packages_interface_info());
 	g_ptr_array_add(ifaces, asd_system1_services_interface_info());
 	g_ptr_array_add(ifaces, asd_system1_storage_interface_info());
+	g_ptr_array_add(ifaces, asd_system1_programs_interface_info());
 	static const GDBusInterfaceVTable vtable = { on_call, on_get, NULL, { 0 } };
 	for (guint i = 0; i < ifaces->len; i++) {
 		GDBusInterfaceInfo *info = g_ptr_array_index(ifaces, i);

@@ -1,6 +1,6 @@
 name=libxml2
 version=2.15.4
-release=2
+release=3
 summary="XML parser and toolkit"
 url="https://gitlab.gnome.org/GNOME/libxml2"
 license="MIT"

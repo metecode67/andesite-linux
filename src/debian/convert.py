@@ -21,7 +21,8 @@ from versions import for_quarry
 LIBS, LIBS32 = "usr/lib/x86_64-linux-gnu", "usr/lib/i386-linux-gnu"
 PLACES = ("usr/", "etc/", "opt/")
 MERGED = (("bin/", "usr/bin/"), ("sbin/", "usr/bin/"), ("lib/", "usr/lib/"), ("lib64/", "usr/lib/"),
-          ("usr/sbin/", "usr/bin/"), ("usr/games/", "usr/bin/"), ("usr/lib64/", "usr/lib/"), ("var/lib/tex-common/", "usr/share/tex-common/parts/"))
+          ("usr/sbin/", "usr/bin/"), ("usr/games/", "usr/bin/"), ("usr/lib64/", "usr/lib/"), ("var/lib/tex-common/", "usr/share/tex-common/parts/"),
+          ("var/lib/ghc/", "usr/lib/ghc/lib/"))
 # The same places as in foreign.c, and a few that are of no use here. tests/debian compares the two.
 DROP = re.compile(r"""(
     etc/(andesite|apparmor|apt|audit|bash|binfmt\.d|cron|crypttab|dbus-1|default|dinit\.d|doas|dpkg|environment|fstab|group|gshadow|host|init|iwd|ld|
@@ -102,8 +103,8 @@ def links(script):
     return made, copies
 
 
-def application(name, text):
-    """A line for Software, as tools/lib/andesite.py makes it for Andesite's own packages."""
+def menu_entry(text):
+    """The keys of a menu entry."""
     keys, section = {}, ""
     for line in text.decode("utf-8", "replace").splitlines():
         if line.startswith("["):
@@ -111,6 +112,23 @@ def application(name, text):
         elif section == "[Desktop Entry]" and "=" in line and not line.startswith("#"):
             k, _, v = line.partition("=")
             keys.setdefault(k.strip(), re.sub(r"[\x00-\x1f\x7f]", " ", v.strip()))
+    return keys
+
+
+def as_administrator(keys):
+    """Whether a menu entry starts a program through pkexec. Andesite's own starts only what andesited
+    knows, and such an entry comes beside one for the user."""
+    try:
+        words = shlex.split(keys.get("Exec", ""))
+    except ValueError:
+        words = keys.get("Exec", "").split()
+    if words[:1] and posixpath.basename(words[0]) != "env":  # which comes with options and variables of its own
+        words = words[:1]
+    return "pkexec" in [posixpath.basename(w) for w in words + [keys.get("TryExec", "")]]
+
+
+def application(name, keys):
+    """A line for Software, as tools/lib/andesite.py makes it for Andesite's own packages."""
     if keys.get("Type") != "Application" or "true" in (keys.get("NoDisplay"), keys.get("Hidden")) or not keys.get("Name"):
         return None
     return "\t".join([name, keys["Name"], keys.get("Comment", ""), keys.get("Categories", "").strip(";"), keys.get("Icon", "")])
@@ -156,6 +174,11 @@ def unpack(deb, system, work, libs=LIBS):
                 target = m.linkname
                 if path.startswith(libs) and raw.startswith("./usr/lib/lib") or "\n" in target or "\t" in target:
                     target = "/" + place(posixpath.join(posixpath.dirname(raw), target), libs)
+                real = posixpath.normpath(posixpath.join("/", posixpath.dirname(raw), target))
+                if any(f"{real}/".startswith("/" + old) for old, _ in MERGED if old.startswith("var/")):
+                    target = posixpath.dirname("/" + place(real + "/x", libs))
+                    if target == "/" + path:
+                        continue  # what it leads to is here now
                 entries[path] = ("l", 0o777, None, target)
                 continue
             mode = m.mode & 0o755
@@ -170,11 +193,6 @@ def unpack(deb, system, work, libs=LIBS):
                     if SEARCH not in first:
                         raise ValueError("this glibc looks for libraries in another way than expected")
                     first = first.replace(SEARCH, NOWHERE)
-                elif path.startswith("usr/share/applications/") and path.endswith(".desktop") and m.size < 1 << 18:
-                    first = file.read()
-                    line = application(path[23:], first) if "/" not in path[23:] else None
-                    if line:
-                        app.append((path, line))
                 elif m.size < 1 << 22 and mode & 0o111:
                     first = file.read(256)
                     if system.python:
@@ -197,6 +215,16 @@ def unpack(deb, system, work, libs=LIBS):
             # LibreOffice's install script copies these where its own links point to
             if path.startswith("usr/lib/libreoffice/share/.registry/"):
                 entries["etc/libreoffice/registry/" + posixpath.basename(path)] = ("f", 0o644, data, None)
+
+    for path, e in list(entries.items()):
+        if e[0] == "f" and path.startswith("usr/share/applications/") and path.endswith(".desktop") and e[2][1] < 1 << 18:
+            blob.seek(e[2][0])
+            keys = menu_entry(blob.read(e[2][1]))
+            if as_administrator(keys):
+                del entries[path]
+            elif "/" not in path[23:] and (line := application(path[23:], keys)):
+                app.append((path, line))
+    blob.seek(0, os.SEEK_END)
 
     if any(p.endswith("/chrome_100_percent.pak") for p in entries):  # Electron
         for path, _ in app:
@@ -231,6 +259,8 @@ def unpack(deb, system, work, libs=LIBS):
             blob.seek(entries[path][2][0])
             order = re.search(rb"^; *priority *= *(\d\d)", blob.read(min(entries[path][2][1], 4096)), re.M)
             entries.setdefault(f"{m[1]}cli/conf.d/{order[1].decode() if order else 20}-{m[2]}", ("l", 0o777, None, "/" + path))
+    if any(p.startswith("usr/share/games/supertux2/") for p in entries):  # it looks beside its program
+        entries.setdefault("usr/bin/share/games/supertux2", ("l", 0o777, None, "/usr/share/games/supertux2"))
     return _through_links(entries), app, blob
 
 
@@ -244,7 +274,12 @@ def settle(unpacked, rec, native, system):
         if owner and path.startswith("usr/bin/"):
             natives.add(owner)
         if owner or (other and other != name) or _in_the_way(system, path) or _closed(system, path):
-            del entries[path]
+            entry = entries.pop(path)
+            # A header for glibc instead of the one for musl: Debian's compilers look into this directory first
+            own = path.replace("usr/include/", f"usr/include/{LIBS32[8:] if rec['name'].startswith(I386) else LIBS[8:]}/", 1)
+            if owner and path.startswith("usr/include/") and entry[0] == "f" and not (
+                    own in entries or own in system.native or system.foreign.get(own, name) != name or _in_the_way(system, own) or _closed(system, own)):
+                entries[own] = entry
     for path in entries:
         system.foreign[path] = name
     return sorted(natives)

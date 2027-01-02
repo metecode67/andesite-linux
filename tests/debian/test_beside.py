@@ -149,6 +149,42 @@ class Beside(unittest.TestCase):
         self.assertEqual(set(chosen), {"yakuake", "konsole-kpart"})
         self.assertEqual(needs["yakuake"], ["konsole-kpart"])
 
+    def test_menu_backend_and_video_driver_choices_coexist(self):
+        # Resolve the menu after the player dependencies. The video driver's
+        # companion rule must neither discard the pending menu nor cross ABIs.
+        for prefix in ("", "i386-"):
+            for graphics in (False, True):
+                with self.subTest(prefix=prefix, graphics=graphics):
+                    c = self.commander()
+                    c.add(prefix + "player", depends="libva2, libgl1" if graphics else "libva2")
+                    for arch in ("", "i386-"):
+                        for lib in ("libva2", "libgl1", "libgl1-mesa-dri", "va-driver-all"):
+                            c.add(arch + lib)
+                    chosen, needs, _ = resolve.resolve(c, ["doublecmd-common", prefix + "player"])
+                    self.assertEqual(needs["doublecmd-common"], ["doublecmd-gtk"])
+                    self.assertEqual(needs["doublecmd-gtk"], ["doublecmd-common"])
+                    driver = prefix + "va-driver-all"
+                    self.assertEqual(needs[prefix + "libva2"], [driver] if graphics else [])
+                    self.assertEqual({n for n in chosen if n.endswith("va-driver-all")},
+                                     {driver} if graphics else set())
+
+    def test_late_backend_driver_requires_matching_mesa(self):
+        for mesa in ("libgl1", "libgl1:i386"):
+            with self.subTest(mesa=mesa):
+                c = self.commander()
+                c.add("doublecmd-gtk", depends="doublecmd-common, libva2, " + mesa)
+                for arch in ("", "i386-"):
+                    c.add(arch + "libgl1")
+                    c.add(arch + "libgl1-mesa-dri")
+                c.add("libva2")
+                c.add("va-driver-all", depends="decoder")
+                c.add("decoder")
+                chosen, needs, _ = resolve.resolve(c, ["doublecmd-common"])
+                matches = mesa == "libgl1"
+                self.assertIn(("" if matches else "i386-") + "libgl1-mesa-dri", chosen)
+                self.assertEqual(needs["libva2"], ["va-driver-all"] if matches else [])
+                self.assertEqual("decoder" in chosen, matches)
+
     def test_unrelated_package_never_gets_backends(self):
         c = self.commander()
         c.add("unrelated")

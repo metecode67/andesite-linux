@@ -1,4 +1,5 @@
 """The shell's Administrator terminal and graphical installer need doas at runtime."""
+from functools import cache
 from pathlib import Path
 import sys
 import unittest
@@ -8,14 +9,23 @@ sys.path.insert(0, str(TOP / "tools/lib"))
 import andesite  # noqa: E402
 
 
-def package_closure(root):
+@cache
+def load_recipes():
     recipes = {}
     names = andesite.PackageNames()
     for name in andesite.all_recipes():
         recipe = andesite.Recipe(name)
         recipes[name] = recipe
         names.add_recipe(recipe)
+    return names, recipes
 
+
+def setUpModule():
+    unittest.addModuleCleanup(load_recipes.cache_clear)
+
+
+def package_closure(root):
+    names, recipes = load_recipes()
     todo = [root]
     seen = set()
     while todo:

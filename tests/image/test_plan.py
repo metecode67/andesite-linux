@@ -53,6 +53,16 @@ class ImagePlanTests(unittest.TestCase):
         self.assertIn("helper", plan["offline packages"])
         self.assertCountEqual(list(self.build.rglob("*")), [self.db.parent, self.db])
 
+    def test_intel_video_drivers_are_for_the_desktop(self):
+        self.deps.update({"intel-media-driver": ["intel-gmmlib"], "intel-gmmlib": [], "intel-vaapi-driver": []})
+        plan = self.fields()
+        for name in ("intel-media-driver", "intel-vaapi-driver"):
+            self.assertIn(name, plan["live targets"])
+            self.assertIn(name, plan["offline packages"])
+        self.assertIn("intel-gmmlib", plan["offline packages"])
+        plan = self.fields("--profile", "standard")
+        self.assertNotIn("intel-media-driver", plan["live targets"] + plan["offline packages"])
+
     def test_missing_desktop_live_dependency(self):
         self.deps["andesite-live"] = ["absent"]
         self.assertEqual(self.fields()["profile"], ["standard"])

@@ -2,11 +2,13 @@
 import configparser
 from pathlib import Path
 import re
+import shlex
 import unittest
 
 
 TOP = Path(__file__).resolve().parents[2]
 DESKTOP = TOP / "src/shell/apps/org.andesite.ImageViewer.desktop"
+SOURCE = TOP / "src/shell/apps/viewer.c"
 PACKAGES = TOP / "packages"
 
 # MIME types registered by the built-in loaders in gdk-pixbuf 2.44.
@@ -93,6 +95,18 @@ class ImageViewerMimeTypes(unittest.TestCase):
         self.assertTrue(required <= advertised,
                         f"Image Viewer no longer advertises decodable formats: {sorted(required - advertised)}")
         self.assertIn(ICO_ALIAS, supported)
+
+    def test_desktop_entry_uses_executable_wm_class(self):
+        desktop = configparser.ConfigParser(interpolation=None)
+        desktop.read(DESKTOP)
+        entry = desktop["Desktop Entry"]
+        self.assertEqual(entry["StartupNotify"], "true")
+        tokens = shlex.split(entry["Exec"])
+        self.assertTrue(tokens)
+        self.assertEqual(entry.get("StartupWMClass"), Path(tokens[0]).name,
+                         "StartupWMClass must match the X11 WM_CLASS of the executable")
+        self.assertIsNone(re.search(r"\bg_set_prgname\s*\(", SOURCE.read_text(encoding="utf-8")),
+                          "a g_set_prgname override would change WM_CLASS")
 
 
 if __name__ == "__main__":

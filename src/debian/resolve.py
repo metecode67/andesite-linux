@@ -31,6 +31,7 @@ ALSO = {
     "libegl1": ("libegl-mesa0", "libgl1-mesa-dri"),
     "libgl1": ("libgl1-mesa-dri",),
     "libx11-6": ("xwayland",),  # it may be all that the program can do
+    "xwayland": ("libegl1",),  # without it the server ends at once
     "libvulkan1": ("mesa-vulkan-drivers",),
     "libgtk-3-0t64": ("librsvg2-common",),
     "libgtk-4-1": ("librsvg2-common",),
@@ -39,6 +40,8 @@ ALSO = {
     **dict.fromkeys(("texstudio", "texmaker", "kile", "gummi", "lyx"), ("texlive-latex-recommended",)),
     "wine": (I386 + "wine32",),  # most Windows programs still are, or bring, a 32-bit one
 }
+# The same, but only beside the package in the middle: a tool like ffmpeg would bring the whole of X11 with the drivers
+BESIDE = (("libva2", "libgl1-mesa-dri", "va-driver-all"),)  # without one the processor decodes every video
 
 
 def backends(name):
@@ -91,7 +94,7 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
 
     later = []  # choices wait: something else may settle them
     queue = []
-    beside = []  # let all declared dependencies pick a backend first
+    pending_backends = []  # let all declared dependencies pick a backend first
 
     def pick(choice, by):
         for name, op, version in choice:
@@ -109,7 +112,10 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
             if rec is None or not accepts(rec["version"], op, version):
                 rec = catalogue.provider(name, op, version)
             if rec is not None:
-                if rec["name"].removeprefix(I386) in NATIVE:
+                provider = rec["name"].removeprefix(I386)
+                if provider in NATIVE:
+                    if NATIVE[provider]:
+                        native.setdefault(by, set()).add(NATIVE[provider])
                     return None
                 take(rec)
                 return rec["name"]
@@ -137,7 +143,7 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
             if catalogue.get(extra) is not None:
                 queue.append((name, [(extra, None, None)]))
         if names := backends(name):
-            beside.append((name, names))
+            pending_backends.append((name, names))
 
     for name in dict.fromkeys(wanted):
         if not re.fullmatch(NAME, name):
@@ -155,11 +161,11 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
         if base is not None and base["name"] != rec["name"] and base["name"] not in NATIVE and catalogue.has_app(rec["name"]):
             take(base)
             needs[rec["name"]].append(base["name"])
-    while queue or later or beside:
+    while queue or later or pending_backends:
         if queue or later:
             by, group = queue.pop() if queue else later.pop(0)
         else:
-            by, names = beside.pop(0)
+            by, names = pending_backends.pop(0)
             options = [variant(n, by) for n in names]
             # Double Commander's common package is shared. An already chosen
             # 32-bit backend can serve it, but do not introduce 32-bit
@@ -185,4 +191,8 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
         got = pick(group, by)
         if got and got != by and got not in needs[by]:
             needs[by].append(got)
+        if not queue and not later:
+            for name, beside, extra in ((i386 + n, i386 + b, i386 + e) for i386 in ("", I386) for n, b, e in BESIDE):
+                if name in chosen and beside in chosen and extra not in chosen and catalogue.get(extra) is not None:
+                    queue.append((name, [(extra, None, None)]))
     return chosen, needs, native

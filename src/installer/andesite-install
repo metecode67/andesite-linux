@@ -184,6 +184,14 @@ valid_keymap() {
 	[[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$ ]]
 }
 
+# zoneinfo also holds plain-text indexes such as zone.tab and tzdata.zi; only TZif files are zones.
+valid_timezone() {
+	local magic=
+	[[ $1 != *..* && $1 != /* && -f /usr/share/zoneinfo/$1 ]] || return 1
+	IFS= read -r -N 4 magic 2>/dev/null < "/usr/share/zoneinfo/$1" || :
+	[[ $magic == TZif ]]
+}
+
 valid_mount() {
 	# mount_kernel supplies these trees inside the target.
 	case $1 in /dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/run|/run/*) return 1 ;; esac
@@ -321,7 +329,7 @@ validate() { # prints what is wrong
 	[[ $ENCRYPT == yes && $MODE == manual ]] && echo "ENCRYPT works only with MODE=disk"
 	[[ $SWAP == auto || $SWAP =~ ^[0-9]+$ ]] || echo "SWAP must be auto or a number of MiB"
 	valid_hostname "$HOSTNAME" || echo "\"$HOSTNAME\" is not a valid host name"
-	[[ $TIMEZONE != *..* && -f /usr/share/zoneinfo/$TIMEZONE ]] || echo "unknown time zone $TIMEZONE"
+	valid_timezone "$TIMEZONE" || echo "unknown time zone $TIMEZONE"
 	[[ -z $KEYMAP ]] || valid_keymap "$KEYMAP" || echo "bad keymap name $KEYMAP"
 	if [[ $PROFILE != @(minimal|standard|desktop) ]]; then echo "PROFILE must be minimal, standard or desktop"
 	else check_profile "$PROFILE" verify; fi
@@ -529,6 +537,16 @@ find_repo() {
 }
 # Use exactly the same package selection before and after preparing the disk.
 INSTALL_LIST=() REPO_ARGS=()
+# A display controller (class 3) by Intel. Computers with other graphics often have some Intel chip as well.
+intel_graphics() {
+	local d vendor class
+	for d in "${PCI_DEVICES:-/sys/bus/pci/devices}"/*; do
+		{ read -r vendor <"$d/vendor" && read -r class <"$d/class"; } 2>/dev/null || continue
+		[[ $vendor == 0x8086 && $class == 0x03* ]] && return
+	done
+	return 1
+}
+
 select_packages() {
 	local line extra v p
 	local -a fields
@@ -549,6 +567,13 @@ select_packages() {
 			[[ -r $REPO/andesite.db ]] && ! grep -qxF "name = linux-firmware-${extra#*:}" "$REPO/andesite.db" && continue
 			INSTALL_LIST+=("linux-firmware-${extra#*:}")
 		done
+		# Mesa decodes video on the other cards; Intel has drivers of its own, one for new graphics and one for old.
+		if [[ $PROFILE == desktop ]] && intel_graphics; then
+			for extra in intel-media-driver intel-vaapi-driver; do
+				[[ -r $REPO/andesite.db ]] && ! grep -qxF "name = $extra" "$REPO/andesite.db" && continue
+				INSTALL_LIST+=("$extra")
+			done
+		fi
 	fi
 	[[ $ENCRYPT == yes ]] && INSTALL_LIST+=(cryptsetup)
 	read -ra fields <<<"$PACKAGES"
