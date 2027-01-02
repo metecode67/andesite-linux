@@ -38,8 +38,7 @@ def resolve(known, dep):
     return [min(possible)] if possible else []
 
 
-def dependency_closure(root):
-    known, recipes = load_recipes()
+def dependency_closure(root, known, recipes):
     seen, todo = set(), [root]
     while todo:
         package = todo.pop()
@@ -62,20 +61,23 @@ def dependency_closure(root):
 
 
 class StraceDependencies(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.known, cls.recipes = load_recipes()
+        cls.closure = dependency_closure("strace", cls.known, cls.recipes)
+
     def test_runtime_dependency_closure_contains_log_merge_tools(self):
-        _, recipes = load_recipes()
-        closure = dependency_closure("strace")
-        missing = [package for package in REQUIRED if package not in closure]
+        missing = [package for package in REQUIRED if package not in self.closure]
         self.assertEqual(missing, [], f"strace runtime closure is missing {missing}")
 
         direct = {
             match[1]
-            for dep in recipes["strace"].depends
+            for dep in self.recipes["strace"].depends
             if (match := andesite.DEP_RE.fullmatch(dep))
         }
         self.assertIn("grep", direct)
         self.assertIn("bash", direct)
-        self.assertIn("sh", recipes["bash"].vars["provides"])
+        self.assertIn("sh", self.recipes["bash"].vars["provides"])
 
 
 if __name__ == "__main__":
