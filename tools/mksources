@@ -96,10 +96,14 @@ def pack_sources(directory, found):
     prefix = f"andesite-{andesite.distro_conf()['DISTRO_VERSION']}"
     parts, size = [[]], 0
     for n in sorted(files):
-        size += files[n].stat().st_size + 1024
+        try:
+            source_size = files[n].stat().st_size
+        except OSError as e:
+            raise andesite.Error(f"{n}: cannot read source archive: {e.strerror or e}") from None
+        size += source_size + 1024
         if parts[-1] and size > LIMIT:
             parts.append([])
-            size = files[n].stat().st_size
+            size = source_size
         parts[-1].append(n)
 
     # Build complete archives beside the old ones. Keep hard links to every
