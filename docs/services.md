@@ -147,9 +147,10 @@ restart = on-failure
 * `ready-notification = pipefd:3` is for programs that can tell when they are
   ready by writing to a descriptor.
 * `@meta enable-via network` makes `service enable` hook the service into
-  `network`, and `@meta enable-via login` into `login` (a graphical login).
-* A file whose name is followed by `@argument` is a template: `getty@tty2` runs
-  the file `getty` with `$1` set to `tty2`.
+  `network`, and `@meta enable-via login` into `login` (the login prompts and
+  the graphical login).
+* A service name with `@argument` uses the template file without it:
+  `getty@tty2` runs the file `getty` with `$1` set to `tty2`.
 
 ## In packages
 

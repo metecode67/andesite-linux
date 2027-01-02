@@ -1,6 +1,6 @@
 name=iwd
 version=3.12
-release=2
+release=3
 summary="Wireless daemon with the interactive client iwctl"
 url="https://iwd.wiki.kernel.org/"
 license="LGPL-2.1-or-later"
