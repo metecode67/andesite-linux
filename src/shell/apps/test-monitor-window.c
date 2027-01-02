@@ -132,6 +132,9 @@ static GList *test_get_apps(void)
   return out;
 }
 
+static int fixture_command_pid;
+static const char *fixture_command;
+
 static GPtrArray *test_get_procs(void)
 {
   if (!g_atomic_int_get(&catalogue_fixture))
@@ -144,7 +147,8 @@ static GPtrArray *test_get_procs(void)
     p->uid = getuid();
     p->start = 1;
     p->name = g_strdup(names[i]);
-    p->command = g_strdup(names[i]);
+    p->command = g_strdup(p->pid == fixture_command_pid && fixture_command
+                          ? fixture_command : names[i]);
     g_ptr_array_add(out, p);
   }
   return out;
@@ -160,6 +164,8 @@ static void test_get_machine(Machine *m)
 
 static void begin_catalogue_fixture(void)
 {
+  fixture_command_pid = 0;
+  fixture_command = NULL;
   g_mutex_lock(&gate);
   calls = allowed = 0;
   g_atomic_int_set(&finished, 0);
@@ -283,6 +289,44 @@ static void test_closed_during_catalogue(void)
   g_atomic_int_set(&catalogue_fixture, FALSE);
 }
 
+static void test_command_change_refilters(void)
+{
+  begin_catalogue_fixture();
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestMonitorCommand", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  on_activate(G_APPLICATION(app), NULL);
+  GtkWindow *w = gtk_application_get_windows(GTK_APPLICATION(app))->data;
+  Monitor *m = g_object_get_data(G_OBJECT(w), "monitor");
+  g_assert_true(wait_until(m, has_raw_rows, 3000));
+  release_read(1);
+  g_assert_true(wait_until(m, startup_ready, 3000));
+  g_clear_handle_id(&m->timer, g_source_remove);
+
+  gtk_editable_set_text(GTK_EDITABLE(m->search), "foo --new");
+  filter_changed(m);
+  g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(m->selection)), ==, 0);
+
+  Machine now;
+  test_get_machine(&now);
+  fixture_command_pid = 4202;
+  fixture_command = "foo --new";
+  g_autoptr(GPtrArray) procs = test_get_procs();
+  refresh_processes(m, TRUE, &now, procs);
+  g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(m->selection)), ==, 1);
+
+  fixture_command = "sh";
+  g_clear_pointer(&procs, g_ptr_array_unref);
+  procs = test_get_procs();
+  refresh_processes(m, TRUE, &now, procs);
+  g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(m->selection)), ==, 0);
+
+  fixture_command_pid = 0;
+  fixture_command = NULL;
+  gtk_window_destroy(w);
+  drain();
+  g_atomic_int_set(&catalogue_fixture, FALSE);
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
@@ -292,5 +336,6 @@ int main(int argc, char **argv)
   g_test_add_data_func("/monitor/catalogue-refilters", GINT_TO_POINTER(1), test_catalogue_after_sample);
   g_test_add_data_func("/monitor/catalogue-resorts", NULL, test_catalogue_after_sample);
   g_test_add_func("/monitor/closed-during-catalogue", test_closed_during_catalogue);
+  g_test_add_func("/monitor/command-change-refilters", test_command_change_refilters);
   return g_test_run();
 }
