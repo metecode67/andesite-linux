@@ -59,7 +59,8 @@ jobs:
         run: |
           sudo apt-get install -qqy python3-pil >/dev/null 2>&1
           cp tests/debian/trial-list.txt /tmp/list
-          sudo PREPARE=1 bash tests/debian/survey.sh /srv/andesite /tmp/list
+          sudo bash -c '. tests/debian/inside.sh; root=/srv/andesite; prepare; cp tests/debian/e2e.py $root/root/; chmod 755 $root/root
+            inside root "quarry sync | tail -1; quarry --yes install debian-gparted | tail -1; DAEMON=/usr/lib/andesite/andesited PKEXEC=/usr/bin/pkexec timeout 60 python3 /root/e2e.py 2>&1 | grep -v ontconfig"; cp $root/tmp/gp2.png /srv/andesite/home/test/shots/ || { mkdir -p $root/home/test/shots; cp $root/tmp/gp2.png $root/home/test/shots/; }'
           sudo python3 - <<'P'
           import base64, glob, io, os
           from PIL import Image
