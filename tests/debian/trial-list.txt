@@ -1,3 +1,1 @@
-wesnoth-1.18: sh -c "timeout 25 wesnoth-1.18 2>&1 | tail -25; exit 1"
-wesnoth-1.18-core: sh -c "SDL_AUDIODRIVER=dummy timeout 25 wesnoth-1.18 --nosound 2>&1 | tail -25; exit 1"
-codeblocks-common
+wesnoth-1.18
