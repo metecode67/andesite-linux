@@ -150,5 +150,5 @@ may review them. Report a fault in a comment on the newest pull request about it
   `settle()` in `convert.py`, and `src/quarry/foreign.c` and `repo.c`.
 * The loaders of both C libraries: `packages/musl`, and the change to glibc's.
 * Everything that runs as root: turning on a server with what S1 and S2 found, and a way for programs such as
-  GParted to ask for the administrator's password. GParted waits for that.
+  GParted to ask for the administrator's password (`daemon/programs.c`, see [shell.md](shell.md#programs-that-need-the-administrator)).
 * Joining P1, P2 and P3 to the worker, Quarry and Software.

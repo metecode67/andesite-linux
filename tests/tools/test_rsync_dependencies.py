@@ -1,6 +1,6 @@
 """Check that rsync declares the runtime tools its installed rsync-ssl script uses.
 
-Upstream rsync 3.5.2 Makefile.in installs /usr/bin/rsync-ssl unconditionally
+Upstream rsync 3.5.3 Makefile.in installs /usr/bin/rsync-ssl unconditionally
 (`$(INSTALLCMD) -m 755 $(srcdir)/rsync-ssl $(DESTDIR)$(bindir)`). rsync-ssl
 starts with #!/usr/bin/env bash, so it needs bash for the script (which also
 provides sh) and coreutils for env. It execs rsync from the same package and

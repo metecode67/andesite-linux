@@ -1152,6 +1152,62 @@ esac''')
         self.assertEqual(self.read("etc/andesite/updates.conf"), "auto_install=yes\nauto_check=no\n")
 
 
+class ProgramsTest(Base):
+    """What may be opened as the administrator."""
+    def prepare(self):
+        # says who it is and what it got, to the "compositor"
+        self.program = self.put("usr/libexec/gpartedbin", f"#!{sys.executable} -I\nimport os, socket, time\n"
+                                "s = socket.socket(fileno=int(os.environ['WAYLAND_SOCKET']))\n"
+                                "s.send(repr((os.getuid(), os.getsid(0) == os.getpid(), os.environ.get('LANG'), os.environ.get('EVIL'), os.sys.argv[1:])).encode())\n"
+                                "s.recv(1)\n", 0o755)
+        self.put("etc/locale.conf", "LANG=de_DE.UTF-8\n")
+        self.package("gparted", "origin = trixie\ndepend = debian-lib>=2\ndepend = musl\n")
+        self.package("lib", "origin = trixie\ndepend = debian-gparted\n")  # in a circle
+
+    def package(self, name, text):
+        self.put(f"var/lib/quarry/installed/debian-{name}/info", f"name = debian-{name}\n{text}")
+
+    def refused(self, error, client, name="gparted", kind="socket"):
+        with self.assertRaises(CallError) as e:
+            client._do("start", name, kind)
+        self.assertEqual(e.exception.name, error, e.exception.text)
+        return e.exception.text
+
+    def test_start(self):
+        self.refused("AuthRequired", self.anna)
+        self.refused("AuthRequired", self.ben)
+        self.unlock(self.anna)
+        self.refused("InvalidArgument", self.anna, kind="file")
+        self.assertEqual(self.anna._do("start", "gparted", "socket"), repr((0, True, "de_DE.UTF-8", None, [])))
+        # the client has closed its end, so it ends and can be opened again
+        self.wait(lambda: "gparted has ended" in (self.t / "log").read_text() or None)
+        self.anna._do("start", "gparted", "socket")
+
+    def test_only_these(self):
+        self.unlock(self.anna)
+        for name in ("bash", "", "../gparted", "/usr/libexec/gpartedbin"):
+            self.refused("NotAllowed", self.anna, name)
+        self.refused("NotAllowed", self.ben, "bash")  # before a password is asked for
+
+    def test_only_from_a_signed_archive(self):
+        self.unlock(self.anna)
+        self.package("lib", "origin = file\n")
+        self.assertIn("debian-lib", self.refused("NotAllowed", self.anna))
+        shutil.rmtree(self.root / "var/lib/quarry/installed/debian-lib")
+        self.refused("NotAllowed", self.anna)
+
+    def test_only_a_file_of_root(self):
+        self.unlock(self.anna)
+        self.program.chmod(0o775)
+        self.refused("Unavailable", self.anna)
+        self.program.chmod(0o755)
+        os.chown(self.program, ANNA, ANNA)
+        self.refused("Unavailable", self.anna)
+        self.program.unlink()
+        self.program.symlink_to("/usr/bin/env")
+        self.refused("Unavailable", self.anna)
+
+
 class StorageTest(Base):
     def test_unknown_devices(self):
         self.assertEqual(self.ben.call("Storage.ListVolumes"), [])
