@@ -1,6 +1,6 @@
 name=vim
-version=9.2.1646
-release=4
+version=9.2.1651
+release=5
 summary="Vi IMproved, the programmer's text editor"
 url="https://www.vim.org/"
 license="Vim"
@@ -8,7 +8,7 @@ sources=(
 	"vim-$version.tar.gz::https://github.com/vim/vim/archive/refs/tags/v$version.tar.gz"
 	"vimrc"
 )
-sha256=("17a6054b766d0ccc4ae20277ec2b55575e21a366b46446ee7397f99375bf86c7")
+sha256=("f417e4f9da84bb0d76b09c497ba29bb91619cda6afbcc95ff29e8bdcf84afb82")
 depends=(musl ncurses bash coreutils)
 provides=(vi)
 conffiles=(/etc/vimrc)
