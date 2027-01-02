@@ -87,9 +87,13 @@ companion that was not supplied to that query. There is no `quarry --dry-run` pr
 packages. Check every file's source; neither multi-file import nor dependency
 resolution authenticates a local file or guarantees that the program runs.
 
-To add a trusted AppImage from the command line, install its common runtime first.
-Unlike Software's guided installation, `andesite-appimage add` does not install that
-runtime for you. Run the add command as your normal user, not with `doas`:
+To add a trusted AppImage from the command line, install the common runtime
+for its architecture: `debian-runtime` for 64-bit x86 (as in the example below)
+or `debian-runtime32` for 32-bit x86. For a file, `andesite-appimage info` can
+report `runtime` or `runtime32` in `Problem:` when its expected loader is missing.
+An empty field does not establish that the app will run. Unlike Software's guided
+installation, `andesite-appimage add` does not install the runtime for you.
+Run the add command as your normal user, not with `doas`:
 
 ```sh
 doas quarry install debian-runtime

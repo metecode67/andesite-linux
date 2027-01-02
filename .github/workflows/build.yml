@@ -289,6 +289,7 @@ jobs:
           path: build/images
           compression-level: 0
           retention-days: 14
+          if-no-files-found: error
           overwrite: true
       - uses: actions/upload-artifact@v7
         with:
@@ -299,6 +300,7 @@ jobs:
             build/repo/andesite.db.sig
           compression-level: 0
           retention-days: 7
+          if-no-files-found: error
           overwrite: true
 
   # The only job that may write to the repository. It builds nothing.
