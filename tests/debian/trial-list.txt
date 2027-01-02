@@ -1,12 +1,7 @@
-supertux
-supertuxkart
-wesnoth-1.18
-gnome-chess
-hedgewars
-gnome-mines
-kmines
-pychess
-0ad
-tuxmath
 ghc: sh -c "echo 'import Data.List (sort); main = print (sort [3,1,2])' > ~/x.hs && cd && ghc -v1 x.hs && ./x"
 libghc-random-dev: sh -c "mkdir -p ~/r && cd ~/r && echo 'import System.Random; main = print (fst (randomR (5,5::Int) (mkStdGen 1)))' > y.hs && ghc -v1 y.hs && ./y"
+wesnoth-1.18
+build-essential: sh -c "printf '#include <pthread.h>\\n#include <sys/types.h>\\n#include <gnu/libc-version.h>\\n#include <linux/fs.h>\\nint main(void){return !*gnu_get_libc_version();}' > a.c && x86_64-linux-gnu-gcc a.c && ./a.out"
+g++: sh -c "printf '#include <iostream>\\n#include <thread>\\n#include <cstdlib>\\n#include <cmath>\\nint main(){std::thread t([]{std::cout<<std::sqrt(16.0)<<std::endl;});t.join();}' > b.cc && x86_64-linux-gnu-g++ b.cc && ./a.out"
+codeblocks
+geany
