@@ -94,6 +94,10 @@ find there on a pull request of theirs instead of opening your own.
   taken: `src/debian`, `src/quarry/foreign.c`, `packages/quarry-debian`, `gnupg` and its libraries,
   Xwayland in `wlroots` and `labwc`, and the pages for it in `src/shell/software`.
 * **Free:** recipes of packages, documentation, the small programs in `src/shell/apps`.
+* **Taken, native compatibility** (`codex/cross-design` and its follow-ups):
+  `src/cross`, `tests/cross`, the optional compatibility recipes and integration
+  with Software and Files. Coordinate on the design draft. This is independent
+  of the withdrawn container proposal in #190.
 
 ### The website
 
