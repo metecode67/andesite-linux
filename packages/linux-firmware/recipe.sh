@@ -1,6 +1,6 @@
 name=linux-firmware
 version=20261224
-release=7
+release=8
 summary="Firmware for wireless, Bluetooth, network, sound and storage devices"
 url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
 license="custom: redistributable, see WHENCE"
@@ -41,8 +41,9 @@ class() {
 	amdgpu/*|radeon/*|amdnpu/*) echo amd ;;
 	i915/*|xe/*|intel/ipu/*|intel/vsc/*|intel/vpu/*) echo intel ;;
 	nvidia/*) echo nvidia ;;
-	mellanox/*|liquidio/*|cxgb*|qed/*|bnx2x/*|bnx2x-*|netronome/*|ql2*|phanfw.bin|ct*fw-*|cbfw-*|myri10ge*|\
-	intel/ice/*|intel/qat/*|qat_*|vxge/*|hfi1*|slicoss/*|sxg/*|acenic/*|tehuti/*|qlogic/*|cavium/*|airoha/*) echo server ;;
+	mellanox/*|liquidio/*|cxgb*|qed/*|bnx2/*|bnx2x/*|bnx2x-*|netronome/*|ql2*|phanfw.bin|ct*fw-*|cbfw-*|myri10ge*|\
+	intel/ice/*|intel/qat/*|qat_*|vxge/*|hfi1*|slicoss/*|sxg/*|acenic/*|tehuti/*|qlogic/*|cavium/*|airoha/*|\
+	adaptec/*|advansys/*|isci/*) echo server ;;
 	# Audio amplifier firmware used by x86 laptops; the other ti/ files are
 	# for ARM boards.
 	ti/audio/*) echo main ;;
