@@ -13,6 +13,10 @@ gboolean address_is_web(const char *uri);        /* http, https, file, about, bl
 char *address_file_name(const char *suggested);
 char *address_download_path(const char *dir, const char *suggested);  /* free name, never a dangling symlink */
 char *address_download_path_available(const char *dir, const char *suggested, GHashTable *taken);
+/* Create dir if needed and pick a free path on a worker thread. */
+void address_download_path_async(const char *dir, const char *suggested, GHashTable *taken,
+                                 GAsyncReadyCallback callback, gpointer user_data);
+char *address_download_path_finish(GAsyncResult *result, GError **error);
 
 /* --- main.c --------------------------------------------------------------- */
 GtkApplication *browser_app(void);

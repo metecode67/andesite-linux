@@ -43,21 +43,63 @@ static void set_state(DownloadItem *i, char *state)
     g_signal_emit(i, item_changed, 0);
 }
 
-static gboolean on_destination(WebKitDownload *d, const char *suggested, DownloadItem *i)
+typedef struct {
+    DownloadItem *item;
+    char *dir, *suggested;
+} DestinationRequest;
+
+static void destination_request_free(DestinationRequest *request)
 {
-    const char *special = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
-    g_autofree char *dir = special ? g_strdup(special) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
-    g_mkdir_with_parents(dir, 0755);
+    g_free(request->dir);
+    g_free(request->suggested);
+    g_object_unref(request->item);
+    g_free(request);
+}
+
+static void on_destination_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    DestinationRequest *request = data;
+    DownloadItem *i = request->item;
+    g_autofree char *path = address_download_path_finish(result, NULL);
+    if (!i->active) {
+        destination_request_free(request);
+        return;
+    }
+    if (!path) {
+        webkit_download_cancel(i->download);
+        destination_request_free(request);
+        return;
+    }
     GHashTable *taken = reserved();
+    if (g_hash_table_contains(taken, path)) {
+        /* Another download reserved this name while the worker was checking it. */
+        address_download_path_async(request->dir, request->suggested, taken,
+                                    on_destination_ready, request);
+        return;
+    }
     if (i->path)
         g_hash_table_remove(taken, i->path);
-    char *path = address_download_path_available(dir, suggested, taken);
-    webkit_download_set_allow_overwrite(d, FALSE);
     g_free(i->path);
-    i->path = path;
-    g_hash_table_add(taken, g_strdup(path));
-    webkit_download_set_destination(d, path);
+    i->path = g_steal_pointer(&path);
+    g_hash_table_add(taken, g_strdup(i->path));
+    webkit_download_set_allow_overwrite(i->download, FALSE);
+    webkit_download_set_destination(i->download, i->path);
     g_signal_emit(i, item_changed, 0);
+    destination_request_free(request);
+}
+
+static gboolean on_destination(WebKitDownload *d, const char *suggested, DownloadItem *i)
+{
+    webkit_download_set_allow_overwrite(d, FALSE);
+    const char *special = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    DestinationRequest *request = g_new0(DestinationRequest, 1);
+    request->item = g_object_ref(i);
+    request->dir = special ? g_strdup(special) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
+    request->suggested = g_strdup(suggested);
+    /* The filesystem checks may block on a slow or network home directory;
+     * return TRUE now and set the destination once the worker has chosen it. */
+    address_download_path_async(request->dir, request->suggested, reserved(),
+                                on_destination_ready, request);
     return TRUE;
 }
 

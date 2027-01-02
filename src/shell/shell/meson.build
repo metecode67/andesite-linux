@@ -37,4 +37,6 @@ install_data('data/xdg-open', install_dir: get_option('bindir'), install_mode: '
 if desktop_tests
   query_test = executable('test-start-query', 'test-start-query.c', 'start-query.c', dependencies: gtk)
   test('start-query', test_session, args: [query_test])
+  quick_grid_test = executable('test-quick-grid', 'test-quick-grid.c', dependencies: gtk)
+  test('quick grid', test_session, args: [quick_grid_test], timeout: 20, env: ['G_DEBUG=fatal-criticals'])
 endif

@@ -6,6 +6,7 @@ import argparse
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -148,8 +149,23 @@ class Image:
         say("setting up the live session")
         r = self.root
         sh("cp", "-a", "--no-preserve=ownership", f"{HERE}/live/.", r)
+        # cp -a also copies the checkout's directory modes onto /, /etc
+        # and /usr. Only the executable bit is meaningful in Git. Normalize
+        # the public overlay, without walking the installed package tree.
+        overlay = HERE / "live"
+        for directory, _, files in os.walk(overlay):
+            dest = r / Path(directory).relative_to(overlay)
+            dest.chmod(0o755)
+            for name in files:
+                path = dest / name
+                mode = path.lstat().st_mode
+                if stat.S_ISREG(mode):
+                    path.chmod(0o755 if mode & stat.S_IXUSR else 0o644)
         (r / "etc/andesite/live").write_text("This file tells programs that they run in the live system.\n")
         (r / "etc/hostname").write_text("andesite-live\n")
+        (r / "etc/andesite").chmod(0o755)
+        (r / "etc/andesite/live").chmod(0o644)
+        (r / "etc/hostname").chmod(0o644)
         hosts = r / "etc/hosts"
         lines = [line for line in hosts.read_text().splitlines()
                  if not re.match(r"^127\.0\.1\.1(?:\s|$)", line)]

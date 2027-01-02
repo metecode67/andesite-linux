@@ -9,22 +9,129 @@ typedef struct {
   long double ans;
   gboolean fresh;   /* the entry shows a result: typing a digit starts anew */
   gboolean setting;
+  GTask *preview_task;   /* at most one preview parse runs off the main thread */
+  GCancellable *preview_cancel;
+  char *preview_next_text;  /* latest edit while the worker is busy */
+  gboolean preview_next_degrees;
+  long double preview_next_ans;
+  gboolean preview_has_next;
+  guint64 preview_gen;
 } Calc;
 
+typedef struct {
+  char *text;
+  gboolean degrees;
+  long double ans;
+  guint64 gen;
+} PreviewJob;
+
 static gboolean degrees(Calc *c) { return gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(c->deg)); }
+
+static void preview_job_free(gpointer data)
+{
+  PreviewJob *job = data;
+  g_free(job->text);
+  g_free(job);
+}
+
+static void preview_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+  (void)source;
+  (void)cancel;
+  PreviewJob *job = data;
+  if (g_task_return_error_if_cancelled(task))
+    return;
+  long double value = 0;
+  gboolean ok = calc_eval(job->text, job->degrees, job->ans, &value, NULL);
+  if (g_task_return_error_if_cancelled(task))
+    return;
+  g_task_return_pointer(task, ok ? calc_format(value, TRUE) : NULL, g_free);
+}
+
+static void on_preview_done(GObject *source, GAsyncResult *result, gpointer data);
+
+static void start_preview(Calc *c, char *text, gboolean degrees, long double ans, guint64 gen)
+{
+  PreviewJob *job = g_new0(PreviewJob, 1);
+  job->text = text;
+  job->degrees = degrees;
+  job->ans = ans;
+  job->gen = gen;
+  GWeakRef *owner = g_new0(GWeakRef, 1);
+  g_weak_ref_init(owner, c->window);
+  g_clear_object(&c->preview_cancel);
+  c->preview_cancel = g_cancellable_new();
+  GTask *task = g_task_new(NULL, c->preview_cancel, on_preview_done, owner);
+  g_task_set_task_data(task, job, preview_job_free);
+  c->preview_task = g_object_ref(task);
+  g_task_run_in_thread(task, preview_worker);
+  g_object_unref(task);
+}
+
+static void on_preview_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+  (void)source;
+  GTask *task = G_TASK(result);
+  g_autofree char *shown = g_task_propagate_pointer(task, NULL);
+  GWeakRef *owner = data;
+  g_autoptr(GObject) window = g_weak_ref_get(owner);
+  g_weak_ref_clear(owner);
+  g_free(owner);
+  if (!window)
+    return;
+  Calc *c = g_object_get_data(window, "calc");
+  if (!c || c->preview_task != task)
+    return;
+  PreviewJob *job = g_task_get_task_data(task);
+  g_clear_object(&c->preview_task);
+  g_clear_object(&c->preview_cancel);
+  if (job && job->gen == c->preview_gen)
+    gtk_label_set_label(GTK_LABEL(c->result), shown ? shown : "");
+  if (c->preview_has_next) {
+    char *text = g_steal_pointer(&c->preview_next_text);
+    gboolean next_degrees = c->preview_next_degrees;
+    long double next_ans = c->preview_next_ans;
+    c->preview_has_next = FALSE;
+    start_preview(c, text, next_degrees, next_ans, c->preview_gen);
+  }
+}
+
+static void cancel_preview(Calc *c)
+{
+  c->preview_gen++;
+  g_clear_pointer(&c->preview_next_text, g_free);
+  c->preview_has_next = FALSE;
+  if (c->preview_cancel)
+    g_cancellable_cancel(c->preview_cancel);
+}
 
 static void update_preview(Calc *c)
 {
   const char *text = gtk_editable_get_text(GTK_EDITABLE(c->entry));
-  long double v;
+  guint64 gen = ++c->preview_gen;
   gtk_widget_remove_css_class(c->result, "error");
   /* A preview while typing; mistakes are only reported by "=". */
-  if (*text && calc_eval(text, degrees(c), c->ans, &v, NULL)) {
-    g_autofree char *s = calc_format(v, TRUE);
-    gtk_label_set_label(GTK_LABEL(c->result), s);
-  } else {
+  if (!*text) {
+    g_clear_pointer(&c->preview_next_text, g_free);
+    c->preview_has_next = FALSE;
+    if (c->preview_cancel)
+      g_cancellable_cancel(c->preview_cancel);
     gtk_label_set_label(GTK_LABEL(c->result), "");
+    return;
   }
+  if (c->preview_task) {
+    /* calc_eval() cannot stop halfway, so cancel the stale result and keep
+     * only the latest request until the running parse returns. */
+    if (c->preview_cancel)
+      g_cancellable_cancel(c->preview_cancel);
+    g_free(c->preview_next_text);
+    c->preview_next_text = g_strdup(text);
+    c->preview_next_degrees = degrees(c);
+    c->preview_next_ans = c->ans;
+    c->preview_has_next = TRUE;
+    return;
+  }
+  start_preview(c, g_strdup(text), degrees(c), c->ans, gen);
 }
 
 static void update(Calc *c)
@@ -86,6 +193,7 @@ static void equals(Calc *c)
   long double v;
   if (!*g_strstrip(text))
     return;
+  cancel_preview(c);
   if (!calc_eval(text, degrees(c), c->ans, &v, &error)) {
     gtk_label_set_label(GTK_LABEL(c->result), error);
     gtk_widget_add_css_class(c->result, "error");
@@ -220,7 +328,14 @@ static GtkWidget *keypad(Calc *c, const Key *keys, int n, int columns)
   return grid;
 }
 
-static void calc_free(gpointer data) { g_free(data); }
+static void calc_free(gpointer data)
+{
+  Calc *c = data;
+  cancel_preview(c);
+  g_clear_object(&c->preview_cancel);
+  g_clear_object(&c->preview_task);
+  g_free(c);
+}
 
 static void on_activate(GApplication *app, gpointer data)
 {

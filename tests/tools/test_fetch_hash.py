@@ -90,5 +90,80 @@ print("200", end="")
         self.assertTrue((self.started / "p2").exists())
 
 
+class RecipeSourcesParallel(unittest.TestCase):
+    """A single recipe's URL sources must start together, not wait in source order."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="andesite-fetch-sources.")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.started = self.root / "started"
+        self.done = self.root / "done"
+        self.started.mkdir()
+        self.done.mkdir()
+        self.payloads = {
+            "m1": b"first source of one recipe\n",
+            "m2": b"second source of one recipe\n",
+        }
+        for name, data in self.payloads.items():
+            (self.root / f"{name}.payload").write_bytes(data)
+
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        curl = bindir / "curl"
+        curl.write_text(f"""#!/usr/bin/env python3
+import pathlib, sys, time
+root = pathlib.Path({str(self.root)!r})
+url = sys.argv[-1]
+name = "m1" if "/m1." in url else "m2"
+started = root / "started"
+done = root / "done"
+(started / name).touch()
+def wait(condition, seconds):
+    end = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.01)
+    return True
+if not wait(lambda: all((started / n).exists() for n in ("m1", "m2")), 5.0):
+    print("sources of one recipe did not start together", file=sys.stderr)
+    sys.exit(1)
+out = pathlib.Path(sys.argv[sys.argv.index("-o") + 1])
+if name == "m2":
+    out.write_bytes((root / "m2.payload").read_bytes())
+    (done / "m2").touch()
+else:
+    if not wait(lambda: (done / "m2").exists(), 2.0):
+        sys.exit(1)
+    out.write_bytes((root / "m1.payload").read_bytes())
+print("200", end="")
+""")
+        curl.chmod(0o755)
+
+        recipe = self.root / "packages" / "multi" / "recipe.sh"
+        recipe.parent.mkdir(parents=True)
+        recipe.write_text(
+            'name=multi\nversion=1\nrelease=1\nsummary=test\n'
+            'url=https://example.invalid/\nlicense=MIT\n'
+            'sources=("https://example.invalid/m1.tar.gz" "https://example.invalid/m2.tar.gz")\n'
+            f'sha256=("{"0" * 64}" "{"0" * 64}")\n')
+        self.env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
+                        ANDESITE_BUILD=str(self.root / "build"),
+                        ANDESITE_PACKAGES=str(self.root / "packages"))
+        self.env.pop("ANDESITE_SOURCE_MIRROR", None)
+
+    def test_sources_of_one_recipe_download_together_and_print_in_order(self):
+        run = subprocess.run([TOP / "tools/fetch", "--hash", "multi"], env=self.env,
+                             capture_output=True, text=True, timeout=12)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        expected = "sha256=(" + "\n        ".join(
+            f'"{hashlib.sha256(self.payloads[name]).hexdigest()}"'
+            for name in ("m1", "m2")) + ")\n"
+        self.assertEqual(run.stdout, expected)
+        self.assertTrue((self.started / "m1").exists())
+        self.assertTrue((self.started / "m2").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
