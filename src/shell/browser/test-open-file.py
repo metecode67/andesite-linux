@@ -5,8 +5,9 @@ Compiles a small LD_PRELOAD shim that delays stat() on files under one
 directory, then drives the real browser through its exported org.gtk.Actions
 interface while measuring main-loop D-Bus latency. Also checks that text files
 open in the default application, executables and launch failures fall back to
-Files (org.freedesktop.FileManager1.ShowItems), and that on_command_line() does
-not block the main loop either.
+Files (org.freedesktop.FileManager1.ShowItems), Show in folder falls back to
+the directory handler when FileManager1 fails, a missing file falls back as
+well, and that on_command_line() does not block the main loop either.
 """
 import json
 import os
@@ -67,7 +68,7 @@ int statx(int dirfd, const char *path, int flags, unsigned int mask, struct stat
 
 FM_HELPER = r"""
 import json, os, sys
-import dbus, dbus.service, dbus.mainloop.glib
+import dbus, dbus.service, dbus.exceptions, dbus.mainloop.glib
 from gi.repository import GLib
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 bus = dbus.SessionBus()
@@ -78,6 +79,9 @@ class FileManager(dbus.service.Object):
         self.log = os.environ["FM_LOG"]
     @dbus.service.method("org.freedesktop.FileManager1", in_signature="ass", out_signature="")
     def ShowItems(self, uris, startup_id):
+        if any("show-fallback.txt" in uri for uri in uris):
+            raise dbus.exceptions.DBusException("simulated FileManager1 failure",
+                                                name="org.freedesktop.FileManager1.Failed")
         with open(self.log, "a") as f:
             f.write(json.dumps(["ShowItems", list(uris)]) + "\n")
     @dbus.service.method("org.freedesktop.FileManager1", in_signature="ass", out_signature="")
@@ -120,11 +124,11 @@ def ping_loop(pings, stop):
         stop.wait(0.12)
 
 
-def activate(path):
+def activate(path, action="open-file"):
     quoted = str(path).replace("'", "\\'")
     return subprocess.Popen(
         ["gdbus", "call", "--session", "--dest", "org.andesite.Browser", "--object-path", "/org/andesite/Browser",
-         "--method", "org.gtk.Actions.Activate", "open-file", f"[<'{quoted}'>]", "{}"],
+         "--method", "org.gtk.Actions.Activate", action, f"[<'{quoted}'>]", "{}"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -159,21 +163,34 @@ def main(binary):
         handler_log = root / "handler.log"
         handler.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$1\" >> {handler_log}\n")
         handler.chmod(0o755)
+        folder_handler = root / "folder-handler.sh"
+        folder_log = root / "folder.log"
+        folder_handler.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$1\" >> {folder_log}\n")
+        folder_handler.chmod(0o755)
         (root / "data/applications/org.example.TextHandler.desktop").write_text(
             "[Desktop Entry]\nType=Application\nName=Text Handler\n"
             f"Exec={handler} %f\nMimeType=text/plain;\nNoDisplay=true\n")
+        (root / "data/applications/org.example.FolderHandler.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Folder Handler\n"
+            f"Exec={folder_handler} %f\nMimeType=inode/directory;\nNoDisplay=true\n")
         (root / "data/applications/org.example.BrokenHandler.desktop").write_text(
             "[Desktop Entry]\nType=Application\nName=Broken Handler\n"
             "Exec=/nonexistent/andesite-missing-open-test %f\nMimeType=application/octet-stream;\nNoDisplay=true\n")
         (root / "config/mimeapps.list").write_text(
             "[Default Applications]\n"
             "text/plain=org.example.TextHandler.desktop;\n"
+            "inode/directory=org.example.FolderHandler.desktop;\n"
             "application/octet-stream=org.example.BrokenHandler.desktop;\n")
 
         note = root / "slow/note.txt"
         note.write_text("a slow text file\n")
         cmd_note = root / "slow/cmdnote.txt"
         cmd_note.write_text("a slow command line file\n")
+        fallback_dir = root / "slow/fallback"
+        fallback_dir.mkdir()
+        fallback_file = fallback_dir / "show-fallback.txt"
+        fallback_file.write_text("shown through the folder handler\n")
+        missing_open = root / "slow/missing-open.txt"
         exe = root / "program"
         shutil.copyfile("/bin/true", exe)
         exe.chmod(0o755)
@@ -240,6 +257,51 @@ def main(binary):
             p.wait(timeout=5)
             assert wait_for(lambda: any(str(broken.name) in line and "ShowItems" in line for line in lines(fm_log)[before_fm:]), 5), \
                 f"failed launch did not fall back to Files: {lines(fm_log)[before_fm:]}"
+
+            # Show in folder: when FileManager1 rejects ShowItems, launch the
+            # default directory handler with the parent folder URI, without
+            # blocking the main loop on the slow directory lookup.
+            before_folder = len(lines(folder_log))
+            pings, stop = [], threading.Event()
+            mon = threading.Thread(target=ping_loop, args=(pings, stop), daemon=True)
+            mon.start()
+            time.sleep(0.2)
+            t0 = time.monotonic()
+            p = activate(fallback_file, "show-file")
+            p.wait(timeout=5)
+            got_folder = wait_for(lambda: any(str(fallback_dir) in line for line in lines(folder_log)[before_folder:]), 6)
+            assert got_folder, \
+                f"FileManager1 failure did not launch the folder handler for {fallback_dir}: {lines(folder_log)[before_folder:]}"
+            assert not any(str(fallback_file) in line for line in lines(folder_log)[before_folder:]), \
+                "Show in folder passed the file instead of its parent folder"
+            time.sleep(max(0.0, 0.5 - (time.monotonic() - t0)))
+            stop.set()
+            mon.join(timeout=10)
+            during = [d for ts, d, e in pings if ts >= t0 and e is None]
+            ping_max = max(during) if during else None
+            assert ping_max is not None and ping_max < 0.5, \
+                f"main loop blocked for {ping_max}s during Show in folder fallback"
+
+            # open-file for a path that no longer exists: the failed async GFile
+            # query must fall back to ShowItems without blocking the main loop.
+            before_fm = len(lines(fm_log))
+            pings, stop = [], threading.Event()
+            mon = threading.Thread(target=ping_loop, args=(pings, stop), daemon=True)
+            mon.start()
+            time.sleep(0.2)
+            t0 = time.monotonic()
+            p = activate(missing_open)
+            p.wait(timeout=5)
+            got_missing = wait_for(lambda: any(missing_open.name in line and "ShowItems" in line
+                                               for line in lines(fm_log)[before_fm:]), 6)
+            stop.set()
+            mon.join(timeout=10)
+            during = [d for ts, d, e in pings if ts >= t0 and e is None]
+            ping_max = max(during) if during else None
+            assert got_missing, \
+                f"missing file did not fall back to Files: {lines(fm_log)[before_fm:]}"
+            assert ping_max is not None and ping_max < 0.5, \
+                f"main loop blocked for {ping_max}s during missing-file open"
 
             # on_command_line(): existence check must not stall the main loop, and a
             # secondary invocation should return while the check is still pending.
