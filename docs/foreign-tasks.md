@@ -50,16 +50,6 @@ Use free programs whose installation accepts no terms. Steam, Chrome and the lik
 
 ## Programs that still fail
 
-**F1. Files that are looked for in another place**
-
-* Delivers: SuperTux opens. Debian's version 0.6.3 looks in `/usr/bin/share/games/supertux2`, although its
-  program is in `/usr/games` with a link in `/usr/bin`. BleachBit opens as the user: it has two menu
-  entries, and the one that came first starts through `pkexec`, which Andesite does not have. GHC finds
-  its packages, which it has in `/var/lib/ghc`, where no foreign file may go.
-* Files: `src/debian/convert.py`, new `tests/debian/test_places.py` (import what you need from `test_debian.py`).
-* Proof: a test for each rule, and `survey.sh` with the three programs.
-* Out of bounds: `links()`, `PLACES`, `DROP`, `settle()` and the change to glibc's loader.
-
 **F2. Packages that are missing beside a program**
 
 * Delivers: Yakuake opens. It crashes with "Cannot add a null widget" where its terminal belongs, so
