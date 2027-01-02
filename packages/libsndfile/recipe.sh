@@ -1,6 +1,6 @@
 name=libsndfile
 version=1.2.2
-release=1
+release=2
 summary="Reads and writes sound files"
 url="https://libsndfile.github.io/libsndfile/"
 license="LGPL-2.1-or-later"
