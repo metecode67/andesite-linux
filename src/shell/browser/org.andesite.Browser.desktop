@@ -9,6 +9,7 @@ Categories=Network;WebBrowser;GTK;
 Keywords=internet;web;www;page;search;
 MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
 StartupNotify=true
+StartupWMClass=andesite-browser
 Actions=new-window;private;
 
 [Desktop Action new-window]
