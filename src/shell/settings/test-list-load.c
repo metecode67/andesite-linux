@@ -13,6 +13,7 @@ static gint service_calls;
 static guint fill_calls;
 static char *last_ssid;
 static gboolean delay_first;
+static gboolean emit_first_signal;
 
 /* Build one a{sv} dictionary in an aa{sv} array. */
 static GVariant *wifi_reply(const char *ssid)
@@ -90,12 +91,14 @@ static void on_method_call(GDBusConnection *connection, const char *sender, cons
     int call = g_atomic_int_add(&service_calls, 1) + 1;
     g_mutex_lock(&service_lock);
     gboolean delay = delay_first && call == 1;
+    gboolean emit = emit_first_signal;
     if (delay)
         delayed_invocation = invocation;
     g_mutex_unlock(&service_lock);
     if (delay) {
         service_timeout(200, reply_stale);
-        service_timeout(30, emit_wifi_changed);
+        if (emit)
+            service_timeout(30, emit_wifi_changed);
         return;
     }
     return_wifi(invocation, "fresh");
@@ -184,6 +187,7 @@ static void reset_service(void)
     g_mutex_lock(&service_lock);
     delayed_invocation = NULL;
     delay_first = TRUE;
+    emit_first_signal = TRUE;
     g_mutex_unlock(&service_lock);
 }
 
@@ -217,6 +221,17 @@ static void run_for(gint64 microseconds)
     }
 }
 
+static void wait_for_service_calls(gint want)
+{
+    gint64 end = g_get_monotonic_time() + 100 * 1000;
+    while (g_get_monotonic_time() < end && g_atomic_int_get(&service_calls) < want) {
+        while (g_main_context_iteration(NULL, FALSE))
+            ;
+        g_usleep(500);
+    }
+    g_assert_cmpint(g_atomic_int_get(&service_calls), ==, want);
+}
+
 static GtkWidget *window_with_owner(GtkWidget **out_window)
 {
     GtkWidget *window = gtk_window_new();
@@ -239,6 +254,68 @@ static void test_newest_reply_wins(void)
     g_assert_cmpuint(service_calls, ==, 2);
     g_assert_cmpuint(fill_calls, ==, 1);
     g_assert_cmpstr(last_ssid, ==, "fresh");
+    gtk_window_destroy(GTK_WINDOW(window));
+    run_for(50 * 1000);
+}
+
+static void test_hidden_owner_waits_and_requests_once_on_map(void)
+{
+    reset_service();
+    GtkWidget *window = NULL;
+    GtkWidget *owner = window_with_owner(&window);
+    g_assert_true(gtk_widget_get_mapped(owner));
+    andesite_on_signal("Network", "WifiChanged", owner, reload_wifi, owner);
+    g_mutex_lock(&service_lock);
+    emit_first_signal = FALSE;
+    g_mutex_unlock(&service_lock);
+
+    /* First ListWifi is delayed by the fake service; hide while it is active. */
+    load_list(owner, "Network", "ListWifi", fill_wifi);
+    wait_for_service_calls(1);
+    g_assert_cmpuint(fill_calls, ==, 0);
+    gtk_widget_set_visible(owner, FALSE);
+    run_for(10 * 1000);
+    g_assert_false(gtk_widget_get_mapped(owner));
+
+    /* Repeated hidden loads/signals must not call the service or fill rows. */
+    load_list(owner, "Network", "ListWifi", fill_wifi);
+    load_list(owner, "Network", "ListWifi", fill_wifi);
+    service_timeout(20, emit_wifi_changed);
+    service_timeout(40, emit_wifi_changed);
+    run_for(260 * 1000);
+    g_assert_cmpuint(service_calls, ==, 1);
+    g_assert_cmpuint(fill_calls, ==, 0);
+
+    /* Mapping starts exactly one fresh load and one fill. */
+    gtk_widget_set_visible(owner, TRUE);
+    run_for(60 * 1000);
+    g_assert_true(gtk_widget_get_mapped(owner));
+    g_assert_cmpuint(service_calls, ==, 2);
+    g_assert_cmpuint(fill_calls, ==, 1);
+    g_assert_cmpstr(last_ssid, ==, "fresh");
+
+    /* A clean hidden phase with signals is coalesced until the next map. */
+    gtk_widget_set_visible(owner, FALSE);
+    run_for(10 * 1000);
+    load_list(owner, "Network", "ListWifi", fill_wifi);
+    service_timeout(10, emit_wifi_changed);
+    run_for(80 * 1000);
+    g_assert_cmpuint(service_calls, ==, 2);
+    g_assert_cmpuint(fill_calls, ==, 1);
+    gtk_widget_set_visible(owner, TRUE);
+    run_for(60 * 1000);
+    g_assert_cmpuint(service_calls, ==, 3);
+    g_assert_cmpuint(fill_calls, ==, 2);
+    g_assert_cmpstr(last_ssid, ==, "fresh");
+
+    /* A clean remap without hidden changes must not reload. */
+    gtk_widget_set_visible(owner, FALSE);
+    run_for(10 * 1000);
+    gtk_widget_set_visible(owner, TRUE);
+    run_for(60 * 1000);
+    g_assert_cmpuint(service_calls, ==, 3);
+    g_assert_cmpuint(fill_calls, ==, 2);
+
     gtk_window_destroy(GTK_WINDOW(window));
     run_for(50 * 1000);
 }
@@ -285,6 +362,7 @@ int main(int argc, char **argv)
     setup_service();
     adw_init();
     g_test_add_func("/settings/list-load/newest-reply-wins", test_newest_reply_wins);
+    g_test_add_func("/settings/list-load/hidden-owner-waits-for-map", test_hidden_owner_waits_and_requests_once_on_map);
     g_test_add_func("/settings/list-load/closed-owner-with-reference", test_closed_owner_with_reference_is_not_filled);
     g_test_add_func("/settings/list-load/destroyed-owner-released", test_destroyed_owner_is_released);
     return g_test_run();
