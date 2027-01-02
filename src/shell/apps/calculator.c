@@ -110,13 +110,15 @@ static void update_preview(Calc *c)
   const char *text = gtk_editable_get_text(GTK_EDITABLE(c->entry));
   guint64 gen = ++c->preview_gen;
   gtk_widget_remove_css_class(c->result, "error");
-  /* A preview while typing; mistakes are only reported by "=". */
+  /* A preview while typing; mistakes are only reported by "=".
+   * Until this edit's preview arrives, the previous result is not current
+   * and must not be offered by the result-copy shortcut. */
+  gtk_label_set_label(GTK_LABEL(c->result), "");
   if (!*text) {
     g_clear_pointer(&c->preview_next_text, g_free);
     c->preview_has_next = FALSE;
     if (c->preview_cancel)
       g_cancellable_cancel(c->preview_cancel);
-    gtk_label_set_label(GTK_LABEL(c->result), "");
     return;
   }
   if (c->preview_task) {
