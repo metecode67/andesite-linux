@@ -1,11 +1,11 @@
 name=andesite-shell
 version=$DISTRO_VERSION
-release=124
+release=125
 summary="The Andesite desktop: shell, Settings, Files, Software and other apps"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
 sources=("tree::src/shell")
-depends=(musl glib gtk4 libadwaita libpng gtk4-layer-shell gtksourceview wireplumber pipewire wayland mesa
+depends=(musl glib gtk4 libadwaita libpng gtk4-layer-shell gtksourceview wireplumber pipewire wayland libxcb mesa
 	andesited andesite-artwork andesite-fonts adwaita-icon-theme gsettings-desktop-schemas
 	webp-pixbuf-loader labwc foot dbus doas desktop-file-utils xdg-user-dirs wlr-randr wl-clipboard grim xkeyboard-config tzdata)
 makedepends=(meson ninja wayland-protocols eudev)

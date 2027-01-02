@@ -1158,7 +1158,7 @@ class ProgramsTest(Base):
         # says who it is and what it got, to the "compositor"
         self.program = self.put("usr/libexec/gpartedbin", f"#!{sys.executable} -I\nimport os, socket, time\n"
                                 "s = socket.socket(fileno=int(os.environ['WAYLAND_SOCKET']))\n"
-                                "s.send(repr((os.getuid(), os.getsid(0) == os.getpid(), os.environ.get('LANG'), os.environ.get('EVIL'), os.sys.argv[1:])).encode())\n"
+                                "s.send(repr((os.getuid(), os.getsid(0) == os.getpid(), os.environ.get('LANG'), os.environ.get('DISPLAY'), os.sys.argv[1:])).encode())\n"
                                 "s.recv(1)\n", 0o755)
         self.put("etc/locale.conf", "LANG=de_DE.UTF-8\n")
         self.package("gparted", "origin = trixie\ndepend = debian-lib>=2\ndepend = musl\n")
@@ -1178,10 +1178,14 @@ class ProgramsTest(Base):
         self.refused("AuthRequired", self.ben)
         self.unlock(self.anna)
         self.refused("InvalidArgument", self.anna, kind="file")
+        for x11 in ("0", ":", ":0.0", ":0x", "host:0", ":123456"):
+            with self.assertRaises(CallError) as e:
+                self.anna._do("start", "gparted", "socket", x11)
+            self.assertEqual(e.exception.name, "InvalidArgument")
         self.assertEqual(self.anna._do("start", "gparted", "socket"), repr((0, True, "de_DE.UTF-8", None, [])))
         # the client has closed its end, so it ends and can be opened again
         self.wait(lambda: "gparted has ended" in (self.t / "log").read_text() or None)
-        self.anna._do("start", "gparted", "socket")
+        self.assertIn("':12'", self.anna._do("start", "gparted", "socket", ":12"))
 
     def test_only_these(self):
         self.unlock(self.anna)

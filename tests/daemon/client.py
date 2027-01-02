@@ -30,7 +30,7 @@ def conv(sig, x):
     return GLib.Variant(sig, x)
 
 
-def start(name, kind):
+def start(name, kind, x11=""):
     """Programs.Start with a file descriptor: the end of a socket, or something else."""
     import os
     import socket
@@ -38,7 +38,7 @@ def start(name, kind):
     fds = Gio.UnixFDList.new()
     at = fds.append(there.fileno())
     there.close()
-    bus.call_with_unix_fd_list_sync(NAME, PATH, NAME + ".Programs", "Start", GLib.Variant("(sh)", (name, at)), None, 0, 60000, fds, None)
+    bus.call_with_unix_fd_list_sync(NAME, PATH, NAME + ".Programs", "Start", GLib.Variant("(shs)", (name, at, x11)), None, 0, 60000, fds, None)
     here.settimeout(10)
     return here.recv(1000).decode()
 

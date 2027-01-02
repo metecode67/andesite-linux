@@ -127,7 +127,8 @@ same password prompt. It does so only if all of this is true:
 * Its file belongs to root, and nobody else can write to it.
 
 The program gets a connection to the compositor and nothing else of the caller's: no arguments,
-no variables, no session bus. It can therefore not show settings such as the dark style. It is a
+no variables, no session bus. For programs that know only X11, `pkexec` lets root into the user's
+Xwayland, and the program gets its number. It can therefore not show settings such as the dark style. It is a
 program that runs as root on the user's desktop, as on other systems: another program of the same
 user could press its buttons while it is open. So programs that only read or change the user's
 own files do not belong in the list.

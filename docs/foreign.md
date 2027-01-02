@@ -46,11 +46,14 @@ native equivalent.
 Read any `Problem:` line from `quarry-debian info` before installing. For
 example, a missing dependency can be reported together with `Packages: 0`
 and a successful command exit status. The displayed package count, download
-and disk sizes estimate newly selected foreign packages using catalogue
-metadata (plus a supplied local file, with no download counted for that file).
-They exclude native dependencies and catalogue packages already installed by
-name, even if versions need changing. They are not an install-plan preview,
-an exact free-space requirement or a compatibility test.
+and disk sizes estimate selected foreign packages that need preparing, using
+catalogue metadata (plus a supplied local file, with no download counted for
+that file). They include installed foreign packages whose selected version is
+newer and can be recognized as an update by Quarry. If the version comparison
+returns no usable result, Debian-newer versions are counted conservatively.
+The figures exclude native dependencies and count whole package sizes, not
+the difference in disk use or only downloads not already cached. They are not
+an install-plan preview, an exact free-space requirement or a compatibility test.
 
 For a downloaded `.deb` file from a source you trust, inspect its information first.
 This does not authenticate the local file. Install it only if you want it:

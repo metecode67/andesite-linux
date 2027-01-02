@@ -6,10 +6,12 @@
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <xcb/xcb.h>
 
 enum { CANCELLED = 126, REFUSED = 127 }; /* as from the real one */
 
@@ -29,7 +31,24 @@ static int compositor(void)
     return fd;
 }
 
-static gboolean start(GDBusConnection *bus, const char *name, GError **error)
+/* Some programs, like GParted before 1.7, know only X11. Xwayland lets in nobody but the user, so root is
+ * added, which could come in anyway. The connection stays open for a while, because the server forgets
+ * this with its last one. */
+static const char *x_server(void)
+{
+    static const char who[] = "localuser\0root";
+    const char *name = g_getenv("DISPLAY");
+    xcb_connection_t *x = name && *name ? xcb_connect(name, NULL) : NULL;
+    if (!x)
+        return "";
+    xcb_generic_error_t *error = xcb_connection_has_error(x) ? NULL
+        : xcb_request_check(x, xcb_change_hosts_checked(x, XCB_HOST_MODE_INSERT, XCB_FAMILY_SERVER_INTERPRETED, sizeof who - 1, (const uint8_t *)who));
+    gboolean ok = !xcb_connection_has_error(x) && !error;
+    free(error);
+    return ok ? name : "";
+}
+
+static gboolean start(GDBusConnection *bus, const char *name, const char *x11, GError **error)
 {
     int fd = compositor();
     if (fd < 0) {
@@ -38,9 +57,20 @@ static gboolean start(GDBusConnection *bus, const char *name, GError **error)
     }
     g_autoptr(GUnixFDList) fds = g_unix_fd_list_new_from_array(&fd, 1); /* and closes it */
     g_autoptr(GVariant) r = g_dbus_connection_call_with_unix_fd_list_sync(
-        bus, "org.andesite.System1", "/org/andesite/System1", "org.andesite.System1.Programs", "Start", g_variant_new("(sh)", name, 0), NULL,
+        bus, "org.andesite.System1", "/org/andesite/System1", "org.andesite.System1.Programs", "Start", g_variant_new("(shs)", name, 0, x11), NULL,
         G_DBUS_CALL_FLAGS_NONE, -1, fds, NULL, NULL, error);
     return r != NULL;
+}
+
+/* On the live system nobody is asked for a password. */
+static gboolean is_unlocked(GDBusConnection *bus)
+{
+    gboolean yes = FALSE;
+    g_autoptr(GVariant) r = g_dbus_connection_call_sync(bus, "org.andesite.System1", "/org/andesite/System1", "org.andesite.System1.Auth", "IsUnlocked", NULL,
+                                                        G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
+    if (r)
+        g_variant_get(r, "(b)", &yes);
+    return yes;
 }
 
 static gboolean is_remote(const GError *error, const char *name)
@@ -79,7 +109,8 @@ int main(int argc, char **argv)
     g_autoptr(GError) error = NULL;
     g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
     g_autoptr(GDBusConnection) session = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-    if (bus && !start(bus, name, &error) && is_remote(error, "org.andesite.Error.AuthRequired") && session) {
+    const char *x11 = bus && is_unlocked(bus) ? x_server() : "";
+    if (bus && !start(bus, name, x11, &error) && is_remote(error, "org.andesite.Error.AuthRequired") && session) {
         gboolean granted = FALSE;
         g_clear_error(&error);
         reason = g_strdup_printf("Open %s as the administrator", title);
@@ -90,11 +121,15 @@ int main(int argc, char **argv)
             g_variant_get(r, "(b)", &granted);
         if (r && !granted)
             return CANCELLED;
-        if (granted)
-            start(bus, name, &error);
+        if (granted) {
+            x11 = x_server();
+            start(bus, name, x11, &error);
+        }
     }
-    if (!error)
+    if (!error) {
+        sleep(*x11 ? 10 : 0); /* see x_server() */
         return 0;
+    }
     g_dbus_error_strip_remote_error(error);
     tell(session, title, error->message);
     return REFUSED;

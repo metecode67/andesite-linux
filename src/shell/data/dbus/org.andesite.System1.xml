@@ -315,10 +315,11 @@
     </signal>
   </interface>
   <interface name="org.andesite.System1.Programs">
-    <!-- [admin] only the programs in programs.c; display is a connection to the compositor -->
+    <!-- [admin] only the programs in programs.c; display is a connection to the compositor, x11 is empty or :NUMBER -->
     <method name="Start">
       <arg name="name" type="s" direction="in"/>
       <arg name="display" type="h" direction="in"/>
+      <arg name="x11" type="s" direction="in"/>
     </method>
   </interface>
 </node>
