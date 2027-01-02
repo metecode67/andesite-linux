@@ -18,6 +18,7 @@ default-logind logind dconf-cli
 """.split()) | {"fontconfig": "fontconfig", "fontconfig-config": "fontconfig",
                "shared-mime-info": "shared-mime-info",
                "hicolor-icon-theme": "hicolor-icon-theme",
+               "desktop-file-utils": "desktop-file-utils",
                "openssl": "openssl", "procps": "procps-ng", "psmisc": "psmisc", "gawk": "gawk", "mawk": "gawk", "iproute2": "iproute2"}
 
 # Programs find these through a file in another package, or only say that they would be nice to have
