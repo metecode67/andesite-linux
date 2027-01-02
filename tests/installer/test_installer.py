@@ -799,6 +799,15 @@ test -f "$T/etc/andesite/no-kernel-hook" && echo GUARD
         self.assertTrue(lines[0].endswith(" --repo /repo -- install base vim"))
         self.assertEqual(lines[1], "GUARD")
 
+    def test_intel_graphics_is_a_display_of_that_vendor(self):
+        for devices, expected in (((("0x8086", "0x030000"),), "yes"), ((("0x10de", "0x030000"), ("0x8086", "0x038000")), "yes"),
+                                  ((("0x1002", "0x030000"), ("0x8086", "0x020000")), "no"), ((("0x8086", None),), "no"), ((), "no")):
+            with self.subTest(devices=devices):
+                make = "".join(f'mkdir -p "$T/pci/{n}"; echo {vendor} >"$T/pci/{n}/vendor"\n'
+                               + (f'echo {cls} >"$T/pci/{n}/class"\n' if cls else "") for n, (vendor, cls) in enumerate(devices))
+                out = self.shell(make + 'if intel_graphics "$T/pci"; then echo "graphics: yes"; else echo "graphics: no"; fi\n')
+                self.assertIn(f"graphics: {expected}", out)
+
     def test_select_packages_adds_firmware_cryptsetup_and_extras(self):
         standard = [word for line in (LIB / "profiles/standard").read_text().splitlines()
                     for word in line.split("#", 1)[0].split()]
@@ -836,15 +845,17 @@ printf 'LIST=%s\n' "${INSTALL_LIST[*]}"
         desktop = [word for line in (LIB / "profiles/desktop").read_text().splitlines()
                    for word in line.split("#", 1)[0].split()]
         video = ["intel-media-driver", "intel-vaapi-driver"]
-        for vendor, names, expected in (("0x8086", video, ["linux-firmware-intel", *video]),
-                                        ("0x8086", video[:1], ["linux-firmware-intel", *video[:1]]),
-                                        ("0x1002", video, ["linux-firmware-amd"])):
-            with self.subTest(vendor=vendor, names=names):
+        for vendor, graphics, names, expected in (("0x8086", 0, video, ["linux-firmware-intel", *video]),
+                                                  ("0x8086", 0, video[:1], ["linux-firmware-intel", *video[:1]]),
+                                                  ("0x8086", 1, video, ["linux-firmware-intel"]),
+                                                  ("0x1002", 1, video, ["linux-firmware-amd"])):
+            with self.subTest(vendor=vendor, graphics=graphics, names=names):
                 db = "".join(f"name = {n}\n" for n in ["linux-firmware-intel", "linux-firmware-amd", *names])
                 out = self.shell(f"""
 cat() {{
     case "$*" in *"/sys/bus/pci/devices/"*) echo {vendor} ;; *) command cat "$@" ;; esac
 }}
+intel_graphics() {{ return {graphics}; }}
 find_repo() {{ :; }}
 REPO="$T/repo"
 mkdir -p "$REPO"

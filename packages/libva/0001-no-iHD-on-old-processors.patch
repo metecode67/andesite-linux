@@ -1,0 +1,22 @@
+Every computer with Intel graphics before "xe" has the kernel driver i915, and libva tries
+iHD first there. libigdgmm, which iHD needs, is compiled for Nehalem (-march=corei7), so on a
+Core 2 a program that plays a video could end with an illegal instruction.
+
+--- a/va/drm/va_drm_utils.c
++++ b/va/drm/va_drm_utils.c
+@@ -92,8 +92,13 @@
+     for (unsigned i = 0; i < ARRAY_SIZE(map); i++) {
+         if (strcmp(map[i].drm_driver, drm_driver) == 0) {
+             const char * const *va_drivers = map[i].va_driver;
+-            for (; count < MAX_NAMES && va_drivers[count] && count < *num_drivers; count++)
+-                drivers[count] = strdup(va_drivers[count]);
++            for (unsigned n = 0; n < MAX_NAMES && va_drivers[n] && count < *num_drivers; n++) {
++                /* iHD is compiled for SSE 4.2 and its graphics are newer than that. Just loading it
++                 * could end a program on an older computer, where only i965 can be right. */
++                if (!strcmp(va_drivers[n], "iHD") && !__builtin_cpu_supports("sse4.2"))
++                    continue;
++                drivers[count++] = strdup(va_drivers[n]);
++            }
+ 
+             break;
+         }

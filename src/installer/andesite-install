@@ -537,6 +537,16 @@ find_repo() {
 }
 # Use exactly the same package selection before and after preparing the disk.
 INSTALL_LIST=() REPO_ARGS=()
+# A display controller (class 3) by Intel. Computers with other graphics often have some Intel chip as well.
+intel_graphics() {
+	local d vendor class
+	for d in "${1-/sys/bus/pci/devices}"/*; do
+		{ read -r vendor <"$d/vendor" && read -r class <"$d/class"; } 2>/dev/null || continue
+		[[ $vendor == 0x8086 && $class == 0x03* ]] && return
+	done
+	return 1
+}
+
 select_packages() {
 	local line extra v p
 	local -a fields
@@ -558,7 +568,7 @@ select_packages() {
 			INSTALL_LIST+=("linux-firmware-${extra#*:}")
 		done
 		# Mesa decodes video on the other cards; Intel has drivers of its own, one for new graphics and one for old.
-		if [[ $PROFILE == desktop && $v == *0x8086* ]]; then
+		if [[ $PROFILE == desktop ]] && intel_graphics; then
 			for extra in intel-media-driver intel-vaapi-driver; do
 				[[ -r $REPO/andesite.db ]] && ! grep -qxF "name = $extra" "$REPO/andesite.db" && continue
 				INSTALL_LIST+=("$extra")

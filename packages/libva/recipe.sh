@@ -1,6 +1,6 @@
 name=libva
 version=2.24.1
-release=1
+release=2
 summary="Library for video decoding on the graphics card (VA-API)"
 url="https://github.com/intel/libva"
 license="MIT"
