@@ -1082,7 +1082,9 @@ esac''')
         self.wait(lambda: "quarry-debian" in self.names("Packages.ListInstalled"))
         self.denied("InvalidArgument", self.anna, "Packages.Install", "as", ["other-paint"])
         (self.bin / "quarry").unlink()
-        self.fake("quarry")
+        self.fake("quarry", f'echo "automatic=$QUARRY_AUTOMATIC" >>{self.t}/ran')
+        self.finish(self.anna, self.anna.call("Packages.Refresh"))  # asked for, so the first list may come
+        self.assertIn("automatic=", self.ran())
         self.assertEqual(self.finish(self.anna, self.anna.call("Packages.Install", "as", ["debian-paint"]))[0], "done")
         self.assertTrue(any(x.endswith(" install -- debian-paint") for x in self.ran()), self.ran())
         f = self.t / "mine.deb"
