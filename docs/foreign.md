@@ -64,9 +64,37 @@ doas quarry install debian-runtime
 andesite-appimage add Joplin.AppImage
 ```
 
-Updates are downloaded and prepared when they are found, by the daily check for updates or by
-`doas quarry sync`, and wait on the *Updates* page like all others. `doas quarry upgrade`
-updates native and catalogue packages; an imported local `.deb` does not acquire a trusted
+AppImages added to Start are managed for your own account, not in Quarry's
+system package database. Their installed pages in Software have **Update** and
+**Remove** buttons. From your regular user's terminal, list the AppImages you
+have added:
+
+```sh
+andesite-appimage list
+```
+
+Replace `ID` in the following commands with the exact ID before the colon in
+the list. `andesite-appimage info appimage-ID` shows its details;
+`andesite-appimage check ID` can contact the update source, and
+`andesite-appimage update ID` replaces the unpacked copy if a different
+matching release asset is found and its digest and application ID checks
+succeed. These commands do not need `doas`. The updater currently supports
+embedded GitHub Releases (`gh-releases-zsync`) update information with a
+matching asset and its SHA-256 digest. Checking that digest is not publisher
+authentication.
+If an update is unavailable this way, you can obtain a newer file from a
+publisher you trust and open it in Software; **Replace the One in Start**
+appears when its application ID matches one already added.
+
+Removing from the installed page (or using `andesite-appimage remove ID`)
+removes the unpacked copy and its Start entry. It does not remove a separate original
+download, your files and settings outside that copy, or the system-wide
+`debian-runtime` package.
+
+For native and catalogue packages, updates are downloaded and prepared when
+they are found, by the daily check for updates or by `doas quarry sync`, and
+wait on the *Updates* page. `doas quarry upgrade` updates these packages, not
+your per-user AppImages; an imported local `.deb` does not acquire a trusted
 vendor update source just by being imported.
 
 The default source is Debian 13 (`debian-13`, main); Ubuntu 26.04 (`ubuntu-26.04`,
