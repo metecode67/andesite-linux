@@ -62,34 +62,37 @@ struct servent *fake_getservbyport(int port, const char *proto)
 
 
 class MuslGetent(unittest.TestCase):
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory(prefix="musl-getent.")
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.services = self.root / "services"
-        self.services.write_text(
+        cls.addClassCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        cls.services = root / "services"
+        cls.services.write_text(
             "# comment\n"
             "http\t\t80/tcp\t\twww web\t\t# WorldWideWeb HTTP\n"
             "ssh\t\t22/tcp\n")
-        stub = self.root / "stub.c"
+        stub = root / "stub.c"
         stub.write_text(STUB)
-        obj = self.root / "getent.o"
-        stub_obj = self.root / "stub.o"
-        self.exe = self.root / "getent"
+        obj = root / "getent.o"
+        stub_obj = root / "stub.o"
+        cls.exe = root / "getent"
         cc = os.environ.get("CC", "cc")
         base = [cc, "-std=c11", "-Wall", "-Wextra", "-D_GNU_SOURCE"]
-        self.compile(base + [
+        cls.compile(base + [
             "-Dgetservbyname=fake_getservbyname",
             "-Dgetservbyport=fake_getservbyport",
-            f'-DSERVICES_FILE="{self.services}"',
+            f'-DSERVICES_FILE="{cls.services}"',
             "-c", str(SOURCE), "-o", str(obj),
         ])
-        self.compile(base + ["-c", str(stub), "-o", str(stub_obj)])
-        self.compile([cc, str(obj), str(stub_obj), "-o", str(self.exe)])
+        cls.compile(base + ["-c", str(stub), "-o", str(stub_obj)])
+        cls.compile([cc, str(obj), str(stub_obj), "-o", str(cls.exe)])
 
-    def compile(self, command):
+    @staticmethod
+    def compile(command):
         result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        if result.returncode:
+            raise AssertionError(result.stderr)
 
     def run_getent(self, *args, libc_aliases=False):
         env = os.environ.copy()

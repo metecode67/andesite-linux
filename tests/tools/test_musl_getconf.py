@@ -19,20 +19,22 @@ FIXED = (
 
 
 class MuslGetconf(unittest.TestCase):
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory(prefix="musl-getconf.")
-        self.addCleanup(tmp.cleanup)
-        self.exe = Path(tmp.name) / "getconf"
+        cls.addClassCleanup(tmp.cleanup)
+        cls.exe = Path(tmp.name) / "getconf"
         cc = os.environ.get("CC", "cc")
         command = [cc, "-std=c11", "-D_GNU_SOURCE", "-O2", str(SOURCE)]
-        result = subprocess.run(command + ["-o", str(self.exe)], capture_output=True, text=True, timeout=30)
+        result = subprocess.run(command + ["-o", str(cls.exe)], capture_output=True, text=True, timeout=30)
         if result.returncode:
             # Host glibc headers omit two confstr ids that musl defines; they
             # only affect unrelated string entries in the -a listing.
             compat = ["-D_CS_POSIX_V7_THREADS_CFLAGS=0", "-D_CS_POSIX_V7_THREADS_LDFLAGS=0"]
-            result = subprocess.run(command + compat + ["-o", str(self.exe)],
+            result = subprocess.run(command + compat + ["-o", str(cls.exe)],
                                     capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        if result.returncode:
+            raise AssertionError(result.stderr)
 
     def run_getconf(self, *args):
         return subprocess.run([str(self.exe), *args], capture_output=True, text=True, timeout=10)
