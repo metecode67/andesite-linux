@@ -27,7 +27,9 @@ sys.path.insert(0, str(TOP / "src/debian"))
 import archive  # noqa: E402
 import convert  # noqa: E402
 import distributions  # noqa: E402
+import helper  # noqa: E402
 import resolve  # noqa: E402
+import tex  # noqa: E402
 import versions  # noqa: E402
 
 LOADER = b"\x7fELF loader /lib/x86_64-linux-gnu/\0/usr/lib/x86_64-linux-gnu/\0/lib/\0/usr/lib/\0 end"
@@ -76,7 +78,9 @@ class Versions(unittest.TestCase):
 
     def test_dependencies(self):
         self.assertEqual(versions.dependencies("libc6 (>= 2.14), a:any | b (<< 1~), c:i386, d [amd64]"),
-                         [[("libc6", ">=", "2.14")], [("a", None, None), ("b", "<<", "1~")], [], [("d", None, None)]])
+                         [[("libc6", ">=", "2.14")], [("a", None, None), ("b", "<<", "1~")], [("i386-c", None, None)], [("d", None, None)]])
+        self.assertEqual(versions.dependencies("a:amd64, b:native, c:arm64 | d:i386 (= 2), e:arm64"),
+                         [[("a:amd64", None, None)], [("b", None, None)], [("i386-d", "=", "2")], []])
         with self.assertRaises(ValueError):
             versions.dependencies("a; rm -rf /")
 
@@ -177,12 +181,55 @@ update-alternatives --install /usr/lib/x86_64-linux-gnu/libblas.so.3 libblas.so.
     /usr/lib/x86_64-linux-gnu/blas/libblas.so.3 10 --slave /usr/share/x/y y /usr/share/not/here
 ln -sf /usr/share/code/bin/code /usr/bin/code
 ln -s "$DIR/x" /usr/bin/y
+ln -s $(which code) /usr/bin/z
+ln -f -s /usr/share/code/bin/code /usr/bin/vscode
 ln -s /usr/share/code/bin/code /etc/profile.d/x.sh
 update-alternatives --install /usr/bin/$NAME x /usr/share/code/bin/code 5
 """)
         links = {p: f[5] for p, f in lines.items() if f[0] == "l"}
         self.assertEqual(links, {"usr/lib/x86_64-linux-gnu/libblas.so.3": "/usr/lib/x86_64-linux-gnu/blas/libblas.so.3",
-                                 "usr/bin/code": "/usr/share/code/bin/code"})
+                                 "usr/bin/code": "/usr/share/code/bin/code", "usr/bin/vscode": "/usr/share/code/bin/code"})
+
+    def test_variables_and_loops_in_the_install_script(self):
+        lines, info, content = self.make({
+            "usr/lib/jvm/j/bin/java": (b"", 0o755), "usr/lib/jvm/j/bin/keytool": (b"", 0o755), "usr/share/php8-xml/dom.ini": b"; priority=15\nextension=dom.so\n",
+            "usr/share/php8-xml/xsl.ini": b"extension=xsl.so\n"}, postinst="""
+basedir=/usr/lib/jvm/j
+jre_tools='java keytool'
+other="$(rm -rf /)"
+for i in $jre_tools; do
+    update-alternatives \\
+        --install \\
+        /usr/bin/$i $i $basedir/bin/$i $priority $slave1
+done
+for i in $other *; do ln -s $basedir/bin/java /usr/bin/other-$i; done
+if true; then
+    inidir=/etc/php/8.4/mods-available
+    for name in dom xsl ../../../passwd; do
+        inifile=${name}.ini
+        ucf --three-way /usr/share/php8-xml/${inifile} "${inidir}/${inifile}"
+    done
+fi
+""")
+        links = {p: f[5] for p, f in lines.items() if f[0] == "l"}
+        self.assertEqual(links, {"usr/bin/java": "/usr/lib/jvm/j/bin/java", "usr/bin/keytool": "/usr/lib/jvm/j/bin/keytool",
+                                 "etc/php/8.4/cli/conf.d/15-dom.ini": "/etc/php/8.4/mods-available/dom.ini",
+                                 "etc/php/8.4/cli/conf.d/20-xsl.ini": "/etc/php/8.4/mods-available/xsl.ini"})
+        self.assertEqual(content["etc/php/8.4/mods-available/dom.ini"], b"; priority=15\nextension=dom.so\n")
+        self.assertIn("/etc/php/8.4/mods-available/xsl.ini", info["conffile"])
+
+    def test_compiler_has_its_own_linker(self):
+        lines, _, _ = self.make({"usr/libexec/gcc/x86_64-linux-gnu/14/collect2": (b"", 0o755)})
+        self.assertEqual({p.rpartition("/")[2]: f[5] for p, f in lines.items() if f[0] == "l"}, {
+            "as": "/usr/bin/x86_64-linux-gnu-as", "ld": "/usr/bin/x86_64-linux-gnu-ld"})
+
+    def test_electron(self):
+        entry = b"[Desktop Entry]\nType=Application\nName=X\nExec=/opt/X/x %U\n[Desktop Action New]\nExec=/opt/X/x --new\n"
+        path = "usr/share/applications/x.desktop"
+        _, info, content = self.make({path: entry, "opt/X/x": (b"", 0o755), "opt/X/chrome_100_percent.pak": b"", "usr/share/z": b"z"})
+        self.assertEqual(content[path], entry.replace(b"Exec=", b"Exec=andesite-electron "))
+        self.assertEqual((content["usr/share/z"], len(info["app"])), (b"z", 1))
+        self.assertEqual(self.make({path: entry, "opt/X/x": (b"", 0o755)})[2][path], entry)
 
     def test_first_lines(self):
         _, _, content = self.make({
@@ -216,6 +263,18 @@ update-alternatives --install /usr/bin/$NAME x /usr/share/code/bin/code 5
         self.assertEqual(content["usr/share/units/currency.units"], b"rates")
         self.assertEqual(lines["usr/share/units/gone"][0], "l")
         self.assertFalse([p for p in lines if p.startswith("var")])
+
+    def test_usual_names(self):
+        lines, info, _ = self.make({"usr/bin/wine-stable": (b"1", 0o755), "usr/bin/a-stable": (b"1", 0o755), "usr/bin/a": (b"2", 0o755)})
+        self.assertEqual((lines["usr/bin/wine"][5], lines["usr/bin/a"][0]), ("wine-stable", "f"))
+        self.assertEqual(info["command"], ["a", "a-stable", "wine", "wine-stable"])
+
+    def test_wine_library(self):
+        dll = bytes(range(200))
+        _, _, content = self.make({"usr/i686-w64-mingw32/lib/zlib1.dll": dll, "usr/share/after": b"after"})
+        made = content["usr/lib/i386-linux-gnu/wine/i386-windows/zlib1.dll"]
+        self.assertEqual((made[:64], made[64:96], made[96:]), (dll[:64], b"Wine builtin DLL" + bytes(16), dll[96:]))
+        self.assertEqual((content["usr/i686-w64-mingw32/lib/zlib1.dll"], content["usr/share/after"]), (dll, b"after"))
 
     def test_files_below_own_links(self):
         lines, _, _ = self.make({"usr/share/x/data": (tarfile.SYMTYPE, "../real"), "usr/share/x/data/file": b"1"})
@@ -276,16 +335,15 @@ class Archive(Base):
         pool = self.www / "pool"
         pool.mkdir(exist_ok=True)
         fields = {"Package": name, "Version": version, "Architecture": "amd64"} | {k.replace("_", "-"): v for k, v in control.items()}
-        path = deb(pool / f"{name}_{version.replace(':', '.')}.deb", fields, files if files is not None else {f"usr/bin/{name}": (name.encode(), 0o755)})
+        path = deb(pool / f"{name}_{version.replace(':', '.')}{'_i386' * (fields['Architecture'] == 'i386')}.deb", fields, files if files is not None else {f"usr/bin/{name}": (name.encode(), 0o755)})
         data = path.read_bytes()
-        self.packages.setdefault(suite, {})[name] = fields | {"Filename": f"pool/{path.name}", "Size": len(data), "SHA256": hashlib.sha256(data).hexdigest()}
+        self.packages.setdefault(suite, {})[name, fields["Architecture"]] = fields | {"Filename": f"pool/{path.name}", "Size": len(data), "SHA256": hashlib.sha256(data).hexdigest()}
 
     def publish(self, suite, key=None, when=None, tamper=lambda text: text, extra=(), **fields):
-        index = "\n".join("".join(f"{k}: {v}\n" for k, v in p.items()) for p in self.packages.get(suite, {}).values()).encode()
-        d = self.www / "dists" / suite / "main/binary-amd64"
-        d.mkdir(parents=True, exist_ok=True)
-        xz = lzma.compress(index)
-        files = {"main/binary-amd64/Packages.xz": xz} | dict(extra)
+        files = dict(extra)
+        for arch, others in (("amd64", ("amd64", "all")), ("i386", ("i386", "all"))):
+            files.setdefault(f"main/binary-{arch}/Packages.xz", lzma.compress("\n".join(
+                "".join(f"{k}: {v}\n" for k, v in p.items()) for p in self.packages.get(suite, {}).values() if p["Architecture"] in others).encode()))
         for path, data in files.items():
             (self.www / "dists" / suite / path).parent.mkdir(parents=True, exist_ok=True)
             (self.www / "dists" / suite / path).write_bytes(data)
@@ -300,8 +358,8 @@ class Archive(Base):
         self.publish("one")
         self.publish("one-security")
 
-    def refresh(self):
-        archive.refresh(self.t / "catalogue.db", "test", self.dist)
+    def refresh(self, i386=False):
+        archive.refresh(self.t / "catalogue.db", "test", self.dist, i386=i386)
         return archive.Catalogue(self.t / "catalogue.db")
 
     def refused(self, why, **kw):
@@ -463,6 +521,91 @@ class Programs(Archive):
             self.refresh()
 
 
+class Tex(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.t)
+
+    def file(self, path, text=""):
+        (self.t / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.t / path).write_text(text)
+
+    def test_index(self):
+        for path in ("tree/tex/latex/base/article.cls", "tree/tex/latex/base/.hidden", "tree/ls-R", "tree/README"):
+            self.file(path)
+        self.assertEqual(tex.index(self.t / "tree").decode().split("\n", 1)[1],
+                         "./:\nREADME\ntex\n\n./tex:\nlatex\n\n./tex/latex:\nbase\n\n./tex/latex/base:\narticle.cls\n\n")
+
+    def test_lists(self):
+        self.file("parts/fmtutil-cnf/texlive/b.cnf", "pdftex")
+        self.file("parts/fmtutil-cnf/texlive/a.cnf", "latex")
+        self.file("parts/fontmap-cfg/own.cfg", "Map own.map")
+        self.file("web2c/fmtutil-hdr.cnf", "# head")
+        self.assertEqual(tex.lists(self.t / "parts", self.t / "web2c"), {
+            "fmtutil.cnf-TEXLIVEDIST": b"# head\nlatex\npdftex", "fmtutil.cnf-DEBIAN": b"",
+            "updmap.cfg-TEXLIVEDIST": b"", "updmap.cfg-DEBIAN": b"Map own.map"})
+
+
+class Results(unittest.TestCase):
+    """What programs without rights leave for the helper, which reads it with rights."""
+    def setUp(self):
+        import pwd
+        from unittest import mock
+        self.t = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.t)
+        self.work, self.secret = self.t / "work", self.t / "secret"
+        (self.work / "made/deep/er").mkdir(parents=True)
+        self.secret.mkdir()
+        (self.secret / "key").write_text("secret")
+        for patch in (mock.patch.object(helper, "WORK", self.work), mock.patch.object(helper, "USER", pwd.getpwuid(os.getuid()).pw_name)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_ordinary(self):
+        (self.work / "made/a").write_text("1")
+        (self.work / "made/deep/er/b").write_text("2")
+        self.assertEqual(list(helper.results("made")), [("a", b"1"), ("deep/er/b", b"2")])
+        self.assertEqual(list(helper.results("made/deep")), [("er/b", b"2")])
+        self.assertEqual(list(helper.results("absent/too")), [])
+
+    def test_links_lead_nowhere(self):
+        (self.work / "made/file").symlink_to(self.secret / "key")
+        (self.work / "made/dir").symlink_to(self.secret)
+        (self.work / "made/deep/er/dir").symlink_to(self.secret)
+        os.link(self.secret / "key", self.work / "made/hard")
+        os.mkfifo(self.work / "made/pipe")
+        self.assertEqual(list(helper.results("made")), [])
+        (self.work / "top").symlink_to(self.secret)
+        (self.work / "middle").symlink_to(self.t)
+        for top in ("top", "middle/secret", "made/deep/er/dir"):
+            self.assertEqual(list(helper.results(top)), [], top)
+
+    def test_names_and_size(self):
+        (self.work / "made/a\n").write_text("a second line in the list of files that go later")
+        (self.work / "made/.hidden").write_text("1")
+        self.assertEqual(list(helper.results("made")), [])
+        (self.work / "made/big").write_bytes(bytes(100))
+        with self.assertRaisesRegex(OSError, "larger"):
+            list(helper.results("made", 99))
+
+    def test_tex(self):
+        """The programs run without rights, and a link that they leave in place of a directory gives nothing."""
+        from unittest import mock
+        have, var = self.t / "have", self.t / "var"
+        have.mkdir()
+        for made, want in (((lambda d: d.symlink_to(self.secret)), {}), ((lambda d: (d.mkdir(), (d / "latex.fmt").write_bytes(b"f"), (d / "a.log").write_bytes(b""))), {"latex.fmt": b"f"})):
+            kept = {}
+
+            def run(what, to):
+                (self.work / to).mkdir(parents=True)
+                if what == "formats":
+                    made(self.work / to / "var")
+            with mock.patch.multiple(tex, HAVE=have, VAR=var), mock.patch.object(tex.os, "access", return_value=True):
+                tex.generate(lambda path, data: kept.update({str(path.relative_to(var)): data}), set(), run, helper.results)
+            self.assertEqual({k: v for k, v in kept.items() if k not in ("ls-R", "state")}, want)
+            shutil.rmtree(self.work / "tex")
+
+
 class LocalProviders(unittest.TestCase):
     """Resolve explicit local .debs against a generated catalogue without downloads."""
     def setUp(self):
@@ -518,7 +661,8 @@ class LocalProviders(unittest.TestCase):
         work = self.worker.Work(root=root)
         with mock.patch.multiple(self.worker, DEBS=self.root / "debs", OUT=out), \
                 mock.patch.object(self.worker, "download", side_effect=AssertionError("unexpected download")):
-            blocks = work.make(self.catalogue, [str(app["url"]), str(helper["url"])])
+            files = {r["name"]: r for r in (app, helper)}
+            blocks = work.make(self.catalogue, list(files), files)
             work.index(blocks)
         self.assertEqual(set(blocks), {"app", "local-helper"})
         app_info = self.worker.fields(blocks["app"])
@@ -577,9 +721,9 @@ class LocalProviders(unittest.TestCase):
 
 
 class Choosing(Archive):
-    def names(self, *wanted):
+    def names(self, *wanted, i386=False):
         self.publish_all()
-        chosen, needs, native = resolve.resolve(self.refresh(), wanted, "Test")
+        chosen, needs, native = resolve.resolve(self.refresh(i386), wanted, "Test")
         return set(chosen), needs, native
 
     def test_choices(self):
@@ -594,6 +738,25 @@ class Choosing(Archive):
         self.assertEqual(set(needs["app"]), {"two", "real", "self", "libc6"})
         self.assertEqual(native, {"app": {"procps-ng"}})
 
+    def test_old_names(self):
+        self.add("app", Depends="libgdk-pixbuf2.0-0, gconf2, libappindicator3-1 | libappindicator1")
+        self.add("libgdk-pixbuf-2.0-0")
+        self.add("libayatana-appindicator3-1")
+        chosen, needs, _ = self.names("app")
+        self.assertEqual(chosen, {"app", "libgdk-pixbuf-2.0-0", "libayatana-appindicator3-1"})
+        self.assertEqual(set(needs["app"]), chosen - {"app"})
+
+    def test_menu_entry_in_a_package_of_its_own(self):
+        self.add("other-data")
+        self.add("other")
+        self.add("program", Depends="program-common")
+        self.add("program-common")
+        self.publish("one", extra={"main/dep11/Components-amd64.yml.xz": lzma.compress(PROGRAMS.replace("Package: plain", "Package: program-common").encode())})
+        self.publish("one-security")
+        chosen, needs, _ = resolve.resolve(self.refresh(), ["program-common", "other-data"], "Test")
+        self.assertEqual(set(chosen), {"program", "program-common", "other-data"})
+        self.assertEqual(needs["program-common"], ["program"])
+
     def test_versions(self):
         self.add("app", Depends="lib (>= 2)")
         self.add("lib")
@@ -607,6 +770,35 @@ class Choosing(Archive):
         for name, why in (("bash", "itself"), ("nothing", "no package"), ("../x", "not the name")):
             with self.subTest(name), self.assertRaisesRegex(resolve.Unavailable, why):
                 self.names(name)
+
+    def test_32_bit(self):
+        """A 32-bit package gets 32-bit libraries, and shares what serves both."""
+        self.add("app", Architecture="i386", Depends="lib (>= 1), data, tool, virtual, bash, procps")
+        for arch in ("amd64", "i386"):
+            self.add("lib", Architecture=arch, Depends="libx11-6")
+            self.add("libx11-6", Architecture=arch)
+            self.add("real", Architecture=arch, Provides="virtual")
+            self.add("xwayland", Architecture=arch)
+        self.add("data", Architecture="all", Depends="tool")
+        self.add("tool", Multi_Arch="foreign", Depends="lib")
+        self.add("wine")
+        self.add("wine32", Architecture="i386", Depends="lib")
+        chosen, needs, native = self.names("i386-app", i386=True)
+        self.assertEqual(chosen, {"i386-app", "i386-lib", "i386-libx11-6", "i386-real", "data", "tool", "lib", "libx11-6", "xwayland"})
+        self.assertEqual(native, {"i386-app": {"procps-ng"}})
+        self.assertEqual(set(self.names("wine", i386=True)[0]), {"wine", "i386-wine32", "i386-lib", "i386-libx11-6", "xwayland"})
+        self.assertEqual(set(self.names("wine")[0]), {"wine"})
+        with self.assertRaisesRegex(resolve.Unavailable, "no package"):
+            self.names("i386-app")
+        # One may ask for the other kind by name
+        self.add("both", Depends="lib:i386, real:native")
+        self.add("back", Architecture="i386", Depends="lib:amd64 (>= 1), real:any")
+        self.add("newer", Depends="lib:i386 (>= 9) | absent:i386")
+        self.assertEqual(self.names("both", i386=True)[1]["both"], ["real", "i386-lib"])
+        self.assertEqual(set(self.names("i386-back", i386=True)[1]["i386-back"]), {"lib", "i386-real"})
+        with self.assertRaisesRegex(resolve.Unavailable, "newer needs i386-lib .>= 9. | i386-absent") as e:
+            self.names("newer", i386=True)
+        self.assertTrue(e.exception.wide)
 
     def test_circles(self):
         self.add("a", Depends="b")
@@ -659,6 +851,32 @@ class Whole(Archive):
         for control in ({"Package": "x", "Version": "1", "Architecture": "arm64"}, {"Package": "../x", "Version": "1", "Architecture": "amd64"}, {"Package": "x"}):
             deb(f, control, {})
             self.worker("prepare", f.name, ok=False)
+
+    def test_32_bit(self):
+        """The long list of 32-bit packages is only there while something needs it."""
+        self.add("lib", {"usr/lib/i386-linux-gnu/libx.so.1": b"32", "usr/lib/liby.so.1": b"32", "usr/share/doc/lib/copyright": b"c"}, Architecture="i386")
+        self.add("small", {"usr/games/small": (b"32", 0o755)}, Architecture="i386", Depends="lib")
+        self.publish("one")
+        db = lambda: archive.Catalogue(self.work / "catalogue.db")
+        self.worker("prepare", "app")
+        self.assertFalse(db().has_i386())
+        self.worker("prepare", "i386-small")
+        self.assertEqual(self.index(), [("debian-i386-lib", "1.0-1"), ("debian-i386-small", "1.0-1")])
+        self.assertIn("\nlicense = see /usr/share/doc/small/copyright\n", (self.repo / "andesite.db").read_text())
+        files = subprocess.run(["tar", "-I", "zstd -dq", "-xOf", str(self.repo / "debian-i386-lib-1.0-1.x86_64.qpk"), ".FILES"], capture_output=True, text=True).stdout
+        self.assertEqual(re.findall(r"\S+\.so\.1", files), ["usr/lib/i386-linux-gnu/libx.so.1", "usr/lib/i386-linux-gnu/liby.so.1"])
+        f = deb(self.work / "local.deb", {"Package": "game", "Version": "1", "Architecture": "i386", "Depends": "lib"}, {"opt/game/x": b"x"})
+        self.worker("prepare", f.name)
+        self.assertEqual((self.repo / "requested").read_text(), "debian-i386-game\n")
+        self.assertTrue(db().has_i386())
+        self.worker("sync")
+        self.assertFalse(db().has_i386())
+        f = deb(self.work / "local.deb", {"Package": "launcher", "Version": "1", "Architecture": "amd64", "Depends": "lib:i386"}, {"opt/launcher/x": b"x"})
+        self.worker("prepare", f.name)  # a 64-bit one that names a 32-bit one
+        self.assertEqual(self.index(), [("debian-i386-lib", "1.0-1"), ("debian-launcher", "1-0")])
+        self.worker("sync")
+        self.worker("prepare", "runtime32")  # nothing of that list is in this archive
+        self.assertEqual(self.index(), [("debian-runtime32", "1-1")])
 
     def test_interrupted(self):
         self.worker("prepare", "lib")

@@ -5,7 +5,6 @@
 #include <string.h>
 
 #define TOOL "andesite-appimage"
-#define RUNTIME "debian-runtime" /* the libraries that such programs expect */
 
 typedef struct {
     char *file, *id; /* one of them: a file, or a program that is in Start already */
@@ -14,6 +13,8 @@ typedef struct {
     char *error, *busy; /* busy: what is going on */
     GCancellable *cancel;
     gboolean wait_runtime, ask_remove;
+    gboolean passing; /* the page shows something that is going on */
+    const char *libraries; /* the package with those that the program expects */
 } Page;
 
 static void fill(Page *p);
@@ -27,7 +28,8 @@ static void run(Page *p, const char *action, GAsyncReadyCallback done)
         g_clear_pointer(&p->busy, g_free);
         p->error = g_strdup(error->message);
     }
-    fill(p);
+    if (p->busy || p->error || !p->details)
+        fill(p);
 }
 
 /* What the tool said, or NULL if the page has gone. */
@@ -66,7 +68,13 @@ static void on_added(GObject *source, GAsyncResult *result, gpointer data)
     }
 }
 
-static gboolean has_runtime(Page *p) { return !g_str_equal(andesite_dict_string(p->details, "problem"), "runtime"); }
+static gboolean has_runtime(Page *p)
+{
+    const char *problem = andesite_dict_string(p->details, "problem");
+    if (g_str_has_prefix(problem, "runtime"))
+        p->libraries = g_str_equal(problem, "runtime32") ? "debian-runtime32" : "debian-runtime";
+    return !g_str_has_prefix(problem, "runtime");
+}
 
 static void on_add(GtkButton *button, gpointer data)
 {
@@ -76,9 +84,9 @@ static void on_add(GtkButton *button, gpointer data)
         run(p, "add", on_added);
         return;
     }
-    const char *names[] = { RUNTIME, NULL };
+    const char *names[] = { p->libraries, NULL };
     p->wait_runtime = TRUE;
-    store_start(p->box, "Install", names, RUNTIME, "Install the libraries that this program needs");
+    store_start(p->box, "Install", names, p->libraries, "Install the libraries that this program needs");
 }
 
 static void on_updated(GObject *source, GAsyncResult *result, gpointer data)
@@ -179,6 +187,9 @@ static void on_remove(GtkButton *button, gpointer data)
 static void fill(Page *p)
 {
     GVariant *d = p->details;
+    if (d)
+        has_runtime(p); /* which libraries it is about, before looking whether they are on their way */
+    p->passing = p->busy || store_job(p->libraries);
     widget_clear(p->box);
     if (!d) {
         GtkWidget *w;
@@ -205,14 +216,14 @@ static void fill(Page *p)
     }
 
     gboolean image = g_str_equal(andesite_dict_string(d, "kind"), "appimage");
-    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *job = job_bar_new(RUNTIME), *state = NULL;
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *job = job_bar_new(p->libraries), *state = NULL;
     if (p->busy) {
         GtkWidget *spinner = gtk_spinner_new();
         state = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
         gtk_spinner_start(GTK_SPINNER(spinner));
         gtk_box_append(GTK_BOX(state), spinner);
         gtk_box_append(GTK_BOX(state), gtk_label_new(p->busy));
-    } else if (store_job(RUNTIME)) {
+    } else if (store_job(p->libraries)) {
         /* the bar says what is going on */
     } else if (p->id) {
         page_button(buttons, "Open", "suggested-action", G_CALLBACK(on_open), p);
@@ -269,13 +280,16 @@ static void on_inspected(GObject *source, GAsyncResult *result, gpointer data)
     if (!out)
         return;
     Page *p = data;
-    g_clear_pointer(&p->details, g_variant_unref);
+    g_autoptr(GVariant) before = g_steal_pointer(&p->details);
     g_clear_pointer(&p->error, g_free);
     if (ok)
         p->details = with_name(out, "");
     else
         p->error = g_steal_pointer(&message);
-    fill(p);
+    /* Most news from the package manager changes nothing here. Drawing the page again would take
+     * away the button that somebody is pressing. */
+    if (!ok || !before || p->passing || !g_variant_equal(before, p->details))
+        fill(p);
     if (ok && p->wait_runtime && has_runtime(p)) { /* go on with what was asked for */
         p->wait_runtime = FALSE;
         if (g_str_equal(andesite_dict_string(p->details, "kind"), "appimage"))
@@ -304,9 +318,9 @@ static void on_store(gpointer data)
 {
     Page *p = data;
     gboolean ok;
-    if (p->wait_runtime && store_take_result(RUNTIME, &ok) && !ok)
+    if (p->wait_runtime && store_take_result(p->libraries, &ok) && !ok)
         p->wait_runtime = FALSE;
-    if (!p->busy && !store_job(RUNTIME))
+    if (!p->busy && !store_job(p->libraries))
         inspect(p);
     else
         fill(p);
@@ -328,6 +342,7 @@ static void page_free(gpointer data)
 AdwNavigationPage *appimage_page_new(const char *file, const char *id, gboolean ask_remove)
 {
     Page *p = g_new0(Page, 1);
+    p->libraries = "debian-runtime";
     g_autofree char *title = file ? g_path_get_basename(file) : NULL;
     App *app = id ? store_app_of(id) : NULL;
     p->file = g_strdup(file);

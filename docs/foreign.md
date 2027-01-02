@@ -17,9 +17,12 @@ about 3 ms at the start of a session ([What it costs](#what-it-costs)).
 * **A `.deb` file** opens in Software, which shows what it is and what else it needs.
 * **An AppImage** opens in Software the first time, with a warning that nobody has checked it.
   *Add to Start* unpacks it. From then on a double click on the file starts it at once.
-* **Another downloaded x86-64 program** may run when its required libraries are available:
-  `doas quarry install debian-runtime` installs common ones. Software offers the runtime
-  when its runtime check reports it missing; it is not a guarantee that every program will work.
+* **Another downloaded program** may run when its required libraries are available:
+  `doas quarry install debian-runtime` installs common ones, and `debian-runtime32` those for a
+  32-bit program. Software offers them when its check reports them missing; it is not a
+  guarantee that every program will work.
+* **A Windows program** (`.exe`, `.msi`) opens with Wine, or shows Wine's page in Software when it
+  is not installed.
 
 From a normal user's terminal, install and refresh the optional catalogue. Commands that
 change system packages use `doas quarry`; the catalogue search and info commands do not:
@@ -162,6 +165,9 @@ Debian keeps its libraries in `/usr/lib/x86_64-linux-gnu`, and starts programs w
 loader is `/lib/ld-musl-x86_64.so.1`. The two never meet. So a Debian package can be installed at
 the places that it was made for, and the kernel starts its programs as it starts any other.
 
+32-bit programs are the same again: their libraries are in `/usr/lib/i386-linux-gnu`, their loader is
+`/lib/ld-linux.so.2`, and Andesite's kernel can start them.
+
 What is left is to turn a Debian package into an Andesite one:
 
 ```
@@ -187,9 +193,20 @@ What the worker changes in a package (`src/debian/convert.py`):
   `src/debian/resolve.py` lists the packages that Andesite stands in for altogether, such as
   systemd, D-Bus, PipeWire, fontconfig's configuration and the icon themes.
 * No install script is run or kept. The few things in them that programs cannot do without are
-  done here: links that a script makes with `ln -s` or `update-alternatives`, LibreOffice's
-  configuration, and the caches of GTK 3 and the translations of glibc (a trigger makes those, as
-  the user `quarry-debian`).
+  done here. Links that a script makes with `ln -s` or `update-alternatives`, and settings that it
+  puts into `/etc` with `ucf`, are read out of its text; variables and loops count when their words
+  are fixed. LibreOffice's configuration and PHP's list of modules are made as their scripts would.
+* A trigger writes what depends on several packages: the caches of GTK 3, the translations of
+  glibc, TeX's index of files, font maps and formats (`src/debian/tex.py`), and the certificates
+  that Andesite trusts, in Java's own format. Debian's programs for this run as `quarry-debian`.
+* Games go from `/usr/games` to `/usr/bin`. `/usr/games` is a link to it, for those that are started by their whole path.
+* All files of one install get the same time. Guile (GnuCash, LilyPond) and Emacs compare the
+  times of a program and its compiled form, and compile it again at each start if they differ.
+* A 32-bit package is called `debian-i386-…`. Debian lets both of one library be installed at once
+  and keeps what they share the same, so both can have the same file of documentation: the first one
+  has it. A 32-bit package gets 32-bit libraries, and shares the packages that are the same for both
+  (`Architecture: all`, `Multi-Arch: foreign`). The list of 32-bit packages is read the first time
+  that something needs it, which Wine does.
 * A script that begins with `#!/usr/bin/python3` or `perl` gets the distribution's own version,
   because its modules are for that one.
 * The loader looks in `/usr/lib` last. That entry is taken out of it, so that it never takes a
@@ -226,6 +243,24 @@ Four ways were tried on the same programs, or ruled out:
 Of 631 packages that were laid over Andesite, no library had the path of one of Andesite's. Most of
 what was there twice was the same in both: icons, MIME types, translations.
 
+## What runs
+
+`tests/debian/programs.txt` lists 253 everyday programs of every kind and toolkit, and
+`survey.sh` installs them and looks whether each opens a window, or does its work on the command
+line. On Debian 13 (1 January 2027) 242 did, and building a program with Debian's compiler works
+since then. The others:
+
+* BleachBit and GParted start through `pkexec`, which Andesite does not have.
+* SuperTux looks for its files in the wrong place, and Yakuake crashes without Plasma.
+* Flameshot only has an icon in the tray, which the taskbar does not show.
+* GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
+  a graphics card or a system service that the test does not have. They were not tried elsewhere.
+
+Programs from their projects' own pages were tried too: of 11 `.deb` files and 5 AppImages, all but
+Cura opened (it needs OpenGL through X11, which the test does not have). Those made with Electron go
+through Xwayland when there is no 3D, as in most virtual machines, because many of them show no
+window on Wayland then (`andesite-electron`).
+
 ## What it costs
 
 Historical trial on GitHub's machines using Debian 13's packages (1 January
@@ -238,6 +273,7 @@ They are not paired application startup measurements against native Debian:
 | Turning it on | 6 s from the click in Software, with the list of 68,922 packages and 2,045 programs |
 | GIMP, LibreOffice Writer and Calc, VLC, Inkscape, Meld, FeatherPad, Chromium, Firefox and xterm at once | 589 packages, 2.1 GiB on the disk, about a minute with the download |
 | GIMP alone, from Software | 183 MB to download, 776 MB on the disk, 18 s |
+| Wine, with its 32-bit half | 197 packages, 171 of them 32-bit, 1.9 GiB on the disk |
 | Starting a Debian program | Kernel execution with the glibc loader for a dynamically linked ELF; no paired app startup-time comparison with Debian is established here |
 | A system that never turns it on | no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
 
@@ -269,6 +305,8 @@ programs, as everywhere, but not those of Wayland programs.
 
 ## What does not work
 
+* **Programs that change the system as root** through `pkexec`, such as GParted and BleachBit's second
+  entry: Andesite has no polkit.
 * **Services.** systemd units are left out. A package that is a server (`postgresql`, `docker.io`)
   installs its programs, and nothing starts them. Andesite's own packages have dinit services.
 * **Programs that need setuid** or file capabilities, unless Andesite has the tool itself.
@@ -277,7 +315,8 @@ programs, as everywhere, but not those of Wayland programs.
 * **Packages of Fedora, Arch and others.** Their libraries are in `/usr/lib64` or `/usr/lib`, where
   Andesite has its own. Their programs still run if somebody only downloads the program: the
   libraries of `debian-runtime` serve it as well.
-* **32-bit programs**, so Steam and Wine's 32-bit half.
+* **Steam** has not been tried: installing it accepts terms. The 32-bit libraries that it asks for
+  can be installed.
 * **AppImages of the first format** (before 2017).
 * **Plug-ins across the two.** A GTK or Qt theme engine, an input method or a sound plug-in of
   Andesite's is built for musl and does not load into these programs. Dark and light, fonts, icons,
