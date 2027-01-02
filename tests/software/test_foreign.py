@@ -117,6 +117,9 @@ def driver(result):
             bus.press(see("This Program Was Made for Debian", "The list of programs is not here yet", "Load List", role="button"))
             see("From Debian 13", "Install", role="button")
         else:
+            if first == "later":
+                see("The list of programs is not here yet", "Load List", role="button")
+                (state / "network").touch()
             see("Programs from Debian 13", "2 programs are in the categories")
         if not first:
             everything()
@@ -136,6 +139,7 @@ def main():
     build = Path(sys.argv[1]).resolve()
     run(build)
     run(build, "installed")  # the list comes by itself when Software is first open
+    run(build, "later")  # or when there is a network
     run(build, "live")  # but it would fill the memory there
     print("programs from elsewhere in Software: passed")
 
@@ -151,7 +155,7 @@ def run(build, first=""):
         result = temp / "result"
         if not first:
             (temp / "catalogue").touch()
-        env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", STATE=str(temp), MOCK_LIVE="" if first == "installed" else "1", FIRST=first, NO_AT_BRIDGE="0",
+        env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", STATE=str(temp), MOCK_LIVE="" if first in ("installed", "later") else "1", FIRST=first, MOCK_NETWORK_LATER=str(temp / "network") if first == "later" else "", NO_AT_BRIDGE="0",
                    ANDESITE_TEST_CATALOGUE=str(temp / "catalogue"),
                    MOCK_APPIMAGE_RUNTIME_MARKER=str(temp / "runtime"),
                    SHELL_CMD=f"{sys.executable} -B {Path(__file__).resolve()} --driver {result}")

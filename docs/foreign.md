@@ -15,8 +15,8 @@ not want it can remove it in Software or with `doas quarry remove quarry-debian`
 * **Software** gets the list of Debian's programs when it is first open. They are then in the
   categories and in the search, marked *Debian*. They are installed, updated and removed like all
   others, and open from Start. On the live system, where the list would fill the memory, it comes with
-  *Load List*. On an Andesite from before 2 January 2027, or one without the desktop, the package
-  has to be installed first: with *Turn On* in the same place.
+  *Load List*. Where the package is missing, as on an older installation, *Turn On* in the same place
+  installs it.
 * **A `.deb` file** opens in Software, which shows what it is and what else it needs.
 * **An AppImage** opens in Software the first time, with a warning that nobody has checked it.
   *Add to Start* unpacks it. From then on a double click on the file starts it at once.

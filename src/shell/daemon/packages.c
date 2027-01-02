@@ -732,18 +732,27 @@ static void return_job(Call *c, Job *j)
 	call_return(c, g_variant_new("(o)", j->path));
 }
 
-static Job *refresh_job(void)
+/* One that somebody asked for does more than the daily one (see queue_next), so it never becomes that, and
+ * comes after it when that runs already. */
+static Job *refresh_job(gboolean automatic)
 {
 	static const char *const none[] = { NULL };
 	for (GList *l = queue.head; l; l = l->next)
-		if (!strcmp(((Job *)l->data)->kind, "refresh"))
-			return l->data;
-	return job_new("refresh", "sync", none, none);
+		if (!strcmp(((Job *)l->data)->kind, "refresh")) {
+			Job *j = l->data;
+			if (!automatic && !strcmp(j->state, "waiting"))
+				j->automatic = FALSE;
+			if (automatic || !j->automatic)
+				return j;
+		}
+	Job *j = job_new("refresh", "sync", none, none);
+	j->automatic = automatic;
+	return j;
 }
 
 static void refresh(Call *c)
 {
-	return_job(c, refresh_job());
+	return_job(c, refresh_job(FALSE));
 }
 
 /* A package file belongs to the caller, who could swap it at any time. So take a private copy,
@@ -932,7 +941,7 @@ static gboolean due(void)
 static gboolean auto_check(gpointer unused)
 {
 	if (prop_bool("Packages", "AutoCheck") && !is_live() && due() && !strcmp(prop_string("Network", "State"), "online")) {
-		refresh_job()->automatic = TRUE;
+		refresh_job(TRUE);
 		auto_pending = TRUE;
 	}
 	return G_SOURCE_CONTINUE;

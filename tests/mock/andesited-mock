@@ -344,6 +344,15 @@ def acquired(conn, _name):
         conn.register_object(PATH, i, on_call, on_get, None)
 
 
+LATER = os.environ.get("MOCK_NETWORK_LATER")  # there is no network before this file is there
+if LATER:
+    P["Network"]["State"] = "offline"
+
+    def look():
+        if Path(LATER).exists():
+            change("Network", State="online")
+        return not Path(LATER).exists()
+    GLib.timeout_add(200, look)
 Gio.bus_own_name(Gio.BusType.SYSTEM, NAME, Gio.BusNameOwnerFlags.NONE, acquired,
                  lambda *_: print("mock: ready", flush=True), lambda *_: sys.exit("mock: no system bus"))
 GLib.MainLoop().run()
