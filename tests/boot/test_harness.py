@@ -578,6 +578,41 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
             with self.assertRaisesRegex(Failure, "bad image"):
                 boot["Context"]("broken.iso")
 
+    def test_boot_requires_started_services_by_exact_name(self):
+        vm = Mock()
+        vm.name = "guest"
+        status = ("[[+]     ] boot\n[{+}     ] sysinit\n[{+}     ] udevd (pid: 181)\n"
+                  "[{+}     ] syslogd (pid: 334)\n[{+}     ] dhcpcd (pid: 336)")
+        for row in ("[     {-}] dhcpcd", "[{s}     ] dhcpcd", "[{+}     ] dhcpcd-helper"):
+            vm.run.side_effect = [status.replace("[{+}     ] dhcpcd (pid: 336)", row), ""]
+            with self.subTest(row=row), self.assertRaisesRegex(Failure, "dhcpcd"):
+                boot["check_services"](vm)
+        vm.run.side_effect = [status + "\n[     {X}] chronyd (exit status: 1)"]
+        with self.assertRaisesRegex(Failure, "chronyd"):
+            boot["check_services"](vm)
+
+        # An explicitly started service has an inner pair of brackets.
+        vm.run.side_effect = [status + "\n[     {-}] optional-X11", ""]
+        boot["check_services"](vm)
+        self.assertEqual(vm.run.call_args_list[-2], call("doas dinitctl list"))
+
+    def test_boot_waits_for_transitions_and_fails_on_timeout(self):
+        vm = Mock()
+        vm.name = "guest"
+        ready = "\n".join(f"[{{+}}     ] {s}" for s in ("sysinit", "udevd", "syslogd", "dhcpcd", "boot"))
+        starting = ready.replace("[{+}     ] boot", "[{ }<<   ] boot")
+        clock = SimpleNamespace(monotonic=Mock(), sleep=Mock())
+        with patch.dict(boot["check_services"].__globals__, time=clock, SLOW=1, say=Mock()):
+            clock.monotonic.side_effect = [0, 1]
+            vm.run.side_effect = [starting, ready, ""]
+            boot["check_services"](vm)
+            clock.sleep.assert_called_once_with(3)
+            for marker in ("<<", ">>"):
+                clock.monotonic.side_effect = [0, 61]
+                vm.run.side_effect = [starting.replace("<<", marker), ""]
+                with self.subTest(marker=marker), self.assertRaisesRegex(Failure, "still changing: boot"):
+                    boot["check_services"](vm)
+
     @patch("time.sleep")
     def test_only_a_temporary_chrony_client_can_delay_the_port_check(self, sleep):
         vm = Mock()

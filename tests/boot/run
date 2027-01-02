@@ -109,17 +109,22 @@ def live_shell(vm):
 
 
 def check_services(vm):
-    end = time.time() + 60 * SLOW
+    end = time.monotonic() + 60 * SLOW
     while True:
-        out = vm.run("doas dinitctl list", check=False)
-        if "[{" in out and not re.search(r"<<|>>", out) or time.time() > end:
+        out = vm.run("doas dinitctl list")
+        # dinitctl prints an eight-character field inside the outer brackets.
+        # Explicit starts have inner brackets too, as in "[[+]     ] boot".
+        states = {name: flags for flags, name in re.findall(r"^\[(.{8})\] (\S+)", out, re.M)}
+        changing = [name for name, flags in states.items() if "<<" in flags or ">>" in flags]
+        if not changing:
             break
+        check(time.monotonic() < end, f"{vm.name}: services still changing: {' '.join(changing)}\n{out}")
         time.sleep(3)
-    broken = re.findall(r"^\[.*X.*\] (\S+)", out, re.M)
+    broken = [name for name, flags in states.items() if "X" in flags]
     check(not broken, f"{vm.name}: services failed: {' '.join(broken)}\n{out}")
     for s in ("sysinit", "udevd", "syslogd", "dhcpcd", "boot"):
-        check(re.search(rf"\] {s}\b", out), f"{vm.name}: service {s} is not loaded\n{out}")
-    say(f"{vm.name}: {len(out.splitlines())} services, none failed")
+        check("+" in states.get(s, ""), f"{vm.name}: service {s} has not started\n{out}")
+    say(f"{vm.name}: {len(states)} services, none failed")
     dmesg = vm.run("doas dmesg --level=emerg,alert,crit,err | head -n 20", check=False)
     if dmesg.strip():
         say(f"{vm.name}: kernel errors:\n{dmesg}")
