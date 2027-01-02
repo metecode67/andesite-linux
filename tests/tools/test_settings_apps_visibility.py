@@ -25,7 +25,7 @@ struct _Widget {
     GObject parent;
     char *title, *subtitle;
     gboolean visible;
-    guint rows, clears;
+    guint rows, clears, description_updates;
 };
 G_DEFINE_TYPE(Widget, widget, G_TYPE_OBJECT)
 static void widget_finalize(GObject *o)
@@ -107,13 +107,29 @@ static AdwPreferencesPage *page_new(void) { return (AdwPreferencesPage *)widget_
 static AdwPreferencesGroup *group_new(AdwPreferencesPage *page, const char *title, const char *description)
 {
     (void)page;
-    (void)description;
     Widget *g = widget_new();
+    g->subtitle = g_strdup(description);
     g_free(g->title);
     g->title = g_strdup(title ? title : "");
     if (n_groups < G_N_ELEMENTS(groups))
         groups[n_groups++] = g;
     return (AdwPreferencesGroup *)g;
+}
+static void G_GNUC_UNUSED adw_preferences_group_set_description(AdwPreferencesGroup *group, const char *description)
+{
+    g_free(group->subtitle);
+    group->subtitle = g_strdup(description);
+    group->description_updates++;
+}
+static guint announcements;
+static Widget *last_announced_widget;
+static char *last_announcement;
+static void G_GNUC_UNUSED andesite_say(gpointer widget, const char *text)
+{
+    announcements++;
+    last_announced_widget = widget;
+    g_free(last_announcement);
+    last_announcement = g_strdup(text);
 }
 static void add_defaults(AdwPreferencesPage *page) { (void)page; }
 static GtkWidget *flat_button(const char *what, const char *tooltip, gboolean is_icon)
@@ -453,18 +469,106 @@ int main(void)
     pump();
     CHECK(group->rows == 1 && group->clears == 5, "latest ListApps reply was not installed");
 
+    /* Keep existing icon jobs as well as rows through an ordinary failure. */
+    g_autoptr(GCancellable) icon_marker = g_cancellable_new();
+    g_object_set_data_full(G_OBJECT(group), "icons-cancel", g_object_ref(icon_marker), cancel_unref);
     emit_packages();
     CHECK(calls->len == 8, "visible signal did not request ListApps before error test");
     deliver_error(7, "cannot list apps");
     pump();
     CHECK(calls->len == 8, "failed ListApps started another request");
-    CHECK(group->rows == 0 && group->clears == 6, "failed ListApps did not clear Installed apps rows exactly once");
+    CHECK(group->rows == 1 && group->clears == 5, "failed ListApps rebuilt known rows");
+    CHECK(!g_cancellable_is_cancelled(icon_marker), "failed ListApps cancelled preserved icons");
+    const char *message = "Could not load the latest installed apps. Reopen this page to try again.";
+    CHECK(g_strcmp0(group->subtitle, message) == 0 && group->description_updates == 1,
+          "missing persistent refresh error");
+    CHECK(announcements == 1 && last_announced_widget == group && !g_strcmp0(last_announcement, message),
+          "missing accessibility announcement");
 
     emit_packages();
-    CHECK(calls->len == 9, "Packages.Changed after a failed ListApps did not request a fresh list");
-    deliver(8, make_apps_list(2));
+    CHECK(calls->len == 9, "Packages.Changed after failure did not request a fresh list");
+    deliver_error(8, "still cannot list apps");
     pump();
-    CHECK(group->rows == 2 && group->clears == 7, "refresh after failed ListApps did not install fresh rows");
+    CHECK(calls->len == 9 && group->rows == 1 && group->clears == 5, "repeat failure rebuilt or retried");
+    CHECK(announcements == 1 && group->description_updates == 1, "repeat failure flooded error updates");
+    for (guint i = 0; i < 100; i++)
+        pump();
+    CHECK(calls->len == 9, "failed visible load polled without input");
+
+    emit_page(page, "unmap");
+    emit_page(page, "map");
+    CHECK(calls->len == 10, "remap after ordinary failure must request ListApps once");
+    emit_page(page, "map");
+    CHECK(calls->len == 10, "duplicate map started another request");
+    CHECK(group->rows == 1 && group->clears == 5 && !g_strcmp0(group->subtitle, message),
+          "retry cleared prior list or error before a result");
+    deliver(9, make_apps_list(2));
+    pump();
+    CHECK(group->rows == 2 && group->clears == 6, "remap retry did not install fresh rows");
+    CHECK(g_cancellable_is_cancelled(icon_marker), "new list did not retire previous icons");
+    CHECK(group->subtitle == NULL && group->description_updates == 2 && announcements == 1,
+          "successful retry did not clear refresh error");
+    emit_page(page, "unmap");
+    emit_page(page, "map");
+    CHECK(calls->len == 10, "clean remap should not reload");
+
+    emit_packages();
+    deliver_error(10, "second independent failure");
+    pump();
+    CHECK(calls->len == 11 && group->rows == 2 && group->clears == 6 &&
+          announcements == 2 && group->description_updates == 3, "new failure after recovery not reported once");
+    emit_packages();
+    CHECK(calls->len == 12, "Packages.Changed did not retry again");
+    deliver(11, make_apps_list(0));
+    pump();
+    CHECK(group->rows == 0 && group->clears == 7 && group->subtitle == NULL &&
+          group->description_updates == 4, "successful empty list confused with failure");
+
+    emit_packages(); emit_packages();
+    CHECK(calls->len == 14, "two visible refreshes should supersede");
+    deliver(13, make_apps_list(3)); pump();
+    CHECK(group->rows == 3 && group->clears == 8, "latest reply did not win");
+    deliver_error(12, "obsolete error"); pump();
+    CHECK(group->rows == 3 && group->clears == 8 && group->subtitle == NULL &&
+          announcements == 2 && group->description_updates == 4, "late error corrupted latest rows");
+
+    emit_packages();
+    CHECK(calls->len == 15, "missing request before hidden test");
+    emit_page(page, "unmap");
+    deliver_error(14, "hidden error"); pump();
+    CHECK(group->rows == 3 && group->clears == 8 && group->subtitle == NULL &&
+          announcements == 2 && group->description_updates == 4, "hidden late error updated rows or status");
+    emit_page(page, "map");
+    CHECK(calls->len == 16, "remap must retry hidden cancelled error");
+    deliver(15, make_apps_list(2)); pump();
+    CHECK(group->rows == 2 && group->clears == 9, "hidden recovery did not install rows");
+
+    emit_packages();
+    CHECK(calls->len == 17, "missing request before close");
+    GWeakRef weak;
+    g_weak_ref_init(&weak, page);
+    g_object_unref(page);
+    g_autoptr(GObject) gone = g_weak_ref_get(&weak);
+    g_weak_ref_clear(&weak);
+    CHECK(!gone, "pending callback kept the closed page alive");
+    deliver_error(16, "closed error"); pump();
+    CHECK(group->rows == 2 && group->clears == 9 && group->subtitle == NULL &&
+          announcements == 2 && group->description_updates == 4, "closed callback touched retained fixture group");
+
+    /* Initial failure is different from a valid, empty installed-app list. */
+    page = page_apps_new();
+    group = groups[n_groups - 1];
+    emit_page(page, "map");
+    CHECK(calls->len == 18, "missing initial request on a new page");
+    deliver_error(17, "initial failure"); pump();
+    CHECK(calls->len == 18 && group->rows == 0 && group->clears == 0 &&
+          !g_strcmp0(group->subtitle, message) && announcements == 3, "initial failure invisibly showed empty");
+    emit_page(page, "unmap"); emit_page(page, "map");
+    CHECK(calls->len == 19, "new-page remap should retry once");
+    deliver(18, make_apps_list(0)); pump();
+    CHECK(group->rows == 0 && group->clears == 1 && group->subtitle == NULL,
+          "new-page empty success did not clear failure");
+    g_object_unref(page);
     return 0;
 }
 """
