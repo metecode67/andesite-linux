@@ -79,6 +79,8 @@ typedef struct {
   GTask *sample_task;
   GCancellable *sample_cancel;
   gboolean all_users, at_top;
+  char *search_text, *search_folded;  /* one query, never a second copy of each command */
+  gint64 search_pid;                 /* G_MININT64 if not a canonical PID */
   guint gen;
   GtkColumnViewColumn *columns[5];
 } Monitor;
@@ -774,18 +776,49 @@ static gboolean order_is_sorted(Monitor *m)
   return TRUE;
 }
 
-static gboolean show_item(gpointer item, gpointer data)
+static gboolean item_matches(Monitor *m, Item *it, const char *text)
 {
-  Monitor *m = data;
-  Item *it = item;
-  const char *text = gtk_editable_get_text(GTK_EDITABLE(m->search));
+  if (!*text && m->search_text) {
+    g_clear_pointer(&m->search_text, g_free);
+    g_clear_pointer(&m->search_folded, g_free);
+  }
   if (!m->all_users && (!it->own || it->kernel))
     return FALSE;
   if (!*text)
     return TRUE;
-  g_autofree char *needle = g_utf8_casefold(text, -1), *name = g_utf8_casefold(item_title(it), -1), *cmd = g_utf8_casefold(it->command, -1);
-  g_autofree char *pid = g_strdup_printf("%d", it->pid);
-  return strstr(name, needle) || strstr(cmd, needle) || !strcmp(pid, text);
+  /* The filter can run before GtkSearchEntry's delayed search-changed signal
+   * when a row is inserted. Always key the cache on its current text. */
+  if (g_strcmp0(m->search_text, text)) {
+    g_free(m->search_text);
+    g_free(m->search_folded);
+    m->search_text = g_strdup(text);
+    m->search_folded = g_utf8_casefold(text, -1);
+    m->search_pid = G_MININT64;
+    /* A PID match is still the exact displayed decimal string, not a prefix
+     * or a numeric conversion that accepts an extra zero or a sign. */
+    gint64 pid;
+    if ((g_ascii_isdigit(*text) || *text == '-') &&
+        g_ascii_string_to_signed(text, 10, G_MININT, G_MAXINT, &pid, NULL)) {
+      char decimal[32];
+      g_snprintf(decimal, sizeof decimal, "%d", (int)pid);
+      if (!strcmp(decimal, text))
+        m->search_pid = pid;
+    }
+  }
+  if (m->search_pid == it->pid)
+    return TRUE;
+  g_autofree char *name = g_utf8_casefold(item_title(it), -1);
+  if (strstr(name, m->search_folded))
+    return TRUE;
+  /* Up to 4096 bytes per command: do not normalize it if the name matched. */
+  g_autofree char *cmd = g_utf8_casefold(it->command, -1);
+  return strstr(cmd, m->search_folded) != NULL;
+}
+
+static gboolean show_item(gpointer item, gpointer data)
+{
+  Monitor *m = data;
+  return item_matches(m, item, gtk_editable_get_text(GTK_EDITABLE(m->search)));
 }
 
 static void filter_changed(Monitor *m) { gtk_filter_changed(m->filter, GTK_FILTER_CHANGE_DIFFERENT); }
@@ -924,6 +957,8 @@ static void monitor_free(gpointer data)
   g_clear_pointer(&m->apps, g_hash_table_unref);
   g_hash_table_unref(m->users);
   g_object_unref(m->store);
+  g_free(m->search_text);
+  g_free(m->search_folded);
   g_free(m);
 }
 

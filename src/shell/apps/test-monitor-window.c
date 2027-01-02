@@ -235,6 +235,11 @@ static void test_catalogue_after_sample(gconstpointer search)
   g_assert_true(wait_until(m, alpha_is_visible, 3000));
   if (search) {
     g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(m->selection)), ==, 1);
+    /* A row may be tested before the delayed search-changed signal. */
+    gtk_editable_set_text(GTK_EDITABLE(m->search), "not Alpha");
+    g_assert_false(show_item(it, m));
+    gtk_editable_set_text(GTK_EDITABLE(m->search), "Alpha");
+    g_assert_true(show_item(it, m));
     gtk_editable_set_text(GTK_EDITABLE(m->search), "");
     filter_changed(m);
   }
