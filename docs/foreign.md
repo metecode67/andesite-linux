@@ -204,6 +204,8 @@ What the worker changes in a package (`src/debian/convert.py`):
 * A trigger writes what depends on several packages: the caches of GTK 3, the translations of
   glibc, TeX's index of files, font maps and formats (`src/debian/tex.py`), and the certificates
   that Andesite trusts, in Java's own format. Debian's programs for this run as `quarry-debian`.
+* C headers that musl or Linux have in `/usr/include` too go to `/usr/include/x86_64-linux-gnu`, where
+  Debian's compilers look first. So they never mix the headers of the two C libraries.
 * Games go from `/usr/games` to `/usr/bin`. `/usr/games` is a link to it, for those that are started by their whole path.
 * All files of one install get the same time. Guile (GnuCash, LilyPond) and Emacs compare the
   times of a program and its compiled form, and compile it again at each start if they differ.
