@@ -1,11 +1,11 @@
 name=man-pages
-version=6.21
-release=2
+version=6.21.1
+release=3
 summary="Manual pages of the Linux kernel and C library interfaces"
 url="https://www.kernel.org/doc/man-pages/"
 license="GPL-2.0-or-later"
 sources=("https://cdn.kernel.org/pub/linux/docs/man-pages/man-pages-$version.tar.xz")
-sha256=("074b40760c7cf9ad5c8c26e92616435d433870a5d78cbaf6269aeea11b833aa6")
+sha256=("54a252f685ab8b6f76bed774810be8c2b2d6f090b5f371cfec8a73d38e276bc2")
 
 package() {
 	install -d "$PKG/usr/share/man"
