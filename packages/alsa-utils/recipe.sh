@@ -1,12 +1,12 @@
 name=alsa-utils
 version=1.2.16
-release=2
+release=3
 summary="ALSA mixer, player and sound card tools"
 url="https://www.alsa-project.org/"
 license="GPL-2.0-or-later"
 sources=("https://www.alsa-project.org/files/pub/utils/alsa-utils-$version.tar.bz2" alsa.service alsa.sh)
 sha256=("092399d5e8749a1d5e188e393157521cec4b75693b60ebb79bbce728cff2232c")
-depends=(alsa-lib ncurses andesite-init)
+depends=(alsa-lib ncurses andesite-init procps-ng)
 
 build() {
 	./configure --prefix=/usr --sbindir=/usr/bin --sysconfdir=/etc --localstatedir=/var \

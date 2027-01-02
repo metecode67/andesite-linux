@@ -3,6 +3,7 @@
 #include "jobs.h"
 #include "prefs.h"
 #include "view.h"
+#include <stdarg.h>
 #include <string.h>
 
 struct _FilesWindow {
@@ -265,14 +266,14 @@ static void act_bookmark(GSimpleAction *a, GVariant *p, gpointer w)
     return;
   g_autofree char *uri = g_filename_to_uri(loc, NULL, NULL), *file = bookmarks_file(), *text = NULL;
   if (!uri) {
-    andesite_toast(w, "This folder cannot be bookmarked because its name is not valid Unicode");
+    files_window_toast(w, "This folder cannot be bookmarked because its name is not valid Unicode");
     return;
   }
   g_file_get_contents(file, &text, NULL, NULL);
   g_auto(GStrv) lines = g_strsplit(text ? text : "", "\n", -1);
   for (int i = 0; lines[i]; i++)
     if (g_str_has_prefix(lines[i], uri) && (!lines[i][strlen(uri)] || lines[i][strlen(uri)] == ' ')) {
-      andesite_toast(w, "This folder is bookmarked already");
+      files_window_toast(w, "This folder is bookmarked already");
       return;
     }
   g_autofree char *dir = g_path_get_dirname(file);
@@ -280,7 +281,7 @@ static void act_bookmark(GSimpleAction *a, GVariant *p, gpointer w)
   g_autoptr(GError) e = NULL;
   g_mkdir_with_parents(dir, 0700);
   if (!g_file_set_contents(file, all, -1, &e))
-    andesite_toast(w, "%s", e->message);
+    files_window_toast(w, "%s", e->message);
   refresh_all();
 }
 
@@ -299,14 +300,14 @@ static void on_mounted(GObject *source, GAsyncResult *res, gpointer data)
   g_autoptr(GVariant) v = andesite_call_finish(res, &e);
   g_autofree char *text = e ? andesite_error_text(e) : NULL;
   if (text)
-    andesite_toast(GTK_WIDGET(d->w), "%s", text);
+    files_window_toast(d->w, "%s", text);
   if (v && !d->eject) {
     const char *path;
     g_variant_get(v, "(&s)", &path);
     if (current(d->w))
       files_view_go(current(d->w), path);
   } else if (v) {
-    andesite_toast(GTK_WIDGET(d->w), "The drive can be removed now");
+    files_window_toast(d->w, "The drive can be removed now");
   }
   refresh_all();
   drive_free(d);
@@ -412,8 +413,6 @@ static FilesView *add_tab(FilesWindow *w, const char *location, gboolean select)
 {
   FilesView *v = files_view_new(location);
   AdwTabPage *p = adw_tab_view_add_page(ADW_TAB_VIEW(w->tabs), GTK_WIDGET(v), NULL);
-  g_signal_connect_object(v, "changed", G_CALLBACK(on_view_changed), w, 0);
-  g_signal_connect_object(v, "open-tab", G_CALLBACK(on_open_tab), w, 0);
   if (select)
     adw_tab_view_set_selected_page(ADW_TAB_VIEW(w->tabs), p);
   on_view_changed(v, w);
@@ -496,7 +495,7 @@ static void on_entry(GtkEntry *e, gpointer data)
     files_view_go(v, path);
   } else {
     gtk_widget_add_css_class(GTK_WIDGET(e), "error");
-    andesite_toast(GTK_WIDGET(w), "There is no such folder");
+    files_window_toast(w, "There is no such folder");
     return;
   }
   gtk_widget_remove_css_class(GTK_WIDGET(e), "error");
@@ -962,6 +961,15 @@ static void files_window_init(FilesWindow *w)
   andesite_on_signal("Storage", "VolumeAdded", w, on_volume_signal, w);
   andesite_on_signal("Storage", "VolumeRemoved", w, on_volume_signal, w);
   refresh_views(w);
+}
+
+void files_window_toast(FilesWindow *w, const char *format, ...)
+{
+  va_list args;
+  va_start(args, format);
+  g_autofree char *text = g_strdup_vprintf(format, args);
+  va_end(args);
+  andesite_toast(w->overlay, "%s", text);
 }
 
 FilesWindow *files_window_new(GtkApplication *app)

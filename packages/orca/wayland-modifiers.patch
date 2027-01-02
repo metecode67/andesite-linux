@@ -1,0 +1,53 @@
+--- a/src/orca/orca_modifier_manager.py
++++ b/src/orca/orca_modifier_manager.py
+@@ -53,6 +53,14 @@
+     from .input_event import KeyboardEvent
+ 
+ 
++def _x11_display() -> str | None:
++    # A Wayland compositor can advertise DISPLAY before its optional Xwayland
++    # server exists. Orca already uses the compositor's AT-SPI modifier grabs.
++    if os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
++        return None
++    return os.environ.get("DISPLAY")
++
++
+ class OrcaModifierManager:
+     """Manages the Orca modifier."""
+ 
+@@ -281,9 +289,9 @@
+         self.add_grabs_for_orca_modifiers()
+         self._modifiers_are_set = True
+ 
+-        display = os.environ.get("DISPLAY")
++        display = _x11_display()
+         if not display:
+-            msg = "ORCA MODIFIER MANAGER: DISPLAY not set, skipping xkbcomp operations"
++            msg = "ORCA MODIFIER MANAGER: No X11 session, skipping xkbcomp operations"
+             debug.print_message(debug.LEVEL_INFO, msg, True)
+             return
+ 
+@@ -330,9 +338,9 @@
+             debug.print_message(debug.LEVEL_INFO, msg, True)
+             return
+ 
+-        display = os.environ.get("DISPLAY")
++        display = _x11_display()
+         if not display:
+-            msg = "ORCA MODIFIER MANAGER: DISPLAY not set, skipping xmodmap restoration"
++            msg = "ORCA MODIFIER MANAGER: No X11 session, skipping xmodmap restoration"
+             debug.print_message(debug.LEVEL_INFO, msg, True)
+             return
+ 
+@@ -371,9 +379,9 @@
+         msg = "ORCA MODIFIER MANAGER: Setting caps lock as the Orca modifier"
+         debug.print_message(debug.LEVEL_INFO, msg, True)
+ 
+-        display = os.environ.get("DISPLAY")
++        display = _x11_display()
+         if not display:
+-            msg = "ORCA MODIFIER MANAGER: DISPLAY not set, cannot modify caps lock"
++            msg = "ORCA MODIFIER MANAGER: No X11 session, cannot modify caps lock"
+             debug.print_message(debug.LEVEL_INFO, msg, True)
+             return
+ 

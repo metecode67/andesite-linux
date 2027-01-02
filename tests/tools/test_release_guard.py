@@ -1,4 +1,5 @@
-"""Check package releases against real committed PR merge trees."""
+"""Check package releases against real committed PR previews and main pushes."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,10 +18,11 @@ class ReleaseGuard(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "Fixture")
         self.git("config", "user.email", "fixture@example.invalid")
-        for path in ("tools/check-releases", "tools/lib/andesite.py"):
+        for path in ("tools/check-releases", "tools/lib/andesite.py",
+                     ".github/scripts/check-push-releases.sh"):
             dest = self.root / path
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(TOP / path, dest)
+            shutil.copy2(TOP / path, dest)
         self.write("distro.conf", "DISTRO_VERSION=1.0\nDISTRO_TARGET=x86_64-linux-musl\n")
         self.write("src/app/data", "old")
         self.write("src/app/other", "old")
@@ -48,16 +50,99 @@ class ReleaseGuard(unittest.TestCase):
         self.git("commit", "-qm", "fixture")
         return self.git("rev-parse", "HEAD")
 
-    def guard(self, base=True, status=0):
+    def guard(self, base=True, status=0, env=None):
         args = [sys.executable, "-B", str(self.root / "tools/check-releases")]
         if base:
             args.append(self.base)
-        result = subprocess.run(args, cwd=self.root, text=True, capture_output=True,
+        result = subprocess.run(args, cwd=self.root, env=env, text=True, capture_output=True,
                                 timeout=20)
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, status, output)
         self.assertNotIn("Traceback", output)
         return output
+
+    def wrap_tool(self, name, script):
+        bindir = self.root / "test-bin"
+        bindir.mkdir(exist_ok=True)
+        wrapper = bindir / name
+        wrapper.write_text("#!/bin/sh\nset -eu\n" + script)
+        wrapper.chmod(0o755)
+        tmp = self.root / "scratch"
+        tmp.mkdir(exist_ok=True)
+        return dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"],
+                    REAL_TOOL=shutil.which(name), TMPDIR=str(tmp))
+
+    def test_snapshots_use_one_tree_and_no_staged_archive(self):
+        env = self.wrap_tool("tar", """
+            test -z "$(find "$TMPDIR" -type f -print -quit)" || exit 22
+            echo extract >> "$LOG"
+            exec "$REAL_TOOL" "$@"
+        """)
+        log = self.root / "calls"
+        env["LOG"] = str(log)
+        self.guard(env=env)
+        self.assertEqual(log.read_text().splitlines(), ["extract", "extract"])
+        self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
+
+    def test_successful_extractor_can_leave_tar_padding(self):
+        # A tar reader can finish at the end marker, before the producer has
+        # written every trailing zero block. Exceed the pipe's capacity.
+        env = self.wrap_tool("git", """
+            if [ "$3" != archive ]; then exec "$REAL_TOOL" "$@"; fi
+            "$REAL_TOOL" "$@"
+            if [ "$5" = -o ]; then exec >> "$6"; fi
+            dd if=/dev/zero bs=65536 count=32 2>/dev/null
+        """)
+        self.guard(env=env)
+
+    def test_archive_and_extractor_failures_are_not_swallowed(self):
+        # A producer can send a complete valid tar, then exit unsuccessfully.
+        env = self.wrap_tool("git", """
+            if [ "$3" = archive ]; then "$REAL_TOOL" "$@"; exit 23; fi
+            exec "$REAL_TOOL" "$@"
+        """)
+        self.assertIn("git archive failed (exit 23)", self.guard(status=1, env=env))
+        self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
+        # A failed producer's empty stream must not add misleading tar errors.
+        env = self.wrap_tool("git", """
+            if [ "$3" = archive ]; then echo "fixture git error" >&2; exit 23; fi
+            exec "$REAL_TOOL" "$@"
+        """)
+        output = self.guard(status=1, env=env)
+        self.assertIn("fixture git error", output)
+        self.assertIn("git archive failed (exit 23)", output)
+        self.assertNotIn("tar:", output)
+        # Leave the real git unwrapped and reject the stream without reading it.
+        (self.root / "test-bin/git").unlink()
+        env = self.wrap_tool("tar", "echo 'fixture tar error' >&2; exit 24\n")
+        output = self.guard(status=1, env=env)
+        self.assertIn("fixture tar error", output)
+        self.assertIn("cannot extract", output)
+        self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
+
+    def test_archive_attributes_are_applied_to_committed_sources(self):
+        self.write(".gitattributes", "src/app/ignored export-ignore\nsrc/config export-subst\n")
+        self.write("src/app/ignored", "old")
+        self.write("src/config", "$Format:%H$\n")
+        self.base = self.commit()
+        self.write("src/app/ignored", "new")
+        self.commit()
+        # The ignored bytes do not change app, but the expanded commit ID changes config.
+        output = self.guard(status=1)
+        self.assertNotIn("app:", output)
+        self.assertIn("config: 1.0-7 -> 1.0-7", output)
+
+    def test_archive_preserves_link_targets_and_executable_bits(self):
+        link = self.root / "src/app/link"
+        link.symlink_to("data")
+        self.base = self.commit()
+        link.unlink()
+        link.symlink_to("other")  # targets have identical bytes
+        (self.root / "src/config").chmod(0o755)
+        self.commit()
+        output = self.guard(status=1)
+        self.assertIn("app: 1.0-7 -> 1.0-7", output)
+        self.assertIn("config: 1.0-7 -> 1.0-7", output)
 
     def test_unrelated_docs_and_untracked_output(self):
         self.write("docs/notes.md", "unrelated")
@@ -138,6 +223,70 @@ class ReleaseGuard(unittest.TestCase):
         self.git("clone", "--depth=2", self.root.as_uri(), str(clone))
         self.root = clone
         self.assertIn("app: 1.0-8 -> 1.0-8", self.guard(base=False, status=1))
+
+    def push_guard(self, before, after, status=0):
+        result = subprocess.run(
+            ["bash", str(self.root / ".github/scripts/check-push-releases.sh"), before, after],
+            cwd=self.root, text=True, capture_output=True, timeout=20,
+        )
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, status, output)
+        self.assertNotIn("Traceback", output)
+        return output
+
+    def test_main_push_catches_shared_release_reuse(self):
+        # Two shared-tree outputs were already bumped on main. A stale
+        # preview comparing to their original release would still pass.
+        self.recipe("second", source="src/app")
+        original = self.commit()
+        self.recipe("app", release=8, source="src/app")
+        self.recipe("second", release=8, source="src/app")
+        self.write("src/app/data", "first merged change")
+        before = self.commit()
+        self.write("src/app/other", "second merged change")
+        after = self.commit()
+        result = self.push_guard(before, after, status=1)
+        self.assertIn("app: 1.0-8 -> 1.0-8", result)
+        self.assertIn("second: 1.0-8 -> 1.0-8", result)
+        self.push_guard(original, after)  # the wrong old base misses the bug
+        self.recipe("app", release=9, source="src/app")
+        self.recipe("second", release=9, source="src/app")
+        self.push_guard(before, self.commit())
+
+    def test_main_push_checks_whole_range_not_last_parent(self):
+        self.write("src/app/data", "changed without bump")
+        self.commit()
+        self.write("docs/note.md", "unrelated follow-up")
+        after = self.commit()
+        result = self.push_guard(self.base, after, status=1)
+        self.assertIn("app: 1.0-7 -> 1.0-7", result)
+
+    def test_main_push_initial_or_missing_commits_and_wrong_checkout(self):
+        zero = "0" * 40
+        missing = "f" * 40
+        self.assertIn("comparison not performed", self.push_guard(zero, self.base))
+        self.assertIn("before commit " + missing + " is unavailable",
+                      self.push_guard(missing, self.base, status=1))
+        self.assertIn("no after commit", self.push_guard(self.base, zero, status=2))
+        self.assertIn("BEFORE_SHA AFTER_SHA",
+                      self.push_guard("HEAD", self.base, status=2))
+        self.write("docs/note.md", "newer, different checkout")
+        self.commit()
+        self.assertIn("Expected pushed after commit",
+                      self.push_guard(zero, self.base, status=1))
+
+    def test_main_push_workflow_checks_every_exact_range(self):
+        workflow = TOP / ".github/workflows/main-push-releases.yml"
+        self.assertTrue(workflow.is_file())
+        content = workflow.read_text()
+        self.assertIn("push:\n    branches: [main]", content)
+        self.assertNotRegex(content, r"(?m)^\s*concurrency:")
+        self.assertNotRegex(content, r"(?m)^\s*paths(?:-ignore)?:")
+        self.assertIn("ref: ${{ github.event.after }}", content)
+        self.assertIn("fetch-depth: 0", content)
+        self.assertIn("BEFORE: ${{ github.event.before }}", content)
+        self.assertIn("AFTER: ${{ github.event.after }}", content)
+        self.assertIn('bash .github/scripts/check-push-releases.sh "$BEFORE" "$AFTER"', content)
 
     def test_merge_preview_required_without_explicit_base(self):
         self.assertIn("expected a PR merge commit", self.guard(base=False, status=1))

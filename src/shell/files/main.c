@@ -54,7 +54,7 @@ static void show_opens(GtkApplication *app, GArray *open)
     FilesWindow *w = files_window_new(app);
     files_window_open(w, o->location, o->select);
     if (o->not_local)
-      andesite_toast(GTK_WIDGET(w), "Files can only show folders of this computer");
+      files_window_toast(w, "Files can only show folders of this computer");
     gtk_window_present(GTK_WINDOW(w));
     g_free(o->location);
     g_free(o->select);

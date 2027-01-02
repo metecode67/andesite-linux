@@ -1,6 +1,6 @@
 name=orca
 version=51.2
-release=2
+release=3
 summary="Screen reader: says and explains what is on the screen"
 url="https://orca.gnome.org/"
 license="LGPL-2.1-or-later"
@@ -19,6 +19,10 @@ build() {
 	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --localstatedir=/var --sbindir=bin --buildtype=plain --wrap-mode=nodownload \
 		-Dmathcat=false -Dspiel=false
 	ninja -C build -j"$JOBS"
+}
+
+check() {
+	python3 -B "$RECIPE/test-wayland-modifiers.py"
 }
 
 package() {

@@ -137,8 +137,9 @@ Power mode, when shown, requests a firmware or CPU energy preference; it does
 not specify a fixed clock speed.
 
 These are interactive tests, not GPU utilization or frame-latency measurements.
-System Monitor shows total CPU usage and per-thread bars: one busy thread can
-be a bottleneck without a high total. Low idle CPU usage is normal.
+System Monitor shows total CPU usage and bars for logical CPUs (processor
+hardware threads), not individual application threads. One busy logical CPU
+can be a bottleneck without a high total. Low idle CPU usage is normal.
 
 Use a non-personal test file. This creates a new private temporary directory
 and a repeatable 100,000-line, 3.4 MB text file before timing anything:
@@ -153,10 +154,12 @@ bench=$(mktemp -d) &&
 
 1. After a fresh login and creating the fixture, close other apps and allow two
    minutes to settle. Open System Monitor (Ctrl+Shift+Esc), select Resources
-   and observe Processor and Memory for one minute. Record typical and peak
-   values, plus swap use, CPU speed and temperature when shown. Keep Resources
-   visible during both sets of timed trials, or close it for both if there is
-   too little room on the screen (report only idle resource readings then).
+   and observe Processor and Memory for one minute. Record typical values
+   and the highest samples you see (not continuous peak measurements), plus
+   swap use, CPU speed and temperature when shown. Keep Resources visible
+   during both sets of timed trials, or close it for both to avoid its own
+   sampling work or if screen space is limited (report only idle resource
+   readings then).
 2. Open Text Editor and use Open to choose the printed path. Time from the Open
    confirmation to the document being displayed and responsive. Keep the first
    open after login separate; close the document and repeat five times for warm
@@ -215,8 +218,9 @@ cursor is drawn by software too; `WLR_NO_HARDWARE_CURSORS=0` turns that off.
 
 Mesa has the OpenGL drivers for Intel (iris, crocus, i915), AMD (radeonsi, r600,
 r300), NVIDIA (nouveau) and virtual cards (virgl, svga), and llvmpipe, which
-draws on the processor. `eglinfo -B` from the package `mesa-demos` tells which one is
-in use. Programs that use Vulkan pull in `vulkan-loader` and with it `mesa-vulkan`
+draws on the processor. The optional `eglinfo` from `mesa-demos` reports rendering
+for its own EGL test contexts, not the compositor's renderer. Programs that use
+Vulkan pull in `vulkan-loader` and with it `mesa-vulkan`
 (Intel, AMD, virtual cards and the processor; there is no Vulkan for NVIDIA).
 
 ### Checking graphics performance
@@ -227,18 +231,51 @@ a terminal in the desktop session, as your normal user, run:
 ```sh
 timeout 15s /usr/lib/andesite/gpu-check
 printf 'GPU probe exit: %s\n' "$?"
-eglinfo -B  # optional: from mesa-demos, if already available
 ```
 
 A probe exit of 0 means that at least one render node made a usable OpenGL ES
 context without a recognized software renderer. Exit 1 means the probe did not
-find one; 124 means it timed out. Other failures are worth noting, too. If
-`eglinfo` is available, record its EGL driver and renderer names (including
-the platform). Names such as llvmpipe indicate CPU rendering. Neither a render
-node nor a successful probe measures utilization, frame time or the particular
-GPU a program will choose on a computer with more than one. A QEMU boot using
-virtual graphics or the safe, non-accelerated menu entry checks the fallback,
-not physical GPU performance.
+find one; 124 means it timed out. Other failures are worth noting, too.
+
+If the optional `mesa-demos` package is already installed, run in the same session:
+
+```sh
+timeout 15s eglinfo -B -p wayland
+printf 'EGL probe exit: %s\n' "$?"
+```
+
+This requests the Wayland platform rather than probing other platforms and
+devices as well. In brief mode (`-B`), record the actual `Wayland platform:`
+section, its EGL vendor/version and any OpenGL or OpenGL ES `renderer:` lines;
+the EGL driver name is not printed in this mode. Exit 0 alone is not proof:
+the platform may be unsupported (no Wayland section), a default display may be
+tried instead, or EGL may initialize without a usable GL context. Record
+timeouts (124), errors or missing Wayland renderer lines as inconclusive.
+
+Names such as llvmpipe indicate CPU rendering for the context reported. Neither a
+render node nor a successful probe establishes the compositor's or an application's
+renderer, GPU utilization, frame time or which GPU a program will choose on a
+computer with more than one. A QEMU boot using virtual graphics or the safe,
+non-accelerated menu entry checks the fallback, not physical GPU performance.
+
+If the optional `vulkan-tools` package is already installed, run
+`timeout 15s vulkaninfo --summary` as your normal user in the active desktop
+session. Note each device's `deviceName`, `deviceType`, `apiVersion` and driver
+name/version where reported, not the device or driver UUIDs. A
+`PHYSICAL_DEVICE_TYPE_CPU` device, such as Mesa's lavapipe, uses the processor.
+An enumerated hardware device does not establish which GPU an application uses
+or whether it can present frames. A failed or timed-out Vulkan query does not
+rule out working OpenGL acceleration. For performance, record the application's
+own selected device and frame times; do not force a device just for the report.
+
+If the optional `vainfo` package is already installed, run
+`timeout 15s vainfo --display wayland` as your normal user in the active
+desktop session. It reports the initialized VA-API driver's version and
+advertised video profiles and entrypoints. `vainfo` is a diagnostic, not a
+driver; these capabilities do not prove that mpv uses them. A failed or
+timed-out query describes this session's display/driver path, not every
+capability of the GPU. Record the result without forcing a driver or changing
+permissions.
 
 For video, mpv is already included in the desktop. If you have a local,
 non-sensitive video clip at least one minute long, compare software decoding

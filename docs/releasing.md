@@ -85,7 +85,9 @@ The new run should be named **Test build**. Check its commit and both
 image` and `Boot and install, the text image`). If a package failed and
 `image` was skipped, neither ISO has been boot-tested by that run. When the
 boot steps run, their logs and screenshots are collected under `desktop/`
-and `standard/` in the `boot-tests-ATTEMPT` artifact. A successful `image` job
+and `standard/` in the `boot-tests-ATTEMPT` artifact. If the desktop boot fails,
+look for `boot-tests-desktop-failed-ATTEMPT` while the text tests are still running;
+this early artifact contains only desktop diagnostics. A successful `image` job
 also uploads the `images` artifact (both ISO files and their `.sha256` checksum
 files) and `repo` (the signed package repository). A test build skips the
 `publish` job, so it creates no release or tag and does not update the package
@@ -118,6 +120,30 @@ publish job and the versioned release's final state before announcing it.
 The official secret key is provided only to the key-checking and image-building
 steps, not to the jobs that compile the packages. Only the last job may write to
 the repository.
+
+## Experimental LLVM preference for trials
+
+In **Run workflow**, leave **Publish** unticked and optionally tick
+`prefer-llvm` (Experimental trial only; prefer LLVM when ready during the
+self-host pass). It is off by default and ignored when **Publish** is
+ticked. The equivalent CLI command is:
+
+```sh
+gh workflow run build.yml --ref main -f publish=false -f prefer-llvm=true
+```
+
+After the usual base-devel pass, this asks the self-host pass to try
+LLVM first among eligible pending recipes. It does not add targets, request
+a rebuild of an otherwise current LLVM package, bypass dependencies or
+change the dry-run plan, load limits, time limits, package checks or boot
+tests. It is a scheduling preference, not a measured speed improvement.
+
+Compare only runs of the same source commit with equivalent restored cache
+states. Record seed-cache hits or misses, package-cache restore keys and the
+recipes actually rebuilt. Record queue delays separately from elapsed source,
+bootstrap, package and image jobs, and include the final test result.
+Different cache states can dominate build time; a run that reaches image
+assembly sooner has not necessarily produced a verified ISO.
 
 ## By hand
 

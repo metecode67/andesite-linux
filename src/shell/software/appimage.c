@@ -187,6 +187,8 @@ static void on_remove(GtkButton *button, gpointer data)
 static void fill(Page *p)
 {
     GVariant *d = p->details;
+    if (d)
+        has_runtime(p); /* which libraries it is about, before looking whether they are on their way */
     p->passing = p->busy || store_job(p->libraries);
     widget_clear(p->box);
     if (!d) {

@@ -121,10 +121,19 @@ after. They must work when installing to an image, with no running services.
 
 ## Package format
 
-`<name>-<version>-<release>.<arch>.qpk`: a zstd-compressed tar whose first
-members are `.PKGINFO` (`key = value`, repeated keys for lists), `.FILES`
-(tab-separated manifest: type `d`, `f` or `l`, mode, size, sha256, path, and
-target for symbolic links) and, when the package has an install script,
-`.INSTALL`. The repository is a directory of packages with an index
-`andesite.db` and a detached Ed25519 signature `andesite.db.sig`; the index
-carries the sha256 of every package.
+The archive filename is
+`<name>-<version>-<release>.<arch>.qpk`, with every character outside
+`[A-Za-z0-9._-]` in each part replaced by `_` (`package_file()` in
+`tools/lib/andesite.py`). Names may contain `+` and versions may contain `+`
+or `~`: `font-noto-emoji` version `2026.09.24+unicode18_0` release `2` on
+`x86_64` is stored as `font-noto-emoji-2026.09.24_unicode18_0-2.x86_64.qpk`.
+The real name and version stay in `.PKGINFO` and the index; the index `file`
+field holds the sanitized archive filename, and `sha256` carries its hash.
+
+A `.qpk` is a zstd-compressed tar whose first members are `.PKGINFO`
+(`key = value`, repeated keys for lists), `.FILES` (tab-separated manifest:
+type `d`, `f` or `l`, mode, size, sha256, path, and target for symbolic
+links) and, when the package has an install script, `.INSTALL`. The
+repository is a directory of packages with an index `andesite.db` and a
+detached Ed25519 signature `andesite.db.sig`; the index carries the sha256
+of every package.

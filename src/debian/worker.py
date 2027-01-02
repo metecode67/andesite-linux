@@ -15,7 +15,7 @@ from archive import FIELDS, I386, Catalogue, download, member, records, refresh
 from convert import LIBS, LIBS32, System, settle, unpack, write
 import distributions
 from resolve import RUNTIME, WIDE, Unavailable, resolve
-from versions import NAME, compare, for_quarry
+from versions import NAME, accepts, compare, for_quarry, provides
 
 INSTALLED, INDEXES, REPO = Path("var/lib/quarry/installed"), Path("var/lib/quarry/repos"), Path("var/lib/quarry-debian/repo")
 CATALOGUE, DEBS, OUT = Path("catalogue.db"), Path("debs"), Path("out")
@@ -69,19 +69,31 @@ def local(path):
     with open(path, "rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     rec = {k.lower().replace("-", ""): r.get(k, "") for k in FIELDS[1:]}
-    return rec | dict(name=(I386 if r["Architecture"] == "i386" else "") + r["Package"], shared=r["Architecture"] == "all" or r.get("Multi-Arch") == "foreign",
+    kind = I386 if r["Architecture"] == "i386" else ""
+    return rec | dict(name=kind + r["Package"], shared=r["Architecture"] == "all" or r.get("Multi-Arch") == "foreign",
                       summary=r.get("Description", ""), url=path, size=os.path.getsize(path), sha256=digest, origin="file",
-                      installed=int(rec["installedsize"] or 0) * 1024)
+                      installed=int(rec["installedsize"] or 0) * 1024, provides=[(kind + n, v) for n, v in provides(r.get("Provides"))])
 
 
 class With:
     """A catalogue with a few packages from files in front of it."""
     def __init__(self, catalogue, files):
         self.files, self.catalogue = files, catalogue
-        self.provider, self.has_app = catalogue.provider, catalogue.has_app
+        self.has_app, self.has_i386 = catalogue.has_app, catalogue.has_i386
 
     def get(self, name):
         return self.files.get(name) or self.catalogue.get(name)
+
+    def provider(self, name, op, wanted):
+        # All these local files were explicitly requested. Use the aliases
+        # of the actual selected record, not those of a superseded catalogue
+        # package of the same name.
+        for rec in self.files.values():
+            for alias, version in rec["provides"]:
+                if alias == name and (not op or (version is not None and accepts(version, op, wanted))):
+                    return rec
+        return next((rec for rec in self.catalogue.providers(name, op, wanted)
+                     if rec["name"] not in self.files), None)
 
 
 class Work:
@@ -92,9 +104,9 @@ class Work:
         for info in (self.root / INSTALLED).glob(f"{prefix}-*/info"):
             self.installed[info.parent.name.removeprefix(prefix + "-")] = fields(info.read_text())
 
-    def load(self, fresh, names):
+    def load(self, fresh, names, i386=False):
         """The catalogue; `fresh` looks for a newer one even if there is one."""
-        i386 = any(n.startswith(I386) or n in WIDE for n in (*self.installed, *names))
+        i386 = i386 or any(n.startswith(I386) or n in WIDE for n in (*self.installed, *names))
         if fresh or not CATALOGUE.exists() or i386 and not Catalogue(CATALOGUE).has_i386():
             say(f"Looking up the packages of {self.dist.title}")
             refresh(CATALOGUE, self.distribution, self.dist, say, i386)
@@ -230,6 +242,10 @@ def main(action, names):
             return work.index({})
     try:
         blocks = work.make(catalogue, wanted, files)
+    except Unavailable as e:
+        if not e.wide or catalogue.has_i386():
+            raise
+        blocks = work.make(work.load(False, wanted, True), wanted, files)  # a 64-bit program that asks for a 32-bit one
     except OSError as e:
         if action == "sync":
             raise

@@ -111,6 +111,21 @@ static long double call(Parser *s, const char *name, long double v)
   return fail(s, "Unknown function");
 }
 
+/* Most operands fit in this buffer, even after normalizing separators and
+ * exponent spelling. Only an exceptionally long token needs a heap string. */
+enum { NUMBER_LOCAL_SIZE = 64 };
+G_ALWAYS_INLINE
+static inline void number_append(char local[NUMBER_LOCAL_SIZE], guint *len, GString **overflow, char c)
+{
+  if (G_LIKELY(*len < NUMBER_LOCAL_SIZE - 1)) {
+    local[(*len)++] = c;
+  } else {
+    if (!*overflow)
+      *overflow = g_string_new_len(local, *len);
+    g_string_append_c(*overflow, c);
+  }
+}
+
 static long double number(Parser *s)
 {
   long double v = 0;
@@ -125,15 +140,17 @@ static long double number(Parser *s)
     return v;
   }
   /* Digits are collected and converted at once, for correct rounding. */
-  g_autoptr(GString) digits = g_string_new(NULL);
-  gboolean point = FALSE, any = FALSE;
+  char local[NUMBER_LOCAL_SIZE];
+  guint len = 0;
+  g_autoptr(GString) overflow = NULL;
+  gboolean point = FALSE, any = FALSE, exponent = FALSE;
   for (;; s->p++) {
     if (g_ascii_isdigit(*s->p)) {
       any = TRUE;
-      g_string_append_c(digits, *s->p);
+      number_append(local, &len, &overflow, *s->p);
     } else if ((*s->p == '.' || *s->p == ',') && !point) {
       point = TRUE;
-      g_string_append_c(digits, '.');
+      number_append(local, &len, &overflow, '.');
     } else if (*s->p == '_' && any) {
       continue;
     } else if (any && starts_with(s->p, "\u202f") && g_ascii_isdigit(s->p[3])) {
@@ -147,21 +164,32 @@ static long double number(Parser *s)
   if ((*s->p == 'e' || *s->p == 'E') &&
       (g_ascii_isdigit(s->p[1]) || ((s->p[1] == '-' || s->p[1] == '+') && g_ascii_isdigit(s->p[2])))) {
     s->expression = TRUE;
-    g_string_append_c(digits, 'e');
+    exponent = TRUE;
+    number_append(local, &len, &overflow, 'e');
     for (s->p++; g_ascii_isdigit(*s->p) || *s->p == '-' || *s->p == '+'; s->p++) {
-      g_string_append_c(digits, *s->p);
+      number_append(local, &len, &overflow, *s->p);
       if (!g_ascii_isdigit(s->p[1]))
         { s->p++; break; }
     }
   }
+  /* Up to 15 decimal digits are exactly representable (10^15 < 2^50).
+   * No locale conversion is needed for a normalized plain integer. */
+  if (FLT_RADIX == 2 && LDBL_MANT_DIG >= 50 && !point && !exponent && !overflow && len <= 15) {
+    guint64 integer = 0;
+    for (guint i = 0; i < len; i++)
+      integer = integer * 10 + (local[i] - '0');
+    return (long double)integer;
+  }
   /* strtold follows the locale; andesite programs run with '.' or ',' */
+  local[len] = '\0';
+  char *digits = overflow ? overflow->str : local;
   char *end;
-  v = strtold(digits->str, &end);
+  v = strtold(digits, &end);
   if (*end) {
-    for (char *c = digits->str; *c; c++)
+    for (char *c = digits; *c; c++)
       if (*c == '.')
         *c = ',';
-    v = strtold(digits->str, &end);
+    v = strtold(digits, &end);
   }
   return v;
 }

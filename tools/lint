@@ -320,10 +320,37 @@ def shell_dependency_error(r, script, interp, known, graph, closures):
     return f"{script}: script runs with /bin/bash but the package does not depend on bash"
 
 
-def lint(name, known, graph, closures):
+def build_inputs(r):
+    return r.depends + r.makedepends + [x for p in r.subpackages for x in r.sub("depends", p) or []]
+
+
+def in_build_cycle(name, dep, known, recipes):
+    """Only a repeated dependency needs this check. Follow recipe owners as buildall does."""
+    start = known.find(dep) if andesite.DEP_RE.fullmatch(dep) else None
+    if not start or start == name:
+        return False
+    seen, todo = set(), [start]
+    while todo:
+        current = todo.pop()
+        if current == name:
+            return True
+        if current in seen:
+            continue
+        seen.add(current)
+        for d in build_inputs(recipes[current]):
+            if andesite.DEP_RE.fullmatch(d) and (owner := known.find(d)):
+                todo.append(owner)
+    return False
+
+
+def lint(name, known, graph, closures, recipes):
     err, wrn = [], []
     try:
-        r = andesite.Recipe(name)
+        # main() already read every valid recipe; reuse it instead of running
+        # the Bash recipe dump a second time for each package.
+        r = recipes.get(name)
+        if r is None:
+            r = andesite.Recipe(name)
         srcs = r.source_list()
     except andesite.Error as e:
         return [str(e)], []
@@ -364,14 +391,15 @@ def lint(name, known, graph, closures):
         err.append(f"unknown option {o}")
     if "net" in r.options:
         wrn.append("builds with network access")
-    deps = r.depends + r.makedepends + [x for p in r.subpackages for x in r.sub("depends", p) or []]
+    deps = build_inputs(r)
     for d in deps + r.vars["conflicts"] + r.vars["replaces"] + r.vars["provides"]:
         if not andesite.DEP_RE.fullmatch(d):
             err.append(f"bad dependency syntax {d!r}")
         elif d in deps and known.find(d) is None:
             err.append(f"no recipe satisfies dependency {d}")
     for d in set(r.depends) & set(r.makedepends):
-        wrn.append(f"{d} is in both depends and makedepends")
+        if not in_build_cycle(name, d, known, recipes):
+            wrn.append(f"{d} is in both depends and makedepends")
     for c in r.vars["conffiles"]:
         if not c.startswith("/etc/"):
             err.append(f"conffile {c} is not under /etc")
@@ -427,7 +455,8 @@ def main():
     ap.add_argument("-W", "--no-warnings", action="store_true")
     a = ap.parse_args()
     known, recipes, errors = andesite.PackageNames(), {}, 0
-    for n in andesite.all_recipes():
+    all_names = andesite.all_recipes()
+    for n in all_names:
         try:
             r = andesite.Recipe(n)
         except andesite.Error:
@@ -437,9 +466,9 @@ def main():
     graph = runtime_graph(recipes, known)
     closures = {}
     cache_errors = source_cache_errors(recipes)
-    names = a.name or andesite.all_recipes()
+    names = a.name or all_names
     for n in names:
-        err, wrn = lint(n, known, graph, closures)
+        err, wrn = lint(n, known, graph, closures, recipes)
         err.extend(cache_errors.get(n, []))
         errors += len(err)
         for e in err:

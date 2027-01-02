@@ -132,7 +132,7 @@ ui_menu() {
 	while (($# >= 2)); do
 		tags+=("$1"); labels+=("$2"); ((${#2} > wide)) && wide=${#2}; shift 2
 	done
-	local cur=0 top=0 pat='' redraw=1 rows n
+	local cur=0 top=0 pat='' redraw=1 rows n indicator
 	for i in "${!tags[@]}"; do show+=("$i"); [[ -n $def && ${tags[i]} == "$def" ]] && cur=$i; done
 	while :; do
 		if ((redraw)); then
@@ -162,7 +162,9 @@ ui_menu() {
 			if ((top + i < n)); then line=${labels[show[top + i]]}; ((top + i == cur)) && c=$C_SEL; fi
 			printf '\e[%d;%dH%s %-*s ' $((y + i)) $X "$c" $((W - 2)) "${line:0:W-2}"
 		done
-		printf '\e[%d;%dH%s%-16s' $((y + rows)) $X "$C_DIM" "$( ((n > rows)) && echo "$((cur + 1)) of $n")"
+		indicator=
+		if ((n > rows)); then indicator="$((cur + 1)) of $n"; fi
+		printf '\e[%d;%dH%s%-16s' $((y + rows)) $X "$C_DIM" "$indicator"
 		ui_key
 		case $KEY in
 		up) ((cur > 0)) && cur=$((cur - 1)) ;;

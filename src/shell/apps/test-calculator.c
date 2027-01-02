@@ -58,6 +58,15 @@ static void test_edit_after_result(void)
   equals(c);
   g_assert_cmpstr(entry_text(c), ==, "6");
 
+  /* The keypad equals key evaluates instead of inserting a literal '='. */
+  set_text(c, "2+2");
+  press(c, GDK_KEY_KP_Equal);
+  g_assert_cmpstr(entry_text(c), ==, "4");
+  g_assert_true(c->fresh);
+  g_assert_cmpstr(gtk_label_get_label(GTK_LABEL(c->result)), ==, "4");
+  press(c, GDK_KEY_Return);
+  g_assert_cmpstr(entry_text(c), ==, "4");
+
   /* Moving into the result and typing edits it in place. */
   set_text(c, "123");
   equals(c);

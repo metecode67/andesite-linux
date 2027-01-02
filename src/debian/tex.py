@@ -1,10 +1,13 @@
 """What Debian's tex-common does after every change of TeX Live: one list from what each package
-has, the index of all files, the map of the fonts, and the formats that LaTeX and others start with."""
+has, the index of all files, the map of the fonts, and the formats that LaTeX and others start with.
+
+What reads the packages' files or starts their programs runs without rights, as this file's own
+process: a link in a package must not lead somebody with more rights to a secret."""
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import subprocess
+import sys
 
 HAVE, VAR = Path("/var/lib/quarry/installed"), Path("/var/lib/texmf")
 TREES = {Path("/usr/share/texlive/texmf-dist"): "TEXLIVEDIST", Path("/usr/share/texmf"): "TEXMFMAIN"}
@@ -32,8 +35,25 @@ def lists(parts, web2c):
     return out
 
 
-def generate(keep, known, work, without_rights):
-    """keep(path, content) writes a file. `known` are the files of last time, and come back if nothing has changed."""
+def make(what, to):
+    """Without rights. "lists" has to be in its place before the programs can make the "formats"."""
+    to.mkdir(parents=True)
+    if what == "lists":
+        for name, content in lists(Path("/usr/share/tex-common/parts"), next(iter(TREES)) / "web2c").items():
+            (to / name).write_bytes(content)
+        for tree, suffix in TREES.items():
+            if tree.is_dir():
+                (to / f"ls-R-{suffix}").write_bytes(index(tree))
+        return
+    where = {k: f"{to}/{d}" for d in ("var", "config") for k in (f"TEXMF{d.upper()}", f"TEXMFSYS{d.upper()}")}
+    for command in (["updmap", "--sys", "--quiet"], ["fmtutil", "--sys", "--all", "--quiet"]):
+        if os.access(f"/usr/bin/{command[0]}", os.X_OK):
+            subprocess.run(command, env=os.environ | where, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def generate(keep, known, run, results):
+    """keep(path, content) writes a file. `known` are the files of last time, and come back if nothing
+    has changed. run(WHAT, TO) calls make() without rights, and results(TO) has the files that it made."""
     if not os.access("/usr/bin/kpsewhich", os.X_OK):
         return []
     state = hashlib.sha256()
@@ -42,22 +62,15 @@ def generate(keep, known, work, without_rights):
     mine, stamp = [Path(p) for p in known if Path(p).is_relative_to(VAR)], VAR / "state"
     if mine and stamp.is_file() and stamp.read_text() == state.hexdigest() and all(p.is_file() for p in mine):
         return mine
-    for name, content in lists(Path("/usr/share/tex-common/parts"), next(iter(TREES)) / "web2c").items():
-        keep(VAR / name, content)
-    for tree, suffix in TREES.items():
-        if tree.is_dir():
-            keep(VAR / f"ls-R-{suffix}", index(tree))
-    made = work / "tex"
-    if made.is_dir():
-        shutil.rmtree(made)
-    where = {k: f"{made}/{d}" for d in ("var", "config") for k in (f"TEXMF{d.upper()}", f"TEXMFSYS{d.upper()}")}
-    for command in (["updmap", "--sys", "--quiet"], ["fmtutil", "--sys", "--all", "--quiet"]):
-        if os.access(f"/usr/bin/{command[0]}", os.X_OK):
-            without_rights(["/usr/bin/env", *(f"{k}={v}" for k, v in where.items()), *command], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for f in sorted((made / "var").rglob("*")):
-        if f.is_file() and not f.is_symlink() and f.suffix != ".log":
-            keep(VAR / f.relative_to(made / "var"), f.read_bytes())
+    for what, result in (("lists", "tex/lists"), ("formats", "tex/formats/var")):
+        run(what, f"tex/{what}")
+        for name, content in results(result):
+            if not name.endswith(".log"):
+                keep(VAR / name, content)
     keep(VAR / "ls-R", index(VAR))
     keep(stamp, state.hexdigest().encode())
     return []
+
+
+if __name__ == "__main__":
+    make(sys.argv[1], Path(sys.argv[2]).absolute())
