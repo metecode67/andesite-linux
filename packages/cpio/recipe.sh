@@ -1,6 +1,6 @@
 name=cpio
 version=2.15
-release=1
+release=2
 summary="Archiver for cpio files, the format of initramfs images"
 url="https://www.gnu.org/software/cpio/"
 license="GPL-3.0-or-later"
