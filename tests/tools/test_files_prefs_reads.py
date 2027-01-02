@@ -15,6 +15,7 @@ HARNESS = r"""
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
+#include <string.h>
 #include "prefs.h"
 
 static int reads;
@@ -35,13 +36,21 @@ gint __wrap_g_key_file_get_integer(GKeyFile *file, const char *group, const char
 
 int main(int argc, char **argv)
 {
-    (void)argv;
+    const char *mode = argc > 1 ? argv[1] : "normal";
+    if (!strcmp(mode, "fallback")) {
+        if (prefs_int("hidden", 42) != 42)
+            return 40;
+        if (prefs_int("count", 13) != 13)
+            return 41;
+        return 0;
+    }
     g_autofree char *path = g_build_filename(g_get_user_config_dir(), "andesite", "files.ini", NULL);
     g_autofree char *dir = g_path_get_dirname(path);
     if (g_mkdir_with_parents(dir, 0700) != 0)
         return 10;
-    gboolean malformed = argc > 1;
-    if (!g_file_set_contents(path, malformed ? "[Files]\ncount=not-a-number\n" : "[Files]\nhidden=1\ncount=7\n", -1, NULL))
+    gboolean malformed = !strcmp(mode, "malformed");
+    if (strcmp(mode, "existing") &&
+        !g_file_set_contents(path, malformed ? "[Files]\ncount=not-a-number\n" : "[Files]\nhidden=1\ncount=7\n", -1, NULL))
         return 11;
 
     if (malformed) {
@@ -141,6 +150,46 @@ class FilesPreferenceReads(unittest.TestCase):
         saved = self.run_harness("malformed")
         self.assertIn("count=5", saved)
         self.assertNotIn("not-a-number", saved)
+
+    def test_valid_config_loads_and_keeps_comments(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            config = root / "config/andesite/files.ini"
+            config.parent.mkdir(parents=True)
+            config.write_text("# keep this comment\n[Files]\nhidden=1\ncount=7\n")
+            env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"))
+            result = subprocess.run([str(self.binary), "existing"], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            saved = config.read_text()
+            self.assertIn("# keep this comment", saved)
+            self.assertIn("count=7", saved)
+            self.assertIn("hidden=0", saved)
+            self.assertIn("missing=5", saved)
+
+    def test_special_and_oversized_configs_fall_back_without_blocking(self):
+        for case in ("fifo", "oversized", "symlink"):
+            with self.subTest(case=case):
+                with tempfile.TemporaryDirectory() as d:
+                    root = Path(d)
+                    config = root / "config/andesite/files.ini"
+                    config.parent.mkdir(parents=True)
+                    target = root / "target.ini"
+                    if case == "fifo":
+                        os.mkfifo(config)
+                    elif case == "oversized":
+                        config.write_text("[Files]\nhidden=1\n#" + "x" * (64 * 1024) + "\n")
+                    else:
+                        target.write_text("[Files]\nhidden=1\ncount=7\n")
+                        config.symlink_to(target)
+                    env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"))
+                    result = subprocess.run([str(self.binary), "fallback"], env=env,
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0,
+                                     f"{case}: {result.stdout}{result.stderr}")
+                    if case == "symlink":
+                        self.assertTrue(config.is_symlink())
+                        self.assertEqual(target.read_text(), "[Files]\nhidden=1\ncount=7\n")
 
 
 if __name__ == "__main__":
