@@ -42,7 +42,8 @@ def main():
     cat = Catalogue(CATALOGUE)
     title = cat.meta("title")
     if o.action == "search":
-        for r in cat.search(o.words, exclude=NATIVE):
+        hidden = tuple(NATIVE) + tuple(I386 + name for name in NATIVE)
+        for r in cat.search(o.words, exclude=hidden):
             have = installed(r["name"])
             if o.porcelain:
                 print(f"package\tdebian-{r['name']}\t{r['version']}\t{have}\t{r['section']}\t{r['summary']}")
@@ -73,8 +74,9 @@ def main():
         origin = f"{title}, {r['origin']}"
     small = name.startswith(I386) and not cat.has_i386()  # the list comes with the first one that is installed
     try:
-        if name in NATIVE:
-            raise Unavailable(f"Andesite has its own {name}")
+        plain = name.removeprefix(I386)
+        if plain in NATIVE:
+            raise Unavailable(f"Andesite has its own {plain}")
         try:
             chosen = {name: r} if small else resolve(With(cat, files), [name], title)[0]
         except Unavailable as e:
