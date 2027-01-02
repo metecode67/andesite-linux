@@ -221,6 +221,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "default change did not finish\n");
             return 1;
         }
+        printf("selected\t%u\n", row->selected);
         return 0;
     }
     return 2;
@@ -342,6 +343,17 @@ class DefaultApps(unittest.TestCase):
         mimeapps = (self.root / "config/mimeapps.list").read_text()
         self.assertIn("image/png=png-only.desktop", mimeapps)
         self.assertNotIn("image/jpeg=png-only.desktop", mimeapps)
+
+    def test_failed_change_restores_previous_choice(self):
+        self.assertEqual(self.rows()["Pictures"][0], "png-only.desktop")
+        config = self.root / "config"
+        shutil.rmtree(config)
+        config.write_text("not a directory")
+        result = self.run_harness("select", "Pictures", "jpeg-only.desktop")
+        self.assertEqual(result.strip(), "selected\t0")
+        defaults = dict(line.split("\t") for line in self.run_harness("query", "image/png", "image/jpeg").splitlines())
+        self.assertEqual(defaults["image/png"], "png-only.desktop")
+        self.assertEqual(defaults["image/jpeg"], "jpeg-only.desktop")
 
 
 if __name__ == "__main__":

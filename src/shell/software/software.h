@@ -36,6 +36,7 @@ const char *foreign_title(void);               /* such as "Debian 13" */
 GPtrArray *foreign_apps(void);                 /* App *; NULL when there is no list */
 gboolean foreign_from_file(const char *package);
 void foreign_load(void);
+void foreign_watch(GtkWidget *window);         /* gets the first list */
 GPtrArray *foreign_images(void);               /* App *, AppImages in Start; NULL when there are none */
 void foreign_images_changed(void);
 /* PROGRAM --porcelain ACTION -- WORDS; done gets what g_subprocess_communicate_utf8_async gives. */

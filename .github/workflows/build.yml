@@ -74,7 +74,7 @@ jobs:
       - name: Download the sources
         run: |
           for try in 1 2 3; do
-            if tools/fetch && bash -c '. bootstrap/common.sh; grep -oE "^[^# ]+" bootstrap/sources.list | while read -r f; do fetch "$f"; done'; then
+            if tools/fetch && bash .github/scripts/fetch-bootstrap.sh; then
               exit 0
             fi
             # Back off only when another attempt remains.
@@ -226,6 +226,9 @@ jobs:
           SIGNING_KEY: ${{ inputs.publish && secrets.ANDESITE_SIGNING_KEY || '' }}
           PUBLISH: ${{ inputs.publish }}
         run: .github/scripts/images.sh
+      - name: Install what a virtual graphics card with 3D needs
+        run: |
+          sudo apt-get install -qy --no-install-recommends xvfb qemu-system-gui qemu-system-modules-opengl libegl1 libgl1-mesa-dri libglx-mesa0
       - name: Boot and install, the graphical image
         id: boot_desktop
         run: sudo ANDESITE_NO_KVM=1 .github/scripts/boot-image.sh desktop

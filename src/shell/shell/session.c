@@ -440,15 +440,52 @@ static int greeter(char **argv)
 
 /* --- The outer process ----------------------------------------------------- */
 
+/* gpu-check sets its own alarm only after main() starts, so a driver that hangs
+ * in the dynamic loader or before main must be bounded here as well. The limit has
+ * to be far above what a slow disk or USB stick needs to read the libraries: too
+ * low a one leaves a computer with a good graphics processor without it. */
+#ifndef GPU_CHECK_TIMEOUT_MS
+#define GPU_CHECK_TIMEOUT_MS 15000
+#endif
+static gboolean gpu_check_ok(void)
+{
+    const char *configured = g_getenv("ANDESITE_GPU_CHECK");
+    const char *const argv[] = { configured && *configured ? configured : "/usr/lib/andesite/gpu-check", NULL };
+    GPid pid;
+    g_autoptr(GError) error = NULL;
+    if (!g_spawn_async(NULL, (char **)argv, NULL,
+                       G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL | G_SPAWN_DO_NOT_REAP_CHILD,
+                       NULL, NULL, &pid, &error))
+        return FALSE;
+    gint64 deadline = g_get_monotonic_time() + (gint64)GPU_CHECK_TIMEOUT_MS * 1000;
+    gboolean ok = FALSE;
+    for (;;) {
+        int status = 0;
+        pid_t done = waitpid(pid, &status, WNOHANG);
+        if (done == pid) {
+            ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            break;
+        }
+        if (done < 0 && errno != EINTR)
+            break;
+        if (g_get_monotonic_time() >= deadline) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+            break;
+        }
+        g_usleep(10 * 1000);
+    }
+    g_spawn_close_pid(pid);
+    return ok;
+}
+
 /* Virtual cards have unreliable cursor planes; without a working graphics processor the CPU draws. */
 static void graphics_environment(void)
 {
     static const char *const virtual[] = { "simple-framebuffer", "simpledrm", "bochs-drm", "bochs", "cirrus", "cirrus-qemu", "qxl",
         "virtio_gpu", "virtio-pci", "vmwgfx", "hyperv_drm", "vboxvideo", NULL };
-    static const char *const probe[] = { "/usr/lib/andesite/gpu-check", NULL };
-    int status = 1;
-    gboolean render = g_spawn_sync(NULL, (char **)probe, NULL, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
-                                   NULL, NULL, NULL, NULL, &status, NULL) && status == 0;
+    gboolean render = gpu_check_ok();
     g_autoptr(GDir) drm = g_dir_open("/sys/class/drm", 0, NULL);
     const char *name;
     while (drm && (name = g_dir_read_name(drm))) {

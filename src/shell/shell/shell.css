@@ -32,6 +32,9 @@ window.taskbar .mark { min-width: 0; min-height: 3px; margin-bottom: 1px; border
 window.taskbar .running .mark { min-width: 6px; background-color: alpha(@window_fg_color, 0.55); }
 window.taskbar .several .mark { min-width: 14px; }
 window.taskbar .active .mark { min-width: 20px; background-color: @accent_color; }
+window.taskbar button.tray { min-width: 32px; padding: 0; margin: 4px 0; border-radius: 10px; }
+window.taskbar button.tray:hover { background-color: alpha(@window_fg_color, 0.09); }
+window.taskbar button.tray.attention, window.menubar button.tray.attention { background-color: alpha(@accent_bg_color, 0.35); }
 window.taskbar button.status { padding: 0 11px; margin: 4px 0; border-radius: 10px; font-weight: 500; }
 window.taskbar button.status:hover { background-color: alpha(@window_fg_color, 0.09); }
 window.taskbar button.status.open { background-color: alpha(@window_fg_color, 0.13); }

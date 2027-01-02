@@ -106,6 +106,7 @@ static void create_window(GtkApplication *app)
     adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(ui.window), narrow);
     andesite_watch("Packages", ui.window, sync_badge, NULL);
     store_watch(ui.window, open_wanted, NULL);
+    foreign_watch(GTK_WIDGET(ui.window));
 }
 
 static void show_window(GtkApplication *app)
@@ -140,6 +141,12 @@ static void open_wanted(gpointer data)
         andesite_toast(GTK_WIDGET(ui.nav), "This app did not come from a package");
 }
 
+static void show_tab(const char *name)
+{
+    adw_navigation_view_pop_to_tag(ui.nav, "main"); /* a program's page may be open above the tabs */
+    adw_view_stack_set_visible_child_name(ui.stack, name);
+}
+
 static void open_uri(const char *uri)
 {
     const char *what = uri + strlen("andesite-software:"), *query = strchr(what, '?');
@@ -152,10 +159,8 @@ static void open_uri(const char *uri)
         wanted.package = q ? g_strdup(g_hash_table_lookup(q, "package")) : NULL;
         wanted.remove = g_str_equal(page, "remove");
         open_wanted(NULL);
-    } else if (adw_view_stack_get_child_by_name(ui.stack, page)) {
-        adw_navigation_view_pop_to_tag(ui.nav, "main");
-        adw_view_stack_set_visible_child_name(ui.stack, page);
-    }
+    } else if (adw_view_stack_get_child_by_name(ui.stack, page))
+        show_tab(page);
 }
 
 static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpointer data)
@@ -171,9 +176,9 @@ static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpoin
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ui.button), TRUE);
         gtk_editable_set_text(GTK_EDITABLE(ui.entry), text);
     } else if (g_variant_dict_contains(o, "updates"))
-        adw_view_stack_set_visible_child_name(ui.stack, "updates");
+        show_tab("updates");
     else if (g_variant_dict_contains(o, "installed"))
-        adw_view_stack_set_visible_child_name(ui.stack, "installed");
+        show_tab("installed");
     if (g_variant_dict_lookup(o, G_OPTION_REMAINING, "^aay", &files))
         for (char **f = files; *f; f++) {
             if (g_str_has_prefix(*f, "andesite-software:")) {

@@ -287,6 +287,7 @@ static void bar_new(GdkMonitor *monitor)
     bar->windows = title(left, gtk_label_new("Windows"), NULL, G_CALLBACK(on_windows), bar);
     bar->search = title(right, gtk_image_new_from_icon_name("system-search-symbolic"), "Search", G_CALLBACK(on_search), bar);
     gtk_widget_set_tooltip_text(bar->search, "Search");
+    gtk_box_append(GTK_BOX(right), tray_new(16));
     gtk_box_append(GTK_BOX(right), status_new(monitor, TRUE));
     gtk_center_box_set_start_widget(GTK_CENTER_BOX(box), left);
     gtk_center_box_set_end_widget(GTK_CENTER_BOX(box), right);

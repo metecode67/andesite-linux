@@ -247,7 +247,12 @@ def handle(iface, method, a, sender):
             u["icon"] = ""
         emit("Users", "UsersChanged")
     elif method == "Refresh":
-        return job("refresh", [], lambda: change("Packages", LastCheck=int(time.time())))
+        def checked():
+            if "ANDESITE_TEST_CATALOGUE" in os.environ:
+                Path(os.environ["ANDESITE_TEST_CATALOGUE"]).touch()
+                emit("Packages", "Changed")
+            change("Packages", LastCheck=int(time.time()))
+        return job("refresh", [], checked)
     elif method == "ListApps":
         return ("aa{sv}", [d(**x) for x in apps])
     elif method == "Search":
@@ -281,8 +286,8 @@ def handle(iface, method, a, sender):
             # The Software AppImage fixture uses fake runtime availability.
             # Publish it only when the requested mock installation succeeds.
             marker = os.environ.get("MOCK_APPIMAGE_RUNTIME_MARKER")
-            if marker and method == "Install" and names == ["debian-runtime"]:
-                Path(marker).touch()
+            if marker and method == "Install" and names in (["debian-runtime"], ["debian-runtime32"]):
+                Path(marker + names[0].removeprefix("debian-runtime")).touch()
             change("Packages", Updates=sum(1 for p in packages.values() if p["installed"] and p["update"]))
             emit("Packages", "Changed")
         return job(method.lower(), names, done)
@@ -339,6 +344,15 @@ def acquired(conn, _name):
         conn.register_object(PATH, i, on_call, on_get, None)
 
 
+LATER = os.environ.get("MOCK_NETWORK_LATER")  # there is no network before this file is there
+if LATER:
+    P["Network"]["State"] = "offline"
+
+    def look():
+        if Path(LATER).exists():
+            change("Network", State="online")
+        return not Path(LATER).exists()
+    GLib.timeout_add(200, look)
 Gio.bus_own_name(Gio.BusType.SYSTEM, NAME, Gio.BusNameOwnerFlags.NONE, acquired,
                  lambda *_: print("mock: ready", flush=True), lambda *_: sys.exit("mock: no system bus"))
 GLib.MainLoop().run()

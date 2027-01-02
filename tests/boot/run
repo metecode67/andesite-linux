@@ -9,7 +9,9 @@ Logs, disks and screenshots are left in build/test/boot/NAME. Without KVM the
 tests take their time: about an hour in all."""
 import argparse
 import array
+import base64
 import concurrent.futures
+import contextlib
 import http.server
 import json
 import os
@@ -41,7 +43,7 @@ CASE_COST = {
     "live_desktop": 394, "install_uefi_encrypted": 380, "live_browser": 233,
     "install_bios": 249, "live_bios": 180, "screen_reader": 129,
     "live_desktop_std_vga": 117, "live_splash": 117,
-    "live_desktop_nomodeset": 110, "live_uefi_usb": 28,
+    "live_desktop_nomodeset": 110, "live_desktop_3d": 90, "live_uefi_usb": 28,
 }
 TESTS = {}
 printing = threading.Lock()
@@ -705,6 +707,63 @@ def live_desktop_nomodeset(ctx, work):
         power_off_from_terminal(vm)
 
 
+@contextlib.contextmanager
+def virtual_screen():
+    """An X server for QEMU's window: a virtual card does 3D only where QEMU can draw with OpenGL itself."""
+    check(shutil.which("Xvfb"), "Xvfb is not installed on this host")
+    r, w = os.pipe()
+    with subprocess.Popen(["Xvfb", "-displayfd", str(w), "-nolisten", "tcp", "-screen", "0", "1400x1000x24", "+extension", "GLX"],
+                          pass_fds=(w,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
+        os.close(w)
+        with os.fdopen(r) as number:
+            display = number.readline().strip()
+        try:
+            check(display, "Xvfb did not start")
+            yield f":{display}"
+        finally:
+            server.terminate()
+
+
+@test("desktop")
+def live_desktop_3d(ctx, work):
+    """The desktop draws on a graphics card that can do it. The card is a virtual one; what it draws, the host's processor does."""
+    work.mkdir(parents=True, exist_ok=True)
+    boot = work / "boot"
+    r = subprocess.run(["xorriso", "-osirrox", "on", "-indev", ctx.iso, "-extract", "/boot", boot], capture_output=True, text=True)
+    check(not r.returncode, f"cannot take the kernel out of {ctx.iso}: {r.stderr[-300:]}")
+    label = re.search(r"(?m)^Volume id *: *'(.+)'$", r.stderr + r.stdout)
+    check(label, f"no volume name in what xorriso says: {r.stderr[-300:]}")
+    # The kernel is started without the boot menu, because no entry has the desktop and a shell on the serial line.
+    # QEMU cannot save such a card's picture, so the desktop does it.
+    with virtual_screen() as display, \
+            ctx.vm(work, "live-3d", iso=ctx.iso, memory=3072, log=say, vga="none", env={"DISPLAY": display, "LIBGL_ALWAYS_SOFTWARE": "1"}, extra=[
+                "-device", "virtio-vga-gl,xres=1280,yres=800", "-display", "sdl,gl=on", "-kernel", boot / "vmlinuz", "-initrd", boot / "initramfs.img",
+                "-append", f"live=LABEL={label[1]} console=tty0 console=ttyS0,115200"]) as vm:
+        vm.expect(r"live@andesite-live", 240)
+        vm.prepare_shell()
+        vm.run("export XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0; until pidof andesite-shell; do sleep 1; done", 120)
+        card = vm.run("/usr/lib/andesite/gpu-check")
+        check("virgl" in card, f"the card does no 3D: {card}")
+        for program in ("labwc", "andesite-shell"):
+            software = vm.run(f"tr '\\0' '\\n' </proc/$(pidof -s {program})/environ | grep -E '^(WLR_RENDERER|GSK_RENDERER|LIBGL_ALWAYS_SOFTWARE)='", check=False)
+            check(not software, f"{program} was told to draw on the processor: {software}")
+        vm.run("until ls -l /proc/$(pidof -s labwc)/fd | grep -q /dev/dri/renderD; do sleep 1; done", 30)
+        end = time.time() + 60 * SLOW
+        while True:
+            picture = base64.b64decode(vm.run("grim -s 0.25 -t ppm - | base64 -w 1000", 60, check=False))
+            (work / "desktop.ppm").write_bytes(picture)
+            pixels = picture[picture.index(b"255\n") + 4:] if picture.startswith(b"P6") else b""
+            if len({pixels[i:i + 3] for i in range(0, len(pixels), 3)}) >= 200:
+                break
+            check(time.time() < end, "the desktop shows nothing")
+            time.sleep(2 * SLOW)
+        # Without a decoder for this video on the card, the player goes on with the processor.
+        vm.run("cd /tmp && ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=25 -t 3 -c:v mpeg4 clip.mp4", 60)
+        played = vm.run("timeout 100 mpv --ao=null --no-terminal --log-file=mpv.log clip.mp4 </dev/null; cat mpv.log", 110)
+        check("End of file" in played and "gpu" in played, f"the player did not play on the card: {played[-800:]}")
+        power_off(vm)
+
+
 def power_off_from_terminal(vm):
     vm.key("meta_l", "ret")
     time.sleep(3 * SLOW)
@@ -791,30 +850,37 @@ def first_start_page(vm, page, name, timeout):
             offset = (y * h // 800 * w + x * w // 1280) * 3
             return px[offset:offset + 3]
 
+        def contrast(left, right, y):
+            return max(abs(a - b) for a, b in zip(pixel(left, y), pixel(right, y))) >= 20
+
         # The seven footer dots are filled through the current page. Check
         # their centres, and contrast with the gaps, on the same 1280x800
         # reference frame as the click coordinates. A colourful splash,
         # blank desktop or the previous page must not accept the next click.
         for i, x in enumerate(range(598, 683, 14), 1):
-            color = pixel(x, 684)
-            r, g, b = color
+            r, g, b = pixel(x, 684)
             accent = r > 190 and 80 < g < 150 and b < 70
-            if accent != (i <= page) or max(abs(a - b) for a, b in zip(color, pixel(x - 6, 684))) < 20:
+            if accent != (i <= page) or not contrast(x - 6, x, 684):
                 previous = None
                 break
         else:
+            # A slow guest can show six dots over a stationary Account form.
+            # On Look, check both ends of the style selector and the contrast
+            # between its two buttons, away from their labels, on the click row.
+            ready = page != 6 or (contrast(450, 490, 521) and contrast(490, 795, 521)
+                                  and contrast(795, 830, 521))
             # flow_go updates the footer while the GtkStack may still be
             # sliding. Let the form settle across two probes; a blinking
             # text caret may change one or two sample points.
             body = [pixel(x, y) for y in range(272, 625, 16) for x in range(336, 945, 16)]
-            if previous is not None and sum(a != b for a, b in zip(previous, body)) <= 2:
+            if ready and previous is not None and sum(a != b for a, b in zip(previous, body)) <= 2:
                 path = vm.dir / f"{name}.ppm"
                 with path.open("wb") as image:
                     image.write(f"P6\n{w} {h}\n255\n".encode("ascii"))
                     image.write(px)
                 vm.log(f"{vm.name}: screenshot {path}")
                 return path
-            previous = body
+            previous = body if ready else None
         time.sleep(1)
     vm.screenshot(name + "-timeout")
     raise Failure(f"{vm.name}: did not reach the {name} setup page")

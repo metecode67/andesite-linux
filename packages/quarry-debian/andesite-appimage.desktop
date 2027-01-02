@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Open Program
-Comment=Start an AppImage or another downloaded program
+Comment=Start an AppImage, a Windows program or another downloaded program
 Exec=andesite-appimage open %f
 Icon=application-x-executable
 NoDisplay=true
-MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/x-executable;application/x-pie-executable;
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/x-executable;application/x-pie-executable;application/vnd.microsoft.portable-executable;application/x-msi;application/x-ms-shortcut;

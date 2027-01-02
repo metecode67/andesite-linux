@@ -18,6 +18,7 @@ TOP = HERE.parents[1]
 
 DEBIAN = r"""#!/bin/sh
 shift # --porcelain
+[ -e "$ANDESITE_TEST_CATALOGUE" ] || { echo "There is no list of packages yet." >&2; exit 1; }
 case "$1" in
 apps) printf 'source\tDebian 13\n'
 	printf 'app\tdebian-harbor\tharbor.desktop\tHarbor Paint\tDraw harbours\tGraphics;\tharbor\n'
@@ -30,15 +31,19 @@ info) case "$3" in
 esac
 """
 APPIMAGE = r"""#!/bin/sh
+# Sail is a 64-bit program, and Oars a 32-bit one
 shift
-have="$STATE/added"
+name=Sail id=sail bits=
+case "$*" in *[Oo]ars*) name=Oars id=oars bits=32 ;; esac
 case "$1" in
-list) [ ! -e "$have" ] || printf 'app\tappimage-sail\tappimage-sail.desktop\tSail\tGo out\tUtility;\tsail\t2.0\t5000000\n' ;;
-info) printf 'kind\tappimage\nid\tsail\nname\tSail\nversion\t2.0\nsize\t4000000\n'
-	[ ! -e "$have" ] || printf 'installed\t1\n'
-	[ -e "$STATE/runtime" ] || { [ -e "$have" ] || printf 'problem\truntime\n'; } ;;
-add) echo x >> "$STATE/adds"; touch "$have"; printf 'id\tsail\n' ;;
-remove) rm "$have" ;;
+list) for x in Sail Oars; do
+	l=$(echo $x | tr SO so)
+	[ ! -e "$STATE/added-$l" ] || printf 'app\tappimage-%s\tappimage-%s.desktop\t%s\tGo out\tUtility;\tsail\t2.0\t5000000\n' $l $l $x; done ;;
+info) printf 'kind\tappimage\nid\t%s\nname\t%s\nversion\t2.0\nsize\t4000000\n' $id $name
+	[ ! -e "$STATE/added-$id" ] || printf 'installed\t1\n'
+	[ -e "$STATE/runtime$bits" ] || { [ -e "$STATE/added-$id" ] || printf 'problem\truntime%s\n' "$bits"; } ;;
+add) echo $id >> "$STATE/adds"; touch "$STATE/added-$id"; printf 'id\t%s\n' $id ;;
+remove) rm "$STATE/added-$id" ;;
 esac
 """
 
@@ -77,8 +82,7 @@ def driver(result):
     def software(*args):
         subprocess.Popen(["andesite-software", *args])
 
-    try:
-        see("Programs from Debian 13", "2 programs are in the categories")
+    def everything():
         software("--search", "harbor")
         see("Apps from Debian 13", "Harbor Paint", "Other Software from Debian 13", "debian-libharbor1")
         software("--details", "debian-harbor")
@@ -95,10 +99,30 @@ def driver(result):
         bus.press(button)
         see("Sail", "Remove", role="button", seconds=20)
         assert (state / "runtime").exists()  # set by successful mock runtime installation
-        assert (state / "added").exists()
-        assert (state / "adds").read_text() == "x\n"  # once, although the page was read again in between
+        assert not (state / "runtime32").exists()
+        assert (state / "adds").read_text() == "sail\n"  # once, although the page was read again in between
+        software(str(state / "Oars.AppImage"))  # the libraries that are here now are not the ones that it needs
+        bus.press(see("Oars", "It needs libraries that are not here yet", "Add to Start", role="button"))
+        see("Oars", "Remove", role="button", seconds=20)
+        assert (state / "runtime32").exists()
+        assert (state / "adds").read_text() == "sail\noars\n"
         software("--installed")
-        see("Sail")
+        see("Sail", "Oars", "Apps")
+
+    first = os.environ.get("FIRST")
+    try:
+        if first == "live":
+            see("Programs from Debian", "Load List", role="button")
+            software("--details", "debian-harbor")
+            bus.press(see("This Program Was Made for Debian", "The list of programs is not here yet", "Load List", role="button"))
+            see("From Debian 13", "Install", role="button")
+        else:
+            if first == "later":
+                see("The list of programs is not here yet", "Load List", role="button")
+                (state / "network").touch()
+            see("Programs from Debian 13", "2 programs are in the categories")
+        if not first:
+            everything()
         outcome = "ok"
     except (AssertionError, StopIteration) as e:
         outcome = f"{type(e).__name__}: {e}; after {steps}"
@@ -113,22 +137,33 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__.strip())
     build = Path(sys.argv[1]).resolve()
+    run(build)
+    run(build, "installed")  # the list comes by itself when Software is first open
+    run(build, "later")  # or when there is a network
+    run(build, "live")  # but it would fill the memory there
+    print("programs from elsewhere in Software: passed")
+
+
+def run(build, first=""):
     with tempfile.TemporaryDirectory(prefix="andesite-software-test.") as temp:
         temp = Path(temp)
         for name, text in (("quarry-debian", DEBIAN), ("andesite-appimage", APPIMAGE)):
             (temp / name).write_text(text)
             (temp / name).chmod(0o755)
-        (temp / "Sail.AppImage").write_bytes(b"test fixture\n")
+        for name in ("Sail", "Oars"):
+            (temp / f"{name}.AppImage").write_bytes(b"test fixture\n")
         result = temp / "result"
-        env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", STATE=str(temp), MOCK_LIVE="1", NO_AT_BRIDGE="0",
+        if not first:
+            (temp / "catalogue").touch()
+        env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", STATE=str(temp), MOCK_LIVE="" if first in ("installed", "later") else "1", FIRST=first, MOCK_NETWORK_LATER=str(temp / "network") if first == "later" else "", NO_AT_BRIDGE="0",
+                   ANDESITE_TEST_CATALOGUE=str(temp / "catalogue"),
                    MOCK_APPIMAGE_RUNTIME_MARKER=str(temp / "runtime"),
                    SHELL_CMD=f"{sys.executable} -B {Path(__file__).resolve()} --driver {result}")
-        run = subprocess.run([str(TOP / "tests/mock/run"), str(build), str(build / "software/andesite-software")],
-                             cwd=TOP, env=env, text=True, capture_output=True, timeout=120)
+        r = subprocess.run([str(TOP / "tests/mock/run"), str(build), str(build / "software/andesite-software")],
+                           cwd=TOP, env=env, text=True, capture_output=True, timeout=120)
         outcome = json.loads(result.read_text()) if result.exists() else "the driver did not finish"
         if outcome != "ok":
-            sys.exit(f"{outcome}\n{run.stdout}\n{run.stderr}")
-    print("programs from elsewhere in Software: passed")
+            sys.exit(f"{outcome}\n{r.stdout}\n{r.stderr}")
 
 
 if __name__ == "__main__":

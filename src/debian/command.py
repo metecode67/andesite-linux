@@ -8,9 +8,9 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from archive import Catalogue  # noqa: E402
+from archive import I386, Catalogue  # noqa: E402
 from resolve import NATIVE, Unavailable, resolve  # noqa: E402
-from worker import With, local  # noqa: E402
+from worker import With, local, upgrade_status  # noqa: E402
 
 CATALOGUE, INSTALLED = Path("/var/cache/quarry-debian/catalogue.db"), Path("/var/lib/quarry/installed")
 
@@ -42,7 +42,8 @@ def main():
     cat = Catalogue(CATALOGUE)
     title = cat.meta("title")
     if o.action == "search":
-        for r in cat.search(o.words, exclude=NATIVE):
+        hidden = tuple(NATIVE) + tuple(I386 + name for name in NATIVE)
+        for r in cat.search(o.words, exclude=hidden):
             have = installed(r["name"])
             if o.porcelain:
                 print(f"package\tdebian-{r['name']}\t{r['version']}\t{have}\t{r['section']}\t{r['summary']}")
@@ -71,11 +72,25 @@ def main():
         if r is None:
             sys.exit(f"{title} has no package {name}")
         origin = f"{title}, {r['origin']}"
+    small = name.startswith(I386) and not cat.has_i386()  # the list comes with the first one that is installed
     try:
-        if name in NATIVE:
-            raise Unavailable(f"Andesite has its own {name}")
-        chosen, _, _ = resolve(With(cat, files), [name], title)
-        new = [c for c in chosen.values() if c["name"] in files or not installed(c["name"])]
+        plain = name.removeprefix(I386)
+        if plain in NATIVE:
+            raise Unavailable(f"Andesite has its own {plain}")
+        try:
+            chosen = {name: r} if small else resolve(With(cat, files), [name], title)[0]
+        except Unavailable as e:
+            if not e.wide or cat.has_i386():
+                raise
+            chosen = {name: r}  # it names a 32-bit one
+        new = []
+        for c in chosen.values():
+            if c["name"] in files:
+                new.append(c)
+                continue
+            have = installed(c["name"])
+            if not have or upgrade_status(c["version"], have)[0]:
+                new.append(c)
         problem = ""
     except Unavailable as e:
         new, problem = [], str(e)

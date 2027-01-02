@@ -732,6 +732,36 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
                          ["1-language.ppm", "2-keyboard.ppm", "3-network.ppm", "4-time-zone.ppm", "5-account.ppm"])
         vm.screenshot.assert_not_called()  # the saved frame was the validated one
 
+    def test_first_start_waits_for_both_desktop_styles(self):
+        # A slow guest can draw the sixth dot while the Account form stays
+        # still for several probes. The Look buttons have not appeared yet.
+        w, h = 640, 400
+
+        def frame(left, right):
+            px = bytearray([20]) * (w * h * 3)
+            for i, x in enumerate(range(598, 683, 14), 1):
+                pos = (342 * w + x // 2) * 3
+                px[pos:pos + 3] = b"\xd9\x69\x1f" if i <= 6 else b"\x39\x3c\x42"
+            # Two adjacent 170-pixel buttons at half resolution.
+            buttons = bytes([left]) * (85 * 3) + bytes([right]) * (85 * 3)
+            for y in range(250, 266):
+                pos = (y * w + 235) * 3
+                px[pos:pos + len(buttons)] = buttons
+            return w, h, px
+
+        empty, partial, flat, ready = frame(20, 20), frame(82, 20), frame(51, 51), frame(82, 51)
+        probes = [empty, empty, partial, partial, flat, flat, ready, empty, ready, ready]
+        vm = Mock()
+        vm.proc.poll.return_value = None
+        vm._screen.side_effect = probes
+        clock = Mock(monotonic=Mock(side_effect=range(100)))
+        with tempfile.TemporaryDirectory() as work, patch.dict(
+                boot["first_start_page"].__globals__, {"time": clock, "SLOW": 1}):
+            vm.dir = Path(work)
+            path = boot["first_start_page"](vm, 6, "6-look", 20)
+            self.assertEqual(vm._screen.call_count, len(probes))
+            self.assertEqual(path.read_bytes().split(b"\n", 3)[-1], ready[2])
+
     def test_first_start_wrong_page_times_out_without_clicking(self):
         vm = Mock()
         vm.proc.poll.return_value = None

@@ -1,6 +1,6 @@
 name=quarry-debian
 version=1.0
-release=9
+release=18
 summary="Programs from Debian, and AppImages"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
@@ -8,10 +8,10 @@ license="MIT"
 sources=("tree::src/debian"
 	"https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb"
 	"https://deb.debian.org/debian/pool/main/u/ubuntu-keyring/ubuntu-keyring_2023.11.28.1-0.2_all.deb"
-	debian.repo quarry-debian.conf trigger andesite-appimage.desktop)
+	debian.repo quarry-debian.conf trigger andesite-appimage.desktop andesite-electron)
 sha256=("9ea7778e443144ca490668737a8ab22dd3e748bb99e805e22ec055abeb3c7fac"
 	"b2e7ed48431bf9e7978ae810bbdaf253093570d6e3f864e575b7c13554b81174")
-depends=(quarry python gpgv curl zstd squashfs-tools ca-certificates andesite-base)
+depends=(quarry python gpgv curl zstd squashfs-tools ca-certificates which andesite-base)
 conffiles=(/etc/quarry-debian.conf /etc/quarry.d/debian.repo)
 
 package() {
@@ -21,6 +21,7 @@ package() {
 	chmod 755 "$lib/helper.py" "$lib/command.py" "$lib/appimage.py"
 	ln -s ../lib/quarry/debian/command.py "$PKG/usr/bin/quarry-debian"
 	ln -s ../lib/quarry/debian/appimage.py "$PKG/usr/bin/andesite-appimage"
+	install -m 755 "$SRC/andesite-electron" "$PKG/usr/bin/"
 	install -Dm 644 "$SRC/andesite-appimage.desktop" "$PKG/usr/share/applications/andesite-appimage.desktop"
 	for deb in debian-archive-keyring_2025.1_all.deb ubuntu-keyring_2023.11.28.1-0.2_all.deb; do
 		ar p "$SRC/$deb" data.tar.xz | tar -xJ -C "$keys" --strip-components=4 --wildcards \

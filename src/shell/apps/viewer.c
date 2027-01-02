@@ -634,6 +634,33 @@ static int by_name(gconstpointer a, gconstpointer b)
   return strcmp(x->key, y->key);
 }
 
+/* Only formats the installed GdkPixbuf loaders can actually decode. */
+static GHashTable *pixbuf_mime_types(void)
+{
+  GHashTable *types = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  GSList *formats = gdk_pixbuf_get_formats();
+  for (GSList *l = formats; l; l = l->next) {
+    GdkPixbufFormat *format = l->data;
+    if (gdk_pixbuf_format_is_disabled(format))
+      continue;
+    g_auto(GStrv) mimes = gdk_pixbuf_format_get_mime_types(format);
+    for (char **m = mimes; m && *m; m++)
+      g_hash_table_add(types, g_strdup(*m));
+  }
+  g_slist_free(formats);
+  return types;
+}
+
+static void pixbuf_filter_add_formats(GtkFileFilter *filter)
+{
+  g_autoptr(GHashTable) types = pixbuf_mime_types();
+  GHashTableIter iter;
+  gpointer mime;
+  g_hash_table_iter_init(&iter, types);
+  while (g_hash_table_iter_next(&iter, &mime, NULL))
+    gtk_file_filter_add_mime_type(filter, mime);
+}
+
 /* Only the worker touches the list until it is sorted and the position of
  * the opened picture is known. Build each natural sort key just once. */
 static void folder_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -644,10 +671,11 @@ static void folder_thread(GTask *task, gpointer source, gpointer data, GCancella
     "standard::name,standard::is-hidden,standard::content-type", 0, cancel, NULL) : NULL;
   g_autoptr(GArray) pictures = g_array_new(FALSE, FALSE, sizeof(Picture));
   g_array_set_clear_func(pictures, clear_picture);
+  g_autoptr(GHashTable) supported = pixbuf_mime_types();
   GFileInfo *info;
   while (en && (info = g_file_enumerator_next_file(en, cancel, NULL))) {
     const char *type = g_file_info_get_content_type(info);
-    if (type && g_str_has_prefix(type, "image/") && !g_file_info_get_is_hidden(info)) {
+    if (type && g_hash_table_contains(supported, type) && !g_file_info_get_is_hidden(info)) {
       const char *name = g_file_info_get_name(info);
       g_autofree char *shown = g_filename_display_name(name);
       Picture p = { g_strdup(name), g_utf8_collate_key_for_filename(shown, -1) };
@@ -749,6 +777,16 @@ static void open_file(Viewer *v, GFile *f)
   gtk_recent_manager_add_item(gtk_recent_manager_get_default(), uri);
 }
 
+static Viewer *viewer_new(GtkApplication *app);
+
+static Viewer *open_in_new_viewer(GtkApplication *app, GFile *file)
+{
+  Viewer *v = viewer_new(app);
+  open_file(v, file);
+  gtk_window_present(GTK_WINDOW(v->window));
+  return v;
+}
+
 /* --- Actions ------------------------------------------------------------- */
 
 static void middle(Viewer *v, double *x, double *y)
@@ -808,7 +846,7 @@ static void act_open(GSimpleAction *a, GVariant *p, gpointer data)
   Viewer *v = data;
   g_autoptr(GtkFileDialog) d = gtk_file_dialog_new();
   g_autoptr(GtkFileFilter) f = gtk_file_filter_new();
-  gtk_file_filter_add_mime_type(f, "image/*");
+  pixbuf_filter_add_formats(f);
   gtk_file_filter_set_name(f, "Pictures");
   gtk_file_dialog_set_default_filter(d, f);
   if (v->file) {
@@ -874,9 +912,18 @@ static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
 static gboolean on_drop(GtkDropTarget *t, const GValue *value, double x, double y, gpointer data)
 {
   g_autoptr(GSList) files = gdk_file_list_get_files(g_value_get_boxed(value));
-  if (files)
-    open_file(data, files->data);
-  return files != NULL;
+  if (!files)
+    return FALSE;
+  Viewer *v = data;
+  GtkApplication *app = gtk_window_get_application(GTK_WINDOW(v->window));
+  int i = 0;
+  for (GSList *l = files; l && i < 10; l = l->next, i++) {
+    if (i == 0)
+      open_file(v, l->data);
+    else
+      open_in_new_viewer(app, l->data);
+  }
+  return TRUE;
 }
 
 static void on_double(GtkGestureClick *g, int n, double x, double y, gpointer data)
@@ -1004,11 +1051,8 @@ static void on_activate(GApplication *app, gpointer data)
 
 static void on_open(GApplication *app, GFile **files, int n, const char *hint, gpointer data)
 {
-  for (int i = 0; i < MIN(n, 10); i++) {
-    Viewer *v = viewer_new(GTK_APPLICATION(app));
-    open_file(v, files[i]);
-    gtk_window_present(GTK_WINDOW(v->window));
-  }
+  for (int i = 0; i < MIN(n, 10); i++)
+    open_in_new_viewer(GTK_APPLICATION(app), files[i]);
 }
 
 int main(int argc, char **argv)

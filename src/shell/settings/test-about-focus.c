@@ -33,6 +33,31 @@ static void drain(void)
         ;
 }
 
+static GtkWidget *find_title(GtkWidget *widget, const char *title)
+{
+    if (ADW_IS_PREFERENCES_ROW(widget) &&
+        g_str_equal(adw_preferences_row_get_title(ADW_PREFERENCES_ROW(widget)), title))
+        return widget;
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *found = find_title(child, title);
+        if (found)
+            return found;
+    }
+    return NULL;
+}
+
+static void test_memory_unknown(void)
+{
+    GtkWidget *page = page_about_new();
+    GtkWidget *row = find_title(page, "Memory");
+    g_assert_nonnull(row);
+    GtkWidget *value = g_object_get_data(G_OBJECT(row), "value-label");
+    g_assert_nonnull(value);
+    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(value)), ==, "Unknown");
+    g_object_ref_sink(page);
+    g_object_unref(page);
+}
+
 static void test_edit(void)
 {
     GtkWidget *window = gtk_window_new();
@@ -74,5 +99,6 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     adw_init();
     g_test_add_func("/settings/about/device-name-focus", test_edit);
+    g_test_add_func("/settings/about/memory-unavailable", test_memory_unknown);
     return g_test_run();
 }

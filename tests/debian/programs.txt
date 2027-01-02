@@ -1,0 +1,264 @@
+# Everyday programs for survey.sh: what many people install, and something of every toolkit and language.
+# Internet
+thunderbird
+evolution
+geary
+hexchat
+pidgin
+dino-im
+transmission-gtk
+qbittorrent
+deluge-gtk
+filezilla
+remmina
+epiphany-browser
+falkon
+syncthing-gtk
+# Sound and video
+audacity
+kdenlive
+obs-studio
+shotcut
+handbrake
+smplayer
+celluloid
+rhythmbox
+strawberry
+lmms
+ardour
+musescore3
+hydrogen
+easyeffects
+pavucontrol
+cheese
+openshot-qt
+# Pictures
+krita
+darktable
+rawtherapee
+digikam
+scribus
+blender
+gthumb
+shotwell
+mypaint
+simple-scan
+# Office and reading
+okular
+evince
+calibre
+xournalpp
+gnucash
+homebank
+libreoffice-impress
+libreoffice-draw
+libreoffice-base
+abiword
+gnumeric
+focuswriter
+zim
+cherrytree
+keepassxc-full
+# Making things
+emacs-gtk
+geany
+kate
+gedit
+codeblocks-common
+qtcreator
+gitg
+sqlitebrowser
+wireshark
+virt-manager
+freecad
+openscad
+librecad
+kicad
+arduino
+godot3
+thonny
+idle
+# Learning
+stellarium
+gcompris-qt
+tuxpaint
+tuxmath
+marble-qt
+octave
+wxmaxima
+sweethome3d
+# Games
+supertux
+supertuxkart
+luanti
+openttd
+wesnoth-1.18
+gnome-chess
+kpat
+aisleriot
+retroarch
+dosbox
+scummvm
+mednaffe
+armagetronad
+xmoto
+frozen-bubble
+# System
+gnome-disk-utility
+gparted
+bleachbit
+konsole
+terminator
+dolphin
+thunar
+font-manager
+# More of all kinds
+wine: wine C:\\windows\\syswow64\\winemine.exe
+i386-xterm: xterm
+claws-mail
+konqueror
+konversation
+nheko
+gajim
+uget
+fragments
+ktorrent
+nextcloud-desktop
+rclone-browser
+tigervnc-viewer
+putty
+irssi: foot -e irssi
+clementine
+quodlibet
+lollypop
+mixxx
+sonic-visualiser
+kid3-qt
+easytag
+soundconverter
+puddletag
+gnome-sound-recorder
+parole
+totem
+dragonplayer
+haruna
+kodi
+pitivi
+simplescreenrecorder
+vokoscreen-ng
+guvcview
+brasero
+k3b
+asunder
+audacious
+gwenview
+eog
+geeqie
+nomacs
+karbon
+pencil2d
+dia
+hugin
+luminance-hdr
+converseen
+flameshot
+ksnip
+gpick
+xsane
+libreoffice-math
+calligrawords
+lyx
+texstudio
+texmaker
+kile
+ghostwriter
+pdfarranger
+zathura
+foliate
+kmymoney
+skrooge
+grisbi
+planner-data
+tellico
+gramps
+kdevelop
+codelite
+bluefish
+kdiff3
+git-cola
+qgit
+gitk: gitk
+ghex
+solvespace
+leocad
+prusa-slicer
+fritzing
+gnuradio
+gqrx-sdr
+electric
+kalzium
+kig
+kalgebra
+step
+cantor
+kgeography
+0ad
+hedgewars
+warzone2100
+extremetuxracer
+neverball
+pingus
+teeworlds
+gnome-mahjongg
+gnome-sudoku
+gnome-mines
+quadrapassel
+kmines
+ksudoku
+mgba-qt
+dolphin-emu
+stella
+pychess
+bzflag-client
+baobab
+filelight
+gnome-calculator
+gnome-clocks
+gnome-maps
+gnome-weather
+kcalc
+mc: foot -e mc
+krusader
+pcmanfm-qt
+ark
+file-roller
+tilix
+kitty
+alacritty
+xfce4-terminal
+guake
+yakuake
+btop: foot -e btop
+# Without a window
+imagemagick: sh -c "convert-im7 -version"
+default-jre: sh -c "java -version"
+nodejs: sh -c "node -e 'console.log(1+1)'"
+r-base-core: sh -c "Rscript -e '1+1'"
+pandoc: sh -c "echo '# x' | pandoc"
+yt-dlp: sh -c "yt-dlp --version"
+php-cli: sh -c "php -r 'echo 1+1;'"
+mono-runtime: sh -c "mono --version"
+i386-hello: sh -c "file -L /usr/bin/hello | grep 'ELF 32-bit' && hello"
+w3m: sh -c "w3m -version"
+mutt: sh -c "mutt -v"
+aria2: sh -c "aria2c --version"
+feh: sh -c "feh --version"
+fastfetch: sh -c "fastfetch"
+gnuplot: sh -c "gnuplot -e 'print 1+1'"
+ansible: sh -c "ansible --version"
+httpie: sh -c "http --version"
+lilypond: sh -c "echo '{ c d }' > a.ly && lilypond a.ly"
+texlive-latex-base: sh -c "echo '\\documentclass{article}\\begin{document}x\\end{document}' > a.tex && pdflatex -interaction=batchmode a.tex && test -s a.pdf"
+build-essential: sh -c "printf '#include <pthread.h>\\n#include <sys/types.h>\\n#include <gnu/libc-version.h>\\n#include <linux/fs.h>\\nint main(void){return !*gnu_get_libc_version();}' > a.c && x86_64-linux-gnu-gcc a.c && ./a.out"
+python3-numpy: sh -c "python3.13 -c 'import numpy; print(numpy.ones(3))'"
+postgresql-client: sh -c "psql --version"
