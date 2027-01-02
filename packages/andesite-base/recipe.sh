@@ -1,6 +1,6 @@
 name=andesite-base
 version=$DISTRO_VERSION
-release=13
+release=14
 summary="Directory tree, accounts and default configuration of Andesite"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
