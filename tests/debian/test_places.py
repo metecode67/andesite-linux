@@ -40,6 +40,7 @@ class Places(Base):
 
     def test_pkexec_through_env_or_absolute_path_is_left_out(self):
         for exec_line in (b"Exec=/usr/bin/pkexec tool\n", b"Exec=env FOO=1 pkexec tool\n", b"Exec=env -i A=1 B=2 /usr/bin/pkexec tool\n",
+                          b"Exec=env -u A pkexec tool\n",
                           b"Exec=tool\nTryExec=/usr/bin/pkexec\n"):
             with self.subTest(exec_line):
                 entry = b"[Desktop Entry]\nType=Application\nName=Root tool\n" + exec_line

@@ -108,25 +108,8 @@ These come last, because whoever offers a program as an `.rpm` nearly always has
 too. Only downloaded files are meant, not whole repositories: their libraries belong in `/usr/lib64` or
 `/usr/lib`, where Andesite has its own. The libraries come from Debian.
 
-**P1. Reading an `.rpm`**
-
-* Delivers: name, version, what it requires, and its files one after the other with path, mode, kind and
-  content, without the program `rpm`. Scripts are left out, and a damaged file is an error.
-* Files: new `src/debian/rpm.py`, new `tests/debian/test_rpm.py`.
-
-**P2. Reading a `.pkg.tar.zst`**
-
-* Delivers: the same for a package of Arch.
-* Files: new `src/debian/archpkg.py`, new `tests/debian/test_archpkg.py`.
-
-**P3. From a library to Debian's package**
-
-* Delivers: a function that turns `libgtk-3.so.0()(64bit)` into the names that Debian's package may have
-  (`libgtk-3-0`, `libgtk-3-0t64`), and one that says which glibc a program needs at least.
-* Files: new `src/debian/sonames.py`, new `tests/debian/test_sonames.py`.
-
-For all three: they need nothing first; the tests make their own small files and need no network; and they
-only read. They unpack nothing to the disk, run nothing from the file, and change no other module.
+`src/debian/rpm.py` and `archpkg.py` read both kinds of package already, and `sonames.py` has the names that
+Debian's package with a library may have. They only read. Joining them to the rest is the author's part (see below).
 
 ## Not to be claimed
 
