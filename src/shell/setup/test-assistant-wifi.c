@@ -238,6 +238,44 @@ int main(void)
 	g_assert_cmpuint(responses, ==, 2);
 	g_assert_cmpstr(answer, ==, "cancel");
 
+	/* A refused connection must restore the real network state instead of staying on "Connecting...". */
+	fixture_state = "offline";
+	fixture_has_wifi = TRUE;
+	d = open_prompt(&f, row);
+	entry = adw_alert_dialog_get_extra_child(d);
+	gtk_editable_set_text(GTK_EDITABLE(entry), fixture_text);
+	g_signal_emit_by_name(entry, "activate");
+	wait_closed(&f);
+	g_assert_cmpuint(calls, ==, 2);
+	g_assert_cmpstr(last_connect_ssid, ==, fixture_ssid);
+	g_assert_cmpstr(last_connect_pass, ==, fixture_text);
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(net_state)), ==, "Connecting...");
+	refuse_connect("The connection was refused");
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(net_state)), ==, "Not connected. Choose a network, or skip this.");
+	g_assert_cmpuint(listwifi_calls, ==, 1);
+	gint64 end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+	AdwDialog *alert = NULL;
+	while (g_get_monotonic_time() < end) {
+		iterate();
+		alert = visible(&f);
+		if (alert && gtk_widget_get_mapped(GTK_WIDGET(alert)))
+			break;
+	}
+	g_assert_nonnull(alert);
+	g_assert_true(ADW_IS_ALERT_DIALOG(alert));
+
+	/* A fresh window for the list and state tests, after all prompt checks. */
+	gtk_window_destroy(f.window);
+	f.window = GTK_WINDOW(adw_application_window_new(GTK_APPLICATION(app)));
+	GtkWidget *fixture_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *fixture_list = gtk_list_box_new();
+	net_state = gtk_label_new(NULL);
+	net_list = fixture_list;
+	gtk_box_append(GTK_BOX(fixture_box), net_state);
+	gtk_box_append(GTK_BOX(fixture_box), fixture_list);
+	adw_application_window_set_content(ADW_APPLICATION_WINDOW(f.window), fixture_box);
+	gtk_window_present(f.window);
+	iterate();
+
 	/* Connection state text and ListWifi request gating. */
 	guint list_before = listwifi_calls;
 	fixture_state = "online";
@@ -345,41 +383,6 @@ int main(void)
 	g_assert_cmpstr(last_connect_ssid, ==, fixture_known);
 	g_assert_cmpstr(last_connect_pass, ==, "");
 	g_assert_null(visible(&f));
-
-	/* A refused connection must restore the real network state instead of staying on "Connecting...". */
-	row = adw_action_row_new();
-	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), fixture_ssid);
-	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
-	g_object_set_data_full(G_OBJECT(row), "ssid", g_strdup(fixture_ssid), g_free);
-	g_object_set_data(G_OBJECT(row), "secret", GINT_TO_POINTER(TRUE));
-	fixture_state = "offline";
-	fixture_primary_type = "";
-	fixture_network_ssid = "";
-	fixture_has_wifi = TRUE;
-	guint refusal_calls = calls;
-	guint refusal_list = listwifi_calls;
-	d = open_prompt(&f, row);
-	entry = adw_alert_dialog_get_extra_child(d);
-	gtk_editable_set_text(GTK_EDITABLE(entry), fixture_text);
-	g_signal_emit_by_name(entry, "activate");
-	wait_closed(&f);
-	g_assert_cmpuint(calls, ==, refusal_calls + 1);
-	g_assert_cmpstr(last_connect_ssid, ==, fixture_ssid);
-	g_assert_cmpstr(last_connect_pass, ==, fixture_text);
-	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(net_state)), ==, "Connecting...");
-	refuse_connect("The connection was refused");
-	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(net_state)), ==, "Not connected. Choose a network, or skip this.");
-	g_assert_cmpuint(listwifi_calls, ==, refusal_list + 1);
-	gint64 end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
-	AdwDialog *alert = NULL;
-	while (g_get_monotonic_time() < end) {
-		iterate();
-		alert = visible(&f);
-		if (alert && gtk_widget_get_mapped(GTK_WIDGET(alert)))
-			break;
-	}
-	g_assert_nonnull(alert);
-	g_assert_true(ADW_IS_ALERT_DIALOG(alert));
 
 	gtk_window_destroy(f.window);
 	g_cancellable_cancel(cancel);
