@@ -7,6 +7,10 @@ export LC_ALL=C.UTF-8
 LIB=${ANDESITE_INSTALL_LIB:-/usr/share/andesite-install}
 LOG=/var/log/andesite-install.log
 T=${ANDESITE_TARGET:-/mnt/install}
+# Keyboard catalogs; tests point these at fixtures.
+KEYBOARDS_FILE=${ANDESITE_KEYBOARDS:-/usr/share/andesite/keyboards}
+KEYMAPS_DIR=${ANDESITE_KBD_KEYMAPS:-/usr/share/kbd/keymaps}
+XKB_RULES_FILE=${ANDESITE_XKB_RULES:-/usr/share/X11/xkb/rules/evdev.lst}
 # shellcheck source=ui.sh
 . "$LIB/ui.sh"
 . /usr/lib/os-release
@@ -184,6 +188,79 @@ valid_keymap() {
 	[[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$ ]]
 }
 
+known_keymap() { # name is in the shared keyboard table or kbd's keymaps
+	local name=$1 base=${1##*/}
+	if [[ -f $KEYBOARDS_FILE ]] && awk -F '\t' -v name="$name" -v base="$base" '
+		!/^#/ && $4 != "" && ($4 == name || $4 == base) { found = 1; exit }
+		END { exit found ? 0 : 1 }
+	' "$KEYBOARDS_FILE"; then
+		return 0
+	fi
+	[[ -d $KEYMAPS_DIR ]] || return 1
+	[[ -n $(find "$KEYMAPS_DIR" -path "*/$name.map.gz" -not -path '*/include/*' -print -quit 2>/dev/null) ]]
+}
+
+# Comma-separated XKB layouts, each one in evdev.lst's ! layout section.
+valid_xkb_layout() {
+	[[ -f $XKB_RULES_FILE ]] || return 1
+	awk -v list="$1" '
+		function split_keep(s, a,   i, n, start) {
+			n = 0; start = 1
+			for (i = 1; i <= length(s); i++)
+				if (substr(s, i, 1) == ",") { a[++n] = substr(s, start, i - start); start = i + 1 }
+			a[++n] = substr(s, start)
+			return n
+		}
+		BEGIN {
+			n = split_keep(list, a)
+			for (i = 1; i <= n; i++) if (a[i] == "") bad = 1; else need[a[i]] = 1
+		}
+		/^! layout/ { section = "layout"; next }
+		/^!/ { section = ""; next }
+		section == "layout" && ($1 in need) { seen[$1] = 1 }
+		END {
+			if (bad) exit 1
+			for (x in need) if (!(x in seen)) exit 1
+		}
+	' "$XKB_RULES_FILE"
+}
+
+# Comma-separated XKB variants, paired by position with the layouts list.
+valid_xkb_variant() { # layouts variants
+	[[ -f $XKB_RULES_FILE ]] || return 1
+	awk -v layouts="$1" -v variants="$2" '
+		function split_keep(s, a,   i, n, start) {
+			n = 0; start = 1
+			for (i = 1; i <= length(s); i++)
+				if (substr(s, i, 1) == ",") { a[++n] = substr(s, start, i - start); start = i + 1 }
+			a[++n] = substr(s, start)
+			return n
+		}
+		BEGIN {
+			nl = layouts == "" ? 0 : split_keep(layouts, la)
+			nv = split_keep(variants, va)
+			for (i = 1; i <= nv; i++) {
+				if (va[i] == "") continue
+				if (i <= nl && la[i] != "") need_pair[va[i] SUBSEP la[i]] = 1
+				else need_any[va[i]] = 1
+			}
+		}
+		/^! variant/ { section = "variant"; next }
+		/^!/ { section = ""; next }
+		section == "variant" {
+			line = $0; sub(/^[ \t]+/, "", line)
+			split(line, f, /[ \t]+/)
+			v = f[1]; l = f[2]; sub(/:$/, "", l)
+			if ((v SUBSEP l) in need_pair) seen_pair[v SUBSEP l] = 1
+			if (v in need_any) seen_any[v] = 1
+		}
+		END {
+			for (k in need_pair) if (!(k in seen_pair)) exit 1
+			for (v in need_any) if (!(v in seen_any)) exit 1
+		}
+	' "$XKB_RULES_FILE"
+}
+
 valid_mount() {
 	# mount_kernel supplies these trees inside the target.
 	case $1 in /dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/run|/run/*) return 1 ;; esac
@@ -322,14 +399,20 @@ validate() { # prints what is wrong
 	[[ $SWAP == auto || $SWAP =~ ^[0-9]+$ ]] || echo "SWAP must be auto or a number of MiB"
 	valid_hostname "$HOSTNAME" || echo "\"$HOSTNAME\" is not a valid host name"
 	[[ $TIMEZONE != *..* && -f /usr/share/zoneinfo/$TIMEZONE ]] || echo "unknown time zone $TIMEZONE"
-	[[ -z $KEYMAP ]] || valid_keymap "$KEYMAP" || echo "bad keymap name $KEYMAP"
+	if [[ -n $KEYMAP ]] && { ! valid_keymap "$KEYMAP" || ! known_keymap "$KEYMAP"; }; then
+		echo "bad keymap name $KEYMAP"
+	fi
 	if [[ $PROFILE != @(minimal|standard|desktop) ]]; then echo "PROFILE must be minimal, standard or desktop"
 	else check_profile "$PROFILE" verify; fi
 	[[ -z $USER_NAME ]] || valid_user "$USER_NAME" || echo "\"$USER_NAME\" cannot be used as a user name"
 	[[ -z $USER_NAME || -n $USER_PASSWORD ]] || echo "the user $USER_NAME needs a password"
 	[[ -n $USER_NAME || -n $ROOT_PASSWORD || $PROFILE == desktop ]] || echo "set ROOT_PASSWORD or USER_NAME, or nobody can log in"
-	[[ -z $XKB_LAYOUT || $XKB_LAYOUT =~ ^[a-z]+(,[a-z]+)*$ ]] || echo "bad keyboard layout $XKB_LAYOUT"
-	[[ -z $XKB_VARIANT || $XKB_VARIANT =~ ^[A-Za-z0-9_,-]+$ ]] || echo "bad keyboard variant $XKB_VARIANT"
+	if [[ -n $XKB_LAYOUT ]] && { ! [[ $XKB_LAYOUT =~ ^[a-z]+(,[a-z]+)*$ ]] || ! valid_xkb_layout "$XKB_LAYOUT"; }; then
+		echo "bad keyboard layout $XKB_LAYOUT"
+	fi
+	if [[ -n $XKB_VARIANT ]] && { ! [[ $XKB_VARIANT =~ ^[A-Za-z0-9_,-]+$ ]] || ! valid_xkb_variant "$XKB_LAYOUT" "$XKB_VARIANT"; }; then
+		echo "bad keyboard variant $XKB_VARIANT"
+	fi
 	[[ -z $LANGUAGE || $LANGUAGE =~ ^[A-Za-z_]+\.UTF-8$ ]] || echo "LANGUAGE must look like de_DE.UTF-8"
 	[[ $USER_ADMIN == @(yes|no) ]] || echo "USER_ADMIN must be yes or no"
 	[[ $SSH == @(yes|no) ]] || echo "SSH must be yes or no"
@@ -741,7 +824,7 @@ configure_system() {
 	write_target "$T/etc/hosts" "$hosts"$'\n'
 	ln -sfn "../usr/share/zoneinfo/$TIMEZONE" "$T/etc/localtime" 2>>"$LOG" || target_fail /etc/localtime
 	if [[ -z $XKB_LAYOUT && -n $KEYMAP ]]; then
-		IFS='|' read -r XKB_LAYOUT XKB_VARIANT < <(grep -v '^#' /usr/share/andesite/keyboards |
+		IFS='|' read -r XKB_LAYOUT XKB_VARIANT < <(grep -v '^#' "$KEYBOARDS_FILE" |
 			awk -F '\t' -v k="${KEYMAP##*/}" '{n = split($4, p, "/")} p[n] == k {print $2 "|" $3; exit}')
 	fi
 	vconsole=$(sed -e "s/^KEYMAP=.*/KEYMAP=${KEYMAP##*/}/" -e "s/^XKBLAYOUT=.*/XKBLAYOUT=${XKB_LAYOUT:-us}/" \
@@ -907,8 +990,8 @@ ask_keymap() {
 		# Keep label formatting in this shell; no child per catalog row.
 		printf -v label '%-32s %s' "$name" "$k"
 		items+=("$k" "$label")
-	done < <(awk -F '\t' '!/^#/ && $4 {n = split($4, p, "/"); print $1 "\t" p[n]}' /usr/share/andesite/keyboards)
-	while read -r k; do [[ $seen == *" $k "* ]] || items+=("$k" "$k"); done < <(find /usr/share/kbd/keymaps -name '*.map.gz' -not -path '*/include/*' 2>/dev/null | sed 's/.*\///;s/\.map\.gz//' | sort -u)
+	done < <(awk -F '\t' '!/^#/ && $4 {n = split($4, p, "/"); print $1 "\t" p[n]}' "$KEYBOARDS_FILE")
+	while read -r k; do [[ $seen == *" $k "* ]] || items+=("$k" "$k"); done < <(find "$KEYMAPS_DIR" -name '*.map.gz' -not -path '*/include/*' 2>/dev/null | sed 's/.*\///;s/\.map\.gz//' | sort -u)
 	((${#items[@]})) || return 0
 	ui_menu -f -d "${KEYMAP:-us}" "Keyboard" "Which keyboard layout do you use? Type a few letters of its name." "${items[@]}" || return 1
 	KEYMAP=$REPLY
