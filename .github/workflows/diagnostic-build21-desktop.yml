@@ -1,0 +1,146 @@
+# DO NOT PUSH OR OPEN PR BEFORE REVIEWER APPROVAL.
+# TEMPORARY diagnostic only. Never merge or publish these results.
+name: Diagnostic - build 21 Desktop two-case retest
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/diagnostic-build21-desktop.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  desktop-retest:
+    if: >
+      github.event.pull_request.draft == true &&
+      github.head_ref == 'codex/diagnostic-build21-desktop-only' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Check out exact original build harness for isolated live reader
+        uses: actions/checkout@v6
+        with:
+          ref: 45e9b972ffda8c655db21bcb6851741f8530a75e
+          path: reader-harness
+          persist-credentials: false
+      - name: Check out exact original build harness for isolated first-start
+        uses: actions/checkout@v6
+        with:
+          ref: 45e9b972ffda8c655db21bcb6851741f8530a75e
+          path: first-start-harness
+          persist-credentials: false
+      - name: Check out only the diagnostic overlays from the exact PR head
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: diagnostic-input
+          persist-credentials: false
+          sparse-checkout: .github/diagnostics
+      - name: Verify pinned run, artifact and reviewed diagnostic input
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIAGNOSTIC_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          pin=45e9b972ffda8c655db21bcb6851741f8530a75e
+          root="$RUNNER_TEMP/andesite-ret21"
+          mkdir -p "$root/results"
+          test "$(git -C reader-harness rev-parse HEAD)" = "$pin"
+          test "$(git -C first-start-harness rev-parse HEAD)" = "$pin"
+          test "$(git -C diagnostic-input rev-parse HEAD)" = "$DIAGNOSTIC_HEAD"
+          gh api repos/metecode67/andesite-linux/actions/runs/53147248247/attempts/1 |
+            jq -e '.id == 53147248247 and .run_attempt == 1 and .head_sha == "45e9b972ffda8c655db21bcb6851741f8530a75e" and .status == "completed" and .conclusion == "failure"' >/dev/null
+          gh api repos/metecode67/andesite-linux/actions/runs/53147248247/artifacts |
+            jq -e '[.artifacts[] | select(.id == 18417485399 and .name == "unverified-images-1" and .expired == false and .size_in_bytes == 2354534716 and .digest == "sha256:96aff739a27e580ef56e8ae4b194868ae8159a1e44d0966d6fa3e94f57340d10" and .workflow_run.id == 53147248247 and .workflow_run.head_sha == "45e9b972ffda8c655db21bcb6851741f8530a75e")] | length == 1' >/dev/null
+          {
+            printf '%s\n' 'build run: 53147248247 attempt 1' "image and harness base: $pin" \
+              'artifact: 18417485399 unverified-images-1 sha256:96aff739a27e580ef56e8ae4b194868ae8159a1e44d0966d6fa3e94f57340d10' \
+              "diagnostic head: $DIAGNOSTIC_HEAD" 'first-start source: #723 d7ec7d2d6e1483121a53f4615ba0ea440e94bb9d'
+            printf '%s\n' 'live reader overlay sha256: 3c62b22ee92f42fea1aa94951d5991d7171bc30cf648ab4b034e88eadc0c7255' \
+              'first-start overlay sha256: 640da81e2d2df3982f3cba4e2dcca435af53a267478d0ff43ffda09c1538ea58' \
+              'live reader resulting tests/boot/run sha256: 59fbc9ed30948348a31b9dbca9704163decebaa77a38a686131df4c24e955963' \
+              'first-start resulting tests/boot/run sha256: 8700024c090986632aec4403fb28002b3977737fe14fcf5bf3eba9cbe7965fd2'
+          } > "$root/results/provenance.txt"
+          # Only the exact reviewed patch bytes are executable; never trust a
+          # mutable PR checkout's test harness or an unverified patch.
+          d="$GITHUB_WORKSPACE/diagnostic-input/.github/diagnostics"
+          printf '%s  %s\n' '3c62b22ee92f42fea1aa94951d5991d7171bc30cf648ab4b034e88eadc0c7255' "$d/build21-live-reader.patch" \
+            '640da81e2d2df3982f3cba4e2dcca435af53a267478d0ff43ffda09c1538ea58' "$d/build21-first-start.patch" | sha256sum --check --strict
+          git -C reader-harness apply --check "$d/build21-live-reader.patch"
+          git -C reader-harness apply "$d/build21-live-reader.patch"
+          test "$(git -C reader-harness diff --name-only)" = tests/boot/run
+          git -C first-start-harness apply --check "$d/build21-first-start.patch"
+          git -C first-start-harness apply "$d/build21-first-start.patch"
+          test "$(git -C first-start-harness diff --name-only)" = tests/boot/run
+          printf '%s  %s\n' '59fbc9ed30948348a31b9dbca9704163decebaa77a38a686131df4c24e955963' "$GITHUB_WORKSPACE/reader-harness/tests/boot/run" \
+            '8700024c090986632aec4403fb28002b3977737fe14fcf5bf3eba9cbe7965fd2' "$GITHUB_WORKSPACE/first-start-harness/tests/boot/run" | sha256sum --check --strict
+      - name: Retrieve exact failed-trial ISO artifact, fail on digest mismatch
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: '18417485399'
+          run-id: '53147248247'
+          repository: metecode67/andesite-linux
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/andesite-ret21/images
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Install only QEMU and tools used by boot tests
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86 qemu-utils xorriso ovmf
+      - name: Verify ISO filenames, signed offline index paths and record digests
+        id: iso
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/andesite-ret21"
+          desktop="$root/images/andesite-1.0-x86_64.iso"
+          standard="$root/images/andesite-1.0-standard-x86_64.iso"
+          for iso in "$desktop" "$standard"; do
+            [[ -f "$iso" && ! -L "$iso" && -s "$iso" ]]
+          done
+          test "$(find "$root/images" -type f -name '*.iso' | wc -l)" -eq 2
+          sha256sum -- "$desktop" "$standard" | tee "$root/results/image-sha256sums.txt"
+          # first_start installs using the repository physically present on
+          # this exact Desktop ISO and its embedded trial public key.
+          for name in andesite.db andesite.db.sig; do
+            xorriso -indev "$desktop" -find /andesite/repo -type f -name "$name" 2>/dev/null |
+              grep -F "/andesite/repo/$name" >/dev/null
+          done
+          df -h "$root"
+          test "$(df -B1 --output=avail "$root" | tail -n1)" -ge 10737418240
+          mkdir -p "$root/results/live-reader" "$root/results/first-start"
+      - name: Live reader (same fresh audio assertion; telemetry on failure)
+        id: reader
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/andesite-ret21"
+          ANDESITE_NO_KVM=1 ANDESITE_BUILD="$root/results/live-reader" \
+            reader-harness/tests/boot/run --expect-profile desktop --require-all -j 1 -k screen_reader \
+            "$root/images/andesite-1.0-x86_64.iso" 2>&1 | tee "$root/results/live-reader/runner.log"
+      - name: First-start (page-aware test, strict account and disk reboot audio)
+        if: ${{ !cancelled() && steps.iso.outcome == 'success' }}
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/andesite-ret21"
+          ANDESITE_NO_KVM=1 ANDESITE_BUILD="$root/results/first-start" \
+            first-start-harness/tests/boot/run --expect-profile desktop --require-all -j 1 -k first_start \
+            "$root/images/andesite-1.0-x86_64.iso" 2>&1 | tee "$root/results/first-start/runner.log"
+      - name: Save only diagnostic logs and screenshots (never disks/audio/ISOs)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build21-desktop-two-case-retest-evidence
+          path: |
+            ${{ runner.temp }}/andesite-ret21/results/*.txt
+            ${{ runner.temp }}/andesite-ret21/results/**/*.log
+            ${{ runner.temp }}/andesite-ret21/results/**/*.png
+            ${{ runner.temp }}/andesite-ret21/results/**/*.ppm
+            ${{ runner.temp }}/andesite-ret21/results/**/qemu.err
+            ${{ runner.temp }}/andesite-ret21/results/**/command
+          retention-days: 3
+          if-no-files-found: warn

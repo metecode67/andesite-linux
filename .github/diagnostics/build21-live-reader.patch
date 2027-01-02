@@ -1,0 +1,85 @@
+--- a/tests/boot/run
++++ b/tests/boot/run
+@@ -631,6 +631,72 @@
+             say(f"{vm.name}: stopping reader capture also failed: {e}")
+ 
+ 
++def live_reader_probe(vm, wav):
++    """Diagnostic overlay only. Never turn silence into a pass."""
++    action_offset = last_visible = None
++
++    def visible_size():
++        try:
++            return wav.stat().st_size
++        except OSError:
++            return None
++
++    def start():
++        nonlocal action_offset
++        action_offset = visible_size()
++        vm.key("meta_l", "alt", "s")
++
++    def prompt():
++        nonlocal last_visible
++        last_visible = visible_size()
++        vm.key("tab")
++
++    try:
++        check_reader_output(vm, wav, start, prompt)
++    except Exception as original:
++        # Log the recognized test failure immediately; a slow or absent
++        # diagnostic must not obscure it. Do not echo a raw monitor reply.
++        reasons = ("no sound after the reader action", "audio did not settle before the reader action")
++        reason = next((s for s in reasons if isinstance(original, Failure)
++                       and str(original) == f"{vm.name}: {s}"), type(original).__name__)
++        say(f"{vm.name}: PCM probe failed before diagnostics: {reason}")
++        # The original monitor and fresh-PCM checks have already run. Leave
++        # their exception authoritative even when the guest won't answer.
++        try:
++            if action_offset is not None:
++                if last_visible is not None:
++                    say(f"{vm.name}: visible WAV bytes since action at last cue: {last_visible - action_offset}")
++                say(f"{vm.name}: capture file grew {wav.stat().st_size - action_offset} bytes since action, including stopcapture flush")
++            vm.key("meta_l", "ret")
++            time.sleep(4 * SLOW)
++            # A disposable live guest only; no account data, command lines,
++            # full session logs, settings dumps or recorded audio in evidence.
++            commands = (
++                "echo; echo reader-state-begin",
++                "echo setting; timeout 3 gsettings get org.andesite.desktop screen-reader",
++                "u=$(id -u); pgrep -u $u -f '/usr/bin/[o]rca([[:space:]]|$)' >/dev/null; echo orca-rc=$?",
++                "ps -u $u -o comm= | grep -Ex 'pipewire|pipewire-pulse|wireplumber|speech-dispatch|sd_espeak-ng' | sort | uniq -c",
++                "echo a11y-owner; timeout 3 gdbus call -e -d org.freedesktop.DBus"
++                " -o /org/freedesktop/DBus -m org.freedesktop.DBus.NameHasOwner org.freedesktop.a11y.Manager",
++                "timeout 3 wpctl get-volume @DEFAULT_AUDIO_SINK@",
++                "timeout 3 wpctl inspect @DEFAULT_AUDIO_SINK@ | grep node.name | head -n 1",
++                "cat /proc/asound/cards",
++                "for m in Master PCM; do echo mixer=$m; timeout 3 amixer -c0 sget $m | tail -n 1; done",
++                "echo reader-state-end",
++            )
++            vm.type("(" + "; ".join(commands) + ") >/tmp/reader-state 2>/dev/null; doas cp /tmp/reader-state /dev/ttyS0\n")
++            m = vm.expect(r"(?ms)^reader-state-begin\n(.*?)^reader-state-end$", 12)
++            say(f"{vm.name}: diagnostic status only:\n{m[1][:2048]}")
++        except Exception as e:
++            say(f"{vm.name}: post-failure status unavailable ({type(e).__name__})")
++        raise
++    finally:
++        try:
++            wav.unlink(missing_ok=True)
++        except OSError:
++            pass
++
++
+ @test("desktop")
+ def screen_reader(ctx, work):
+     """The keys that start speech in the live system, and whether the sound card gets to play it."""
+@@ -638,8 +704,7 @@
+         vm.wait_picture("grub", 60)
+         vm.key("ret")
+         wait_desktop(vm, "welcome", 90)
+-        check_reader_output(vm, Path(work) / "speech.wav",
+-                            lambda: vm.key("meta_l", "alt", "s"), lambda: vm.key("tab"))
++        live_reader_probe(vm, Path(work) / "speech.wav")
+         vm.screenshot("spoken-to")
+         vm.key("meta_l", "ret")
+         time.sleep(4 * SLOW)
