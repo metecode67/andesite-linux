@@ -346,8 +346,10 @@ programs, as everywhere, but not those of Wayland programs.
 * **Drivers and kernel modules**, including NVIDIA's own driver: programs from Debian use the
   cards that Mesa knows.
 * **Packages of Fedora, Arch and others.** Their libraries are in `/usr/lib64` or `/usr/lib`, where
-  Andesite has its own. Their programs still run if somebody only downloads the program: the
-  libraries of `debian-runtime` serve it as well.
+  Andesite has its own. The RPM and Arch-package readers in the source tree are not yet part of
+  package installation: `.rpm` and `.pkg.tar.zst` files and their repositories are not supported.
+  A separately downloaded compatible x86 program may run if the libraries it needs are available
+  through the Debian runtime, but this is not guaranteed.
 * **Steam** has not been tried: installing it accepts terms. The 32-bit libraries that it asks for
   can be installed.
 * **AppImages of the first format** (before 2017).

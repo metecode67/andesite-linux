@@ -102,8 +102,9 @@ def order(graph, roots):
         if not ready:
             # Look only at a cycle that waits for nothing outside itself: packages
             # that merely depend on a cycle must wait for it, not be built without it.
-            reaches = {n: reach(n) for n in graph if n not in done}
-            cycle = min((r for r in reaches.values()), key=lambda r: (len(r), sorted(r)))
+            # Keep only the smallest reach set, not one set per waiting recipe.
+            cycle = min((reach(n) for n in graph if n not in done),
+                        key=lambda r: (len(r), sorted(r)))
             loose = [n for n in cycle if not (graph[n][0] & graph.keys()) - done]
             if not loose:
                 raise andesite.Error("dependency cycle through makedepends among: " + " ".join(sorted(cycle)))

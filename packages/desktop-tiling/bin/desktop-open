@@ -23,7 +23,7 @@ rc=0
 for f; do
 	case $f in
 	http://*|https://*) desktop-open browser "$f" ;;
-	*.html|*.htm)
+	*.[hH][tT][mM][lL]|*.[hH][tT][mM])
 		if p=$(realpath -e -- "$f" 2>/dev/null); then
 			desktop-open browser "file://$(url_path "$p")"
 		else
