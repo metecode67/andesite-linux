@@ -42,6 +42,22 @@ ALSO = {
 }
 # The same, but only beside the package in the middle: a tool like ffmpeg would bring the whole of X11 with the drivers
 BESIDE = (("libva2", "libgl1-mesa-dri", "va-driver-all"),)  # without one the processor decodes every video
+
+
+def backends(name):
+    """Menu entries whose executable is in one of several other packages."""
+    name = name.removeprefix(I386)
+    if name == "doublecmd-common":
+        # The menu and /usr/bin/doublecmd link are in common; the target is
+        # in one of the recommended, mutually exclusive GTK/Qt backends.
+        return ("doublecmd-gtk", "doublecmd-qt")
+    if name.startswith("lazarus-ide-") and (m := re.fullmatch(r"lazarus-ide-(\d+(?:\.\d+)+)", name)):
+        # The versioned common IDE has the menu and startlazarus, but not
+        # the IDE binary (made available by a widgetset package).
+        return (f"lazarus-ide-gtk2-{m[1]}", f"lazarus-ide-qt5-{m[1]}")
+    return ()
+
+
 # Downloaded .deb files still ask for these. Later releases have renamed them, or nothing is lost without them
 RENAMED = {"libgdk-pixbuf2.0-0": "libgdk-pixbuf-2.0-0", "libappindicator1": "libayatana-appindicator1", "libappindicator3-1": "libayatana-appindicator3-1",
            "gconf2": None, "gconf-service": None, "libgconf-2-4": None, "libgconf2-4": None, "kde-cli-tools": None, "kde-runtime": None, "trash-cli": None, "gvfs-bin": None}
@@ -78,6 +94,7 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
 
     later = []  # choices wait: something else may settle them
     queue = []
+    pending_backends = []  # let all declared dependencies pick a backend first
 
     def pick(choice, by):
         for name, op, version in choice:
@@ -125,6 +142,8 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
             extra = variant(extra, name)
             if catalogue.get(extra) is not None:
                 queue.append((name, [(extra, None, None)]))
+        if names := backends(name):
+            pending_backends.append((name, names))
 
     for name in dict.fromkeys(wanted):
         if not re.fullmatch(NAME, name):
@@ -142,8 +161,33 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
         if base is not None and base["name"] != rec["name"] and base["name"] not in NATIVE and catalogue.has_app(rec["name"]):
             take(base)
             needs[rec["name"]].append(base["name"])
-    while queue or later:
-        by, group = queue.pop() if queue else later.pop(0)
+    while queue or later or pending_backends:
+        if queue or later:
+            by, group = queue.pop() if queue else later.pop(0)
+        else:
+            by, names = pending_backends.pop(0)
+            options = [variant(n, by) for n in names]
+            # Double Commander's common package is shared. An already chosen
+            # 32-bit backend can serve it, but do not introduce 32-bit
+            # programs just to get a menu entry.
+            if by == "doublecmd-common":
+                options += [I386 + n for n in names if I386 + n in chosen]
+            group = []
+            for n in options:
+                rec = chosen.get(n)
+                if rec is None:
+                    rec = catalogue.get(n)
+                # A backend has to depend on this very common package. In
+                # particular, skip one from a different source version if
+                # its dependency pins a different common package version.
+                if rec is not None and any(
+                    variant(dep, n) == by and accepts(chosen[by]["version"], op, ver)
+                    for deps in dependencies(rec["predepends"]) + dependencies(rec["depends"])
+                    for dep, op, ver in deps
+                ):
+                    group.append((n, None, None))
+            if not group:
+                raise Unavailable(f"{by} needs a matching backend ({' | '.join(options)}), which {title} does not have")
         got = pick(group, by)
         if got and got != by and got not in needs[by]:
             needs[by].append(got)
