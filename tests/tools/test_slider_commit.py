@@ -218,9 +218,22 @@ static void adw_preferences_group_add(AdwPreferencesGroup *group, GtkWidget *row
 #define GTK_ORIENTATION_HORIZONTAL 0
 #define GTK_ALIGN_CENTER 3
 #define GTK_ACCESSIBLE_PROPERTY_LABEL 1
+
+/* Capture the debounce interval actually requested by the extracted slider
+ * implementation, not wall-clock delivery on a busy test runner. */
+static guint timer_requests, max_requested_delay;
+static guint slider_test_timeout_add(guint milliseconds, GSourceFunc function, gpointer data)
+{
+    timer_requests++;
+    max_requested_delay = MAX(max_requested_delay, milliseconds);
+    return g_timeout_add(milliseconds, function, data);
+}
+#define g_timeout_add slider_test_timeout_add
 """
 
 MAIN = r"""
+#undef g_timeout_add
+#define MAX_SLIDER_DELAY_MS 400
 static int changes_int;
 static int changes_double;
 
@@ -245,7 +258,7 @@ static void pump(int milliseconds)
         g_usleep(1000);
     }
 }
-static void wait_change(int *changes, int before, int timeout_ms)
+static gboolean wait_change(int *changes, int before, int timeout_ms)
 {
     gint64 end = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
     while (*changes == before && g_get_monotonic_time() < end) {
@@ -253,6 +266,7 @@ static void wait_change(int *changes, int before, int timeout_ms)
             ;
         g_usleep(1000);
     }
+    return *changes != before;
 }
 #define CHECK(condition, message) do { \
     if (!(condition)) { \
@@ -275,9 +289,13 @@ int main(void)
     CHECK(fabs(gtk_adjustment_get_value(adjustment) - 10.0) < 1e-9,
           "initial int setting did not reach the slider");
     int before = changes_int;
+    timer_requests = max_requested_delay = 0;
     for (int i = 0; i < 20; i++)
         gtk_adjustment_set_value(adjustment, (double)(20 + i));
-    wait_change(&changes_int, before, 1000);
+    CHECK(timer_requests > 0 && max_requested_delay > 0 && max_requested_delay < MAX_SLIDER_DELAY_MS,
+          "int slider requested an excessive or missing debounce interval");
+    CHECK(wait_change(&changes_int, before, 1000),
+          "int slider did not commit within the event wait");
     pump(20);
     if (changes_int - before != 1) {
         fprintf(stderr, "an int slider burst committed %d times, expected 1\n", changes_int - before);
@@ -323,9 +341,13 @@ int main(void)
     CHECK(fabs(gtk_adjustment_get_value(adjustment) - 1.0) < 1e-9,
           "initial double setting did not reach the slider");
     before = changes_double;
+    timer_requests = max_requested_delay = 0;
     for (int i = 0; i < 20; i++)
         gtk_adjustment_set_value(adjustment, 0.80 + i * 0.01);
-    wait_change(&changes_double, before, 1000);
+    CHECK(timer_requests > 0 && max_requested_delay > 0 && max_requested_delay < MAX_SLIDER_DELAY_MS,
+          "double slider requested an excessive or missing debounce interval");
+    CHECK(wait_change(&changes_double, before, 1000),
+          "double slider did not commit within the event wait");
     pump(20);
     if (changes_double - before != 1) {
         fprintf(stderr, "a double slider burst committed %d times, expected 1\n", changes_double - before);
