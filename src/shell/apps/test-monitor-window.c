@@ -2,16 +2,20 @@
 #include "andesite.h"
 #include "procs.h"
 #include <gio/gdesktopappinfo.h>
+#include <pwd.h>
 
 static GList *test_get_apps(void);
 static GPtrArray *test_get_procs(void);
 static void test_get_machine(Machine *m);
+static struct passwd *test_getpwuid(uid_t uid);
 #define g_app_info_get_all test_get_apps
 #define procs_read test_get_procs
 #define machine_read test_get_machine
+#define getpwuid test_getpwuid
 #define main monitor_main
 #include "monitor.c"
 #undef main
+#undef getpwuid
 #undef machine_read
 #undef procs_read
 #undef g_app_info_get_all
@@ -101,6 +105,113 @@ static gint calls, finished, allowed;
 static gint catalogue_fixture;
 static GThread *gui_thread;
 
+/* Blocking user-name lookup fixture. getpwuid() in monitor.c is redirected
+ * here; only the synthetic uids of this fixture block, and every call is
+ * remembered so the test can tell whether it ran on the GUI thread. */
+static gint user_fixture, user_lookup_block, user_lookup_calls, user_lookup_completed;
+static GMutex user_lock;
+static GCond user_cond;
+static GThread *user_lookup_thread;
+static gboolean user_lookup_waiting, user_lookup_released;
+
+static guint other_uid(void) { return getuid() == 0 ? 1000 : getuid() + 1; }
+
+static struct passwd *test_getpwuid(uid_t uid)
+{
+  static struct passwd pw;
+  static char name[64];
+  if (g_atomic_int_get(&user_fixture)) {
+    g_mutex_lock(&user_lock);
+    g_atomic_int_inc(&user_lookup_calls);
+    if (g_atomic_int_get(&user_lookup_block) && !user_lookup_released) {
+      user_lookup_waiting = TRUE;
+      user_lookup_thread = g_thread_self();
+      g_cond_broadcast(&user_cond);
+      gint64 end = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+      while (!user_lookup_released && g_get_monotonic_time() < end)
+        g_cond_wait_until(&user_cond, &user_lock, end);
+      user_lookup_waiting = FALSE;
+    }
+    g_mutex_unlock(&user_lock);
+  }
+  memset(&pw, 0, sizeof pw);
+  g_snprintf(name, sizeof name, "user-%u", (unsigned)uid);
+  pw.pw_name = name;
+  pw.pw_uid = uid;
+  if (g_atomic_int_get(&user_fixture))
+    g_atomic_int_inc(&user_lookup_completed);
+  return &pw;
+}
+
+static void begin_user_fixture(void)
+{
+  g_mutex_lock(&user_lock);
+  user_lookup_thread = NULL;
+  user_lookup_waiting = FALSE;
+  user_lookup_released = FALSE;
+  g_mutex_unlock(&user_lock);
+  g_atomic_int_set(&user_lookup_calls, 0);
+  g_atomic_int_set(&user_lookup_completed, 0);
+  g_atomic_int_set(&user_lookup_block, 1);
+  g_atomic_int_set(&user_fixture, 1);
+}
+
+static void release_user_lookup(void)
+{
+  g_mutex_lock(&user_lock);
+  user_lookup_released = TRUE;
+  g_cond_broadcast(&user_cond);
+  g_mutex_unlock(&user_lock);
+}
+
+static void end_user_fixture(void)
+{
+  g_atomic_int_set(&user_fixture, 0);
+  g_atomic_int_set(&user_lookup_block, 0);
+}
+
+static gboolean user_lookup_pending(Monitor *m)
+{
+  (void)m;
+  g_mutex_lock(&user_lock);
+  gboolean waiting = user_lookup_waiting;
+  g_mutex_unlock(&user_lock);
+  return waiting;
+}
+
+static GThread *pending_lookup_thread(void)
+{
+  g_mutex_lock(&user_lock);
+  GThread *thread = user_lookup_thread;
+  g_mutex_unlock(&user_lock);
+  return thread;
+}
+
+static gboolean user_names_resolved(Monitor *m)
+{
+  if (!m || m->last_time <= 0 || m->sample_task)
+    return FALSE;
+  Item *mine = g_hash_table_lookup(m->items, GINT_TO_POINTER(4300));
+  Item *theirs = g_hash_table_lookup(m->items, GINT_TO_POINTER(4301));
+  if (!mine || !theirs)
+    return FALSE;
+  g_autofree char *a = g_strdup_printf("user-%u", (unsigned)getuid());
+  g_autofree char *b = g_strdup_printf("user-%u", other_uid());
+  return !g_strcmp0(mine->user, a) && !g_strcmp0(theirs->user, b);
+}
+
+static gboolean user_lookups_completed(Monitor *m)
+{
+  (void)m;
+  return g_atomic_int_get(&user_lookup_completed) >= 1;
+}
+
+static gboolean count_tick(gpointer data)
+{
+  (*(int *)data)++;
+  return G_SOURCE_REMOVE;
+}
+
 static GDesktopAppInfo *desktop_entry(const char *exe, const char *title, gboolean hidden)
 {
   g_autoptr(GKeyFile) key = g_key_file_new();
@@ -114,6 +225,8 @@ static GDesktopAppInfo *desktop_entry(const char *exe, const char *title, gboole
 
 static GList *test_get_apps(void)
 {
+  if (g_atomic_int_get(&user_fixture))
+    return NULL;
   if (!g_atomic_int_get(&catalogue_fixture))
     return g_app_info_get_all();
   g_assert_true(g_thread_self() != gui_thread);
@@ -137,6 +250,23 @@ static const char *fixture_command;
 
 static GPtrArray *test_get_procs(void)
 {
+  if (g_atomic_int_get(&user_fixture)) {
+    const char *names[] = { "mine", "theirs" };
+    guint uids[] = { getuid(), other_uid() };
+    GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)proc_free);
+    for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
+      Proc *p = g_new0(Proc, 1);
+      p->pid = 4300 + i;
+      p->uid = uids[i];
+      p->start = 1;
+      p->name = g_strdup(names[i]);
+      p->command = g_strdup(names[i]);
+      p->memory = 4096;
+      p->state = 'S';
+      g_ptr_array_add(out, p);
+    }
+    return out;
+  }
   if (!g_atomic_int_get(&catalogue_fixture))
     return procs_read();
   const char *names[] = { "true", "false", "sh", "cat" };
@@ -156,7 +286,7 @@ static GPtrArray *test_get_procs(void)
 
 static void test_get_machine(Machine *m)
 {
-  if (g_atomic_int_get(&catalogue_fixture))
+  if (g_atomic_int_get(&user_fixture) || g_atomic_int_get(&catalogue_fixture))
     *m = (Machine){ .cpus = 2, .all_total = 1000 };
   else
     machine_read(m);
@@ -327,15 +457,90 @@ static void test_command_change_refilters(void)
   g_atomic_int_set(&catalogue_fixture, FALSE);
 }
 
+static void test_user_lookup_off_main_loop(void)
+{
+  begin_user_fixture();
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestMonitorUsers", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  on_activate(G_APPLICATION(app), NULL);
+  GtkWindow *w = gtk_application_get_windows(GTK_APPLICATION(app))->data;
+  Monitor *m = g_object_get_data(G_OBJECT(w), "monitor");
+  GThread *main_thread = g_thread_self();
+
+  g_assert_true(wait_until(m, user_lookup_pending, 3000));
+  g_assert_true(pending_lookup_thread() != main_thread);
+
+  /* The blocked passwd lookup must not stop other main-loop work. */
+  int ticks = 0;
+  g_timeout_add(10, count_tick, &ticks);
+  gint64 deadline = g_get_monotonic_time() + G_USEC_PER_SEC;
+  while (!ticks && g_get_monotonic_time() < deadline) {
+    drain();
+    g_usleep(1000);
+  }
+  g_assert_cmpint(ticks, ==, 1);
+  g_assert_true(user_lookup_pending(NULL));
+
+  release_user_lookup();
+  g_assert_true(wait_until(m, user_names_resolved, 3000));
+  Item *mine = g_hash_table_lookup(m->items, GINT_TO_POINTER(4300));
+  Item *theirs = g_hash_table_lookup(m->items, GINT_TO_POINTER(4301));
+  g_assert_true(mine->own);
+  g_assert_false(theirs->own);
+  g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(m->selection)), ==, 1);
+
+  /* All users still reveals the other account, with its resolved name. */
+  g_action_group_change_action_state(G_ACTION_GROUP(m->window), "all-users", g_variant_new_boolean(TRUE));
+  g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(m->selection)), ==, 2);
+  g_autofree char *expected = g_strdup_printf("user-%u", other_uid());
+  g_assert_cmpstr(g_hash_table_lookup(m->users, GUINT_TO_POINTER(other_uid())), ==, expected);
+
+  gtk_window_destroy(w);
+  drain();
+  end_user_fixture();
+}
+
+static void test_closed_during_user_lookup(void)
+{
+  begin_user_fixture();
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestMonitorUserClose", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  on_activate(G_APPLICATION(app), NULL);
+  GtkWindow *w = gtk_application_get_windows(GTK_APPLICATION(app))->data;
+  Monitor *m = g_object_get_data(G_OBJECT(w), "monitor");
+  g_assert_true(wait_until(m, user_lookup_pending, 3000));
+
+  GWeakRef owner;
+  g_weak_ref_init(&owner, w);
+  gtk_window_destroy(w);
+  drain();
+  g_assert_null(g_weak_ref_get(&owner));
+  g_weak_ref_clear(&owner);
+
+  /* The worker finishes after the window and its user cache are gone. */
+  release_user_lookup();
+  g_assert_true(wait_until(NULL, user_lookups_completed, 3000));
+  for (int i = 0; i < 50; i++) {
+    drain();
+    g_usleep(1000);
+  }
+  g_assert_false(user_lookup_pending(NULL));
+  end_user_fixture();
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
   adw_init();
   gui_thread = g_thread_self();
+  g_mutex_init(&user_lock);
+  g_cond_init(&user_cond);
   g_test_add_func("/monitor/window-sampling", test_window_sampling);
   g_test_add_data_func("/monitor/catalogue-refilters", GINT_TO_POINTER(1), test_catalogue_after_sample);
   g_test_add_data_func("/monitor/catalogue-resorts", NULL, test_catalogue_after_sample);
   g_test_add_func("/monitor/closed-during-catalogue", test_closed_during_catalogue);
   g_test_add_func("/monitor/command-change-refilters", test_command_change_refilters);
+  g_test_add_func("/monitor/user-lookup-off-main-loop", test_user_lookup_off_main_loop);
+  g_test_add_func("/monitor/closed-during-user-lookup", test_closed_during_user_lookup);
   return g_test_run();
 }
