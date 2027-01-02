@@ -5,7 +5,9 @@
 #   build/stage0/bin/<target>-gcc, sysroot in build/stage0/sysroot
 #
 # Resumable: finished steps leave a stamp in build/stage0/.stamps; delete a
-# stamp (and those after it) to run a step again.
+# stamp (and those after it) to run a step again. The cleanup step after check
+# removes temporary step directories but keeps the GCC tree, so libgcc-static,
+# musl and gcc-pass2 can be rerun without rebuilding gcc-pass1.
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
 
@@ -81,7 +83,11 @@ gcc_pass2() {
 	# run-time libraries that programs of stage1 link to
 	cp -a "$STAGE0/$TARGET"/lib/lib{gcc_s,stdc++}.so* "$SYSROOT/usr/lib/"
 	rm -f "$SYSROOT"/usr/lib/*.py
-	cd .. && rm -rf gcc gcc-build
+}
+
+cleanup() {
+	# Keep gcc and gcc-build for resuming the later GCC steps.
+	rm -rf "$WORK/linux" "$WORK/binutils" "$WORK/binutils-build" "$WORK/musl" "$WORK/check"
 }
 
 check() {
@@ -116,4 +122,5 @@ step libgcc-static libgcc_static
 step musl musl
 step gcc-pass2 gcc_pass2
 step check check
+step cleanup cleanup
 say "stage0 is ready: $STAGE0/bin/$TARGET-gcc"
