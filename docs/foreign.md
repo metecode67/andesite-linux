@@ -275,6 +275,42 @@ Cura opened (it needs OpenGL through X11, which the test did not have then). Tho
 through Xwayland when there is no 3D, as in most virtual machines, because many of them show no
 window on Wayland then (`andesite-electron`).
 
+### Check the seven uncertain cases
+
+The survey also saw GNU Radio crash after opening a window. In addition to that case, the collector
+covers GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble, Warzone 2100 and Cura.
+
+To repeat the seven uncertain cases on a normally started Desktop, use the ISO and signed package
+repository from **one test build that includes the foreign application changes in #524**. An older
+ISO paired with newer packages is not a test of that system. Record the build's source commit and
+the SHA-256 of its ISO and repository index from the build evidence:
+
+```sh
+python3 -B tests/debian/boot.py "$ISO" "$REPO" f4-gnome-disks --f4 --f4-app gnome-disks --trial-pin "$PIN" \
+    --iso-sha256 "$ISO_SHA256" --repo-index-sha256 "$INDEX_SHA256"
+```
+
+Use `--f4-plan` in place of `--f4` to check the supplied inputs without starting a guest.
+Use one `--f4-app NAME` and a new output directory per invocation for independent results.
+Multiple cases in one guest share previously installed packages. The collector starts the named
+command directly, so check the Start launcher separately. For Cura, supply a known free AppImage as
+`--cura-appimage FILE --cura-sha256 DIGEST`. The test will not choose or download an AppImage
+from elsewhere. The guest requires the repository's signature; do not combine artifacts from
+different test builds or use an unsigned repository.
+
+This is evidence collection, not an automatic compatibility verdict. The programs start as the
+disposable live guest's ordinary UID; that account has passwordless `doas`, and same-UID programs
+can write the guest's serial evidence channel. This is not a sandbox for untrusted programs or an
+adversarial acceptance test: use only free programs from the checked Debian repository or the
+explicitly supplied Cura fixture, and never use a real installation or user home for this test.
+
+The collector records the host and virtual hardware, guest services and audio graph, the launcher's
+state and last words, and two pictures after each launch. Picture paths in `f4-observations.json`
+are relative to its directory. Each update replaces the previous report only after writing the new
+one. Even when collection finishes successfully, check the launcher status and last output for an
+early exit. This virtual machine uses unaccelerated virtio graphics and an emulated HDA device with
+a silent backend. It cannot establish audible playback, physical GPU acceleration or usable controls.
+
 ### 3D and video
 
 These draw on the graphics card, as programs of Andesite do: OpenGL on Wayland and, through Xwayland, on X11, for
