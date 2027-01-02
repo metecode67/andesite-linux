@@ -20,6 +20,8 @@ WORK = BUILD / "work/image"
 PROFILES = TOP / "src/installer/profiles"
 PROFILE_ORDER = ("minimal", "standard", "desktop")
 FIRMWARE = ["linux-firmware-amd", "linux-firmware-intel", "linux-firmware-nvidia"]
+# Mesa decodes video on the other cards; Intel has drivers of its own for that.
+VIDEO = ["intel-media-driver", "intel-vaapi-driver"]
 
 
 def sh(*cmd, **kw):
@@ -43,7 +45,9 @@ def image_plan(index, requested, extra):
         if name == "desktop":
             live.append("andesite-live")
         live.extend(f for f in fw if f in FIRMWARE[:2])
-        offline = {"andesite-installer", *fw}
+        video = [v for v in VIDEO if name == "desktop" and index.find(v)]
+        live.extend(video)
+        offline = {"andesite-installer", *fw, *video}
         for p in PROFILE_ORDER[:PROFILE_ORDER.index(name) + 1]:
             offline.update(profile(p))
         _, live_missing = index.closure(live)

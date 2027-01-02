@@ -549,6 +549,13 @@ select_packages() {
 			[[ -r $REPO/andesite.db ]] && ! grep -qxF "name = linux-firmware-${extra#*:}" "$REPO/andesite.db" && continue
 			INSTALL_LIST+=("linux-firmware-${extra#*:}")
 		done
+		# Mesa decodes video on the other cards; Intel has drivers of its own, one for new graphics and one for old.
+		if [[ $PROFILE == desktop && $v == *0x8086* ]]; then
+			for extra in intel-media-driver intel-vaapi-driver; do
+				[[ -r $REPO/andesite.db ]] && ! grep -qxF "name = $extra" "$REPO/andesite.db" && continue
+				INSTALL_LIST+=("$extra")
+			done
+		fi
 	fi
 	[[ $ENCRYPT == yes ]] && INSTALL_LIST+=(cryptsetup)
 	read -ra fields <<<"$PACKAGES"
