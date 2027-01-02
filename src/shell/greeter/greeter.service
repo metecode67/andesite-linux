@@ -3,8 +3,8 @@ type = process
 command = /usr/bin/andesite-sessiond tty1
 depends-on: sysinit
 depends-on: splash
+depends-on: seatd
 waits-for: dbus
-waits-for: seatd
 waits-for: andesited
 log-type = buffer
 restart = false

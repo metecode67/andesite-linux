@@ -1,6 +1,6 @@
 name=andesite-browser
 version=$DISTRO_VERSION
-release=124
+release=126
 summary="Web Browser, on WebKit"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"

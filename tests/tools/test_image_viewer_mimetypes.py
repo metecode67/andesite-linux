@@ -27,6 +27,7 @@ BUILTIN_MIME = {
     "xpm": {"image/x-xpixmap"},
 }
 OTHERS = {"bmp", "icns", "ico", "pnm", "qtif", "tga", "xbm", "xpm"}
+ICO_ALIAS = "image/vnd.microsoft.icon"
 
 
 def meson_options(recipe):
@@ -53,6 +54,9 @@ def gdk_pixbuf_mime_types():
     mime_types = set()
     for loader in enabled:
         mime_types |= BUILTIN_MIME.get(loader, set())
+    if "ico" in enabled:
+        # GIO reports .ico files as image/vnd.microsoft.icon; the ico loader decodes them.
+        mime_types.add(ICO_ALIAS)
     return mime_types
 
 
@@ -85,10 +89,10 @@ class ImageViewerMimeTypes(unittest.TestCase):
         unsupported = advertised - supported
         self.assertFalse(unsupported,
                          f"Image Viewer advertises formats the packaged loaders cannot decode: {sorted(unsupported)}")
-        required = {"image/png", "image/jpeg", "image/gif", "image/webp",
-                    "image/bmp", "image/tiff", "image/x-icon"}
+        required = packaged_loader_mime_types()
         self.assertTrue(required <= advertised,
                         f"Image Viewer no longer advertises decodable formats: {sorted(required - advertised)}")
+        self.assertIn(ICO_ALIAS, supported)
 
 
 if __name__ == "__main__":

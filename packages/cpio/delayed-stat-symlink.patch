@@ -1,0 +1,100 @@
+Backport of the two fixes posted to bug-cpio for CVE-2026-158809:
+https://lists.gnu.org/archive/html/bug-cpio/2026-12/msg00002.html
+("[PATCH] cpio: do not apply delayed set-stat through a symlink",
+2026-12-16)
+https://lists.gnu.org/archive/html/bug-cpio/2026-12/msg00003.html
+("[PATCH] cpio: replace symlink placeholders after delayed stats and
+deferred links", 2026-12-17), applied to GNU cpio 2.15.
+
+With --no-absolute-filenames, symlink members are kept as placeholders
+until the end of process_copy_in().  Materializing them before delayed
+directory metadata and deferred hard links let those operations follow
+the symlink outside the extraction directory.  Record the delayed
+directory's device and inode and only apply its metadata while the same
+directory is still there, and run delayed metadata and deferred links
+before replacing symlink placeholders.
+
+diff --git a/src/util.c b/src/util.c
+--- a/src/util.c
++++ b/src/util.c
+@@ -1317,6 +1317,8 @@
+     struct delayed_set_stat *next;
+     struct cpio_file_stat stat;
+     mode_t invert_permissions;
++    dev_t dev;
++    ino_t ino;
+   };
+ 
+ static struct delayed_set_stat *delayed_set_stat_head;
+@@ -1333,6 +1335,19 @@
+   data->stat.c_name = (char*) (data + 1);
+   strcpy (data->stat.c_name, file_stat->c_name);
+   data->invert_permissions = invert_permissions;
++  {
++    struct stat st;
++    if (lstat (data->stat.c_name, &st) == 0)
++      {
++        data->dev = st.st_dev;
++        data->ino = st.st_ino;
++      }
++    else
++      {
++        data->dev = (dev_t) -1;
++        data->ino = 0;
++      }
++  }
+   delayed_set_stat_head = data;
+ }
+ 
+@@ -1404,11 +1419,20 @@
+   while (delayed_set_stat_head)
+     {
+       struct delayed_set_stat *data = delayed_set_stat_head;
++      struct stat st;
+       if (data->invert_permissions)
+ 	{
+ 	  data->stat.c_mode ^= data->invert_permissions;
+ 	}
+-      set_perms (-1, &data->stat);
++      /* Only apply to the very directory recorded at delay time.
++	 A later archive member may have replaced the name with a
++	 symbolic link; following it would chmod/chown/utime an
++	 unrelated file outside the extraction directory.  */
++      if (lstat (data->stat.c_name, &st) == 0
++	  && S_ISDIR (st.st_mode)
++	  && st.st_dev == data->dev
++	  && st.st_ino == data->ino)
++	set_perms (-1, &data->stat);
+       delayed_set_stat_head = data->next;
+       free (data);
+     }
+diff --git a/src/copyin.c b/src/copyin.c
+--- a/src/copyin.c
++++ b/src/copyin.c
+@@ -1590,18 +1590,24 @@
+   if (dot_flag)
+     fputc ('\n', stderr);
+ 
+-  replace_symlink_placeholders ();
++  /* Replace symlink placeholders last: delayed status changes and
++     deferred hard links must not follow the new symlinks outside
++     the extraction directory (--no-absolute-filenames).  */
+   apply_delayed_set_stat ();
+ 
+   cpio_file_stat_free (&file_hdr);
+ 
+   if (append_flag)
+-    return;
++    {
++      replace_symlink_placeholders ();
++      return;
++    }
+ 
+   if (archive_format == arf_newascii || archive_format == arf_crcascii)
+     {
+       create_final_defers ();
+     }
++  replace_symlink_placeholders ();
+   if (!quiet_flag)
+     {
+       size_t blocks;
