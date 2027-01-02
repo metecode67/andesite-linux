@@ -42,6 +42,79 @@ class Overlay(unittest.TestCase):
                     self.assertEqual(b.w.exists(), keep)
 
 
+class BuildallOptions(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="andesite-buildall-options.")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.build = self.root / "build"
+        packages = self.root / "packages"
+        recipe = packages / "demo/recipe.sh"
+        recipe.parent.mkdir(parents=True)
+        recipe.write_text("name=demo\nversion=1\nrelease=1\nsummary=Fixture\n"
+                          "url=https://example.invalid\nlicense=MIT\nsources=()\n")
+        self.env = dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_PACKAGES=str(packages))
+
+    def run_plan(self, *args):
+        # Actual CLI, with metadata-only fixture recipes and dry-run always on.
+        return subprocess.run([str(TOP / "tools/buildall"), "--dry-run", *args, "demo"],
+                              env=self.env, capture_output=True, text=True, timeout=10)
+
+    def test_invalid_load_is_a_usage_error_before_planning(self):
+        for load in ("nan", "inf", "+inf", "-inf", "-1", "-0.01", "1e309"):
+            with self.subTest(load=load):
+                result = self.run_plan(f"--load={load}")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("--load must be a finite non-negative number", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse(result.stdout)
+                self.assertFalse(self.build.exists())
+
+    def test_finite_load_options_preserve_the_default_plan(self):
+        baseline = self.run_plan()
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(baseline.stdout, "build demo 1-1\n")
+        for options in (("-l", "0"), ("--load=3.5",), ("--load=-0.0",), ("--load=1e300",),
+                        ("-l", "2", "-p", "1", "--prefer", "demo", "--time-limit", "0", "--self-host")):
+            with self.subTest(options=options):
+                result = self.run_plan(*options)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (baseline.returncode, baseline.stdout, baseline.stderr))
+
+    def test_zero_load_keeps_the_existing_worker_throttle(self):
+        with mock.patch.object(a, "main"):
+            main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
+        names = ["first", "second"]
+        plan = ({n: SimpleNamespace(hash=n) for n in names}, {}, {}, names,
+                {n: set() for n in names}, set())
+        for options, expected in ((["-l", "0"], [("first",), ("second",)]),
+                                  (["-l", "2"], [("first", "second"), ("second",)]),
+                                  ([], [("first", "second"), ("second",)])):
+            with self.subTest(options=options):
+                active, waits = [], []
+
+                def start(cmd):
+                    name = cmd[-1]
+                    active.append(name)
+                    return SimpleNamespace(poll=lambda: None if name in active else 0)
+
+                def finish(*args):
+                    waits.append(tuple(active))
+                    active.pop(0)
+
+                with (
+                    mock.patch.dict(main.__globals__, survey=lambda _, **kw: plan),
+                    mock.patch.object(sys, "argv", ["buildall", *options]),
+                    mock.patch.object(a, "make_dirs"), mock.patch.object(a, "say"),
+                    mock.patch("subprocess.Popen", start),
+                    mock.patch("os.cpu_count", return_value=2),
+                    mock.patch("os.getloadavg", return_value=(1, 1, 1)),
+                    mock.patch("os.waitid", finish), mock.patch("time.sleep", finish),
+                ):
+                    self.assertEqual(main(), 0)
+                self.assertEqual(waits, expected)
+
+
 class BuildDeadline(unittest.TestCase):
     def test_zero_time_limit_never_launches_a_package(self):
         with mock.patch.object(a, "main"):
@@ -306,6 +379,32 @@ class MkpkgEnvironment(unittest.TestCase):
                 rejected = self.run_mkpkg("somepackage", **{variable: "bad"})
                 self.assertEqual(rejected.returncode, 2, rejected.stderr)
                 self.assertIn(message, rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+
+    def test_impossible_jobs_values_are_usage_errors(self):
+        for jobs in ("0", "-1"):
+            with self.subTest(source="environment", value=jobs):
+                rejected = self.run_mkpkg("somepackage", ANDESITE_JOBS=jobs)
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("ANDESITE_JOBS must be a positive integer", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+            with self.subTest(source="command line", value=jobs):
+                rejected = self.run_mkpkg("--jobs", jobs, "somepackage")
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("--jobs must be a positive integer", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+
+    def test_impossible_load_values_are_usage_errors(self):
+        for load in ("nan", "inf", "-inf", "-1"):
+            with self.subTest(source="environment", value=load):
+                rejected = self.run_mkpkg("somepackage", ANDESITE_LOAD=load)
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("ANDESITE_LOAD must be a finite non-negative number", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+            with self.subTest(source="command line", value=load):
+                rejected = self.run_mkpkg(f"--load={load}", "somepackage")
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("--load must be a finite non-negative number", rejected.stderr)
                 self.assertNotIn("Traceback", rejected.stderr)
 
 

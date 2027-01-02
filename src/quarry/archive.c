@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/random.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <zstd.h>
 
@@ -312,7 +313,7 @@ static void set_mode(int fd, const char *path, mode_t mode)
 		die("cannot change the mode of /%s: %s", path, strerror(errno));
 }
 
-static void stage_file(ar *a, const entry *e, int dir, const char *tmp)
+static void stage_file(ar *a, const entry *e, int dir, const char *tmp, bool foreign)
 {
 	static uint8_t b[1 << 16];
 	char hex[65];
@@ -341,6 +342,14 @@ static void stage_file(ar *a, const entry *e, int dir, const char *tmp)
 	if (strcmp(hex, e->sha256))
 		die("%s: checksum of %s does not match the file list", a->path, e->path);
 	set_mode(fd, e->path, e->mode);
+	if (foreign) {
+		/* Guile and Emacs pass over a compiled file that looks older than its source, and a
+		 * package has them in any order. One time for all of them keeps them current. */
+		static struct timespec now[2];
+		if (!now[0].tv_sec)
+			now[0].tv_sec = now[1].tv_sec = time(NULL);
+		futimens(fd, now);
+	}
 	if (close(fd))
 		die("cannot write /%s: %s", e->path, strerror(errno));
 }
@@ -385,7 +394,7 @@ void archive_stage(pkg *p)
 		const char *tmp = stage_name(i);
 		/* O_EXCL/linkat below refuse to reuse an existing path. */
 		if (a->type == '0' && e->type == 'f') {
-			stage_file(a, e, dir, tmp);
+			stage_file(a, e, dir, tmp, p->foreign);
 		} else if (a->type == '2' && e->type == 'l') {
 			if (strcmp(a->link, e->target))
 				die("%s: link %s does not match the file list", a->path, e->path);

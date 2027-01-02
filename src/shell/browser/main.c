@@ -1,6 +1,8 @@
 /* org.andesite.Browser: application, WebKit set-up, session. */
 #include "browser.h"
 
+void store_prune_async(void);
+
 const struct SearchEngine search_engines[] = {
     { "duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s" },
     { "startpage", "Startpage", "https://www.startpage.com/do/search?q=%s" },
@@ -16,7 +18,7 @@ static WebKitNetworkSession *normal, *hidden;
 static WebKitSettings *settings;
 static WebKitUserContentFilter *filter;
 static guint save_id;
-static gboolean restored, quitting;
+static gboolean restored, quitting, pruned;
 
 GtkApplication *browser_app(void) { return GTK_APPLICATION(app); }
 WebKitWebContext *browser_context(void) { return context; }
@@ -477,7 +479,22 @@ static void on_window_removed(GtkApplication *a, GtkWindow *w, gpointer data)
         session_changed();
 }
 
-static void on_window_added(GtkApplication *a, GtkWindow *w, gpointer data) { if (BROWSER_IS_WINDOW(w)) quitting = FALSE; }
+static gboolean prune_history(gpointer data)
+{
+    store_prune_async();
+    return G_SOURCE_REMOVE;
+}
+
+static void on_window_added(GtkApplication *a, GtkWindow *w, gpointer data)
+{
+    if (!BROWSER_IS_WINDOW(w))
+        return;
+    quitting = FALSE;
+    if (!pruned) {
+        pruned = TRUE;
+        g_idle_add_full(G_PRIORITY_LOW, prune_history, NULL, NULL); /* after the first window */
+    }
+}
 
 int main(int argc, char **argv)
 {

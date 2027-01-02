@@ -78,8 +78,10 @@ changed configuration.
 5. `login` starts the login prompts on tty1 to tty6, the graphical login if it is
    installed, and prompts on serial lines named by `console=ttyS0` and the like on
    the kernel command line.
-   The graphical login starts as soon as the services it names are there; it does not
-   wait for the others of step 3 and 4.
+   The graphical login starts once its startup dependencies and ordering conditions
+   are satisfied, rather than waiting for every enabled service in steps 3 and 4.
+   It still waits for `live-setup` on the live image, and for `dhcpcd` and `iwd` when
+   they are starting, because `andesited` is ordered after them.
 
 At shutdown the services stop in the reverse order; then
 `/usr/lib/dinit/shutdown-hook` turns off swap and unmounts the file systems.
@@ -147,9 +149,10 @@ restart = on-failure
 * `ready-notification = pipefd:3` is for programs that can tell when they are
   ready by writing to a descriptor.
 * `@meta enable-via network` makes `service enable` hook the service into
-  `network`, and `@meta enable-via login` into `login` (a graphical login).
-* A file whose name is followed by `@argument` is a template: `getty@tty2` runs
-  the file `getty` with `$1` set to `tty2`.
+  `network`, and `@meta enable-via login` into `login` (the login prompts and
+  the graphical login).
+* A service name with `@argument` uses the template file without it:
+  `getty@tty2` runs the file `getty` with `$1` set to `tty2`.
 
 ## In packages
 

@@ -20,8 +20,12 @@ class GreeterSession(unittest.TestCase):
         self.runtime = self.root / 'runtime'
         self.runtime.mkdir(mode=0o700)
         self.calls = self.root / 'calls'
+        self.labwc_env = self.root / 'labwc-env'
         self.env = dict(os.environ, PATH=f'{self.bin}:/usr/bin:/bin',
-                        XDG_RUNTIME_DIR=str(self.runtime), CALLS=str(self.calls))
+                        XDG_RUNTIME_DIR=str(self.runtime), CALLS=str(self.calls),
+                        LABWC_ENV=str(self.labwc_env))
+        for key in ('WLR_RENDERER', 'GSK_RENDERER', 'WLR_NO_HARDWARE_CURSORS'):
+            self.env.pop(key, None)
         # Relocate only the installed paths; use both production scripts verbatim otherwise.
         self.script = self.root / 'greeter-session'
         self.script.write_text((GREETER / 'greeter-session').read_text()
@@ -41,6 +45,9 @@ import os, shlex, subprocess, sys
 if sys.argv[1:] == ['--exit']:
     sys.exit(0)
 assert len(sys.argv) == 5 and sys.argv[1] == '-C' and sys.argv[3] in ('-s', '-S')
+with open(os.environ['LABWC_ENV'], 'w') as f:
+    for key in ('WLR_RENDERER', 'GSK_RENDERER', 'WLR_NO_HARDWARE_CURSORS'):
+        f.write(f'{key}={os.environ.get(key, "")}\\n')
 if not os.environ.get('NO_CLIENT'):
     subprocess.run(shlex.split(sys.argv[4]), check=False, timeout=3)
 sys.exit(int(os.environ.get('DISPLAY_STATUS', 0)))
@@ -64,6 +71,27 @@ sys.exit(int(os.environ.get('DISPLAY_STATUS', 0)))
 
     def test_greeter_success(self):
         self.check(0)
+        self.assertEqual(self.labwc_env.read_text().splitlines(),
+                         ['WLR_RENDERER=', 'GSK_RENDERER=', 'WLR_NO_HARDWARE_CURSORS='])
+
+    def test_hanging_gpu_check_falls_back_to_software(self):
+        # The probe must be bounded well below this deadline, and the old
+        # unbounded probe must time out here instead of reaching labwc.
+        self.stub('gpu-check', '#!/bin/sh\nexec sleep 10\n')
+        try:
+            result = subprocess.run(['sh', self.script], env=self.env,
+                                    capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            self.fail('greeter-session waited for the hanging gpu-check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.labwc_env.read_text().splitlines(), [
+            'WLR_RENDERER=pixman',
+            'GSK_RENDERER=cairo',
+            'WLR_NO_HARDWARE_CURSORS=1',
+        ])
+        self.assertEqual(self.calls.read_text().splitlines(),
+                         ['greeter', '/usr/bin/andesite-greeter'])
+        self.assertEqual(list(self.runtime.iterdir()), [])
 
     def test_setup_failure_survives_normal_compositor_exit(self):
         self.check(7, 'setup', PROGRAM_STATUS='7')

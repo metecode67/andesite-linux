@@ -24,7 +24,7 @@ from urllib.request import Request, urlopen
 DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "andesite/appimage"
 APPS, ENTRIES = DATA / "andesite/appimages", DATA / "applications"
-LOADER = Path("/lib64/ld-linux-x86-64.so.2")
+LOADERS = {"/lib64/ld-linux-x86-64.so.2": "runtime", "/lib/ld-linux.so.2": "runtime32"}  # and the package debian-… that has it
 ID = r"[a-z0-9][a-z0-9-]{0,63}"
 
 
@@ -35,10 +35,12 @@ class Elf:
             head = f.read(64)
             if len(head) < 64 or head[:4] != b"\x7fELF":
                 raise ValueError("This file is not a program.")
-            if head[4:6] != b"\2\1" or struct.unpack_from("<H", head, 18)[0] != 62:
+            kind = head[4:6], struct.unpack_from("<H", head, 18)[0]
+            if kind not in ((b"\2\1", 62), (b"\1\1", 3)):
                 raise ValueError("This program was made for another kind of computer.")
-            phoff, shoff = struct.unpack_from("<QQ", head, 32)
-            phsize, phnum, shsize, shnum, names = struct.unpack_from("<HHHHH", head, 54)
+            self.small = kind[1] == 3  # 32 bits
+            phoff, shoff = struct.unpack_from("<II", head, 28) if self.small else struct.unpack_from("<QQ", head, 32)
+            phsize, phnum, shsize, shnum, names = struct.unpack_from("<HHHHH", head, 42 if self.small else 54)
             self.image = head[8:10] == b"AI" and head[10]
             self.end = shoff + shsize * shnum  # an AppImage's file system begins here
             f.seek(phoff)
@@ -46,19 +48,18 @@ class Elf:
             self.interpreter, self.update = "", ""
             for i in range(phnum):
                 if len(table) >= (i + 1) * phsize and struct.unpack_from("<I", table, i * phsize)[0] == 3:
-                    offset, size = struct.unpack_from("<Q", table, i * phsize + 8)[0], struct.unpack_from("<Q", table, i * phsize + 32)[0]
+                    offset, size = (struct.unpack_from("<I" if self.small else "<Q", table, i * phsize + at)[0] for at in ((4, 16) if self.small else (8, 32)))
                     f.seek(offset)
                     self.interpreter = f.read(min(size, 4096)).rstrip(b"\0").decode("utf-8", "replace")
             if self.image:
                 self.update = self._section(f, shoff, shsize, shnum, names, b".upd_info")
 
-    @staticmethod
-    def _section(f, shoff, shsize, shnum, names, wanted):
-        if shsize != 64 or names >= shnum:
+    def _section(self, f, shoff, shsize, shnum, names, wanted):
+        if shsize != (40 if self.small else 64) or names >= shnum:
             return ""
         f.seek(shoff)
         table = f.read(shsize * shnum)
-        sections = [struct.unpack_from("<IIQQQQ", table, i * shsize) for i in range(len(table) // shsize)]
+        sections = [struct.unpack_from("<IIIIII" if self.small else "<IIQQQQ", table, i * shsize) for i in range(len(table) // shsize)]
         f.seek(sections[names][4])
         strings = f.read(min(sections[names][5], 1 << 20))
         for name, _, _, _, offset, size in sections:
@@ -66,6 +67,12 @@ class Elf:
                 f.seek(offset)
                 return f.read(min(size, 4096)).split(b"\0")[0].decode("utf-8", "replace").strip()
         return ""
+
+
+def missing(elf, kind):
+    """The package with the libraries that such a program expects, without "debian-", if it is not here."""
+    loader = elf.interpreter if kind == "program" else list(LOADERS)[elf.small]
+    return LOADERS[loader] if loader in LOADERS and not os.path.exists(loader) else ""
 
 
 def unsquash(elf, path, dest, *files, options=()):
@@ -269,7 +276,7 @@ def _add(path, source, elf, about):
         text = inside(new / "app", desktop).read_text("utf-8", "replace")
         shown = home / ("icon" + image_type(icon)) if icon else "application-x-executable"
         # Electron's own way out when there are no 3D graphics, as in many virtual machines, can end without a window
-        software = '[ -z "$LIBGL_ALWAYS_SOFTWARE" ] || set -- --disable-gpu "$@"\n' if any((new / "app").rglob("chrome_100_percent.pak")) else ""
+        software = 'case $LIBGL_ALWAYS_SOFTWARE in ""|0|[Nn]|[Nn][Oo]|[Ff]|[Ff][Aa][Ll][Ss][Ee]) ;; *) set -- --disable-gpu "$@" ;; esac\n' if any((new / "app").rglob("chrome_100_percent.pak")) else ""
         (new / "run").write_text(f'#!/bin/sh\n# Starts {re.sub("[^ -~]", "?", keys["Name"])}\nexport APPDIR={shell(home / "app")} OWD="$PWD" ARGV0={shell(path.name)}\n'
                                  ': "${ELECTRON_OZONE_PLATFORM_HINT:=auto}"; export ELECTRON_OZONE_PLATFORM_HINT\nunset APPIMAGE\n'
                                  f'{software}exec "$APPDIR/AppRun" "$@"\n')
@@ -312,9 +319,29 @@ def newer(info):
     kind, *f = info["update"].split("|")
     if kind != "gh-releases-zsync" or len(f) != 4 or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in f[:3]):
         raise ValueError("This AppImage does not say where its updates are. Download a newer one and open it.")
-    release = "latest" if f[2] in ("latest", "latest-all", "latest-pre") else "tags/" + f[2]
-    with urlopen(Request(f"https://api.github.com/repos/{f[0]}/{f[1]}/releases/{release}", headers={"Accept": "application/vnd.github+json"}), timeout=30) as r:
-        assets = json.loads(r.read(8 << 20))["assets"]
+    channel = f[2]
+    listed = channel in ("latest-all", "latest-pre")
+    suffix = "?per_page=100" if listed else "/latest" if channel == "latest" else "/tags/" + channel
+    with urlopen(Request(f"https://api.github.com/repos/{f[0]}/{f[1]}/releases{suffix}", headers={"Accept": "application/vnd.github+json"}), timeout=30) as r:
+        raw = r.read((8 << 20) + 1)
+    if len(raw) > 8 << 20:
+        raise ValueError("The update response is too large.")
+    release = json.loads(raw)
+    if listed:
+        # Follow AppImage's explicit prerelease-aware channels, in the list
+        # order returned by GitHub, with one bounded page. Never substitute
+        # stable for a prerelease or an older release for a missing asset.
+        if not isinstance(release, list) or len(release) > 100 or any(
+                not isinstance(item, dict) or type(item.get("draft")) is not bool or
+                type(item.get("prerelease")) is not bool for item in release):
+            raise ValueError("The place for updates returned unexpected release information.")
+        release = next((item for item in release if not item["draft"] and
+                        (channel == "latest-all" or item["prerelease"])), None)
+        if release is None:
+            raise ValueError("The place for updates has no matching release on its first page.")
+        if not isinstance(release.get("assets"), list):
+            raise ValueError("The place for updates returned unexpected release information.")
+    assets = release["assets"]
     for a in assets:
         digest = (a.get("digest") or "").removeprefix("sha256:")
         if fnmatch.fnmatchcase(a["name"], f[3].removesuffix(".zsync")) and re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -375,7 +402,7 @@ def main():
             path = Path(os.path.abspath(o.what))
             elf, a = peek(path)
             a |= dict(size=path.stat().st_size, installed=1 if a["kind"] == "appimage" and a["id"] in here else "",
-                      problem="" if LOADER.exists() or a["kind"] == "program" and elf.interpreter != str(LOADER) else "runtime")
+                      problem=missing(elf, a["kind"]))
         for k in ("kind", "id", "name", "version", "summary", "icon", "installed", "size", "disk", "source", "problem"):
             print(f"{k}\t{a.get(k, '')}" if o.porcelain else f"{k.capitalize() + ':':12}{a.get(k, '')}")
     else:
@@ -383,6 +410,12 @@ def main():
         if o.action == "add":
             print(f"id\t{add(path)}" if o.porcelain else f"Added {add(path)}")
             return
+        with open(path, "rb") as f:
+            windows = f.read(2) == b"MZ" or path.suffix.lower() in (".msi", ".lnk")
+        if windows:
+            if not shutil.which("wine"):
+                os.execvp("andesite-software", ["andesite-software", "--details", "debian-wine"])
+            os.execvp("wine", ["wine", "start", "/unix", str(path), *o.args])
         i = installed_from(path)
         if i:
             os.execv(APPS / i / "run", [str(APPS / i / "run"), *o.args])

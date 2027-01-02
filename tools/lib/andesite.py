@@ -1444,12 +1444,17 @@ def build_app_icons():
                 if len(f) != 5 or not f[4] or "/" in f[0]:
                     continue
                 best = None
+                icon_path = f[4][1:] if f[4].startswith("/") else None
                 for q in [info] + [i for i in index.pkgs.values() if i.get("base") == info.get("base") and i is not info]:
                     for line in read_meta(REPO / q["file"][0], ".FILES").splitlines():
                         c = line.split("\t")
                         p = c[4]
-                        if c[0] != "f" or os.path.splitext(os.path.basename(p))[0] != f[4] or not p.endswith((".svg", ".png")) or \
+                        if c[0] != "f" or not p.endswith((".svg", ".png")) or \
                                 not p.startswith(("usr/share/icons/hicolor/", "usr/share/pixmaps/")):
+                            continue
+                        # Desktop entries may name an absolute icon file. Match
+                        # that member exactly, never a similarly named theme icon.
+                        if (p != icon_path if icon_path is not None else os.path.splitext(os.path.basename(p))[0] != f[4]):
                             continue
                         m = re.search(r"/(\d+)x\d+/", p)
                         rank = 1000 if "/scalable/" in p else int(m[1]) if m and int(m[1]) <= 256 else 1
@@ -1770,10 +1775,13 @@ class Builder:
                 raise Error(f"{name}: installs to /{sub}")
         for dirpath, dirs, files in os.walk(t):
             for f in files:
-                p = Path(dirpath) / f
-                if f.endswith(".la") or f == ".packlist" or f == "perllocal.pod" or \
-                        p.relative_to(t).as_posix() in ("usr/share/info/dir", "usr/lib/charset.alias"):
-                    p.unlink()
+                if f.endswith(".la") or f in (".packlist", "perllocal.pod"):
+                    (Path(dirpath) / f).unlink()
+                elif f in ("dir", "charset.alias"):
+                    # Only these two basenames need a package-relative path check.
+                    p = Path(dirpath) / f
+                    if p.relative_to(t).as_posix() in ("usr/share/info/dir", "usr/lib/charset.alias"):
+                        p.unlink()
         man = t / "usr/share/man"
         if man.is_dir():
             done = {}
@@ -1860,8 +1868,8 @@ class Builder:
     def pack(self, name, t, made):
         r, main_pkg = self.r, name == self.r.name
         members, manifest, inodes, total = [], [], {}, 0
-        for p in sorted(t.rglob("*"), key=lambda x: x.relative_to(t).as_posix()):
-            rel = p.relative_to(t).as_posix()
+        entries = ((p.relative_to(t).as_posix(), p) for p in t.rglob("*"))
+        for rel, p in sorted(entries, key=lambda entry: entry[0]):
             if re.search(r"[\n\t\r]", rel):
                 raise Error(f"{name}: control character in path {rel!r}")
             st = p.lstat()

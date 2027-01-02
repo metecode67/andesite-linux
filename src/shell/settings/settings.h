@@ -38,6 +38,8 @@ void group_clear(AdwPreferencesGroup *group);
 
 /* --- Lists from andesited: `fill` gets the unpacked aa{sv} reply each time --- */
 typedef void (*FillFunc)(GtkWidget *owner, GVariant *list);
+/* Only the newest load for `owner` may call `fill`; earlier calls are cancelled
+ * and stale replies are ignored. Calls are cancelled when `owner` is destroyed. */
 void load_list(GtkWidget *owner, const char *iface, const char *method, FillFunc fill);
 
 /* A dialog around a preferences page. `apply` is the confirm button's "clicked" handler; the button

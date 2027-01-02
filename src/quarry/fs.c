@@ -143,6 +143,21 @@ int fs_parent(const char *path, bool create, const char **base)
 	return cached_fd = fd;
 }
 
+/* A path of an open directory, relative to the root; NULL if that cannot be told. */
+static char *dir_path(int fd)
+{
+	char link[64], out[4096];
+	snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+	ssize_t n = readlink(link, out, sizeof out - 1);
+	size_t r = strcmp(root_path, "/") ? strlen(root_path) : 0;
+	if (n <= 0)
+		return NULL;
+	out[n] = 0;
+	if (strncmp(out, root_path, r) || (out[r] != '/' && out[r]))
+		return NULL;
+	return xstrdup(out[r] ? out + r + 1 : "");
+}
+
 /* Where a path really is, relative to the root: resolves symlinks in its directory part. */
 char *fs_real(const char *path)
 {
@@ -154,21 +169,34 @@ char *fs_real(const char *path)
 	char *real = map_get(&cache, dir);
 	if (!real) {
 		int fd = fs_parent(path, false, &base);
-		real = dir;
-		if (fd >= 0) {
-			char link[64], out[4096];
-			snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
-			ssize_t n = readlink(link, out, sizeof out - 1);
-			size_t r = strcmp(root_path, "/") ? strlen(root_path) : 0;
-			if (n > 0) {
-				out[n] = 0;
-				if (!strncmp(out, root_path, r) && (out[r] == '/' || !out[r]))
-					real = xstrdup(out[r] ? out + r + 1 : "");
-			}
-		}
+		real = fd >= 0 ? dir_path(fd) : NULL;
+		if (!real)
+			real = dir;
 		map_set(&cache, dir, real);
 	}
 	return *real ? xasprintf("%s/%s", real, slash + 1) : xstrdup(slash + 1);
+}
+
+/* Where a directory is, or would be made, right now. */
+char *fs_real_dir(const char *dir)
+{
+	char *up = xstrdup(dir);
+	for (;;) {
+		int fd = fs_dir(up, false);
+		if (fd >= 0) {
+			char *real = dir_path(fd);
+			close(fd);
+			if (!real)
+				die("cannot tell where /%s is", dir);
+			const char *rest = dir + strlen(up);
+			rest += *rest == '/';
+			return !*rest ? real : *real ? xasprintf("%s/%s", real, rest) : xstrdup(rest);
+		}
+		if ((errno != ENOENT && errno != ENOTDIR) || !*up)
+			die("cannot open /%s: %s", up, strerror(errno));
+		char *slash = strrchr(up, '/');
+		*(slash ? slash : up) = 0;
+	}
 }
 
 char *read_at(int dir, const char *name, size_t *len)

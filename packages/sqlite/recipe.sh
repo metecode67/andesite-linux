@@ -1,6 +1,6 @@
 name=sqlite
 version=3.55.0
-release=1
+release=2
 summary="Self-contained SQL database engine"
 url="https://www.sqlite.org/"
 license="blessing"

@@ -1,4 +1,5 @@
 #include <gio/gio.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 char *address_from_input(const char *text, const char *search);
@@ -91,7 +92,11 @@ char *address_from_input(const char *text, const char *search)
     g_autofree char *t = g_strstrip(g_strdup(text));
     if (!*t)
         return NULL;
-    if (*t == '/' && g_file_test(t, G_FILE_TEST_EXISTS))
+    /* Absolute paths are local files. Do not stat them here: callers run on
+     * the GTK/D-Bus main loop, and a slow mount must not block typing,
+     * suggestions, activation or command-line opening. A missing path opens
+     * as a file URI and shows the browser's normal load error. */
+    if (*t == '/')
         return g_filename_to_uri(t, NULL, NULL);
     if (!strpbrk(t, " \t\n")) {
         g_autofree char *scheme = g_uri_parse_scheme(t);
@@ -163,6 +168,59 @@ char *address_download_path_available(const char *dir, const char *suggested, GH
             return path;
         g_free(path);
     }
+}
+
+typedef struct {
+    char *dir, *suggested;
+    GHashTable *taken;
+} DownloadLookup;
+
+static void download_lookup_free(gpointer data)
+{
+    DownloadLookup *lookup = data;
+    g_free(lookup->dir);
+    g_free(lookup->suggested);
+    g_clear_pointer(&lookup->taken, g_hash_table_unref);
+    g_free(lookup);
+}
+
+static void download_lookup_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+    DownloadLookup *lookup = data;
+    if (g_task_return_error_if_cancelled(task))
+        return;
+    g_mkdir_with_parents(lookup->dir, 0755);
+    char *path = address_download_path_available(lookup->dir, lookup->suggested, lookup->taken);
+    if (g_task_return_error_if_cancelled(task)) {
+        g_free(path);
+        return;
+    }
+    g_task_return_pointer(task, path, g_free);
+}
+
+void address_download_path_async(const char *dir, const char *suggested, GHashTable *taken,
+                                 GAsyncReadyCallback callback, gpointer user_data)
+{
+    DownloadLookup *lookup = g_new0(DownloadLookup, 1);
+    lookup->dir = g_strdup(dir);
+    lookup->suggested = g_strdup(suggested);
+    if (taken) {
+        lookup->taken = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        GHashTableIter iter;
+        gpointer key;
+        g_hash_table_iter_init(&iter, taken);
+        while (g_hash_table_iter_next(&iter, &key, NULL))
+            g_hash_table_add(lookup->taken, g_strdup(key));
+    }
+    GTask *task = g_task_new(NULL, NULL, callback, user_data);
+    g_task_set_task_data(task, lookup, download_lookup_free);
+    g_task_run_in_thread(task, download_lookup_thread);
+    g_object_unref(task);
+}
+
+char *address_download_path_finish(GAsyncResult *result, GError **error)
+{
+    return g_task_propagate_pointer(G_TASK(result), error);
 }
 
 char *address_file_name(const char *suggested)

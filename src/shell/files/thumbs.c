@@ -1,12 +1,17 @@
 #include "thumbs.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <glib/gstdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define THUMB_SIZE 256
 #define MAX_BYTES (100 << 20)
 #define MAX_PIXELS (120 * 1000 * 1000)
+#define MAX_CACHE_BYTES (2 << 20)   /* large thumbnails are 256x256 */
 #define MEMORY 400   /* textures */
 #define WORKERS 2
 
@@ -95,13 +100,76 @@ static void remember(const char *path, gint64 mtime, GdkTexture *texture)
   }
 }
 
+typedef struct { gboolean too_large; } CacheSize;
+
+static void cache_size_prepared(GdkPixbufLoader *loader, int width, int height, gpointer data)
+{
+  CacheSize *limit = data;
+  if (width <= 0 || height <= 0 || width > THUMB_SIZE || height > THUMB_SIZE) {
+    limit->too_large = TRUE;
+    gdk_pixbuf_loader_set_size(loader, 0, 0);
+  }
+}
+
 static GdkPixbuf *load_cached(const char *cached, const char *uri, gint64 mtime)
 {
-  g_autoptr(GdkPixbuf) p = gdk_pixbuf_new_from_file(cached, NULL);
-  if (!p)
+  /* Read the cache entry through one stable regular file, never reopen its
+   * pathname for a second probe or decode. */
+  int fd = g_open(cached, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0);
+  if (fd < 0)
     return NULL;
+  GStatBuf st;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > MAX_CACHE_BYTES) {
+    close(fd);
+    return NULL;
+  }
+  gsize size = (gsize)st.st_size;
+  g_autofree guchar *bytes = g_malloc(size + 1);
+  gsize got = 0;
+  while (got <= size) {
+    ssize_t n = read(fd, bytes + got, size + 1 - got);
+    if (n < 0) {
+      if (errno == EINTR)
+        continue;
+      close(fd);
+      return NULL;
+    }
+    if (n == 0)
+      break;
+    got += (gsize)n;
+  }
+  close(fd);
+  if (got != size)
+    return NULL;   /* shrank or grew while it was read */
+
+  CacheSize limit = { FALSE };
+  g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new_with_type("png", NULL);
+  if (!loader)
+    return NULL;
+  g_signal_connect(loader, "size-prepared", G_CALLBACK(cache_size_prepared), &limit);
+  g_autoptr(GError) error = NULL;
+  gboolean ok = TRUE;
+  for (gsize offset = 0; ok && !limit.too_large && offset < size;) {
+    gsize chunk = MIN(size - offset, (gsize)64 * 1024);
+    ok = gdk_pixbuf_loader_write(loader, bytes + offset, chunk, &error);
+    offset += chunk;
+  }
+  if (ok && !limit.too_large)
+    ok = gdk_pixbuf_loader_close(loader, &error);
+  else
+    gdk_pixbuf_loader_close(loader, NULL);
+  if (!ok || limit.too_large)
+    return NULL;
+  GdkPixbuf *decoded = gdk_pixbuf_loader_get_pixbuf(loader);
+  if (!decoded || gdk_pixbuf_get_width(decoded) <= 0 || gdk_pixbuf_get_height(decoded) <= 0 ||
+      gdk_pixbuf_get_width(decoded) > THUMB_SIZE || gdk_pixbuf_get_height(decoded) > THUMB_SIZE)
+    return NULL;
+  g_autoptr(GdkPixbuf) p = g_object_ref(decoded);
   const char *u = gdk_pixbuf_get_option(p, "tEXt::Thumb::URI"), *m = gdk_pixbuf_get_option(p, "tEXt::Thumb::MTime");
-  if (g_strcmp0(u, uri) || !m || g_ascii_strtoll(m, NULL, 10) != mtime)
+  gint64 cached_mtime = 0;
+  if (g_strcmp0(u, uri) || !m ||
+      !g_ascii_string_to_signed(m, 10, G_MININT64, G_MAXINT64, &cached_mtime, NULL) ||
+      cached_mtime != mtime)
     return NULL;
   return g_steal_pointer(&p);
 }
@@ -117,6 +185,9 @@ static GdkPixbuf *make(const char *path, const char *cached, const char *uri, gi
   if (!raw)
     return NULL;
   g_autoptr(GdkPixbuf) p = gdk_pixbuf_apply_embedded_orientation(raw);
+  if (!p || gdk_pixbuf_get_width(p) <= 0 || gdk_pixbuf_get_height(p) <= 0 ||
+      gdk_pixbuf_get_width(p) > THUMB_SIZE || gdk_pixbuf_get_height(p) > THUMB_SIZE)
+    return NULL;
   g_autofree char *dir = g_path_get_dirname(cached);
   g_autofree char *cache = g_build_filename(g_get_user_cache_dir(), "thumbnails", NULL);
   /* thumbnails of thumbnails would fill the cache with itself */

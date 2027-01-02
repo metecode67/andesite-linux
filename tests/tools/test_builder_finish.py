@@ -8,6 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 TOP = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
@@ -81,6 +82,45 @@ class LicenseCopy(unittest.TestCase):
         other.mkdir()
         a.Builder.licenses(self.builder, other)
         self.assertFalse((other / "usr/share/licenses/demo").exists())
+
+
+class PackageTidy(unittest.TestCase):
+    def test_removes_only_unshipped_files_without_checking_unrelated_paths(self):
+        with tempfile.TemporaryDirectory(prefix="andesite-tidy.") as tmp:
+            tree = Path(tmp)
+            remove = ("usr/lib/libdiscard.la", "usr/lib/charset.alias", "usr/share/info/dir",
+                      "usr/share/doc/.packlist", "usr/lib/perllocal.pod")
+            keep = ("usr/include/usr.h", "usr/bin/tool", "usr/share/doc/dir", "usr/share/doc/charset.alias",
+                    "usr/share/info/dir.txt", "usr/lib/charset.alias.save", "usr/lib/libkeep.la.txt",
+                    "usr/share/doc/not.packlist", "usr/lib/perllocal.pod.txt")
+            for rel in (*remove, *keep):
+                path = tree / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(rel)
+            (tree / "usr/lib/link.la").symlink_to("absent")
+            (tree / "usr/lib/keep-link").symlink_to("absent")
+            (tree / "usr/lib/dir.la").mkdir()
+            builder = a.Builder.__new__(a.Builder)
+            builder.r = SimpleNamespace(name="fixture")
+            builder.log = lambda _message: None
+            checked = []
+            relative = Path.relative_to
+
+            def track_relative(path, *args, **kwargs):
+                checked.append(path.name)
+                return relative(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "relative_to", track_relative):
+                builder.tidy("fixture", tree)
+
+            for rel in remove:
+                self.assertFalse((tree / rel).exists(), rel)
+            for rel in keep:
+                self.assertEqual((tree / rel).read_text(), rel)
+            self.assertFalse((tree / "usr/lib/link.la").is_symlink())
+            self.assertEqual((tree / "usr/lib/keep-link").readlink(), Path("absent"))
+            self.assertTrue((tree / "usr/lib/dir.la").is_dir())
+            self.assertCountEqual(checked, ["dir", "charset.alias", "dir", "charset.alias"])
 
 
 @unittest.skipUnless(shutil.which("cc"), "needs a host C compiler")

@@ -1,8 +1,9 @@
 # Andesite Linux: architecture
 
-Andesite Linux is an independent distribution. No packages, binaries, build scripts or
-package manager come from another distribution: everything is compiled from
-upstream source by the tools in this repository.
+Andesite Linux is an independent distribution: its own packages, binaries, build
+scripts and package manager are compiled from upstream source by the tools in
+this repository. It can also run programs packaged by another distribution in an
+optional layer, described in [foreign.md](foreign.md).
 
 | Area            | Choice |
 |-----------------|--------|
@@ -27,9 +28,11 @@ upstream source by the tools in this repository.
    kernel headers, binutils, gcc/g++, make, bash, coreutils, findutils, grep,
    sed, gawk, diffutils, patch, tar, gzip, bzip2, xz, zstd, m4, bison, flex,
    pkgconf and perl. It is a seed and never ships.
-3. **packages** (`packages/*`): every shipped package is built *natively* in a
-   chroot by `tools/mkpkg`. The host compiler never touches a shipped binary.
-   Networking is off during the build unless the recipe declares `options=(net)`.
+3. **packages** (`packages/*`): every package of Andesite itself is built
+   *natively* in a chroot by `tools/mkpkg`; the host compiler never touches a
+   shipped binary. Networking is off during the build unless the recipe declares
+   `options=(net)`. Optional programs packaged by another distribution are
+   converted separately, not built here; see [foreign.md](foreign.md).
 4. **images** (`image/`): `quarry --root` assembles a root file system from the
    repository, which becomes the live ISO.
 
@@ -43,6 +46,7 @@ tools/                 mkpkg, fetch, buildall, mkrepo, mksources, lint,
                        check-releases and lib/andesite.py
 src/quarry/            package manager
 src/installer/         andesite-install
+src/debian/            helper for packages from other distributions
 src/shell/             desktop shell, session, apps and system service
 src/splash/            boot splash
 packages/<name>/       recipe.sh, install*.sh, patches, files
@@ -121,10 +125,19 @@ after. They must work when installing to an image, with no running services.
 
 ## Package format
 
-`<name>-<version>-<release>.<arch>.qpk`: a zstd-compressed tar whose first
-members are `.PKGINFO` (`key = value`, repeated keys for lists), `.FILES`
-(tab-separated manifest: type `d`, `f` or `l`, mode, size, sha256, path, and
-target for symbolic links) and, when the package has an install script,
-`.INSTALL`. The repository is a directory of packages with an index
-`andesite.db` and a detached Ed25519 signature `andesite.db.sig`; the index
-carries the sha256 of every package.
+The archive filename is
+`<name>-<version>-<release>.<arch>.qpk`, with every character outside
+`[A-Za-z0-9._-]` in each part replaced by `_` (`package_file()` in
+`tools/lib/andesite.py`). Names may contain `+` and versions may contain `+`
+or `~`: `font-noto-emoji` version `2026.09.24+unicode18_0` release `2` on
+`x86_64` is stored as `font-noto-emoji-2026.09.24_unicode18_0-2.x86_64.qpk`.
+The real name and version stay in `.PKGINFO` and the index; the index `file`
+field holds the sanitized archive filename, and `sha256` carries its hash.
+
+A `.qpk` is a zstd-compressed tar whose first members are `.PKGINFO`
+(`key = value`, repeated keys for lists), `.FILES` (tab-separated manifest:
+type `d`, `f` or `l`, mode, size, sha256, path, and target for symbolic
+links) and, when the package has an install script, `.INSTALL`. The
+repository is a directory of packages with an index `andesite.db` and a
+detached Ed25519 signature `andesite.db.sig`; the index carries the sha256
+of every package.

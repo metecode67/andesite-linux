@@ -1,6 +1,8 @@
 #include "calc.h"
 #include <float.h>
+#include <locale.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* GNU extensions that musl does not have. */
@@ -180,17 +182,37 @@ static long double number(Parser *s)
       integer = integer * 10 + (local[i] - '0');
     return (long double)integer;
   }
-  /* strtold follows the locale; andesite programs run with '.' or ',' */
+  /* strtold() follows LC_NUMERIC. Our normalized form always uses '.', so
+   * replace it with the locale's decimal separator before converting, and
+   * require the whole token to be consumed. */
   local[len] = '\0';
   char *digits = overflow ? overflow->str : local;
-  char *end;
-  v = strtold(digits, &end);
-  if (*end) {
-    for (char *c = digits; *c; c++)
-      if (*c == '.')
-        *c = ',';
-    v = strtold(digits, &end);
+  const char *sep = localeconv()->decimal_point;
+  if (!sep || !*sep)
+    sep = ".";
+  const char *text = digits;
+  g_autofree char *localized = NULL;
+  if (strcmp(sep, ".") != 0) {
+    char *dot = strchr(digits, '.');
+    if (dot) {
+      if (!sep[1]) {
+        *dot = sep[0];
+      } else {
+        size_t prefix = (size_t)(dot - digits);
+        size_t suffix = strlen(dot + 1);
+        size_t plen = strlen(sep);
+        localized = g_malloc(prefix + plen + suffix + 1);
+        memcpy(localized, digits, prefix);
+        memcpy(localized + prefix, sep, plen);
+        memcpy(localized + prefix + plen, dot + 1, suffix + 1);
+        text = localized;
+      }
+    }
   }
+  char *end;
+  v = strtold(text, &end);
+  if (end == text || *end)
+    return fail(s, "This is not a number");
   return v;
 }
 
@@ -395,9 +417,18 @@ char *calc_format(long double v, gboolean group)
   g_snprintf(buf, sizeof buf, "%.*Lg", 15, v);
   if (a >= 1e15L && a < 1e18L && v == floorl(v))
     g_snprintf(buf, sizeof buf, "%.0Lf", v); /* long double holds these exactly */
-  for (char *c = buf; *c; c++)
-    if (*c == ',')
-      *c = '.';
+  /* Always present a decimal point as '.', as the parser expects, even when
+   * LC_NUMERIC uses another separator. */
+  const char *sep = localeconv()->decimal_point;
+  if (sep && *sep && strcmp(sep, ".") != 0) {
+    char *dot = strstr(buf, sep);
+    if (dot) {
+      size_t plen = strlen(sep);
+      *dot = '.';
+      if (plen > 1)
+        memmove(dot + 1, dot + plen, strlen(dot + plen) + 1);
+    }
+  }
   if (!group || strchr(buf, 'e'))
     return g_strdup(buf);
   GString *out = g_string_new(*buf == '-' ? "-" : NULL);

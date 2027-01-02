@@ -1,7 +1,7 @@
 """Chooses the packages that a program needs. Andesite does for some of them itself."""
 import re
 
-from versions import NAME, accepts, dependencies
+from versions import I386, NAME, ONLY64, accepts, dependencies
 
 # What Andesite provides, and the package that has it, if that may not be installed. Two copies of
 # these would fight over the same files and the same job, or they make no sense without systemd.
@@ -16,6 +16,11 @@ systemd-sysv systemd-timesyncd systemd-resolved systemd-cryptsetup sysvinit-core
 uuid-runtime wireplumber xdg-desktop-portal xdg-user-dirs xkb-data libpam-modules libpam-modules-bin libpam-runtime libpam-systemd
 default-logind logind dconf-cli
 """.split()) | {"fontconfig": "fontconfig", "fontconfig-config": "fontconfig",
+               "shared-mime-info": "shared-mime-info",
+               "hicolor-icon-theme": "hicolor-icon-theme",
+               "adwaita-icon-theme": "adwaita-icon-theme",
+               "desktop-file-utils": "desktop-file-utils",
+               "xdg-user-dirs": "xdg-user-dirs",
                "openssl": "openssl", "procps": "procps-ng", "psmisc": "psmisc", "gawk": "gawk", "mawk": "gawk", "iproute2": "iproute2"}
 
 # Programs find these through a file in another package, or only say that they would be nice to have
@@ -30,7 +35,17 @@ ALSO = {
     "libgtk-3-0t64": ("librsvg2-common",),
     "libgtk-4-1": ("librsvg2-common",),
     "libreoffice-core": ("libreoffice-gtk3",),
+    "texlive-latex-recommended": ("texlive-pictures", "texlive-fonts-recommended"),
+    **dict.fromkeys(("texstudio", "texmaker", "kile", "gummi", "lyx"), ("texlive-latex-recommended",)),
+    "wine": (I386 + "wine32",),  # most Windows programs still are, or bring, a 32-bit one
 }
+# Downloaded .deb files still ask for these. Later releases have renamed them, or nothing is lost without them
+RENAMED = {"libgdk-pixbuf2.0-0": "libgdk-pixbuf-2.0-0", "libappindicator1": "libayatana-appindicator1", "libappindicator3-1": "libayatana-appindicator3-1",
+           "gconf2": None, "gconf-service": None, "libgconf-2-4": None, "libgconf2-4": None, "kde-cli-tools": None, "kde-runtime": None, "trash-cli": None, "gvfs-bin": None}
+ONCE = ("xwayland", "libc-bin")  # programs, which serve the 32-bit ones as well
+
+# A name that needs the list of 32-bit packages, besides those that begin with i386-
+WIDE = ("wine", "runtime32")
 
 # "debian-runtime" is for programs that come from elsewhere: AppImages and downloads
 RUNTIME = """libc6 libc-bin libstdc++6 libgcc-s1 zlib1g libgtk-3-0t64 libgl1 libegl1 libgles2 libopengl0 libglx0 libgbm1 libdrm2 libvulkan1
@@ -42,34 +57,59 @@ libbz2-1.0 libexpat1 libuuid1 libcom-err2 libkeyutils1 librsvg2-common""".split(
 
 
 class Unavailable(ValueError):
-    pass
+    wide = False  # whether the list of 32-bit packages may have it
 
 
 def resolve(catalogue, wanted, title="the distribution", also=()):
     """Returns ({name: record}, {name: [names it needs]}, {native packages needed})."""
     chosen, needs, native = {}, {}, {}
+
+    def variant(name, by):
+        """The package that serves `by`: a 32-bit one needs 32-bit libraries, unless it says otherwise."""
+        if name.endswith(ONLY64):
+            return name.removesuffix(ONLY64)
+        if not by.startswith(I386) or name.startswith(I386):
+            return name
+        rec = catalogue.get(name)
+        return name if rec is not None and rec["shared"] or name in ONCE else I386 + name
+
     later = []  # choices wait: something else may settle them
     queue = []
 
     def pick(choice, by):
         for name, op, version in choice:
+            name = variant(name, by)
             if name in chosen and accepts(chosen[name]["version"], op, version):
                 return name
         for name, op, version in choice:
-            if name in NATIVE:
-                if NATIVE[name]:
-                    native.setdefault(by, set()).add(NATIVE[name])
+            plain = name.removesuffix(ONLY64).removeprefix(I386)
+            if plain in NATIVE:
+                if NATIVE[plain]:
+                    native.setdefault(by, set()).add(NATIVE[plain])
                 return None
+            name = variant(name, by)
             rec = catalogue.get(name)
             if rec is None or not accepts(rec["version"], op, version):
                 rec = catalogue.provider(name, op, version)
             if rec is not None:
-                if rec["name"] in NATIVE:
+                provider = rec["name"].removeprefix(I386)
+                if provider in NATIVE:
+                    if NATIVE[provider]:
+                        native.setdefault(by, set()).add(NATIVE[provider])
                     return None
                 take(rec)
                 return rec["name"]
-        text = " | ".join(f"{n} ({o} {v})" if o else n for n, o, v in choice)
-        raise Unavailable(f"{by} needs {text}, which {title} does not have")
+        for name, _, _ in choice:
+            if name in RENAMED:
+                rec = catalogue.get(variant(RENAMED[name], by)) if RENAMED[name] else None
+                if rec is not None:
+                    take(rec)
+                if rec is not None or RENAMED[name] is None:
+                    return rec and rec["name"]
+        text = " | ".join(f"{n} ({o} {v})" if o else n for n, o, v in choice) or "a package for another kind of computer"
+        problem = Unavailable(f"{by} needs {text}, which {title} does not have")
+        problem.wide = any(name.startswith(I386) for name, _, _ in choice)
+        raise problem
 
     def take(rec):
         name = rec["name"]
@@ -78,21 +118,27 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
         chosen[name], needs[name] = rec, []
         for group in dependencies(rec["predepends"]) + dependencies(rec["depends"]):
             (later if len(group) > 1 else queue).append((name, group))
-        for extra in ALSO.get(name, ()) + (tuple(also) if name == "libc6" else ()):
+        for extra in ALSO.get(name.removeprefix(I386), ()) + (tuple(also) if name == "libc6" else ()):
+            extra = variant(extra, name)
             if catalogue.get(extra) is not None:
                 queue.append((name, [(extra, None, None)]))
 
     for name in dict.fromkeys(wanted):
         if not re.fullmatch(NAME, name):
             raise Unavailable(f"'{name}' is not the name of a package")
-        if name in NATIVE:
-            raise Unavailable(f"Andesite has {name} itself")
+        if name.removeprefix(I386) in NATIVE:
+            raise Unavailable(f"Andesite has {name.removeprefix(I386)} itself")
         rec = catalogue.get(name)
         if rec is None:
             rec = catalogue.provider(name, None, None)
         if rec is None:
             raise Unavailable(f"{title} has no package {name}")
         take(rec)
+        # Some menu entries are in a package of their own, and the program is in the one that needs it
+        base = catalogue.get(re.sub("-(common|data)$", "", rec["name"]))
+        if base is not None and base["name"] != rec["name"] and base["name"] not in NATIVE and catalogue.has_app(rec["name"]):
+            take(base)
+            needs[rec["name"]].append(base["name"])
     while queue or later:
         by, group = queue.pop() if queue else later.pop(0)
         got = pick(group, by)

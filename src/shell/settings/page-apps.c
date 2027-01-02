@@ -4,8 +4,6 @@
 #include <glib/gstdio.h>
 #include <sys/stat.h>
 
-static void reload(GVariant *params, gpointer group);
-
 /* --- Default apps --------------------------------------------------------- */
 
 #define ICON_SIZE 64
@@ -136,6 +134,7 @@ static void install_defaults(AdwPreferencesGroup *group, DefaultsData *data)
         adw_combo_row_set_expression(ADW_COMBO_ROW(row), gtk_cclosure_expression_new(G_TYPE_STRING, NULL, 0, NULL, G_CALLBACK(app_name), NULL, NULL));
         adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(store));
         adw_combo_row_set_selected(ADW_COMBO_ROW(row), data->rows[i].selected);
+        g_object_set_data(G_OBJECT(row), "selected", GUINT_TO_POINTER(data->rows[i].selected));
         if (!g_list_model_get_n_items(G_LIST_MODEL(store))) {
             adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "No installed app can do this");
             gtk_widget_set_sensitive(row, FALSE);
@@ -173,7 +172,7 @@ static void add_defaults(AdwPreferencesPage *page)
     g_task_run_in_thread(task, defaults_thread);
 }
 
-typedef struct { GWeakRef row; GAppInfo *info; const Kind *kind; guint32 mask; } DefaultChange;
+typedef struct { GWeakRef row; GAppInfo *info; const Kind *kind; guint32 mask; guint previous, selected; } DefaultChange;
 
 static void default_change_free(gpointer p)
 {
@@ -221,21 +220,34 @@ static void on_default_changed(GObject *source, GAsyncResult *result, gpointer d
     if (!row)
         return;
     gtk_widget_set_sensitive(row, TRUE);
-    if (!ok && error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        andesite_toast(row, "%s", error->message);
+    if (ok) {
+        g_object_set_data(G_OBJECT(row), "selected", GUINT_TO_POINTER(change->selected));
+    } else {
+        g_object_set_data(G_OBJECT(row), "updating", GINT_TO_POINTER(1));
+        adw_combo_row_set_selected(ADW_COMBO_ROW(row), change->previous);
+        g_object_set_data(G_OBJECT(row), "updating", NULL);
+        if (error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            andesite_toast(row, "%s", error->message);
+    }
     g_object_unref(row);
 }
 
 static void on_default(AdwComboRow *row, GParamSpec *pspec, const Kind *kind)
 {
+    if (g_object_get_data(G_OBJECT(row), "updating"))
+        return;
     GAppInfo *info = adw_combo_row_get_selected_item(row);
     if (!info)
         return;
+    guint selected = adw_combo_row_get_selected(row);
+    guint previous = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "selected"));
     gtk_widget_set_sensitive(GTK_WIDGET(row), FALSE);
     DefaultChange *change = g_new0(DefaultChange, 1);
     g_weak_ref_init(&change->row, G_OBJECT(row));
     change->info = g_object_ref(info);
     change->kind = kind;
+    change->previous = previous;
+    change->selected = selected;
     GArray *masks = g_object_get_data(G_OBJECT(adw_combo_row_get_model(row)), "andesite-type-masks");
     change->mask = g_array_index(masks, guint32, adw_combo_row_get_selected(row));
     GApplication *app = g_application_get_default();
@@ -456,7 +468,119 @@ static void fill(GtkWidget *owner, GVariant *list)
         g_ptr_array_unref(icons);
 }
 
-static void reload(GVariant *params, gpointer group) { load_list(group, "Packages", "ListApps", fill); }
+typedef struct {
+    GtkWidget *page, *group;
+    gboolean mapped, dirty, failed;
+    guint serial;
+    GCancellable *cancel;
+} AppsState;
+
+typedef struct {
+    GWeakRef page;
+    guint serial;
+} AppsLoad;
+
+static void apps_state_free(gpointer data)
+{
+    AppsState *s = data;
+    if (s->cancel)
+        g_cancellable_cancel(s->cancel);
+    g_clear_object(&s->cancel);
+    g_free(s);
+}
+
+static void on_apps_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    AppsLoad *load = data;
+    g_autoptr(GtkWidget) page = g_weak_ref_get(&load->page);
+    guint serial = load->serial;
+    g_weak_ref_clear(&load->page);
+    g_free(load);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
+    if (!page)
+        return;
+    AppsState *s = g_object_get_data(G_OBJECT(page), "apps-state");
+    if (!s || serial != s->serial)
+        return;
+    g_clear_object(&s->cancel);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || !s->mapped) {
+        s->dirty = TRUE;
+        return;
+    }
+    if (reply) {
+        if (s->failed) {
+            s->failed = FALSE;
+            adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(s->group), NULL);
+        }
+        g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
+        fill(s->group, list);
+    } else {
+        g_autofree char *text = andesite_error_text(error);
+        if (text)
+            g_message("%s", text);
+        /* A failed refresh is not an empty list. Keep the existing rows and
+         * their icons; the next map or Packages.Changed will retry once. */
+        s->dirty = TRUE;
+        if (!s->failed) {
+            s->failed = TRUE;
+            const char *message = "Could not load the latest installed apps. Reopen this page to try again.";
+            adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(s->group), message);
+            andesite_say(s->group, message);
+        }
+    }
+}
+
+static void request_apps(AppsState *s)
+{
+    if (!s->mapped) {
+        s->dirty = TRUE;
+        return;
+    }
+    if (s->cancel) {
+        g_cancellable_cancel(s->cancel);
+        g_clear_object(&s->cancel);
+    }
+    s->serial++;
+    s->cancel = g_cancellable_new();
+    s->dirty = FALSE;
+    AppsLoad *load = g_new0(AppsLoad, 1);
+    g_weak_ref_init(&load->page, s->page);
+    load->serial = s->serial;
+    andesite_call("Packages", "ListApps", NULL, NULL, s->cancel, on_apps_loaded, load);
+}
+
+static void on_apps_map(GtkWidget *page, AppsState *s)
+{
+    (void)page;
+    s->mapped = TRUE;
+    if (s->dirty)
+        request_apps(s);
+}
+
+static void on_apps_unmap(GtkWidget *page, AppsState *s)
+{
+    (void)page;
+    s->mapped = FALSE;
+    if (s->cancel) {
+        s->serial++;
+        g_cancellable_cancel(s->cancel);
+        g_clear_object(&s->cancel);
+        s->dirty = TRUE;
+    }
+}
+
+static void on_packages_changed(GVariant *params, gpointer page)
+{
+    (void)params;
+    AppsState *s = g_object_get_data(G_OBJECT(page), "apps-state");
+    if (!s)
+        return;
+    if (s->mapped)
+        request_apps(s);
+    else
+        s->dirty = TRUE;
+}
 
 static void on_software(GtkButton *button, gpointer data) { andesite_launch("org.andesite.Software.desktop", NULL); }
 
@@ -468,7 +592,13 @@ GtkWidget *page_apps_new(void)
     GtkWidget *more = flat_button("Get more apps", NULL, FALSE);
     g_signal_connect(more, "clicked", G_CALLBACK(on_software), NULL);
     adw_preferences_group_set_header_suffix(group, more);
-    andesite_on_signal("Packages", "Changed", group, reload, group);
-    reload(NULL, group);
+    AppsState *s = g_new0(AppsState, 1);
+    s->page = GTK_WIDGET(page);
+    s->group = GTK_WIDGET(group);
+    s->dirty = TRUE;
+    g_object_set_data_full(G_OBJECT(page), "apps-state", s, apps_state_free);
+    g_signal_connect(page, "map", G_CALLBACK(on_apps_map), s);
+    g_signal_connect(page, "unmap", G_CALLBACK(on_apps_unmap), s);
+    andesite_on_signal("Packages", "Changed", page, on_packages_changed, page);
     return GTK_WIDGET(page);
 }

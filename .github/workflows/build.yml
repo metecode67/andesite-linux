@@ -74,10 +74,13 @@ jobs:
       - name: Download the sources
         run: |
           for try in 1 2 3; do
-            if tools/fetch && bash -c '. bootstrap/common.sh; grep -oE "^[^# ]+" bootstrap/sources.list | while read -r f; do fetch "$f"; done'; then
+            if tools/fetch && bash .github/scripts/fetch-bootstrap.sh; then
               exit 0
             fi
-            sleep $((try * 60))
+            # Back off only when another attempt remains.
+            if (( try < 3 )); then
+              sleep $((try * 60))
+            fi
           done
           exit 1
       - uses: actions/upload-artifact@v7

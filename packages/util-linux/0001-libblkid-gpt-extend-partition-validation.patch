@@ -1,0 +1,97 @@
+Backport of upstream util-linux commit 7bb660b6e8cc7381c65f557d348a2f1bedd03200
+("libblkid: gpt: extend partition validation") by Tobias Stoeckmann
+<tobias@stoeckmann.org>, fixing GHSA-j69r-f6qq-4874 in 2.42.4. The final hunk
+is adapted to the 2.42.4 source (comment wording and log format).
+
+Avoid unsigned integer overflows while calculating partition size. This
+can happen either if the start sector is behind the end sector or if
+sector counts cannot be scaled to 512-byte sectors without exceeding
+UINT64_MAX.
+
+While at it, and for easier checks, verify that sector sizes are at least
+512 bytes, which UEFI requires. If a sector size of 0 is specified, a
+division by zero would occur early on.
+
+diff --git a/libblkid/src/partitions/gpt.c b/libblkid/src/partitions/gpt.c
+--- a/libblkid/src/partitions/gpt.c
++++ b/libblkid/src/partitions/gpt.c
+@@ -137,7 +137,8 @@
+ 	uint64_t sz = blkid_probe_get_size(pr);
+ 	unsigned int ssz = blkid_probe_get_sectorsize(pr);
+ 
+-	if (sz < ssz)
++	/* Require at least 512 bytes per sector */
++	if (sz < ssz || ssz < 512)
+ 		return -1;
+ 
+ 	*lba = (sz / ssz) - 1ULL;
+@@ -214,9 +215,10 @@
+ 	uint32_t crc;
+ 	uint64_t lu, fu;
+ 	uint64_t esz;
+-	uint32_t hsz, ssz;
++	uint32_t hsz, ssf, ssz;
+ 
+ 	ssz = blkid_probe_get_sectorsize(pr);
++	ssf = ssz / 512;
+ 
+ 	DBG(LOWPROBE, ul_debug(" checking for GPT header at %"PRIu64, lba));
+ 
+@@ -256,6 +258,13 @@
+ 	fu = le64_to_cpu(h->first_usable_lba);
+ 	lu = le64_to_cpu(h->last_usable_lba);
+ 
++	/* Eventually, sizes in bytes must be processable */
++	if (fu > UINT64_MAX / ssf || lu > UINT64_MAX / ssf) {
++		DBG(LOWPROBE, ul_debug(
++			"GPT->{First,Last}UsableLBA too large"));
++		return NULL;
++	}
++
+ 	/* Check if First and Last usable LBA makes sense */
+ 	if (lu < fu || fu > lastlba || lu > lastlba) {
+ 		DBG(LOWPROBE, ul_debug(
+@@ -371,26 +380,35 @@
+ 	for (i = 0; i < le32_to_cpu(h->num_partition_entries); i++, e++) {
+ 
+ 		blkid_partition par;
+-		uint64_t start = le64_to_cpu(e->starting_lba);
+-		uint64_t size = le64_to_cpu(e->ending_lba) -
+-					le64_to_cpu(e->starting_lba) + 1ULL;
++		uint64_t end, range, size, start;
+ 
+ 		/* 00000000-0000-0000-0000-000000000000 entry */
+ 		if (!guidcmp(e->partition_type_guid, GPT_UNUSED_ENTRY_GUID)) {
+ 			blkid_partlist_increment_partno(ls);
+ 			continue;
+ 		}
+-		/* the partition has to inside usable range */
+-		if (start < fu || start + size - 1 > lu) {
++		/* the partition has to be inside usable range */
++		start = le64_to_cpu(e->starting_lba);
++		end = le64_to_cpu(e->ending_lba);
++		if (start < fu || end > lu) {
++			DBG(LOWPROBE, ul_debug(
++				"GPT entry[%"PRIu32"] overflows usable area - ignore",
++				i));
++			blkid_partlist_increment_partno(ls);
++			continue;
++		}
++		/* the partition must have a valid range */
++		range = end - start;
++		if (end < start || range > UINT64_MAX / ssf - 1ULL) {
+ 			DBG(LOWPROBE, ul_debug(
+-				"GPT entry[%d] overflows usable area - ignore",
++				"GPT entry[%"PRIu32"] has invalid range - ignore",
+ 				i));
+ 			blkid_partlist_increment_partno(ls);
+ 			continue;
+ 		}
+ 
+-		par = blkid_partlist_add_partition(ls, tab,
+-					start * ssf, size * ssf);
++		size = (range + 1ULL) * ssf;
++		par = blkid_partlist_add_partition(ls, tab, start * ssf, size);
+ 		if (!par)
+ 			goto err;
+ 
