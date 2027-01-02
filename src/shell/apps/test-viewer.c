@@ -386,6 +386,83 @@ static void test_rapid_navigation(void)
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static gboolean drop_files(Viewer *v, GFile **files, gsize n)
+{
+  GValue value = G_VALUE_INIT;
+  g_value_init(&value, GDK_TYPE_FILE_LIST);
+  g_value_take_boxed(&value, gdk_file_list_new_from_array(files, n));
+  gboolean handled = on_drop(NULL, &value, 0, 0, v);
+  g_value_unset(&value);
+  return handled;
+}
+
+static void test_multi_file_drop(void)
+{
+  g_autoptr(AdwApplication) app = adw_application_new("org.andesite.TestViewerDrop", G_APPLICATION_NON_UNIQUE);
+  g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+  g_autofree char *dir = g_dir_make_tmp("andesite-viewer-drop-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char *a = g_build_filename(dir, "drop-a.png", NULL);
+  g_autofree char *b = g_build_filename(dir, "drop-b.png", NULL);
+  g_autofree char *c = g_build_filename(dir, "drop-c.png", NULL);
+  g_assert_true(make_png(a, 2, 3));
+  g_assert_true(make_png(b, 4, 5));
+  g_assert_true(make_png(c, 6, 7));
+  g_autoptr(GFile) fa = g_file_new_for_path(a);
+  g_autoptr(GFile) fb = g_file_new_for_path(b);
+  g_autoptr(GFile) fc = g_file_new_for_path(c);
+
+  Viewer *v = viewer_new(GTK_APPLICATION(app));
+  gtk_window_present(GTK_WINDOW(v->window));
+  GFile *dropped[] = { fa, fb, fc };
+  g_assert_true(drop_files(v, dropped, G_N_ELEMENTS(dropped)));
+
+  GList *windows = gtk_application_get_windows(GTK_APPLICATION(app));
+  g_assert_cmpuint(g_list_length(windows), ==, 3);
+  gboolean saw_a = FALSE, saw_b = FALSE, saw_c = FALSE;
+  for (GList *l = windows; l; l = l->next) {
+    GtkWindow *window = l->data;
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(window)));
+    Viewer *view = g_object_get_data(G_OBJECT(window), "viewer");
+    g_assert_nonnull(view);
+    wait_load(view);
+    g_assert_nonnull(view->file);
+    g_assert_nonnull(view->canvas->texture);
+    if (g_file_equal(view->file, fa)) {
+      g_assert_false(saw_a);
+      saw_a = TRUE;
+      g_assert_cmpint(gdk_texture_get_width(view->canvas->texture), ==, 2);
+      g_assert_cmpint(gdk_texture_get_height(view->canvas->texture), ==, 3);
+    } else if (g_file_equal(view->file, fb)) {
+      g_assert_false(saw_b);
+      saw_b = TRUE;
+      g_assert_cmpint(gdk_texture_get_width(view->canvas->texture), ==, 4);
+      g_assert_cmpint(gdk_texture_get_height(view->canvas->texture), ==, 5);
+    } else {
+      g_assert_true(g_file_equal(view->file, fc));
+      g_assert_false(saw_c);
+      saw_c = TRUE;
+      g_assert_cmpint(gdk_texture_get_width(view->canvas->texture), ==, 6);
+      g_assert_cmpint(gdk_texture_get_height(view->canvas->texture), ==, 7);
+    }
+  }
+  g_assert_true(saw_a && saw_b && saw_c);
+  g_assert_true(g_file_equal(v->file, fa));
+
+  for (;;) {
+    GList *open = gtk_application_get_windows(GTK_APPLICATION(app));
+    if (!open)
+      break;
+    gtk_window_destroy(GTK_WINDOW(open->data));
+    while (g_main_context_iteration(NULL, FALSE))
+      ;
+  }
+  g_assert_cmpint(g_unlink(a), ==, 0);
+  g_assert_cmpint(g_unlink(b), ==, 0);
+  g_assert_cmpint(g_unlink(c), ==, 0);
+  g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 /* Two looping frames, each a second long. Use source IDs rather than sleeps
  * so a slow test host cannot change the expected animation timer counts. */
 static void test_animation_visibility(void)
@@ -495,6 +572,7 @@ int main(int argc, char **argv)
   g_test_add_func("/viewer/wheel-before-motion", test_wheel_before_pointer_moves);
   g_test_add_func("/viewer/oversized-header", test_oversized_header);
   g_test_add_func("/viewer/rapid-navigation", test_rapid_navigation);
+  g_test_add_func("/viewer/multi-file-drop", test_multi_file_drop);
   g_test_add_func("/viewer/animation-visibility", test_animation_visibility);
   g_test_add_func("/viewer/display-size", test_display_size);
   g_test_add_func("/viewer/scale", test_scale_for_display);

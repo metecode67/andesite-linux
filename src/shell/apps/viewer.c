@@ -749,6 +749,16 @@ static void open_file(Viewer *v, GFile *f)
   gtk_recent_manager_add_item(gtk_recent_manager_get_default(), uri);
 }
 
+static Viewer *viewer_new(GtkApplication *app);
+
+static Viewer *open_in_new_viewer(GtkApplication *app, GFile *file)
+{
+  Viewer *v = viewer_new(app);
+  open_file(v, file);
+  gtk_window_present(GTK_WINDOW(v->window));
+  return v;
+}
+
 /* --- Actions ------------------------------------------------------------- */
 
 static void middle(Viewer *v, double *x, double *y)
@@ -874,9 +884,18 @@ static void act_trash(GSimpleAction *a, GVariant *p, gpointer data)
 static gboolean on_drop(GtkDropTarget *t, const GValue *value, double x, double y, gpointer data)
 {
   g_autoptr(GSList) files = gdk_file_list_get_files(g_value_get_boxed(value));
-  if (files)
-    open_file(data, files->data);
-  return files != NULL;
+  if (!files)
+    return FALSE;
+  Viewer *v = data;
+  GtkApplication *app = gtk_window_get_application(GTK_WINDOW(v->window));
+  int i = 0;
+  for (GSList *l = files; l && i < 10; l = l->next, i++) {
+    if (i == 0)
+      open_file(v, l->data);
+    else
+      open_in_new_viewer(app, l->data);
+  }
+  return TRUE;
 }
 
 static void on_double(GtkGestureClick *g, int n, double x, double y, gpointer data)
@@ -1004,11 +1023,8 @@ static void on_activate(GApplication *app, gpointer data)
 
 static void on_open(GApplication *app, GFile **files, int n, const char *hint, gpointer data)
 {
-  for (int i = 0; i < MIN(n, 10); i++) {
-    Viewer *v = viewer_new(GTK_APPLICATION(app));
-    open_file(v, files[i]);
-    gtk_window_present(GTK_WINDOW(v->window));
-  }
+  for (int i = 0; i < MIN(n, 10); i++)
+    open_in_new_viewer(GTK_APPLICATION(app), files[i]);
 }
 
 int main(int argc, char **argv)
