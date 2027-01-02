@@ -229,8 +229,8 @@ The graphics card decodes H.264, HEVC, VP9 and the other formats it knows, throu
 VA-API. That leaves the processor free, which decides on a small laptop whether
 a video plays smoothly. Web pages use it (GStreamer's `va` elements), and so does mpv:
 `/etc/mpv/mpv.conf` sets `hwdec=auto-safe`, and your own `~/.config/mpv/mpv.conf`
-overrides it. What the card cannot decode, the processor does, and on NVIDIA's cards
-that is everything.
+overrides it. What the card cannot decode, the processor does, and with most of NVIDIA's
+cards that is everything.
 
 | Graphics card | Package with the driver |
 |---------------|-------------------------|
@@ -239,8 +239,8 @@ that is everything.
 | AMD | `mesa` |
 
 The live system has both Intel drivers, and the installer puts them on a computer
-that has an Intel chip. On a system installed before that was so, or after
-changing the graphics card: `doas quarry install intel-media-driver`.
+with Intel graphics. On a system installed before that was so, or after changing
+the graphics card: `doas quarry install intel-media-driver intel-vaapi-driver`.
 
 ### Checking graphics performance
 
