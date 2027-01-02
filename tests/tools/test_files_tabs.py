@@ -6,6 +6,11 @@ add_tab() makes every changed event run twice and every open-tab create two tabs
 
 The window's AdwToastOverlay is its content rather than an ancestor, so errors
 shown by FilesWindow and main.c must explicitly target w->overlay.
+
+Switching tabs must compare the shared preferences with the ones the window last
+applied. Refreshing a view rebuilds its grid factory, unbinds every visible cell
+and cancels their in-flight thumbnail requests, so an unchanged tab switch must
+not refresh anything.
 """
 import os
 from pathlib import Path
@@ -92,7 +97,9 @@ void files_view_search(FilesView *v, const char *text)
 
 const char *files_view_get_search(FilesView *v) { return v->search; }
 void files_view_focus(FilesView *v) { (void)v; }
-void files_view_refresh_prefs(FilesView *v) { (void)v; }
+
+static int refresh_calls;
+void files_view_refresh_prefs(FilesView *v) { (void)v; refresh_calls++; }
 
 GtkDropTarget *files_drop_target_new(const char *(*dest)(GtkWidget *widget))
 {
@@ -113,8 +120,35 @@ char *files_job_detail(FilesJob *job) { (void)job; return g_strdup(""); }
 double files_job_fraction(FilesJob *job) { (void)job; return -1; }
 void files_job_cancel(FilesJob *job) { (void)job; }
 
-int prefs_int(const char *key, int fallback) { (void)key; return fallback; }
-void prefs_set_int(const char *key, int value) { (void)key; (void)value; }
+static int pref_sort, pref_descending, pref_hidden, pref_list;
+static int pref_size = 1;
+int prefs_int(const char *key, int fallback)
+{
+    if (!strcmp(key, "sort"))
+        return pref_sort;
+    if (!strcmp(key, "descending"))
+        return pref_descending;
+    if (!strcmp(key, "hidden"))
+        return pref_hidden;
+    if (!strcmp(key, "list"))
+        return pref_list;
+    if (!strcmp(key, "size"))
+        return pref_size;
+    return fallback;
+}
+void prefs_set_int(const char *key, int value)
+{
+    if (!strcmp(key, "sort"))
+        pref_sort = value;
+    else if (!strcmp(key, "descending"))
+        pref_descending = value;
+    else if (!strcmp(key, "hidden"))
+        pref_hidden = value;
+    else if (!strcmp(key, "list"))
+        pref_list = value;
+    else if (!strcmp(key, "size"))
+        pref_size = value;
+}
 
 void andesite_watch(const char *iface, gpointer lifetime, AndesiteFunc fn, gpointer data)
 {
@@ -216,6 +250,59 @@ int main(void)
     }
     FilesView *third = FILES_VIEW(adw_tab_page_get_child(adw_tab_view_get_nth_page(tabs, 2)));
     g_assert_cmpstr(files_view_get_location(third), ==, "/tmp/third");
+
+    /* Switching tabs with unchanged preferences must not reapply them. */
+    AdwTabPage *first_page = adw_tab_view_get_page(tabs, GTK_WIDGET(first));
+    AdwTabPage *second_page = adw_tab_view_get_page(tabs, GTK_WIDGET(second));
+    refresh_calls = 0;
+    adw_tab_view_set_selected_page(tabs, second_page);
+    if (refresh_calls != 0) {
+        fprintf(stderr, "tab switch with unchanged preferences refreshed %d views\n", refresh_calls);
+        return 1;
+    }
+    adw_tab_view_set_selected_page(tabs, first_page);
+    if (refresh_calls != 0) {
+        fprintf(stderr, "switching back with unchanged preferences refreshed %d views\n", refresh_calls);
+        return 1;
+    }
+
+    /* A preference changed elsewhere is applied to every tab once, on the
+     * next switch; switching again without a change refreshes nothing. */
+    int *pref_values[] = { &pref_sort, &pref_descending, &pref_hidden, &pref_list, &pref_size };
+    int next_values[] = { 2, 1, 1, 1, 2 };
+    const char *pref_names[] = { "sort", "descending", "hidden", "list", "size" };
+    for (guint i = 0; i < G_N_ELEMENTS(pref_values); i++) {
+        *pref_values[i] = next_values[i];
+        refresh_calls = 0;
+        adw_tab_view_set_selected_page(tabs, second_page);
+        if (refresh_calls != 3) {
+            fprintf(stderr, "changing %s refreshed %d tabs on a switch, expected 3\n",
+                    pref_names[i], refresh_calls);
+            return 1;
+        }
+        refresh_calls = 0;
+        adw_tab_view_set_selected_page(tabs, first_page);
+        if (refresh_calls != 0) {
+            fprintf(stderr, "switching back after applying %s refreshed %d views\n",
+                    pref_names[i], refresh_calls);
+            return 1;
+        }
+    }
+
+    /* A window action refreshes every tab and records the applied prefs, so
+     * the next switch does not refresh them again. */
+    refresh_calls = 0;
+    g_action_group_activate_action(G_ACTION_GROUP(w), "zoom-in", NULL);
+    if (refresh_calls != 3) {
+        fprintf(stderr, "zoom-in refreshed %d tabs, expected 3\n", refresh_calls);
+        return 1;
+    }
+    refresh_calls = 0;
+    adw_tab_view_set_selected_page(tabs, second_page);
+    if (refresh_calls != 0) {
+        fprintf(stderr, "tab switch after zoom-in refreshed %d views\n", refresh_calls);
+        return 1;
+    }
 
     g_object_unref(w);
 

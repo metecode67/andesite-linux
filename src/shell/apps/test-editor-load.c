@@ -1,6 +1,7 @@
 /* Exercise the actual GtkSource read and the editor's post-load scanner
  * without a display. Count real scanner reads and inject cancellation at
  * an exact chunk boundary so the test does not depend on machine speed. */
+#include <errno.h>
 #include <unistd.h>
 #include <gio/gio.h>
 
@@ -8,13 +9,18 @@ typedef struct {
   GCancellable *cancel;
   gsize bytes;
   guint reads;
-  gboolean cancel_on_read;
+  gboolean cancel_on_read, eintr_once, injected_eintr;
 } ReadProbe;
 
 static ReadProbe *probe;
 
 static ssize_t counted_read(int fd, void *buf, size_t len)
 {
+  if (probe && probe->eintr_once && !probe->injected_eintr) {
+    probe->injected_eintr = TRUE;
+    errno = EINTR;
+    return -1;
+  }
   ssize_t n = read(fd, buf, len);
   if (probe && n > 0) {
     probe->bytes += n;
@@ -155,6 +161,41 @@ static void test_scan(void)
     g_main_context_iteration(NULL, TRUE);
   g_assert_true(r.ok);
   g_assert_no_error(r.error);
+
+  /* EINTR from read must be retried, not treated as end of file. */
+  {
+    Result interrupted = { 0 };
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    g_autoptr(GTask) task = g_task_new(NULL, cancel, scan_complete, &interrupted);
+    ReadProbe p = { .cancel = cancel, .eintr_once = TRUE };
+    probe = &p;
+    scan_worker(task, NULL, &l, cancel);
+    probe = NULL;
+    while (!interrupted.done)
+      g_main_context_iteration(NULL, TRUE);
+    g_assert_true(p.injected_eintr);
+    g_assert_true(interrupted.ok);
+    g_assert_no_error(interrupted.error);
+    g_assert_cmpuint(p.bytes, ==, strlen(long_text));
+  }
+
+  /* A missing path and a non-regular file are skipped without an error. */
+  {
+    g_autofree char *missing = g_build_filename(dir, "missing.txt", NULL);
+    const char *skipped[] = { missing, dir };
+    for (guint i = 0; i < G_N_ELEMENTS(skipped); i++) {
+      Loaded skip = { .path = (char *)skipped[i] };
+      Result r_skip = { 0 };
+      g_autoptr(GCancellable) cancel = g_cancellable_new();
+      g_autoptr(GTask) task = g_task_new(NULL, cancel, scan_complete, &r_skip);
+      scan_worker(task, NULL, &skip, cancel);
+      while (!r_skip.done)
+        g_main_context_iteration(NULL, TRUE);
+      g_assert_false(r_skip.ok);
+      g_assert_no_error(r_skip.error);
+    }
+  }
+
   g_assert_cmpint(g_unlink(path), ==, 0);
   g_assert_cmpint(g_rmdir(dir), ==, 0);
 }

@@ -20,6 +20,22 @@ static char *slurp(const char *path, gsize *len)
   return g_file_get_contents(path, &text, len, NULL) ? text : NULL;
 }
 
+/* Names go into labels and tooltips: make invalid bytes printable and keep
+ * control characters from breaking the row. */
+static char *clean_name(const char *text)
+{
+  g_autofree char *valid = g_utf8_validate(text, -1, NULL) ? g_strdup(text) : g_utf8_make_valid(text, -1);
+  GString *out = g_string_new(NULL);
+  for (const char *p = valid; *p;) {
+    gunichar c = g_utf8_get_char(p);
+    g_string_append_unichar(out, g_unichar_isprint(c) ? c : ' ');
+    p = g_utf8_next_char(p);
+  }
+  char *clean = g_string_free(out, FALSE);
+  g_strstrip(clean);
+  return clean;
+}
+
 /* Read a small /proc file into a stack buffer without allocating. */
 static ssize_t read_small(const char *path, char *buf, size_t cap)
 {
@@ -74,8 +90,7 @@ Proc *proc_read(int pid)
   size_t clen = MIN((size_t)(close - open - 1), sizeof comm - 1);
   memcpy(comm, open + 1, clen);
   comm[clen] = 0;
-  gboolean comm_valid = g_utf8_validate(comm, -1, NULL);
-  p->name = comm_valid ? g_strdup(comm) : g_utf8_make_valid(comm, -1);
+  p->name = clean_name(comm);
 
   g_snprintf(path, sizeof path, "/proc/%d/statm", pid);
   char statm[256];
@@ -88,15 +103,33 @@ Proc *proc_read(int pid)
   char cmd[4096];
   ssize_t len = read_small(path, cmd, sizeof cmd);
   if (len > 0) {
-    /* comm is cut after 15 bytes; the first argument has the rest */
-    if (strlen(comm) == 15) {
-      const char *base = strrchr(cmd, '/');
-      base = base ? base + 1 : cmd;
-      if (g_str_has_prefix(base, comm)) {
+    /* comm is cut after 15 bytes; the first argument has the rest. An empty
+     * comm has no useful label either, so use the first argument there too. */
+    size_t arglen = 0;
+    while (arglen < (size_t)len && cmd[arglen])
+      arglen++;
+    const char *base = cmd;
+    for (size_t i = 0; i < arglen; i++)
+      if (cmd[i] == '/')
+        base = cmd + i + 1;
+    size_t baselen = (size_t)(cmd + arglen - base);
+    size_t commlen = strlen(comm);
+    if (baselen && (!*p->name || (commlen == 15 && baselen >= commlen && !strncmp(base, comm, commlen)))) {
+      g_autofree char *part = g_strndup(base, baselen);
+      char *name = clean_name(part);
+      if (*name) {
         g_free(p->name);
-        p->name = g_utf8_make_valid(base, -1);
+        p->name = name;
+      } else {
+        g_free(name);
       }
     }
+  }
+  if (!*p->name) {
+    g_free(p->name);
+    p->name = g_strdup_printf("%d", pid);
+  }
+  if (len > 0) {
     for (ssize_t i = 0; i + 1 < len; i++)
       if (!cmd[i] || cmd[i] == '\n')
         cmd[i] = ' ';

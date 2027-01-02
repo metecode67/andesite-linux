@@ -283,6 +283,13 @@ static void load_thumb(GtkWidget *button, const char *path)
 
 static void add_wallpaper(GtkWidget *flow, const char *path, const char *shown)
 {
+    for (GtkWidget *c = gtk_widget_get_first_child(flow); c; c = gtk_widget_get_next_sibling(c)) {
+        if (!GTK_IS_FLOW_BOX_CHILD(c))
+            continue;
+        GtkWidget *existing = gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(c));
+        if (existing && g_strcmp0(g_object_get_data(G_OBJECT(existing), "path"), path) == 0)
+            return;
+    }
     g_autofree char *base = g_path_get_basename(shown);
     const char *title = *path ? base : "Changes with dark and light";
     GtkWidget *button = andesite_option_new(title), *picture = gtk_picture_new();

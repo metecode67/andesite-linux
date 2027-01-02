@@ -26,6 +26,8 @@ gboolean   andesite_audio_available(AndesiteAudio *self);
 GPtrArray *andesite_audio_list(AndesiteAudio *self, AndesiteAudioKind kind);
 /* The default device of a kind; FALSE when there is none. Do not free the strings. */
 gboolean   andesite_audio_get_default(AndesiteAudio *self, AndesiteAudioKind kind, AndesiteAudioNode *out);
+/* A node name or icon from another program: valid UTF-8, at most max bytes, or NULL if empty. Free with g_free(). */
+char      *andesite_audio_text(const char *text, gsize max);
 void       andesite_audio_set_volume(AndesiteAudio *self, guint id, double volume);
 void       andesite_audio_set_muted(AndesiteAudio *self, guint id, gboolean muted);
 void       andesite_audio_set_default(AndesiteAudio *self, guint id);

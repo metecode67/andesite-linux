@@ -372,6 +372,27 @@ except OSError:
                 self.assertIn(problem, output)
                 self.assertIn("directory", output)
 
+    def test_same_source_with_different_cache_mtime_and_mode_packs_identically(self):
+        digest = self.source("alpha.tar", b"same source bytes\n")
+        self.recipe("alpha", "https://example.invalid/alpha.tar", digest)
+        source = self.sources / "alpha.tar"
+        os.utime(source, ns=(1_000_000_000_123_456_789, 1_000_000_000_123_456_789))
+        source.chmod(0o600)
+        self.run_tool(self.out)
+        part = self.out / "andesite-1.0-sources-1.tar"
+        listing = self.out / "andesite-1.0-sources.txt"
+        first_tar, first_listing = part.read_bytes(), listing.read_bytes()
+
+        os.utime(source, ns=(1_700_000_000_987_654_321, 1_700_000_000_987_654_321))
+        source.chmod(0o755)
+        self.run_tool(self.out)
+        self.assertEqual(part.read_bytes(), first_tar)
+        self.assertEqual(listing.read_bytes(), first_listing)
+        with tarfile.open(part) as tar:
+            member = tar.getmember("sources/alpha.tar")
+            self.assertEqual(member.mtime, int(andesite.distro_conf()["SOURCE_DATE_EPOCH"]))
+            self.assertEqual(member.mode, 0o644)
+
     def test_inaccessible_output_path_is_a_clean_error(self):
         main = runpy.run_path(str(TOP / "tools/mksources"))["main"]
         # Some pathlib versions propagate stat errors from exists() or

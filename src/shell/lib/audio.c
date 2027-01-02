@@ -1,5 +1,6 @@
 #include "audio.h"
 #include <gio/gio.h>
+#include <string.h>
 #ifdef HAVE_WIREPLUMBER
 #include <wp/wp.h>
 #include <pipewire/pipewire.h>
@@ -40,6 +41,37 @@ static void node_free(gpointer data)
     g_free(n->name);
     g_free(n->icon);
     g_free(n);
+}
+
+#define AUDIO_TEXT_MAX 128
+
+/* Property strings come from any program on PipeWire: make them valid UTF-8
+ * and short enough for a label, without cutting a character in the middle. */
+char *andesite_audio_text(const char *text, gsize max)
+{
+    if (!text || !*text || !max)
+        return NULL;
+    gsize cap = strnlen(text, max);
+    if (!cap)
+        return NULL;
+    g_autofree char *part = g_strndup(text, cap);
+    char *valid = g_utf8_make_valid(part, -1);
+    gsize n = strlen(valid);
+    if (n > max) {
+        n = max;
+        while (n > 0 && (((guchar *)valid)[n] & 0xc0) == 0x80)
+            n--;
+        valid[n] = 0;
+    }
+    for (gsize i = 0; i < n; i++)
+        if ((guchar)valid[i] < 0x20 || valid[i] == 0x7f)
+            valid[i] = ' ';
+    g_strstrip(valid);
+    if (!*valid) {
+        g_free(valid);
+        return NULL;
+    }
+    return valid;
 }
 
 #ifndef HAVE_WIREPLUMBER
@@ -334,11 +366,11 @@ GPtrArray *andesite_audio_list(AndesiteAudio *self, AndesiteAudioKind kind)
             g_variant_lookup(state, "mute", "b", &n->muted);
         }
         if (kind == ANDESITE_AUDIO_STREAM) {
-            n->name = g_strdup(property(node, (const char *const[]){ "application.name", "media.name", "node.name", NULL }));
-            n->icon = g_strdup(property(node, (const char *const[]){ "application.icon-name", NULL }));
+            n->name = andesite_audio_text(property(node, (const char *const[]){ "application.name", "media.name", "node.name", NULL }), AUDIO_TEXT_MAX);
+            n->icon = andesite_audio_text(property(node, (const char *const[]){ "application.icon-name", NULL }), AUDIO_TEXT_MAX);
         } else {
             const char *bus = property(node, (const char *const[]){ "device.api", "api.alsa.path", NULL });
-            n->name = g_strdup(property(node, (const char *const[]){ "node.nick", "node.description", "node.name", NULL }));
+            n->name = andesite_audio_text(property(node, (const char *const[]){ "node.nick", "node.description", "node.name", NULL }), AUDIO_TEXT_MAX);
             n->icon = g_strdup(kind == ANDESITE_AUDIO_INPUT ? "audio-input-microphone-symbolic"
                              : bus && strstr(bus, "bluez") ? "audio-headphones-symbolic" : "audio-speakers-symbolic");
             n->is_default = n->id == standard;

@@ -201,6 +201,131 @@ LIST
         self.assertEqual(r.returncode, 1)
         self.assertIn("the service manager is not running", r.stderr)
 
+    def logs_script(self, auth, messages):
+        local = self.root / "service-logs"
+        local.write_text(SERVICE.read_text()
+                         .replace("/etc/dinit.d", str(self.etc))
+                         .replace("/run/dinitctl", str(self.root / "no-dinitctl"))
+                         .replace("/var/log/messages", str(messages))
+                         .replace("/var/log/auth.log", str(auth)))
+        return local
+
+    def run_logs(self, script, *args, unprivileged=False):
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
+        preexec = None
+        if unprivileged and os.geteuid() == 0:
+            import pwd
+            try:
+                user = pwd.getpwnam("nobody")
+                uid, gid = user.pw_uid, user.pw_gid
+            except KeyError:
+                uid, gid = 65534, 65534
+            self.root.chmod(0o755)
+
+            def drop_privileges():
+                os.setgroups([])
+                os.setgid(gid)
+                os.setuid(uid)
+
+            preexec = drop_privileges
+        return subprocess.run(["sh", str(script), "logs", *args], env=env, text=True,
+                              capture_output=True, timeout=5, preexec_fn=preexec)
+
+    def test_logs_show_each_readable_file_independently(self):
+        (self.etc / "watch+usb").write_text(
+            "description = Watch USB\n"
+            "type = process\n"
+            "command = /usr/bin/watch+usb --foreground\n")
+        auth = self.root / "auth.log"
+        messages = self.root / "messages"
+        script = self.logs_script(auth, messages)
+        auth_line = "2026-12-31T00:00:00 host watch+usb[1]: auth message"
+        message_line = "2026-12-31T00:00:00 host watch+usb[2]: system message"
+
+        auth.write_text(auth_line + "\n")
+        r = self.run_logs(script, "watch+usb")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [auth_line])
+
+        auth.unlink()
+        messages.write_text(message_line + "\n")
+        r = self.run_logs(script, "watch+usb")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [message_line])
+
+        auth.write_text(auth_line + "\n")
+        r = self.run_logs(script, "watch+usb")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [auth_line, message_line])
+
+        auth.unlink()
+        messages.unlink()
+        r = self.run_logs(script, "watch+usb")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+        auth.write_text(auth_line + "\n")
+        messages.write_text(message_line + "\n")
+        messages.chmod(0)
+        try:
+            r = self.run_logs(script, "watch+usb", unprivileged=True)
+        finally:
+            messages.chmod(0o644)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [auth_line])
+
+        auth.chmod(0)
+        messages.chmod(0o644)
+        try:
+            r = self.run_logs(script, "watch+usb", unprivileged=True)
+        finally:
+            auth.chmod(0o644)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [message_line])
+
+        auth.unlink()
+        messages.chmod(0)
+        try:
+            r = self.run_logs(script, "watch+usb", unprivileged=True)
+        finally:
+            messages.chmod(0o644)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("only root and the group adm may read the logs", r.stderr)
+
+    def test_logs_follow_uses_each_readable_file(self):
+        (self.etc / "watch+usb").write_text(
+            "description = Watch USB\n"
+            "type = process\n"
+            "command = /usr/bin/watch+usb --foreground\n")
+        auth = self.root / "auth.log"
+        messages = self.root / "messages"
+        script = self.logs_script(auth, messages)
+        args_log = self.root / "tail.args"
+        tail = self.bin / "tail"
+        tail.write_text("#!/bin/sh\n"
+                        f"printf '%s\\n' \"$*\" >'{args_log}'\n"
+                        "printf '2026-12-31T00:00:00 host watch+usb[3]: followed\\n'\n")
+        tail.chmod(0o755)
+        followed = "2026-12-31T00:00:00 host watch+usb[3]: followed"
+
+        auth.write_text("auth\n")
+        r = self.run_logs(script, "-f", "watch+usb")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [followed])
+        self.assertEqual(args_log.read_text().split(), ["-q", "-n", "0", "-F", str(auth)])
+
+        auth.unlink()
+        messages.write_text("messages\n")
+        r = self.run_logs(script, "-f", "watch+usb")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [followed])
+        self.assertEqual(args_log.read_text().split(), ["-q", "-n", "0", "-F", str(messages)])
+
+        auth.write_text("auth\n")
+        r = self.run_logs(script, "-f", "watch+usb")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [followed])
+        self.assertEqual(args_log.read_text().split(), ["-q", "-n", "0", "-F", str(auth), str(messages)])
+
     def test_logs_match_service_and_command_names_literally(self):
         (self.etc / "watch+usb").write_text(
             "description = Watch USB\n"

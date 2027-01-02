@@ -1,11 +1,11 @@
 name=dinit
-version=0.23.0
-release=2
+version=0.23.1
+release=3
 summary="Service manager and init with dependencies and supervision"
 url="https://davmac.org/projects/dinit/"
 license="Apache-2.0"
 sources=("https://github.com/davmac314/dinit/releases/download/v$version/dinit-$version.tar.xz")
-sha256=("b99067eb85f6e69c7e1411b6e0956ea1ae0831598bae5a4361ebef87317c326e")
+sha256=("1484602da65e93796602433dba38f575636c07a203a3bef1865522ee0a2f37bd")
 depends=(musl gcc-libs)
 makedepends=(m4)
 

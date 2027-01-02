@@ -4,6 +4,7 @@
 #define main monitor_main
 #include "monitor.c"
 #undef main
+#include <sys/wait.h>
 
 static GPtrArray *batch;
 static gboolean read_called;
@@ -15,6 +16,12 @@ static GCond slow_cond;
 static gint slow_procs, slow_entered, slow_release;
 static guint procs_calls;
 static GThread *machine_thread, *procs_thread;
+
+/* A single controllable process lookup for send_signal(). */
+static gboolean fixture_present;
+static int fixture_pid;
+static guint64 fixture_start;
+static guint proc_read_calls;
 
 GPtrArray *procs_read(void)
 {
@@ -45,7 +52,16 @@ void proc_free(Proc *p)
   g_free(p);
 }
 
-Proc *proc_read(int pid) { (void)pid; return NULL; }
+Proc *proc_read(int pid)
+{
+  proc_read_calls++;
+  if (!fixture_present || pid != fixture_pid)
+    return NULL;
+  Proc *p = g_new0(Proc, 1);
+  p->pid = pid;
+  p->start = fixture_start;
+  return p;
+}
 void machine_read(Machine *m)
 {
   machine_thread = g_thread_self();
@@ -606,6 +622,120 @@ static void test_process_search(void)
   monitor_free_for_test(m);
 }
 
+static volatile sig_atomic_t caught_signal;
+static void count_process_signal(int sig) { caught_signal = sig; }
+
+static Item *signal_item(int pid, guint64 start)
+{
+  Item *it = g_object_new(TYPE_ITEM, NULL);
+  it->pid = pid;
+  it->start = start;
+  it->name = g_strdup("fixture");
+  return it;
+}
+
+/* End asks the process to terminate only while its start time still matches. */
+static void test_signal_guard(void)
+{
+  struct sigaction sa = { 0 }, old;
+  sa.sa_handler = count_process_signal;
+  sigemptyset(&sa.sa_mask);
+  g_assert_cmpint(sigaction(SIGTERM, &sa, &old), ==, 0);
+  Monitor m = { 0 };
+  fixture_present = TRUE;
+  fixture_pid = getpid();
+  fixture_start = 100;
+  proc_read_calls = 0;
+  caught_signal = 0;
+  g_autoptr(Item) it = signal_item(fixture_pid, 100);
+
+  /* A matching start time sends the requested signal. */
+  send_signal(&m, it, SIGTERM);
+  g_usleep(1000);
+  g_assert_cmpuint(proc_read_calls, ==, 1);
+  g_assert_cmpint(caught_signal, ==, SIGTERM);
+
+  /* Same PID, changed start: the number was recycled; do not signal it. */
+  caught_signal = 0;
+  it->start = 101;
+  send_signal(&m, it, SIGTERM);
+  g_usleep(1000);
+  g_assert_cmpuint(proc_read_calls, ==, 2);
+  g_assert_cmpint(caught_signal, ==, 0);
+
+  /* A process that has gone away is rejected without signalling its old PID. */
+  caught_signal = 0;
+  fixture_present = FALSE;
+  it->start = 100;
+  send_signal(&m, it, SIGTERM);
+  g_usleep(1000);
+  g_assert_cmpuint(proc_read_calls, ==, 3);
+  g_assert_cmpint(caught_signal, ==, 0);
+
+  fixture_present = FALSE;
+  g_assert_cmpint(sigaction(SIGTERM, &old, NULL), ==, 0);
+}
+
+static pid_t sleeper_child(void)
+{
+  pid_t pid = fork();
+  g_assert_cmpint(pid, >=, 0);
+  if (pid == 0) {
+    for (;;)
+      pause();
+  }
+  return pid;
+}
+
+static gboolean wait_child(pid_t pid, int *status, guint timeout_ms)
+{
+  gint64 end = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+  for (;;) {
+    pid_t r = waitpid(pid, status, WNOHANG);
+    if (r == pid)
+      return TRUE;
+    g_assert_cmpint(r, ==, 0);
+    if (g_get_monotonic_time() >= end)
+      return FALSE;
+    g_usleep(1000);
+  }
+}
+
+/* Force uses the same guard before SIGKILL. */
+static void test_force_signal_guard(void)
+{
+  Monitor m = { 0 };
+  fixture_present = TRUE;
+  fixture_start = 200;
+  proc_read_calls = 0;
+  pid_t child = sleeper_child();
+  fixture_pid = child;
+  g_autoptr(Item) it = signal_item(child, 200);
+
+  send_signal(&m, it, SIGKILL);
+  int status = 0;
+  g_assert_cmpuint(proc_read_calls, ==, 1);
+  g_assert_true(wait_child(child, &status, 1000));
+  g_assert_true(WIFSIGNALED(status));
+  g_assert_cmpint(WTERMSIG(status), ==, SIGKILL);
+
+  /* A mismatched start leaves the new owner of the PID alive. */
+  child = sleeper_child();
+  fixture_pid = child;
+  fixture_start = 201;
+  proc_read_calls = 0;
+  it->pid = child;
+  it->start = 200;
+  send_signal(&m, it, SIGKILL);
+  g_assert_cmpuint(proc_read_calls, ==, 1);
+  g_usleep(20000);
+  status = 0;
+  g_assert_cmpint(waitpid(child, &status, WNOHANG), ==, 0);
+  g_assert_cmpint(kill(child, SIGKILL), ==, 0);
+  g_assert_true(wait_child(child, &status, 1000));
+  fixture_present = FALSE;
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
@@ -618,5 +748,7 @@ int main(int argc, char **argv)
   g_test_add_func("/monitor/sampling-off-main-loop", test_sampling_off_main_loop);
   g_test_add_func("/monitor/resume-during-obsolete-sample", test_resume_during_obsolete_sample);
   g_test_add_func("/monitor/process-search", test_process_search);
+  g_test_add_func("/monitor/signal-guard", test_signal_guard);
+  g_test_add_func("/monitor/force-signal-guard", test_force_signal_guard);
   return g_test_run();
 }

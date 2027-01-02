@@ -38,13 +38,16 @@ as a supported device.
 
 ## Optional graphics performance details
 
-- Renderer / EGL driver (hardware or software, if checked):
+- Wayland EGL probe exit status and any `renderer:` lines under
+  `Wayland platform:` (if checked):
 - Display resolution and refresh rate:
 - Video codec and resolution, decoder actually in use, dropped output frames
   and CPU time (if checked):
 
 See the [graphics performance checks](https://github.com/metecode67/andesite-linux/blob/main/docs/desktop.md#checking-graphics-performance).
-A working display or virtual-machine boot is not proof of accelerated graphics.
+These renderer lines describe the probe's own contexts, not the desktop or app.
+If the probe ran but printed no Wayland renderer, say so. A working display or
+virtual-machine boot is not proof of accelerated graphics.
 Leave untested fields blank; do not install extra packages just for a report.
 
 ## Problems (if any)

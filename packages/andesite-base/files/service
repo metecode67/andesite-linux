@@ -118,23 +118,34 @@ do_disable() {
 	return "$failed"
 }
 do_logs() {
-	f=; [ "${1-}" = -f ] && { f=1; shift; }
+	follow=; [ "${1-}" = -f ] && { follow=1; shift; }
+	auth=/var/log/auth.log
 	log=/var/log/messages
-	if [ -e $log ] && [ ! -r $log ]; then die "only root and the group adm may read the logs; try: doas service logs"; fi
 	if [ $# = 0 ]; then
-		if [ $f ]; then exec tail -n 40 -F $log; fi
+		if [ -e $log ] && [ ! -r $log ]; then die "only root and the group adm may read the logs; try: doas service logs"; fi
+		if [ $follow ]; then exec tail -n 40 -F $log; fi
 		[ -t 1 ] && exec ${PAGER:-less} +G $log
 		exec cat $log
 	fi
 	s=$(find_file "$1") || die "no such service: $1"
+	name=$1
 	cmd=$(sed -n 's/^command *[=:] *//p' "$s" | head -n1); cmd=${cmd%% *}; cmd=${cmd##*/}
-	if online && grep -q '^log-type *[=:] *buffer' "$s"; then dinitctl catlog "$1" 2>/dev/null; fi
+	if online && grep -q '^log-type *[=:] *buffer' "$s"; then dinitctl catlog "$name" 2>/dev/null; fi
 	lf=$(sed -n 's/^logfile *[=:] *//p' "$s"); [ -n "$lf" ] && [ -r "$lf" ] && cat "$lf"
-	svc=$(regex_escape "$1")
-	bin=$(regex_escape "${cmd:-$1}")
+	svc=$(regex_escape "$name")
+	bin=$(regex_escape "${cmd:-$name}")
 	pat=" ($svc|$bin)(\\[[0-9]+\\])?: "
-	[ -r $log ] && cat /var/log/auth.log $log 2>/dev/null | grep -aE "$pat"
-	[ $f ] && [ -r $log ] && exec sh -c 'tail -q -n 0 -F /var/log/auth.log "$1" | grep --line-buffered -aE "$2"' sh $log "$pat"
+	set --
+	[ -r "$auth" ] && set -- "$auth"
+	[ -r "$log" ] && set -- "$@" "$log"
+	if [ $# -gt 0 ]; then
+		cat "$@" 2>/dev/null | grep -aE "$pat"
+		if [ $follow ]; then
+			exec sh -c 'pat=$1; shift; tail -q -n 0 -F "$@" | grep --line-buffered -aE "$pat"' sh "$pat" "$@"
+		fi
+	elif [ -e "$auth" ] || [ -e "$log" ]; then
+		die "only root and the group adm may read the logs; try: doas service logs"
+	fi
 	:
 }
 

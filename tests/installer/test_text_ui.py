@@ -40,7 +40,8 @@ class TextDialogs(unittest.TestCase):
 ui_menu -f "Fixture" "Select a generated row" \
     contains "Other exact" prefix "Exact name" exact "Not a prefix" \
     tr "İstanbul Türkçe" cafe "École_Café" underscore "Some_Region" \
-    star "Literal * star" bracket "Literal [ bracket"
+    star "Literal * star" bracket "Literal [ bracket" \
+    a_b "Different label" prefix_label "a_b prefix"
 rc=$?
 printf '\nRESULT:%d:%s\n' "$rc" "$REPLY"
 ui_stop
@@ -53,6 +54,9 @@ exit "$rc"
             ("İST\n".encode(), "tr"),
             ("éCOLE\n".encode(), "cafe"),
             (b"some_region\n", "underscore"),
+            (b"a_b\n", "a_b"),
+            (b"A_B\n", "a_b"),
+            (b"a_b\x1b[B\n", "prefix_label"),
             (b"*\n", "star"),
             (b"[\n", "bracket"),
             (b"zz\x7f\x15exact\n", "exact"),

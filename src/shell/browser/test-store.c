@@ -1,6 +1,7 @@
 /* Each test has its own data, configuration and state directories. */
 #include "store.h"
 #include <glib/gstdio.h>
+#include <sqlite3.h>
 #include <string.h>
 
 static gboolean file_contains(const char *path, const char *needle)
@@ -11,6 +12,14 @@ static gboolean file_contains(const char *path, const char *needle)
         return FALSE;
     for (gsize i = 0; i + n <= len; i++)
         if (!memcmp(data + i, needle, n))
+            return TRUE;
+    return FALSE;
+}
+
+static gboolean has_uri(GPtrArray *entries, const char *uri)
+{
+    for (guint i = 0; i < entries->len; i++)
+        if (g_str_equal(((Entry *)entries->pdata[i])->uri, uri))
             return TRUE;
     return FALSE;
 }
@@ -66,6 +75,16 @@ static void test_async_suggestions(void)
     g_assert_cmpuint(wait.result->len, ==, 2);
     g_ptr_array_unref(wait.result);
 
+    /* Private windows ask for bookmarks only, also through the async API. */
+    wait.result = NULL;
+    wait.cancelled = FALSE;
+    store_suggest_async("example", 7, FALSE, NULL, on_suggest_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_nonnull(wait.result);
+    g_assert_cmpuint(wait.result->len, ==, 1);
+    g_assert_cmpstr(((Entry *)wait.result->pdata[0])->uri, ==, "https://example.org/bookmark");
+    g_ptr_array_unref(wait.result);
+
     g_autoptr(GCancellable) cancel = g_cancellable_new();
     g_cancellable_cancel(cancel);
     wait.result = NULL;
@@ -119,10 +138,21 @@ static void test_async_searches(void)
     g_clear_pointer(&wait.result, g_ptr_array_unref);
 
     wait.which = 0;
+    wait.result = NULL;
     wait.cancelled = FALSE;
     g_autoptr(GCancellable) cancel = g_cancellable_new();
     g_cancellable_cancel(cancel);
     store_history_async("example", 400, cancel, on_search_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_null(wait.result);
+    g_assert_true(wait.cancelled);
+
+    wait.which = 1;
+    wait.result = NULL;
+    wait.cancelled = FALSE;
+    g_autoptr(GCancellable) cancel_bookmarks = g_cancellable_new();
+    g_cancellable_cancel(cancel_bookmarks);
+    store_bookmarks_async("example", cancel_bookmarks, on_search_ready, &wait);
     g_main_loop_run(wait.loop);
     g_assert_null(wait.result);
     g_assert_true(wait.cancelled);
@@ -188,10 +218,40 @@ static void test_async_forgetting(void)
     g_clear_error(&wait.error);
     g_assert_false(store_is_bookmark(marked));
 
+    /* A cancelled bookmark change must leave the bookmark as it was. */
+    wait.op = 2;
+    store_set_bookmark_async(marked, "Saved", TRUE, NULL, on_forget_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_true(wait.ok);
+    g_clear_error(&wait.error);
+    g_assert_true(store_is_bookmark(marked));
+    g_autoptr(GCancellable) cancel_bookmark = g_cancellable_new();
+    g_cancellable_cancel(cancel_bookmark);
+    wait.ok = TRUE;
+    store_set_bookmark_async(marked, NULL, FALSE, cancel_bookmark, on_forget_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_false(wait.ok);
+    g_assert_true(g_error_matches(wait.error, G_IO_ERROR, G_IO_ERROR_CANCELLED));
+    g_clear_error(&wait.error);
+    g_assert_true(store_is_bookmark(marked));
+
     store_visit(uri, "Secret");
+    g_autoptr(GCancellable) cancel_since = g_cancellable_new();
+    g_cancellable_cancel(cancel_since);
+    wait.op = 1;
+    wait.ok = TRUE;
+    store_forget_since_async(0, cancel_since, on_forget_ready, &wait);
+    g_main_loop_run(wait.loop);
+    g_assert_false(wait.ok);
+    g_assert_true(g_error_matches(wait.error, G_IO_ERROR, G_IO_ERROR_CANCELLED));
+    g_clear_error(&wait.error);
+    g_autoptr(GPtrArray) kept = store_history("secret", 10);
+    g_assert_cmpuint(kept->len, ==, 1);
+
     g_autoptr(GCancellable) cancel = g_cancellable_new();
     g_cancellable_cancel(cancel);
     wait.op = 0;
+    wait.ok = TRUE;
     store_forget_async(uri, cancel, on_forget_ready, &wait);
     g_main_loop_run(wait.loop);
     g_assert_false(wait.ok);
@@ -275,6 +335,99 @@ static void test_suggestions(void)
     store_close();
 }
 
+static void test_top_sites(void)
+{
+    store_init();
+    const char *alpha = "https://alpha.example/";
+    const char *beta = "https://beta.example/";
+    const char *once = "https://once.example/";
+    const char *expired = "https://expired.example/";
+    for (int i = 0; i < 3; i++)
+        store_visit(alpha, "Old alpha");
+    for (int i = 0; i < 2; i++)
+        store_visit(beta, "Beta");
+    store_visit(once, "Once");
+    for (int i = 0; i < 4; i++)
+        store_visit(expired, "Expired");
+    GString *long_uri = g_string_new("https://long.example/");
+    while (long_uri->len < 125)
+        g_string_append_c(long_uri, 'x');
+    for (int i = 0; i < 5; i++)
+        store_visit(long_uri->str, "Long");
+    store_title(alpha, "Updated alpha");
+
+    /* Move the heavily visited page beyond the 60-day top-site window. */
+    g_autofree char *dir = g_build_filename(g_get_user_data_dir(), "andesite-browser", NULL);
+    g_autofree char *path = g_build_filename(dir, "history.db", NULL);
+    sqlite3 *db = NULL;
+    g_assert_cmpint(sqlite3_open(path, &db), ==, SQLITE_OK);
+    sqlite3_busy_timeout(db, 2000);
+    g_assert_cmpint(sqlite3_exec(db, "UPDATE history SET last = unixepoch() - 61 * 86400 "
+                                      "WHERE uri = 'https://expired.example/'", NULL, NULL, NULL), ==, SQLITE_OK);
+    sqlite3_close(db);
+
+    g_autoptr(GPtrArray) top = store_top(10);
+    g_assert_cmpuint(top->len, ==, 2);
+    Entry *first = top->pdata[0], *second = top->pdata[1];
+    g_assert_cmpstr(first->uri, ==, alpha);
+    g_assert_cmpstr(first->title, ==, "Updated alpha");
+    g_assert_cmpstr(second->uri, ==, beta);
+    g_assert_false(has_uri(top, once));
+    g_assert_false(has_uri(top, expired));
+    g_assert_false(has_uri(top, long_uri->str));
+
+    g_autoptr(GPtrArray) limited = store_top(1);
+    g_assert_cmpuint(limited->len, ==, 1);
+    g_assert_cmpstr(((Entry *)limited->pdata[0])->uri, ==, alpha);
+    g_string_free(long_uri, TRUE);
+    store_close();
+}
+
+static void test_literal_searches(void)
+{
+    store_init();
+    const char *pct = "https://percent.example/100%25";
+    const char *under = "https://underscore.example/a_b";
+    const char *slash = "https://slash.example/a\\b";
+    const char *plain = "https://plain.example/";
+    const char *marked = "https://marked.example/special";
+    const char *plain_marked = "https://plain.example/bookmark";
+    const char *renamed = "https://renamed.example/page";
+    store_visit(pct, "100% complete");
+    store_visit(under, "a_b title");
+    store_visit(slash, "a\\b title");
+    store_visit(plain, "Plain title");
+    store_visit(renamed, "Old heading");
+    store_title(renamed, "Updated heading");
+    store_set_bookmark(marked, "50%_\\ bookmark", TRUE);
+    store_set_bookmark(plain_marked, "Plain bookmark", TRUE);
+
+    const char *queries[] = { "%", "_", "\\" };
+    const char *history_uris[] = { pct, under, slash };
+    for (guint i = 0; i < G_N_ELEMENTS(queries); i++) {
+        g_autoptr(GPtrArray) history = store_history(queries[i], 20);
+        g_assert_cmpuint(history->len, ==, 1);
+        g_assert_cmpstr(((Entry *)history->pdata[0])->uri, ==, history_uris[i]);
+        g_autoptr(GPtrArray) bookmarks = store_bookmarks(queries[i]);
+        g_assert_cmpuint(bookmarks->len, ==, 1);
+        g_assert_cmpstr(((Entry *)bookmarks->pdata[0])->uri, ==, marked);
+        g_autoptr(GPtrArray) suggestions = store_suggest(queries[i], 20, TRUE);
+        g_assert_cmpuint(suggestions->len, ==, 2);
+        g_assert_true(has_uri(suggestions, history_uris[i]));
+        g_assert_true(has_uri(suggestions, marked));
+    }
+    g_autoptr(GPtrArray) bookmark_only = store_suggest("%", 20, FALSE);
+    g_assert_cmpuint(bookmark_only->len, ==, 1);
+    g_assert_cmpstr(((Entry *)bookmark_only->pdata[0])->uri, ==, marked);
+
+    g_autoptr(GPtrArray) updated = store_history("Updated heading", 20);
+    g_assert_cmpuint(updated->len, ==, 1);
+    g_assert_cmpstr(((Entry *)updated->pdata[0])->title, ==, "Updated heading");
+    g_autoptr(GPtrArray) old = store_history("Old heading", 20);
+    g_assert_cmpuint(old->len, ==, 0);
+    store_close();
+}
+
 static void test_origins(void)
 {
     g_autofree char *a = origin_of("https://[2001:db8::1]:8443/path?q=2");
@@ -319,6 +472,8 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
     g_test_add_func("/browser/restore", test_restore);
+    g_test_add_func("/browser/top-sites", test_top_sites);
+    g_test_add_func("/browser/literal-searches", test_literal_searches);
     g_test_add_func("/browser/suggestions", test_suggestions);
     g_test_add_func("/browser/async-suggestions", test_async_suggestions);
     g_test_add_func("/browser/async-searches", test_async_searches);

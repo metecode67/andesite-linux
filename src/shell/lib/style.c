@@ -1,17 +1,17 @@
 /* One look for every program, following org.andesite.desktop live. */
 #include "private.h"
 
-static const struct { const char *nick, *bg, *on_dark, *on_light; } accents[] = {
-    /* bg: filled controls; on_*: text and icons on dark and light surfaces */
-    { "ember",  "#d9691f", "#f59a55", "#a94a0c" },
-    { "blue",   "#3a78c9", "#83b4ee", "#1f5da8" },
-    { "teal",   "#1f8a91", "#67c4c9", "#0d6a70" },
-    { "green",  "#4a8b3b", "#92ca83", "#33702a" },
-    { "yellow", "#a87a10", "#e6c26a", "#7d5900" },
-    { "red",    "#cf4452", "#f08a93", "#b02a39" },
-    { "pink",   "#c44f8c", "#ee92bd", "#a23270" },
-    { "purple", "#8659bd", "#c0a0e8", "#6d3fa6" },
-    { "slate",  "#62708a", "#a9b4c6", "#4a566c" },
+static const struct { const char *nick, *bg, *on_dark, *on_light, *fg; } accents[] = {
+    /* bg: filled controls; fg: text on bg (WCAG AA >= 4.5:1); on_*: text and icons on dark and light surfaces */
+    { "ember",  "#d9691f", "#f59a55", "#a94a0c", "#000000" },
+    { "blue",   "#3a78c9", "#83b4ee", "#1f5da8", "#000000" },
+    { "teal",   "#1f8a91", "#67c4c9", "#0d6a70", "#000000" },
+    { "green",  "#4a8b3b", "#92ca83", "#33702a", "#000000" },
+    { "yellow", "#a87a10", "#e6c26a", "#7d5900", "#000000" },
+    { "red",    "#cf4452", "#f08a93", "#b02a39", "#ffffff" },
+    { "pink",   "#c44f8c", "#ee92bd", "#a23270", "#000000" },
+    { "purple", "#8659bd", "#c0a0e8", "#6d3fa6", "#ffffff" },
+    { "slate",  "#62708a", "#a9b4c6", "#4a566c", "#ffffff" },
 };
 
 static GtkCssProvider *colors, *dock;
@@ -43,7 +43,7 @@ static void update_colors(void)
     g_autoptr(GString) css = g_string_new(NULL);
 
     define(css, vars, "accent_bg_color", accents[a].bg);
-    define(css, vars, "accent_fg_color", "#ffffff");
+    define(css, vars, "accent_fg_color", accents[a].fg);
     define(css, vars, "accent_color", dark ? accents[a].on_dark : accents[a].on_light);
     static const char *const scheme[][5] = {
         /* name, dark, light; the same with the dock: neutral greys */

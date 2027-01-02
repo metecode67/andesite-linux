@@ -96,6 +96,14 @@ static void expect_selection(Doc *d, int offset, const char *text)
   g_assert_cmpstr(selected, ==, text);
 }
 
+static void expect_text(Doc *d, const char *expected)
+{
+  GtkTextIter start, end;
+  gtk_text_buffer_get_bounds(GTK_TEXT_BUFFER(d->buffer), &start, &end);
+  g_autofree char *text = gtk_text_buffer_get_text(GTK_TEXT_BUFFER(d->buffer), &start, &end, FALSE);
+  g_assert_cmpstr(text, ==, expected);
+}
+
 static gboolean heartbeat(gpointer data)
 {
   *(gboolean *)data = TRUE;
@@ -298,6 +306,58 @@ static void test_stale_generation(void)
   clear_doc_search(&d);
 }
 
+static void test_replace_guards(void)
+{
+  g_autoptr(GtkSourceSearchSettings) settings = gtk_source_search_settings_new();
+  gtk_source_search_settings_set_wrap_around(settings, TRUE);
+  Editor e = { .search_settings = settings };
+  g_autoptr(GtkSourceBuffer) buffer = gtk_source_buffer_new(NULL);
+  Doc d = { .editor = &e, .buffer = buffer };
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(buffer), "one two one", -1);
+  set_search_query(&e, &d, "one");
+  g_assert_true(start_doc_search(&d, FALSE));
+  request_search_action(&d, FIND_FROM_START);
+  wait_actions(&d);
+  expect_selection(&d, 0, "one");
+
+  /* An in-progress load must not replace the old buffer. */
+  d.loading = TRUE;
+  g_assert_cmpuint(replace_matches(&d, "X", FALSE), ==, 0);
+  g_assert_cmpuint(replace_matches(&d, "X", TRUE), ==, 0);
+  expect_text(&d, "one two one");
+  expect_selection(&d, 0, "one");
+  d.loading = FALSE;
+  g_assert_cmpuint(replace_matches(&d, "X", FALSE), ==, 1);
+  wait_actions(&d);
+  expect_text(&d, "X two one");
+  clear_doc_search(&d);
+
+  /* A pending search-entry edit must block stale replacements too. Pass no
+   * doc to keep the selected context so this checks query_pending itself. */
+  Editor pending = { .search_settings = settings };
+  g_autoptr(GtkSourceBuffer) second = gtk_source_buffer_new(NULL);
+  Doc b = { .editor = &pending, .buffer = second };
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(second), "one two one", -1);
+  set_search_query(&pending, &b, "one");
+  g_assert_true(start_doc_search(&b, FALSE));
+  request_search_action(&b, FIND_FROM_START);
+  wait_actions(&b);
+  expect_selection(&b, 0, "one");
+  note_search_entry(&pending, NULL, "two");
+  g_assert_true(pending.query_pending);
+  g_assert_nonnull(b.search);
+  g_assert_cmpuint(replace_matches(&b, "X", FALSE), ==, 0);
+  g_assert_cmpuint(replace_matches(&b, "X", TRUE), ==, 0);
+  expect_text(&b, "one two one");
+  expect_selection(&b, 0, "one");
+  pending.query_pending = FALSE;
+  g_assert_cmpuint(replace_matches(&b, "X", FALSE), ==, 1);
+  wait_actions(&b);
+  expect_text(&b, "X two one");
+  clear_doc_search(&b);
+  gtk_source_search_settings_set_search_text(settings, "");
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
@@ -305,5 +365,6 @@ int main(int argc, char **argv)
   g_test_add_func("/editor/search-scope", test_selected_search);
   g_test_add_func("/editor/deferred-actions", test_deferred_actions);
   g_test_add_func("/editor/stale-generation", test_stale_generation);
+  g_test_add_func("/editor/replace-guards", test_replace_guards);
   return g_test_run();
 }

@@ -136,8 +136,9 @@ generated from them with `gdbus-codegen`.
 | `settings/`    | Settings | lead |
 | `daemon/`      | `andesited` | pkg |
 | `software/`    | Software (store and updates) | pkg |
+| `browser/`     | Web Browser | desktop |
 | `shell/`       | `andesite-shell`, `andesite-session` | desktop |
-| `greeter/`     | `andesite-greeter`, splash | boot |
+| `greeter/`     | `andesite-greeter`, `andesite-sessiond` | boot |
 | `setup/`       | first-start assistant, graphical installer | boot |
 | `files/`       | Files | toolchain |
 | `apps/`        | Text Editor, System Monitor, Image Viewer, Calculator | toolchain |
@@ -165,10 +166,11 @@ for a working Ubuntu setup.
 
 With `xvfb-run`, `xauth` and `dbus-run-session` installed at setup time, Meson
 also runs the tests that need a display: Text Editor, Image Viewer, Calculator,
-Start search and the setup pages. Each gets a temporary home, session bus and
-display. Run one on its own with, for example,
-`meson test -C build/desktop editor --print-errorlogs`. These tests do not
-require root or an Andesite image.
+System Monitor, Settings pages, Files, Browser preferences and open file (with
+WebKitGTK and SQLite), the greeter, Start search and the setup and installer
+pages. Each gets a temporary home, session bus and display. Run one on its own
+with, for example, `meson test -C build/desktop editor --print-errorlogs`.
+These tests do not require root or an Andesite image.
 
 ### Run the uninstalled desktop
 

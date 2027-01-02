@@ -130,6 +130,52 @@ static void check_search_cache(void)
 	g_assert_cmpuint(candidate_folds, ==, before + G_N_ELEMENTS(titles) - 1);
 }
 
+static void check_filtered_select(void)
+{
+	const char *titles[] = { "Alpha", "Bravo", "Charlie", NULL };
+	Flow flow = { 0 };
+	guint before = chosen_count;
+	g_autoptr(GtkWidget) box = g_object_ref_sink(choice_list(&flow, titles, NULL, chosen));
+	GtkWidget *entry = find_widget(box, GTK_TYPE_SEARCH_ENTRY);
+	GtkWidget *view = find_widget(box, GTK_TYPE_LIST_VIEW);
+	g_assert_nonnull(entry);
+	g_assert_nonnull(view);
+	GtkSingleSelection *selection = GTK_SINGLE_SELECTION(gtk_list_view_get_model(GTK_LIST_VIEW(view)));
+	GListModel *model = G_LIST_MODEL(selection);
+
+	/* Filtering hides Alpha; selecting its full index must find it anyway. */
+	gtk_editable_set_text(GTK_EDITABLE(entry), "Bravo");
+	g_signal_emit_by_name(entry, "search-changed");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 1);
+	g_autoptr(GObject) only = g_list_model_get_item(model, 0);
+	g_assert_cmpuint(GPOINTER_TO_UINT(g_object_get_data(only, "index")), ==, 1);
+
+	guint hidden_source = select_later(box, 0);
+	g_assert_cmpuint(gtk_single_selection_get_selected(selection), ==, 0);
+	GObject *selected = gtk_single_selection_get_selected_item(selection);
+	g_assert_nonnull(selected);
+	g_assert_cmpuint(GPOINTER_TO_UINT(g_object_get_data(selected, "index")), ==, 0);
+	g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(entry)), ==, "");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 3);
+	g_assert_cmpuint(chosen_count, ==, before);
+
+	/* A visible match is selected at its filtered position, not its full index. */
+	gtk_editable_set_text(GTK_EDITABLE(entry), "Charlie");
+	g_signal_emit_by_name(entry, "search-changed");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 1);
+	guint visible_source = select_later(box, 2);
+	g_assert_null(pending(hidden_source));
+	g_assert_cmpuint(gtk_single_selection_get_selected(selection), ==, 0);
+	selected = gtk_single_selection_get_selected_item(selection);
+	g_assert_nonnull(selected);
+	g_assert_cmpuint(GPOINTER_TO_UINT(g_object_get_data(selected, "index")), ==, 2);
+	g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(entry)), ==, "Charlie");
+	g_assert_cmpuint(chosen_count, ==, before);
+
+	g_clear_object(&box);
+	g_assert_null(pending(visible_source));
+}
+
 static void iterate(void)
 {
 	g_main_context_iteration(NULL, FALSE);
@@ -140,6 +186,7 @@ int main(void)
 {
 	adw_init();
 	check_search_cache();
+	check_filtered_select();
 	const char *titles[101] = {0};
 	char labels[100][16];
 	for (guint i = 0; i < 100; i++) {

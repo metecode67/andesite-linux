@@ -15,6 +15,24 @@ import andesite as a  # noqa: E402
 
 @unittest.skipUnless(shutil.which("cc") and shutil.which("zstd"), "needs a host C compiler and zstd")
 class Soname(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory(prefix="andesite-soname-fixtures.")
+        cls.addClassCleanup(tmp.cleanup)
+        fixtures = Path(tmp.name)
+        # Real ELF binaries, with no incidental libc dependency. Driver
+        # phases need a native build seed, so stage these host-compiled files
+        # directly and run the production finish/scan/pack/index sequence.
+        cls.fixture_lib = fixtures / "libdemo.so.1"
+        cls.fixture_app = fixtures / "app"
+        source = fixtures / "demo.c"
+        source.write_text("int demo(void) { return 42; }\n")
+        subprocess.run(["cc", "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libdemo.so.1",
+                        "-o", cls.fixture_lib, source], check=True)
+        source.write_text("extern int demo(void); int app(void) { return demo(); }\n")
+        subprocess.run(["cc", "-shared", "-fPIC", "-nostdlib", "-Wl,--no-as-needed",
+                        "-o", cls.fixture_app, source, "-L" + str(fixtures), "-l:libdemo.so.1"], check=True)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -29,18 +47,10 @@ class Soname(unittest.TestCase):
             self.addCleanup(patch.stop)
         a.make_dirs()
 
-        # Real ELF binaries, with no incidental libc dependency. Driver
-        # phases need a native build seed, so stage these host-compiled files
-        # directly and run the production finish/scan/pack/index sequence.
         self.lib = self.base / "libdemo.so.1"
         self.app = self.base / "app"
-        source = self.base / "demo.c"
-        source.write_text("int demo(void) { return 42; }\n")
-        subprocess.run(["cc", "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libdemo.so.1",
-                        "-o", self.lib, source], check=True)
-        source.write_text("extern int demo(void); int app(void) { return demo(); }\n")
-        subprocess.run(["cc", "-shared", "-fPIC", "-nostdlib", "-Wl,--no-as-needed",
-                        "-o", self.app, source, "-L" + str(self.base), "-l:libdemo.so.1"], check=True)
+        shutil.copyfile(self.fixture_lib, self.lib)
+        shutil.copyfile(self.fixture_app, self.app)
 
         self.marker = self.base / "marker"
         self.marker.write_text("not a library\n")
