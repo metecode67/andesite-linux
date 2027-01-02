@@ -1,6 +1,6 @@
 name=andesite-shell
 version=$DISTRO_VERSION
-release=119
+release=176
 summary="The Andesite desktop: shell, Settings, Files, Software and other apps"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
