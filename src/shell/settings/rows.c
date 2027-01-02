@@ -349,34 +349,80 @@ void group_clear(AdwPreferencesGroup *group)
         g_ptr_array_set_size(rows, 0);
 }
 
-typedef struct { GtkWidget *owner; FillFunc fill; } Load;
+typedef struct {
+    guint serial;
+    GCancellable *cancel;
+} ListLoad;
+
+typedef struct {
+    GWeakRef owner;
+    FillFunc fill;
+    guint serial;
+    GCancellable *cancel;
+} Load;
+
+static void list_load_free(gpointer data)
+{
+    ListLoad *state = data;
+    if (state->cancel) {
+        g_cancellable_cancel(state->cancel);
+        g_clear_object(&state->cancel);
+    }
+    g_free(state);
+}
 
 static void on_list(GObject *source, GAsyncResult *result, gpointer data)
 {
-    g_autofree Load *load = data;
-    g_autoptr(GtkWidget) owner = load->owner;
+    (void)source;
+    Load *load = data;
+    g_autoptr(GtkWidget) owner = g_weak_ref_get(&load->owner);
+    guint serial = load->serial;
+    FillFunc fill = load->fill;
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
-    if (!gtk_widget_get_root(owner) && G_OBJECT(owner)->ref_count == 1)
-        return; /* the page is gone */
+    g_weak_ref_clear(&load->owner);
+    g_clear_object(&load->cancel);
+    g_free(load);
+    if (!owner)
+        return;
+    ListLoad *state = g_object_get_data(G_OBJECT(owner), "list-load");
+    if (!state || serial != state->serial)
+        return; /* a newer request superseded this one */
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
+    if (!gtk_widget_get_root(owner))
+        return; /* the owner is closed, even if another reference keeps it alive */
     if (reply) {
         g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
-        load->fill(owner, list);
+        fill(owner, list);
     } else {
         g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_array(G_VARIANT_TYPE_VARDICT, NULL, 0));
         g_autofree char *text = andesite_error_text(error);
         if (text)
             g_message("%s", text);
-        load->fill(owner, none);
+        fill(owner, none);
     }
 }
 
 void load_list(GtkWidget *owner, const char *iface, const char *method, FillFunc fill)
 {
+    ListLoad *state = g_object_get_data(G_OBJECT(owner), "list-load");
+    if (!state) {
+        state = g_new0(ListLoad, 1);
+        g_object_set_data_full(G_OBJECT(owner), "list-load", state, list_load_free);
+    }
+    state->serial++;
+    if (state->cancel) {
+        g_cancellable_cancel(state->cancel);
+        g_clear_object(&state->cancel);
+    }
+    state->cancel = g_cancellable_new();
     Load *load = g_new0(Load, 1);
-    load->owner = g_object_ref(owner);
+    g_weak_ref_init(&load->owner, G_OBJECT(owner));
     load->fill = fill;
-    andesite_call(iface, method, NULL, NULL, NULL, on_list, load);
+    load->serial = state->serial;
+    load->cancel = g_object_ref(state->cancel);
+    andesite_call(iface, method, NULL, NULL, state->cancel, on_list, load);
 }
 
 char *format_size(guint64 bytes) { return g_format_size_full(bytes, G_FORMAT_SIZE_IEC_UNITS); }

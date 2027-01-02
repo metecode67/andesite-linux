@@ -123,7 +123,6 @@ void store_init(void)
         return;
     }
     sqlite3_busy_timeout(db, 2000);
-    run(query("DELETE FROM history WHERE last < unixepoch() - 366*86400"));
 }
 
 void store_close(void)
@@ -357,7 +356,7 @@ void store_forget_since(gint64 since)
     checkpoint();
 }
 
-typedef enum { WRITE_FORGET, WRITE_FORGET_SINCE, WRITE_BOOKMARK } WriteKind;
+typedef enum { WRITE_FORGET, WRITE_FORGET_SINCE, WRITE_BOOKMARK, WRITE_PRUNE } WriteKind;
 typedef struct {
     char *path, *uri, *title;
     gint64 since;
@@ -397,28 +396,47 @@ static void write_thread(GTask *task, gpointer source, gpointer data, GCancellab
     }
     static GMutex write_lock; /* serialize Library writes */
     g_mutex_lock(&write_lock);
-    sqlite3_stmt *s = NULL;
-    const char *sql = j->kind == WRITE_FORGET ? "DELETE FROM history WHERE uri = ?1"
-                    : j->kind == WRITE_FORGET_SINCE ? "DELETE FROM history WHERE last >= ?1"
-                    : j->on ? "INSERT OR REPLACE INTO bookmarks VALUES(?1, ?2, unixepoch())"
-                    : "DELETE FROM bookmarks WHERE uri = ?1";
-    gboolean ok = sqlite3_prepare_v2(conn, sql, -1, &s, NULL) == SQLITE_OK;
-    if (ok) {
-        if (j->kind == WRITE_FORGET)
-            text(s, 1, j->uri);
-        else if (j->kind == WRITE_FORGET_SINCE)
-            sqlite3_bind_int64(s, 1, j->since);
-        else {
-            text(s, 1, j->uri);
-            if (j->on)
-                text(s, 2, j->title && *j->title ? j->title : j->uri);
+    gboolean ok = TRUE;
+    if (j->kind == WRITE_PRUNE) {
+        /* Long history must not hold the write lock for the whole delete: remove
+         * a bounded batch per transaction so visits and other writes can run. */
+        for (;;) {
+            sqlite3_stmt *s = NULL;
+            if (sqlite3_prepare_v2(conn, "DELETE FROM history WHERE rowid IN (SELECT rowid FROM history "
+                                         "WHERE last < unixepoch() - 366*86400 LIMIT 20000)", -1, &s, NULL) != SQLITE_OK) {
+                ok = FALSE;
+                break;
+            }
+            ok = sqlite3_step(s) == SQLITE_DONE;
+            int changes = sqlite3_changes(conn);
+            sqlite3_finalize(s);
+            if (!ok || changes < 20000)
+                break;
         }
-        ok = sqlite3_step(s) == SQLITE_DONE;
+    } else {
+        sqlite3_stmt *s = NULL;
+        const char *sql = j->kind == WRITE_FORGET ? "DELETE FROM history WHERE uri = ?1"
+                        : j->kind == WRITE_FORGET_SINCE ? "DELETE FROM history WHERE last >= ?1"
+                        : j->on ? "INSERT OR REPLACE INTO bookmarks VALUES(?1, ?2, unixepoch())"
+                        : "DELETE FROM bookmarks WHERE uri = ?1";
+        ok = sqlite3_prepare_v2(conn, sql, -1, &s, NULL) == SQLITE_OK;
+        if (ok) {
+            if (j->kind == WRITE_FORGET)
+                text(s, 1, j->uri);
+            else if (j->kind == WRITE_FORGET_SINCE)
+                sqlite3_bind_int64(s, 1, j->since);
+            else {
+                text(s, 1, j->uri);
+                if (j->on)
+                    text(s, 2, j->title && *j->title ? j->title : j->uri);
+            }
+            ok = sqlite3_step(s) == SQLITE_DONE;
+        }
+        sqlite3_finalize(s);
     }
     if (ok && j->kind != WRITE_BOOKMARK)
         sqlite3_exec(conn, "PRAGMA wal_checkpoint(TRUNCATE)", NULL, NULL, NULL);
     g_autofree char *failure = ok ? NULL : g_strdup(sqlite3_errmsg(conn));
-    sqlite3_finalize(s);
     g_mutex_unlock(&write_lock);
     sqlite3_close(conn);
     if (!ok) {
@@ -443,6 +461,18 @@ static void start_write(WriteKind kind, const char *uri, const char *title, gboo
     g_task_set_task_data(task, j, (GDestroyNotify)write_job_free);
     g_task_run_in_thread(task, write_thread);
     g_object_unref(task);
+}
+
+static void prune_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GError) error = NULL;
+    if (!g_task_propagate_boolean(G_TASK(result), &error) && error)
+        g_warning("history: %s", error->message);
+}
+
+void store_prune_async(void)
+{
+    start_write(WRITE_PRUNE, NULL, NULL, FALSE, 0, NULL, prune_done, NULL);
 }
 
 void store_forget_async(const char *uri, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer data)

@@ -774,7 +774,8 @@ static gboolean menu_has_language(GMenuModel *model, const char *id)
 {
   for (int i = 0; i < g_menu_model_get_n_items(model); i++) {
     g_autoptr(GMenuModel) sub = g_menu_model_get_item_link(model, i, G_MENU_LINK_SUBMENU);
-    if (sub && menu_has_language(sub, id))
+    g_autoptr(GMenuModel) section = g_menu_model_get_item_link(model, i, G_MENU_LINK_SECTION);
+    if ((sub && menu_has_language(sub, id)) || (section && menu_has_language(section, id)))
       return TRUE;
     g_autoptr(GVariant) action = g_menu_model_get_item_attribute_value(model, i, G_MENU_ATTRIBUTE_ACTION, G_VARIANT_TYPE_STRING);
     g_autoptr(GVariant) target = g_menu_model_get_item_attribute_value(model, i, G_MENU_ATTRIBUTE_TARGET, G_VARIANT_TYPE_STRING);
@@ -831,7 +832,69 @@ static void test_lazy_language_menu(void)
   g_assert_true(gtk_menu_button_get_active(button));
   g_assert_true(gtk_widget_get_visible(GTK_WIDGET(popover)));
   g_assert_true(menu_has_language(model, ""));
-  g_assert_true(menu_has_language(model, "c"));
+  g_assert_false(menu_has_language(model, "c"));
+  gtk_menu_button_popdown(button); /* dismiss without entering any category */
+  gtk_menu_button_popup(button);
+  g_assert_true(gtk_menu_button_get_menu_model(button) == model);
+  g_assert_false(menu_has_language(model, "c"));
+  GtkSourceLanguageManager *lm = gtk_source_language_manager_get_default();
+  const char *c_section = gtk_source_language_get_section(gtk_source_language_manager_get_language(lm, "c"));
+  for (int i = 0; i < g_menu_model_get_n_items(model); i++) {
+    g_autoptr(GMenuModel) page = g_menu_model_get_item_link(model, i, G_MENU_LINK_SUBMENU);
+    if (page)
+      g_assert_cmpint(g_menu_model_get_n_items(page), ==, 0);
+  }
+  /* Navigate the real stack. Only this category's rows become GTK items;
+   * switching back and entering it again must not append a second copy. */
+  for (int visit = 0; visit < 2; visit++) {
+    g_object_set(popover, "visible-submenu", c_section, NULL);
+    g_assert_true(menu_has_language(model, "c"));
+    for (int i = 0; i < g_menu_model_get_n_items(model); i++) {
+      g_autoptr(GMenuModel) page = g_menu_model_get_item_link(model, i, G_MENU_LINK_SUBMENU);
+      if (!page)
+        continue;
+      g_autofree char *label = NULL;
+      g_assert_true(g_menu_model_get_item_attribute(model, i, G_MENU_ATTRIBUTE_LABEL, "s", &label));
+      g_assert_cmpint(g_menu_model_get_n_items(page), ==, g_str_equal(label, c_section) ? 1 : 0);
+    }
+    g_object_set(popover, "visible-submenu", "main", NULL);
+  }
+
+  /* Every installed, visible language remains in the same category/order
+   * with exactly the language action and ID used for document highlighting. */
+  const char *const *ids = gtk_source_language_manager_get_language_ids(lm);
+  int found = 0, expected = 0;
+  for (int i = 0; ids[i]; i++)
+    if (!gtk_source_language_get_hidden(gtk_source_language_manager_get_language(lm, ids[i])))
+      expected++;
+  for (int i = 0; i < g_menu_model_get_n_items(model); i++) {
+    g_autoptr(GMenuModel) page = g_menu_model_get_item_link(model, i, G_MENU_LINK_SUBMENU);
+    if (!page)
+      continue;
+    g_autofree char *name = NULL;
+    g_assert_true(g_menu_model_get_item_attribute(model, i, G_MENU_ATTRIBUTE_LABEL, "s", &name));
+    g_object_set(popover, "visible-submenu", name, NULL);
+    g_autoptr(GMenuModel) rows = g_menu_model_get_item_link(page, 0, G_MENU_LINK_SECTION);
+    g_assert_nonnull(rows);
+    int j = 0;
+    for (int k = 0; ids[k]; k++) {
+      GtkSourceLanguage *l = gtk_source_language_manager_get_language(lm, ids[k]);
+      if (gtk_source_language_get_hidden(l) || !g_str_equal(gtk_source_language_get_section(l), name))
+        continue;
+      g_autofree char *label = NULL, *action = NULL, *target = NULL;
+      g_assert_true(g_menu_model_get_item_attribute(rows, j, G_MENU_ATTRIBUTE_LABEL, "s", &label));
+      g_assert_true(g_menu_model_get_item_attribute(rows, j, G_MENU_ATTRIBUTE_ACTION, "s", &action));
+      g_assert_true(g_menu_model_get_item_attribute(rows, j, G_MENU_ATTRIBUTE_TARGET, "s", &target));
+      g_assert_cmpstr(label, ==, gtk_source_language_get_name(l));
+      g_assert_cmpstr(action, ==, "win.language");
+      g_assert_cmpstr(target, ==, ids[k]);
+      j++;
+    }
+    g_assert_cmpint(j, ==, g_menu_model_get_n_items(rows));
+    found += j;
+    g_object_set(popover, "visible-submenu", "main", NULL);
+  }
+  g_assert_cmpint(found, ==, expected);
 
   gtk_menu_button_popdown(button);
   gtk_menu_button_popup(button);

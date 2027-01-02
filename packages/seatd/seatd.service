@@ -4,5 +4,5 @@ command = /usr/bin/seatd -g seat -n 3
 depends-on: sysinit
 log-type = buffer
 restart = on-failure
-smooth-recovery = no
+smooth-recovery = yes
 ready-notification = pipefd:3
