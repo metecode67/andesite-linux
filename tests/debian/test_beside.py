@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""F2: a menu package must bring the program that its menu entry starts."""
+import unittest
+
+from test_debian import resolve
+
+
+class Catalogue:
+    """Only metadata is needed to test the dependency chooser."""
+
+    def __init__(self):
+        self.records = {}
+
+    def add(self, name, depends="", shared=False, version="1"):
+        self.records[name] = dict(name=name, version=version, predepends="", depends=depends,
+                                  shared=shared)
+
+    def get(self, name):
+        return self.records.get(name)
+
+    def provider(self, name, op, version):
+        return None
+
+    def has_app(self, name):
+        return name == "doublecmd-common" or name.startswith("lazarus-ide-")
+
+
+class Beside(unittest.TestCase):
+    def commander(self):
+        c = Catalogue()
+        # Debian 13 and Ubuntu 26.04: common owns doublecmd.desktop and the
+        # command symlink. Common only recommends one backend; the mutually
+        # exclusive backends depend on the matching common version.
+        c.add("doublecmd-common", shared=True, version="1.1.22-1")
+        for backend in ("doublecmd-gtk", "doublecmd-qt"):
+            c.add(backend, depends="doublecmd-common (= 1.1.22-1)", version="1.1.22-1")
+        return c
+
+    def lazarus(self, release="4.0", prefix=""):
+        c = Catalogue()
+        common = prefix + "lazarus-ide-" + release
+        c.add(common, version=release + "+dfsg-3")
+        for widgetset in ("gtk2", "qt5"):
+            c.add(f"{prefix}lazarus-ide-{widgetset}-{release}", depends=f"lazarus-ide-{release}",
+                  version=release + "+dfsg-3+b1")
+        return c
+
+    def test_doublecmd_menu_brings_one_backend(self):
+        c = self.commander()
+        chosen, needs, _ = resolve.resolve(c, ["doublecmd-common"])
+        self.assertEqual(set(chosen), {"doublecmd-common", "doublecmd-gtk"})
+        self.assertEqual(needs["doublecmd-common"], ["doublecmd-gtk"])
+        self.assertEqual(needs["doublecmd-gtk"], ["doublecmd-common"])
+
+    def test_doublecmd_respects_chosen_qt_backend(self):
+        c = self.commander()
+        # Directly chosen and indirectly chosen (late declared alternatives).
+        c.add("tool", depends="doublecmd-qt | doublecmd-gtk")
+        for wanted in (["doublecmd-qt"], ["doublecmd-common", "doublecmd-qt"],
+                       ["doublecmd-common", "tool"]):
+            with self.subTest(wanted=wanted):
+                chosen, needs, _ = resolve.resolve(c, wanted)
+                self.assertIn("doublecmd-qt", chosen)
+                self.assertNotIn("doublecmd-gtk", chosen)
+                self.assertEqual(needs["doublecmd-common"], ["doublecmd-qt"])
+
+    def test_doublecmd_matching_common_version(self):
+        c = self.commander()
+        # GTK in the index is from a newer source version and cannot use this
+        # common package. Choose Qt even though GTK is nominally preferred.
+        c.add("doublecmd-gtk", depends="doublecmd-common (= 2)", version="2")
+        chosen, needs, _ = resolve.resolve(c, ["doublecmd-common"])
+        self.assertEqual(set(chosen), {"doublecmd-common", "doublecmd-qt"})
+        self.assertEqual(needs["doublecmd-common"], ["doublecmd-qt"])
+        del c.records["doublecmd-qt"]
+        with self.assertRaisesRegex(resolve.Unavailable, "doublecmd-common needs a matching backend"):
+            resolve.resolve(c, ["doublecmd-common"])
+
+    def test_doublecmd_shared_menu_and_i386(self):
+        c = self.commander()
+        c.add("i386-doublecmd-qt", depends="doublecmd-common (= 1.1.22-1)")
+        chosen, needs, _ = resolve.resolve(c, ["i386-doublecmd-qt"])
+        self.assertEqual(set(chosen), {"i386-doublecmd-qt", "doublecmd-common"})
+        self.assertEqual(needs["doublecmd-common"], ["i386-doublecmd-qt"])
+        # An otherwise available 32-bit backend isn't brought in for an
+        # ordinary menu request when no 32-bit backend was selected.
+        chosen, _, _ = resolve.resolve(c, ["doublecmd-common"])
+        self.assertEqual(set(chosen), {"doublecmd-common", "doublecmd-gtk"})
+
+    def test_lazarus_versioned_menu(self):
+        # The common package has the desktop entry and startlazarus. The
+        # backend package owns the actual IDE and its alternatives link.
+        for version in ("4.0", "4.4"):
+            c = self.lazarus(version)
+            common = "lazarus-ide-" + version
+            gtk = "lazarus-ide-gtk2-" + version
+            chosen, needs, _ = resolve.resolve(c, [common])
+            self.assertEqual(set(chosen), {common, gtk})
+            self.assertEqual(needs[common], [gtk])
+
+    def test_lazarus_preserves_existing_or_alternative_qt(self):
+        c = self.lazarus()
+        c.add("lazarus-ide", depends="lazarus-ide-qt5-4.0 | lazarus-ide-gtk2-4.0")
+        for wanted in (["lazarus-ide-qt5-4.0"], ["lazarus-ide-4.0", "lazarus-ide"]):
+            chosen, needs, _ = resolve.resolve(c, wanted)
+            self.assertIn("lazarus-ide-qt5-4.0", chosen)
+            self.assertNotIn("lazarus-ide-gtk2-4.0", chosen)
+            self.assertEqual(needs["lazarus-ide-4.0"], ["lazarus-ide-qt5-4.0"])
+
+    def test_lazarus_i386_and_no_backend(self):
+        c = self.lazarus("4.4", "i386-")
+        common, gtk = "i386-lazarus-ide-4.4", "i386-lazarus-ide-gtk2-4.4"
+        chosen, needs, _ = resolve.resolve(c, [common])
+        self.assertEqual(set(chosen), {common, gtk})
+        self.assertEqual(needs[common], [gtk])
+        del c.records[gtk]
+        del c.records["i386-lazarus-ide-qt5-4.4"]
+        with self.assertRaisesRegex(resolve.Unavailable, "i386-lazarus-ide-4.4 needs a matching backend"):
+            resolve.resolve(c, [common])
+
+    def test_konsole_part_is_already_required(self):
+        c = Catalogue()
+        # Trixie yakuake already names konsole-kpart in its hard dependencies.
+        # Do not infer a need for the standalone Konsole terminal or its
+        # session service from a crash with no plugin-loading trace.
+        c.add("yakuake", depends="konsole-kpart (>= 24.08~)")
+        c.add("konsole-kpart", version="4:25.04.2-1")
+        c.add("konsole")
+        c.add("kglobalacceld")
+        chosen, needs, _ = resolve.resolve(c, ["yakuake"])
+        self.assertEqual(set(chosen), {"yakuake", "konsole-kpart"})
+        self.assertEqual(needs["yakuake"], ["konsole-kpart"])
+
+    def test_unrelated_package_never_gets_backends(self):
+        c = self.commander()
+        c.add("unrelated")
+        self.assertEqual(set(resolve.resolve(c, ["unrelated"])[0]), {"unrelated"})
+
+
+if __name__ == "__main__":
+    unittest.main()
