@@ -1,0 +1,25 @@
+# Temporary. Only on the branch claude/graphics-trial-3.
+name: Trial graphics 3
+concurrency: { group: trial-graphics-3, cancel-in-progress: true }
+on:
+  push:
+    branches: [claude/graphics-trial-3]
+permissions:
+  contents: read
+env:
+  ANDESITE_UNSIGNED: 1
+jobs:
+  drivers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+      - uses: actions/cache/restore@v6
+        with: { path: build/repo, key: repo-none, restore-keys: repo- }
+      - run: |
+          for p in libva intel-vaapi-driver; do
+            tools/fetch $p; sudo --preserve-env=ANDESITE_UNSIGNED tools/mkpkg $p || { echo "FAILED $p"; tail -60 build/logs/$p.log; exit 1; }; echo "BUILT $p"
+          done
+          sudo mkdir /srv/t; sudo build/host/bin/quarry --root /srv/t --repo "$PWD/build/repo" --allow-unsigned --no-sync --yes install libva coreutils build/repo/intel-vaapi-driver-2*.qpk 2>&1 | tail -2 || true
+          tar --zstd -tf build/repo/intel-vaapi-driver-2*.qpk 2>/dev/null | head; grep -a -c iHD /srv/t/usr/lib/libva-drm.so.2 || true
