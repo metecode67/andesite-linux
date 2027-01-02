@@ -1,4 +1,4 @@
-"""The grub-mkconfig helpers run awk, so grub's runtime closure needs an awk provider."""
+"""Grub's installed helpers run awk, losetup and efibootmgr, so its runtime closure needs them."""
 from pathlib import Path
 import sys
 import unittest
@@ -6,6 +6,14 @@ import unittest
 TOP = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOP / "tools" / "lib"))
 import andesite  # noqa: E402
+
+# /etc/grub.d/10_linux calls awk and losetup; grub-install for UEFI calls
+# efibootmgr when it updates NVRAM. util-linux-libs is library-only.
+COMMAND_PACKAGES = {
+    "awk": "gawk",
+    "losetup": "util-linux",
+    "efibootmgr": "efibootmgr",
+}
 
 
 def load_recipes():
@@ -63,9 +71,12 @@ class GrubDependencies(unittest.TestCase):
         cls.known, cls.recipes = load_recipes()
         cls.closure = dependency_closure("grub", cls.known, cls.recipes)
 
-    def test_awk_is_in_dependency_closure(self):
+    def test_runtime_commands_are_in_dependency_closure(self):
         self.assertEqual(self.known.find("awk"), "gawk")
-        self.assertIn("gawk", self.closure)
+        for command, package in sorted(COMMAND_PACKAGES.items()):
+            with self.subTest(command=command, package=package):
+                self.assertIn(package, self.known.packages)
+                self.assertIn(package, self.closure)
 
 
 if __name__ == "__main__":
