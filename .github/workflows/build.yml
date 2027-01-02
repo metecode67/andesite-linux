@@ -74,7 +74,7 @@ jobs:
       - name: Download the sources
         run: |
           for try in 1 2 3; do
-            if tools/fetch && bash -c '. bootstrap/common.sh; grep -oE "^[^# ]+" bootstrap/sources.list | while read -r f; do fetch "$f"; done'; then
+            if tools/fetch && bash .github/scripts/fetch-bootstrap.sh; then
               exit 0
             fi
             # Back off only when another attempt remains.
