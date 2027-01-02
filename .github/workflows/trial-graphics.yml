@@ -1,0 +1,82 @@
+# Temporary: 3D and video on a virtual graphics card. Only on the branch claude/graphics-trial.
+name: Trial graphics
+concurrency: { group: trial-graphics, cancel-in-progress: true }
+on:
+  push:
+    branches: [claude/graphics-trial]
+permissions:
+  contents: read
+env:
+  ANDESITE_UNSIGNED: 1
+jobs:
+  drivers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+      - uses: actions/cache/restore@v6
+        with: { path: build/repo, key: repo-none, restore-keys: repo- }
+      - run: |
+          ls build/repo | wc -l; touch /tmp/start
+          for p in mpv intel-vaapi-driver intel-gmmlib intel-media-driver; do
+            tools/fetch $p; SECONDS=0
+            sudo --preserve-env=ANDESITE_UNSIGNED tools/mkpkg $p || { echo "FAILED $p"; tail -60 build/logs/$p.log; exit 1; }
+            echo "BUILT $p in $SECONDS s"
+          done
+          mkdir /tmp/new; find build/repo -name '*.qpk' -newer /tmp/start -exec cp {} /tmp/new/ \;; ls -la /tmp/new
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with: { name: drivers, path: /tmp/new, retention-days: 5 }
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+      - uses: actions/cache/restore@v6
+        with: { path: build/repo, key: repo-none, restore-keys: repo- }
+      - run: |
+          touch /tmp/start
+          for p in quarry quarry-debian andesite-base andesite-init andesite-installer andesite-shell; do
+            . <(grep -E '^(version|release)=' distro.conf packages/$p/recipe.sh -h | sed 's/\$DISTRO_VERSION/1.0/')
+            ls build/repo/$p-$version-$release.x86_64.qpk 2>/dev/null && continue
+            tools/fetch $p
+            sudo --preserve-env=ANDESITE_UNSIGNED tools/mkpkg $p || { tail -60 build/logs/$p.log; exit 1; }
+          done
+          mkdir /tmp/new; find build/repo -name '*.qpk' -newer /tmp/start -exec cp {} /tmp/new/ \;; touch /tmp/new/none; ls /tmp/new
+      - uses: actions/upload-artifact@v5
+        with: { name: packages, path: /tmp/new, retention-days: 5 }
+  boot:
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        card: [gl, none]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+      - uses: actions/cache/restore@v6
+        with: { path: build/repo, key: repo-none, restore-keys: repo- }
+      - uses: actions/download-artifact@v6
+        with: { name: packages, path: /tmp/new }
+      - name: Image
+        run: |
+          sudo apt-get install -qqy python3-pil xvfb qemu-system-gui qemu-system-modules-opengl libgl1-mesa-dri gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 >/dev/null 2>&1
+          set -o pipefail
+          for f in /tmp/new/*.qpk; do b=$(basename "$f"); rm -f build/repo/"${b%-*-*}"-[0-9]*.qpk; cp "$f" build/repo/; done
+          mv build/host/bin/quarry /tmp/quarry; sudo tools/mkrepo --app-icons; mv /tmp/quarry build/host/bin/quarry  # no signature: the key is not here
+          # A tree of its own with a key of its own: the real key is not here, and is not touched.
+          mkdir /tmp/tree && cp -a $(ls -A | grep -vE '^(build|[.]git)$') /tmp/tree/ && rm -f /tmp/tree/keys/*
+          mkdir -p /tmp/tree/build && sudo cp -al build/host build/repo /tmp/tree/build/
+          (cd /tmp/tree; sudo ANDESITE_NEW_KEY=1 tools/mkrepo; sudo ANDESITE_NEW_KEY=1 image/build --profile desktop --level 3 -o /tmp/test.iso 2>&1 | tail -5)
+      - name: Run
+        run: |
+          mkdir -p /tmp/boot/files
+          i686-w64-mingw32-gcc -O2 -o /tmp/boot/files/d3d32.exe trial/d3d.c -ld3d9 -lgdi32
+          x86_64-w64-mingw32-gcc -O2 -o /tmp/boot/files/d3d64.exe trial/d3d.c -ld3d9 -lgdi32
+          (sudo Xvfb :99 -ac -screen 0 1400x1000x24 +extension GLX >/tmp/xvfb.log 2>&1 &); sleep 2
+          sudo DISPLAY=:99 timeout 4500 python3 -B trial/gl.py /tmp/test.iso build/repo /tmp/boot ${{ matrix.card }} gl.txt || true
+          sudo cat /tmp/boot/gl/qemu.err; sudo tail -c 1500 /tmp/boot/gl/serial.log

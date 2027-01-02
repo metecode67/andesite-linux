@@ -1,0 +1,17 @@
+400 doas quarry --yes install quarry-debian mesa-demos vainfo 2>&1 | tail -3
+120 doas quarry sync 2>&1 | tail -3
+20 timeout 15 eglinfo -B -p wayland 2>&1 | head -30
+20 timeout 15 vainfo --display drm 2>&1 | tail -12
+600 doas quarry --yes install debian-mesa-utils debian-vulkan-tools 2>&1 | tail -4
+30 timeout 25 glxinfo -B 2>&1 | head -40
+20 pgrep -a Xwayland; grep -oE '/usr/lib/[^ ]*(libgallium|libgbm|libEGL_mesa|dri)[^ ]*' /proc/$(pidof -s Xwayland)/maps | sort -u
+30 (timeout 12 glxgears 2>&1 & sleep 8; shot 1-glxgears; wait) | tail -4
+30 timeout 25 vulkaninfo --summary 2>&1 | grep -E 'deviceName|deviceType|driverName|ERROR|apiVersion' | head -20
+30 (timeout 12 vkcube 2>&1 & sleep 8; shot 2-vkcube; wait) | tail -4
+30 timeout 25 es2_info 2>&1 | head -6; timeout 20 /usr/bin/eglinfo -B 2>&1 | grep -iE 'platform|renderer' | head
+600 doas quarry --yes install debian-i386-mesa-utils 2>&1 | tail -4; quarry list 2>/dev/null | grep -c '^debian-'
+40 for p in $(quarry files debian-i386-mesa-utils 2>/dev/null | grep -E 'glx(info|gears)'); do echo $p; file -L $p | cut -c1-120; done
+900 doas quarry --yes install debian-wine 2>&1 | tail -4
+30 curl -s -O --output-dir /tmp $H/d3d32.exe; curl -s -O --output-dir /tmp $H/d3d64.exe; ls -la /tmp/*.exe
+200 cd /tmp; (WINEDEBUG=err+all,fixme-all timeout 180 wine d3d32.exe 2>&1 & sleep 100; shot 3-wine32; wait) | tail -15
+120 cd /tmp; (WINEDEBUG=err+all,fixme-all timeout 90 wine d3d64.exe 2>&1 & sleep 40; shot 4-wine64; wait) | tail -15
