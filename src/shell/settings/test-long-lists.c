@@ -10,7 +10,10 @@ static GDBusNodeInfo *properties_node;
 static GMainContext *service_ctx;
 static GMutex service_lock;
 static GCond service_ready;
+static GCond timezone_changed;
 static gboolean service_started;
+static char *service_timezone;
+static guint timezone_set_calls;
 
 static const char properties_xml[] =
     "<node>"
@@ -25,13 +28,49 @@ static const char properties_xml[] =
     "   <arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='v' direction='in'/>"
     "  </method>"
     " </interface>"
+    " <interface name='org.andesite.System1.Time'>"
+    "  <method name='SetTimezone'>"
+    "   <arg type='s' direction='in'/>"
+    "  </method>"
+    " </interface>"
     "</node>";
+
+static void emit_timezone_changed(const char *zone)
+{
+    GVariantBuilder changed, invalidated;
+    g_variant_builder_init(&changed, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&changed, "{sv}", "Timezone", g_variant_new_string(zone));
+    g_variant_builder_init(&invalidated, G_VARIANT_TYPE("as"));
+    GError *error = NULL;
+    gboolean ok = g_dbus_connection_emit_signal(service_bus, NULL, "/org/andesite/System1",
+        "org.freedesktop.DBus.Properties", "PropertiesChanged",
+        g_variant_new("(sa{sv}as)", "org.andesite.System1.Time", &changed, &invalidated), &error);
+    g_assert_no_error(error);
+    g_assert_true(ok);
+}
 
 static void on_service_call(GDBusConnection *connection, const char *sender, const char *path,
                             const char *iface, const char *method, GVariant *params,
                             GDBusMethodInvocation *invocation, gpointer data)
 {
     (void)connection; (void)sender; (void)path; (void)data;
+    if (g_str_equal(iface, "org.andesite.System1.Time")) {
+        if (!g_str_equal(method, "SetTimezone")) {
+            g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown method");
+            return;
+        }
+        const char *zone;
+        g_variant_get(params, "(&s)", &zone);
+        g_mutex_lock(&service_lock);
+        g_free(service_timezone);
+        service_timezone = g_strdup(zone);
+        timezone_set_calls++;
+        g_cond_signal(&timezone_changed);
+        g_mutex_unlock(&service_lock);
+        g_dbus_method_invocation_return_value(invocation, NULL);
+        emit_timezone_changed(zone);
+        return;
+    }
     if (!g_str_equal(iface, "org.freedesktop.DBus.Properties")) {
         g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown method");
         return;
@@ -39,7 +78,9 @@ static void on_service_call(GDBusConnection *connection, const char *sender, con
     if (g_str_equal(method, "GetAll")) {
         GVariantBuilder dict;
         g_variant_builder_init(&dict, G_VARIANT_TYPE("a{sv}"));
-        g_variant_builder_add(&dict, "{sv}", "Timezone", g_variant_new_string("UTC"));
+        g_mutex_lock(&service_lock);
+        g_variant_builder_add(&dict, "{sv}", "Timezone", g_variant_new_string(service_timezone));
+        g_mutex_unlock(&service_lock);
         g_variant_builder_add(&dict, "{sv}", "Ntp", g_variant_new_boolean(FALSE));
         g_variant_builder_add(&dict, "{sv}", "Synchronized", g_variant_new_boolean(FALSE));
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(a{sv})", &dict));
@@ -50,7 +91,9 @@ static void on_service_call(GDBusConnection *connection, const char *sender, con
         g_variant_get(params, "(&s&s)", &name, &prop);
         (void)name;
         if (g_str_equal(prop, "Timezone")) {
-            g_dbus_method_invocation_return_value(invocation, g_variant_new("(v)", g_variant_new_string("UTC")));
+            g_mutex_lock(&service_lock);
+            g_dbus_method_invocation_return_value(invocation, g_variant_new("(v)", g_variant_new_string(service_timezone)));
+            g_mutex_unlock(&service_lock);
             return;
         }
         if (g_str_equal(prop, "Ntp") || g_str_equal(prop, "Synchronized")) {
@@ -83,9 +126,11 @@ static gpointer service_thread(gpointer data)
     properties_node = g_dbus_node_info_new_for_xml(properties_xml, &error);
     g_assert_no_error(error);
     static const GDBusInterfaceVTable vtable = { .method_call = on_service_call };
-    g_dbus_connection_register_object(service_bus, "/org/andesite/System1", properties_node->interfaces[0],
-                                      &vtable, NULL, NULL, &error);
-    g_assert_no_error(error);
+    for (guint i = 0; properties_node->interfaces[i]; i++) {
+        g_dbus_connection_register_object(service_bus, "/org/andesite/System1", properties_node->interfaces[i],
+                                          &vtable, NULL, NULL, &error);
+        g_assert_no_error(error);
+    }
     g_mutex_lock(&service_lock);
     service_started = TRUE;
     g_cond_signal(&service_ready);
@@ -101,6 +146,8 @@ static void setup_service(void)
     g_assert_nonnull(session);
     g_mutex_init(&service_lock);
     g_cond_init(&service_ready);
+    g_cond_init(&timezone_changed);
+    service_timezone = g_strdup("UTC");
     g_thread_unref(g_thread_new("fake-andesited", service_thread, g_strdup(session)));
     g_mutex_lock(&service_lock);
     while (!service_started)
@@ -108,18 +155,41 @@ static void setup_service(void)
     g_mutex_unlock(&service_lock);
 }
 
-static void set_timezone(const char *zone)
+static void set_timezone(const char *zone) { emit_timezone_changed(zone); }
+
+static guint wait_timezone_set(char **zone)
 {
-    GVariantBuilder changed, invalidated;
-    g_variant_builder_init(&changed, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&changed, "{sv}", "Timezone", g_variant_new_string(zone));
-    g_variant_builder_init(&invalidated, G_VARIANT_TYPE("as"));
-    GError *error = NULL;
-    gboolean ok = g_dbus_connection_emit_signal(service_bus, NULL, "/org/andesite/System1",
-        "org.freedesktop.DBus.Properties", "PropertiesChanged",
-        g_variant_new("(sa{sv}as)", "org.andesite.System1.Time", &changed, &invalidated), &error);
-    g_assert_no_error(error);
-    g_assert_true(ok);
+    gint64 end = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+    for (;;) {
+        g_mutex_lock(&service_lock);
+        guint calls = timezone_set_calls;
+        if (calls) {
+            if (zone)
+                *zone = g_strdup(service_timezone);
+            g_mutex_unlock(&service_lock);
+            return calls;
+        }
+        g_mutex_unlock(&service_lock);
+        if (g_get_monotonic_time() >= end) {
+            if (zone)
+                *zone = NULL;
+            return 0;
+        }
+        while (g_main_context_iteration(NULL, FALSE))
+            ;
+        g_usleep(1000);
+    }
+}
+
+static gboolean wait_dialog_closed(AdwWindow *window, gint64 timeout_us)
+{
+    gint64 end = g_get_monotonic_time() + timeout_us;
+    while (adw_window_get_visible_dialog(window) && g_get_monotonic_time() < end) {
+        while (g_main_context_iteration(NULL, FALSE))
+            ;
+        g_usleep(1000);
+    }
+    return adw_window_get_visible_dialog(window) == NULL;
 }
 
 static GtkWidget *find_widget(GtkWidget *widget, GType type)
@@ -298,6 +368,14 @@ static void test_time_zone(void)
     guint found = model_items(view);
     g_assert_cmpuint(found, >, 0);
     g_assert_cmpuint(found, <, total);
+    g_assert_nonnull(adw_window_get_visible_dialog(ADW_WINDOW(window)));
+
+    guint position = 0;
+    g_signal_emit_by_name(view, "activate", position);
+    g_autofree char *chosen = NULL;
+    g_assert_cmpuint(wait_timezone_set(&chosen), ==, 1);
+    g_assert_cmpstr(chosen, ==, "Europe/Berlin");
+    g_assert_true(wait_dialog_closed(ADW_WINDOW(window), 2 * G_TIME_SPAN_SECOND));
     gtk_window_destroy(GTK_WINDOW(window));
     run_for(20 * G_TIME_SPAN_MILLISECOND);
 }
