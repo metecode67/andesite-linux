@@ -108,6 +108,25 @@ static char *layout_title(const char *id)
     return g_strdup(id);
 }
 
+static char *layouts_title(const char *layouts, const char *variants)
+{
+    g_auto(GStrv) names = g_strsplit(layouts ? layouts : "", ",", -1);
+    g_auto(GStrv) vars = g_strsplit(variants ? variants : "", ",", -1);
+    GString *title = g_string_new(NULL);
+    for (int i = 0; names[i]; i++) {
+        if (!*names[i])
+            continue;
+        g_autofree char *id = vars[i] && *vars[i]
+            ? g_strdup_printf("%s(%s)", names[i], vars[i])
+            : g_strdup(names[i]);
+        g_autofree char *one = layout_title(id);
+        if (title->len)
+            g_string_append(title, ", ");
+        g_string_append(title, one);
+    }
+    return g_string_free(title, FALSE);
+}
+
 static void change_layouts(const char *add, const char *remove, const char *up)
 {
     g_auto(GStrv) now = g_settings_get_strv(andesite_settings(), "keyboard-layouts");
@@ -137,7 +156,8 @@ static void fill_layouts(GSettings *s, const char *key, gpointer group)
     group_clear(group);
     if (!now[0]) {
         g_autofree char *system = andesite_get_string("Locale", "KeyboardLayout", "us");
-        g_autofree char *title = layout_title(system);
+        g_autofree char *variants = andesite_get_string("Locale", "KeyboardVariant", "");
+        g_autofree char *title = layouts_title(system, variants);
         GtkWidget *row = adw_action_row_new();
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
         adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Same as the login screen");
@@ -159,6 +179,11 @@ static void fill_layouts(GSettings *s, const char *key, gpointer group)
         adw_action_row_add_suffix(ADW_ACTION_ROW(row), remove);
         group_track(group, row);
     }
+}
+
+static void on_locale_changed(gpointer group)
+{
+    fill_layouts(NULL, NULL, group);
 }
 
 typedef struct {
@@ -337,7 +362,7 @@ GtkWidget *page_input_new(void)
     g_signal_connect(add, "clicked", G_CALLBACK(on_add), NULL);
     adw_preferences_group_set_header_suffix(layouts, add);
     g_signal_connect_object(andesite_settings(), "changed::keyboard-layouts", G_CALLBACK(fill_layouts), layouts, 0);
-    fill_layouts(NULL, NULL, layouts);
+    andesite_watch("Locale", layouts, on_locale_changed, layouts);
 
     AdwPreferencesGroup *typing = group_new(page, "Typing", NULL);
     row_slider(typing, "Delay before a held key repeats", NULL, "keyboard-repeat-delay", 150, 1000, 50, NULL, NULL);
