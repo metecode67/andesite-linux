@@ -1,6 +1,6 @@
 name=andesite-init
 version=$DISTRO_VERSION
-release=7
+release=8
 summary="Boot services and shutdown for Andesite"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"

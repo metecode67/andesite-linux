@@ -14,6 +14,7 @@ struct _BrowserTab {
     GQueue asks;                     /* Ask */
     GTlsCertificate *bad_certificate;
     char *bad_host;
+    GCancellable *external_cancel;
 };
 G_DEFINE_FINAL_TYPE(BrowserTab, browser_tab, GTK_TYPE_BOX)
 
@@ -518,6 +519,78 @@ static void on_loading(WebKitWebView *v, GParamSpec *spec, BrowserTab *self)
     changed(self);
 }
 
+typedef struct {
+    GWeakRef tab;
+    GCancellable *cancel;
+    char *uri, *scheme;
+} ExternalOpen;
+
+static void external_open_free(ExternalOpen *req)
+{
+    g_weak_ref_clear(&req->tab);
+    g_clear_object(&req->cancel);
+    g_free(req->uri);
+    g_free(req->scheme);
+    g_free(req);
+}
+
+static void on_external_launch(GObject *source, GAsyncResult *result, gpointer data)
+{
+    ExternalOpen *req = data;
+    g_autoptr(GError) error = NULL;
+    gboolean ok = g_app_info_launch_uris_finish(G_APP_INFO(source), result, &error);
+    if (!g_cancellable_is_cancelled(req->cancel) && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        BrowserTab *self = g_weak_ref_get(&req->tab);
+        if (self) {
+            if (!ok && error)
+                andesite_toast(GTK_WIDGET(self), "%s", error->message);
+            g_object_unref(self);
+        }
+    }
+    external_open_free(req);
+}
+
+static void on_external_app(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    ExternalOpen *req = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GAppInfo) app = g_app_info_get_default_for_uri_scheme_finish(result, &error);
+    if (g_cancellable_is_cancelled(req->cancel) || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        external_open_free(req);
+        return;
+    }
+    if (!app) {
+        BrowserTab *self = g_weak_ref_get(&req->tab);
+        if (self) {
+            andesite_toast(GTK_WIDGET(self), "No app opens “%s” links", req->scheme);
+            g_object_unref(self);
+        }
+        external_open_free(req);
+        return;
+    }
+    g_autoptr(GList) uris = g_list_append(NULL, req->uri);
+    g_app_info_launch_uris_async(app, uris, NULL, req->cancel, on_external_launch, req);
+}
+
+void browser_tab_open_external(BrowserTab *self, const char *uri)
+{
+    g_autofree char *scheme = g_uri_parse_scheme(uri);
+    if (!scheme || g_str_equal(scheme, "javascript"))
+        return;
+    if (self->external_cancel) {
+        g_cancellable_cancel(self->external_cancel);
+        g_clear_object(&self->external_cancel);
+    }
+    self->external_cancel = g_cancellable_new();
+    ExternalOpen *req = g_new0(ExternalOpen, 1);
+    g_weak_ref_init(&req->tab, self);
+    req->cancel = g_object_ref(self->external_cancel);
+    req->uri = g_strdup(uri);
+    req->scheme = g_steal_pointer(&scheme);
+    g_app_info_get_default_for_uri_scheme_async(req->scheme, req->cancel, on_external_app, req);
+}
+
 static gboolean on_decide(WebKitWebView *v, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, BrowserTab *self)
 {
     if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
@@ -532,17 +605,10 @@ static gboolean on_decide(WebKitWebView *v, WebKitPolicyDecision *decision, WebK
     if (!address_is_web(uri)) {
         /* mailto:, magnet: and the like open their program, but only after a click. */
         g_autofree char *scheme = g_uri_parse_scheme(uri);
-        g_autoptr(GAppInfo) app = scheme && !g_str_equal(scheme, "javascript") ? g_app_info_get_default_for_uri_scheme(scheme) : NULL;
         if (!scheme || g_str_equal(scheme, "javascript"))
             return FALSE;
-        if (app && webkit_navigation_action_is_user_gesture(action)) {
-            g_autoptr(GList) uris = g_list_append(NULL, (gpointer)uri);
-            g_autoptr(GError) error = NULL;
-            if (!g_app_info_launch_uris(app, uris, NULL, &error))
-                andesite_toast(GTK_WIDGET(self), "%s", error->message);
-        } else if (webkit_navigation_action_is_user_gesture(action)) {
-            andesite_toast(GTK_WIDGET(self), "No app opens “%s” links", scheme);
-        }
+        if (webkit_navigation_action_is_user_gesture(action))
+            browser_tab_open_external(self, uri);
         webkit_policy_decision_ignore(decision);
         return TRUE;
     }
@@ -689,6 +755,10 @@ static void browser_tab_dispose(GObject *object)
 {
     BrowserTab *self = BROWSER_TAB(object);
     drop_asks(self);
+    if (self->external_cancel) {
+        g_cancellable_cancel(self->external_cancel);
+        g_clear_object(&self->external_cancel);
+    }
     if (self->view) {
         g_signal_handlers_disconnect_by_data(self->view, self);
         g_signal_handlers_disconnect_by_data(webkit_web_view_get_find_controller(self->view), self);

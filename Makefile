@@ -53,16 +53,33 @@ test-image:
 test: test-image test-tools test-sysuser test-service test-splash test-debian
 
 # Needs gpg, gpgv, curl, zstd and squashfs-tools. With QUARRY=PATH it installs what it made, too.
+# Keep the original suites mandatory; standalone test_*.py fixtures join the same gate.
 .PHONY: test-debian
 test-debian:
-	python3 -B tests/debian/test_debian.py
-	python3 -B tests/debian/test_appimage.py
+	@[[ -d tests && ! -L tests && -d tests/debian && ! -L tests/debian ]] || { printf '%s\n' 'test-debian: expected regular tests/debian directory' >&2; exit 1; }; \
+	  shopt -s nullglob; tests=(tests/debian/test_debian.py tests/debian/test_appimage.py); \
+	  had_lc_all=$${LC_ALL+x}; old_lc_all=$${LC_ALL-}; export LC_ALL=C; \
+	  extra=(tests/debian/test_*.py); \
+	  if [[ $$had_lc_all ]]; then export LC_ALL="$$old_lc_all"; else unset LC_ALL; fi; \
+	  for t in "$${extra[@]}"; do \
+	    case "$$t" in tests/debian/test_debian.py|tests/debian/test_appimage.py) ;; *) tests+=("$$t");; esac; \
+	  done; \
+	  for t in "$${tests[@]}"; do \
+	    [[ -f "$$t" && ! -L "$$t" ]] || { printf 'test-debian: not a regular test file: %s\n' "$$t" >&2; exit 1; }; \
+	    printf '==> test-debian: %s\n' "$$t"; \
+	    python3 -B "$$t" || exit 1; \
+	  done
 
 .PHONY: test-tools
 test-tools:
-	@shopt -s nullglob; tests=(tests/tools/test_*.py); \
+	@[[ -d tests && ! -L tests && -d tests/tools && ! -L tests/tools ]] || { printf '%s\n' 'test-tools: expected regular tests/tools directory' >&2; exit 1; }; \
+	  shopt -s nullglob; \
+	  had_lc_all=$${LC_ALL+x}; old_lc_all=$${LC_ALL-}; export LC_ALL=C; \
+	  tests=(tests/tools/test_*.py); \
+	  if [[ $$had_lc_all ]]; then export LC_ALL="$$old_lc_all"; else unset LC_ALL; fi; \
 	  (($${#tests[@]})) || { echo 'test-tools: no test modules found' >&2; exit 1; }; \
 	  for t in "$${tests[@]}"; do \
+	    [[ -f "$$t" && ! -L "$$t" ]] || { printf 'test-tools: not a regular test file: %s\n' "$$t" >&2; exit 1; }; \
 	    printf '==> test-tools: %s\n' "$$t"; \
 	    python3 -B "$$t" || exit 1; \
 	  done
@@ -116,6 +133,7 @@ test-boot-tools:
 	python3 -B tests/boot/test_boot_scripts.py
 
 test-initramfs:
+	python3 -B tests/initramfs/test_copytoram.py
 	tests/initramfs/test_cmdline.sh
 	tests/initramfs/test_kernel_hook.sh
 

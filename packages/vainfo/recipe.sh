@@ -1,6 +1,6 @@
 name=vainfo
 version=2.24.0
-release=1
+release=2
 summary="Report the installed VA-API driver and supported video acceleration capabilities"
 url="https://github.com/intel/libva-utils"
 license="MIT"
@@ -23,6 +23,12 @@ check() {
 	displays=$(vainfo/vainfo --display help)
 	grep -qxF '  drm' <<<"$displays"
 	grep -qxF '  wayland' <<<"$displays"
+	# Compile the real parser and DRM display helper with inert device hooks.
+	${CC:-cc} $CFLAGS -UNDEBUG -DHAVE_VA_DRM -DHAVE_VA_WAYLAND \
+		$(pkg-config --cflags libva libdrm) -Icommon common/va_display.c \
+		common/va_display_drm.c "$RECIPE/test-display-device.c" $LDFLAGS \
+		-Wl,--wrap=open,--wrap=close -o test-display-device
+	./test-display-device
 }
 
 package() {

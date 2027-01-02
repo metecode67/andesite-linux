@@ -170,7 +170,16 @@ def greeter(d):
     socket = d.t / "sessiond"
     d.spawn(sys.executable, "-B", TOP / "src/shell/greeter/fake-sessiond.py", socket, stdout=d.quiet, stderr=d.quiet)
     d.wait(socket.exists)
-    yield "greeter", d.start("greeter/andesite-greeter", ANDESITE_SESSIOND_SOCKET=str(socket))
+    p = d.start("greeter/andesite-greeter", ANDESITE_SESSIOND_SOCKET=str(socket))
+    yield "greeter", p
+    password = d.bus.tree(p.pid).find("text box", "Password for Ada Lovelace")
+    d.bus.said = []
+    d.bus.type(password, "wrong-password")
+    d.bus.press(d.bus.tree(p.pid).find("button", "Log in as Ada Lovelace"))
+    yield "greeter: a wrong password is announced", d.bus.hears("The password is wrong")
+    hint = next((n for n in d.bus.tree(p.pid).walk() if n.role == "label" and n.has(atspi.SHOWING)
+                 and "The password is wrong" in n.name), None)
+    yield f"greeter: the wrong-password hint is shown ({hint.name if hint else 'missing'})", hint is not None
 
 
 def dock(d):

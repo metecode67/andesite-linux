@@ -62,7 +62,7 @@ static int convert(FILE *in, const char *name, FILE *out)
 			if (r != (size_t)-1) break;
 			if (e == E2BIG) continue;
 			if (e == EINVAL && !eof) break; /* a character cut in two: read more */
-			if (e == EILSEQ && skip) { ip++; have--; rc = 1; continue; }
+			if (e == EILSEQ && skip) { ip++; have--; continue; }
 			if (!silent)
 				fprintf(stderr, e == EINVAL ? "iconv: %s: incomplete character at the end\n"
 				                            : "iconv: %s: illegal input sequence\n", name);
@@ -92,27 +92,46 @@ static const char *charset(char *s)
 	return *s ? s : nl_langinfo(CODESET);
 }
 
-/* Opening in "w" mode would already have destroyed an aliased input. Keep
- * the output descriptor and delay truncation until all operands are checked. */
+static int input_stat(const char *name, struct stat *st)
+{
+	return !strcmp(name, "-") ? fstat(STDIN_FILENO, st) : stat(name, st);
+}
+
+static void discard_output(const char *name, const struct stat *dest)
+{
+	struct stat now;
+	if (!lstat(name, &now) && now.st_dev == dest->st_dev && now.st_ino == dest->st_ino)
+		unlink(name);
+}
+
+/* Opening in "w" mode would already have destroyed an aliased input. Check
+ * every operand first, keep the output descriptor and delay truncation until
+ * those checks have passed. */
 static FILE *open_output(const char *name, char **inputs)
 {
 	char *standard_input[] = { "-", NULL };
-	struct stat dest;
+	char **list = *inputs ? inputs : standard_input;
+	struct stat in, dest;
+	int have_dest = 0;
+	for (char **p = list; *p; p++) {
+		if (input_stat(*p, &in) < 0) {
+			fprintf(stderr, "iconv: %s: %s\n", *p, strerror(errno));
+			return NULL;
+		}
+	}
+	int existed = lstat(name, &dest) == 0;
 	int fd = open(name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
 	if (fd < 0 || fstat(fd, &dest) < 0) goto error;
+	have_dest = 1;
 	if (S_ISREG(dest.st_mode)) {
-		for (char **p = *inputs ? inputs : standard_input; *p; p++) {
-			struct stat in;
-			int r = !strcmp(*p, "-") ? fstat(STDIN_FILENO, &in) : stat(*p, &in);
-			if (r < 0) {
+		for (char **p = list; *p; p++) {
+			if (input_stat(*p, &in) < 0) {
 				fprintf(stderr, "iconv: %s: %s\n", *p, strerror(errno));
-				close(fd);
-				return NULL;
+				goto rejected;
 			}
 			if (in.st_dev == dest.st_dev && in.st_ino == dest.st_ino) {
 				fprintf(stderr, "iconv: %s: input and output are the same file\n", name);
-				close(fd);
-				return NULL;
+				goto rejected;
 			}
 		}
 		if (ftruncate(fd, 0) < 0) goto error;
@@ -122,6 +141,11 @@ static FILE *open_output(const char *name, char **inputs)
 error:
 	fprintf(stderr, "iconv: %s: %s\n", name, strerror(errno));
 	if (fd >= 0) close(fd);
+	if (!existed && have_dest) discard_output(name, &dest);
+	return NULL;
+rejected:
+	close(fd);
+	if (!existed) discard_output(name, &dest);
 	return NULL;
 }
 

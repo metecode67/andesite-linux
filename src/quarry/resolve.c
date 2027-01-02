@@ -424,8 +424,8 @@ plan resolve_upgrade(const list *names)
 	return finish();
 }
 
-/* What the explicitly installed packages of a set need, themselves included. */
-static set needed(set *s)
+/* What the explicitly installed packages of a set, and those of `also`, need; themselves included. */
+static set needed(set *s, const set *also)
 {
 	set out = { 0 };
 	pkg **v = NULL;
@@ -433,20 +433,24 @@ static set needed(set *s)
 	for (size_t i = 0; i < s->n; i++)
 		s->v[i]->mark = 0;
 	for (size_t i = 0; i < s->n; i++)
-		if (s->v[i]->explicit_)
+		if (s->v[i]->explicit_ || (also && map_get(&also->by_name, s->v[i]->name)))
 			visit(s, s->v[i], &v, &n, keep_all);
 	for (size_t i = 0; i < n; i++)
 		set_put(&out, v[i]);
 	return out;
 }
 
-/* Take out dependencies that were needed until now. Older orphans stay. */
+/* Take out dependencies that were needed until now. Older orphans stay, with what they need. */
 static void drop_orphans(void)
 {
-	set all = { 0 };
+	set all = { 0 }, old = { 0 };
 	for (size_t i = 0; i < ninstalled; i++)
 		set_put(&all, installed[i]);
-	set before = needed(&all), after = needed(&final);
+	set before = needed(&all, NULL);
+	for (size_t i = 0; i < ninstalled; i++)
+		if (!map_get(&before.by_name, installed[i]->name))
+			set_put(&old, installed[i]);
+	set after = needed(&final, &old);
 	for (size_t i = 0; i < before.n; i++)
 		if (!before.v[i]->explicit_ && !map_get(&after.by_name, before.v[i]->name))
 			set_drop(&final, before.v[i]);
@@ -463,6 +467,10 @@ plan resolve_remove(const list *names)
 			die("%s is not installed", names->v[i]);
 		set_drop(&final, p);
 	}
+	/* Before the check: a program and its data may need each other, and the one that was not asked
+	 * for goes as well unless something else needs it. */
+	if (opt.autoremove)
+		drop_orphans();
 	for (bool again = true; again;) {
 		again = false;
 		buf b = { 0 };
@@ -489,7 +497,7 @@ plan resolve_remove(const list *names)
 		if (b.n)
 			die("cannot remove: %s%s", b.p, opt.porcelain ? "" : " (--cascade removes these too)");
 	}
-	if (opt.autoremove)
+	if (opt.autoremove && opt.cascade)
 		drop_orphans();
 	return make_plan();
 }
@@ -497,6 +505,6 @@ plan resolve_remove(const list *names)
 plan resolve_autoremove(void)
 {
 	final_init();
-	final = needed(&final);
+	final = needed(&final, NULL);
 	return make_plan();
 }

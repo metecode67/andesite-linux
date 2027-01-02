@@ -25,8 +25,11 @@ fetching sources or building the distribution. Restrict the plan with a
 package name, for example `tools/buildall -n andesite-shell`. The build tool
 tests create their own temporary recipes and package cache.
 
-`make test` runs lint, image planning, the build tool, installer, initramfs,
-boot-tool, boot-splash, sysuser, service and CA certificate tests, plus two
+`make test` runs lint, image planning, the package tools and build tool,
+installer checks (the command-line installer, the text and password dialogs,
+and the local-repository check), initramfs, boot-tool, boot-splash, sysuser,
+service and CA certificate tests, the Debian/foreign-package and AppImage
+tests (including the standalone `tests/debian/test_*.py` fixtures), plus two
 builds of the Quarry suite, one plain and one with sanitizers. As root it also
 runs the daemon suite. An ISO in `build/images` enables the QEMU tests. For the
 desktop programs and the exact test dependencies used on Ubuntu, see
@@ -138,8 +141,11 @@ you supply its path (or boots an existing disk if there is no ISO). It creates
 a 12 GiB disk only when an ISO is available and reuses the file if it already
 exists. Paths you supply are relative to your current directory. Use `-s` for
 a serial console and `--` for extra QEMU options, as in
-`image/run -s -- -snapshot`. KVM is used when available by both `image/run`
-and `tests/boot/run`. Set `ANDESITE_NO_KVM=1` to run with software emulation.
+`image/run -s -- -snapshot`. `image/run` forwards host TCP port 2222 on
+127.0.0.1 to the guest's SSH port 22; choose another port with `-p PORT` or
+`ANDESITE_SSH_PORT`, or disable the forward with `-p 0`. KVM is used when
+available by both `image/run` and `tests/boot/run`. Set `ANDESITE_NO_KVM=1` to
+run with software emulation.
 
 To see the available tests and run a single BIOS boot against the newest
 image, use

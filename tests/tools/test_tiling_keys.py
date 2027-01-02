@@ -1,6 +1,8 @@
 """Exercise desktop-keys with stubbed fuzzel and pkill, without a session."""
 import os
 import re
+import shlex
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -34,14 +36,16 @@ class TilingKeys(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def run_keys(self, *, xdg=None, home=None):
+    def run_keys(self, *, xdg=None, home=None, extra_env=None):
         env = os.environ.copy()
         env.update(HOME=str(home or self.home), PATH=f"{self.bin}:{env['PATH']}", OUT=str(self.output))
         if xdg is None:
             env.pop("XDG_CONFIG_HOME", None)
         else:
             env["XDG_CONFIG_HOME"] = str(xdg)
-        result = subprocess.run(["sh", KEYS], env=env, text=True, capture_output=True, timeout=10)
+        env.update(extra_env or {})
+        result = subprocess.run(["sh", KEYS], env=env, cwd=self.root,
+                                text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.output.read_text() if self.output.exists() else ""
 
@@ -149,6 +153,58 @@ class TilingKeys(unittest.TestCase):
         self.assertNotIn("Close window", out)
         self.assertNotIn("Super + Q", out)
         self.assert_row(out, "Apps", "F12", "Super + F12")
+
+    def test_plain_nested_includes_need_no_parser_or_dirname_children(self):
+        xdg = self.root / "xdg config"
+        config = xdg / "sway"
+        # Count actual invocations while still running the original tools.
+        calls = self.root / "calls"
+        for command in ("dirname", "awk"):
+            real = shutil.which(command)
+            self.assertIsNotNone(real)
+            self.stub(command, f'printf "%s\\n" "{command}" >> "$CALLS"\nexec {shlex.quote(real)} "$@"')
+        self.write(config / "config", "include fragments/*.conf\n")
+        self.write(config / "fragments/10-first.conf", "include child/one.conf\n")
+        self.write(config / "fragments/child/one.conf",
+                   "#: Nested | First\nbindsym $mod+F1 exec first\n"
+                   "include ../../config\n")  # recursion must still be deduplicated
+        # Resolve relative includes against the same canonical symlink target.
+        other = self.root / "real config"
+        self.write(other / "linked.conf", "include next.conf\n")
+        self.write(other / "next.conf", "#: Nested | Second\nbindsym $mod+F2 exec second\n")
+        (config / "fragments/20-linked.conf").symlink_to(other / "linked.conf")
+        out = self.run_keys(xdg=xdg, extra_env={"CALLS": str(calls)})
+        self.assert_row(out, "Nested", "First", "Super + F1")
+        self.assert_row(out, "Nested", "Second", "Super + F2")
+        self.assertEqual(out.count("Super + F1"), 1)
+        # The one awk pass that formats bindings is still needed.
+        self.assertEqual(calls.read_text().splitlines(), ["awk"])
+
+    def test_complex_include_words_still_handle_quotes_variables_and_comments(self):
+        xdg = self.root / "xdg"
+        config = xdg / "sway"
+        extra = self.root / "environment path"
+        absolute = self.root / "absolute.conf"
+        self.write(config / "config",
+                   "include \"quoted path/a.conf\" 'second path/b.conf' # a comment\n"
+                   'include $EXTRA_KEYS/*.conf\n'
+                   'include ~/.config/sway/home.conf\n'
+                   f'include {absolute}\n'
+                   'include   \n'
+                   'include missing.conf\n'
+                   'include "unterminated.conf\n'
+                   'include $(touch sentinel)\n')
+        self.write(config / "quoted path/a.conf", "#: Complex | Quoted\nbindsym $mod+F3 exec a\n")
+        self.write(config / "second path/b.conf", "#: Complex | Single\nbindsym $mod+F4 exec b\n")
+        self.write(extra / "env.conf", "#: Complex | Expanded\nbindsym $mod+F5 exec env\n")
+        self.write(config / "home.conf", "#: Complex | Home\nbindsym $mod+F6 exec home\n")
+        self.write(absolute, "#: Complex | Absolute\nbindsym $mod+F7 exec absolute\n")
+        self.write(config / "unterminated.conf", "#: Complex | Malformed\nbindsym $mod+F8 exec malformed\n")
+        out = self.run_keys(xdg=xdg, extra_env={"EXTRA_KEYS": str(extra)})
+        for action, key in (("Quoted", "F3"), ("Single", "F4"), ("Expanded", "F5"), ("Home", "F6"),
+                            ("Absolute", "F7"), ("Malformed", "F8")):
+            self.assert_row(out, "Complex", action, "Super + " + key)
+        self.assertFalse((self.root / "sentinel").exists())
 
     def test_include_globs_preserve_spaces_in_xdg_and_home_paths(self):
         xdg = self.root / "xdg config"

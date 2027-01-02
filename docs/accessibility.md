@@ -135,9 +135,10 @@ starts, so `andesite-session` waits, up to about 30 seconds and also for
 PipeWire's socket, before starting it.
 
 **Introspection.** The recipes of glib, harfbuzz, pango and gdk-pixbuf turn
-introspection off, so those libraries do not depend on Python or the introspection
-tools at run time. `gobject-typelibs` builds these four once more in a private
-tree and installs the generated descriptions and the `libharfbuzz-gobject`
-library they need; the `.gir` sources are in its `gobject-girs` subpackage. It
-has to have the same versions as the four recipes and stops with a message when
-one differs.
+introspection off, so those packages do not need the introspection scanner to
+build and do not ship generated descriptions of their own; glib still needs
+Python at run time for its installed helper scripts, such as `gdbus-codegen`.
+`gobject-typelibs` builds these four once more in a private tree and installs the
+generated descriptions and the `libharfbuzz-gobject` library they need; the
+`.gir` sources are in its `gobject-girs` subpackage. It has to have the same
+versions as the four recipes and stops with a message when one differs.

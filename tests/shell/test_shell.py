@@ -15,6 +15,17 @@ import time
 import zlib
 
 TOP = Path(__file__).resolve().parents[2]
+# A minute boundary must not fire a clock timer and hide a missing refresh after
+# Suspend, so the clock test starts the shared clock at :01 through an integer
+# offset in the ahead file instead of sleeping until a safe second.
+SAFE_SECOND = 1
+
+
+def clock_offset(second):
+    """Seconds to add to the shared clock to put it at SAFE_SECOND."""
+    return (SAFE_SECOND - second) % 60
+
+
 # GLib reads the time of day here: it runs ahead by the seconds in a file, as after a sleep of that length.
 CLOCK = """
 #include <stdio.h>
@@ -110,14 +121,13 @@ class Shell:
 
 def test_clock(shell, tmp):
     """After sleep, the clock of the lock screen and of the taskbar are right at once."""
-    if time.localtime().tm_sec > 45:
-        time.sleep(61 - time.localtime().tm_sec)  # the minute must not end by itself meanwhile
+    base = int((tmp / "ahead").read_text())
     def clock(ahead=0):
-        return time.strftime("%H:%M", time.localtime(time.time() + ahead))
+        return time.strftime("%H:%M", time.localtime(time.time() + base + ahead))
     shell.wait("the time on the taskbar", lambda: shell.shown(clock()))
     shell.call("Lock")
     shell.wait("the lock screen", lambda: shell.shown("Password"))
-    (tmp / "ahead").write_text("7200")
+    (tmp / "ahead").write_text(str(base + 7200))
     shell.daemon("Suspend")
     shell.wait("the time on the lock screen and the taskbar after sleep", lambda: [n.role for n in shell.all(clock(7200))].count("label") == 2, 3)
 
@@ -239,7 +249,10 @@ TESTS = {n[5:]: f for n, f in globals().items() if n.startswith("test_")}
 def driver(program, tmp, name):
     sys.path.insert(0, str(TOP / "tests/accessibility"))
     tmp = Path(tmp)
-    (tmp / "ahead").write_text("0")
+    # A test that reads the clock starts on a safe second of its own; the shim
+    # adds the same integer offset to the shell that test_clock expects here.
+    base = clock_offset(time.localtime().tm_sec) if name == "clock" else 0
+    (tmp / "ahead").write_text(str(base))
     shell = Shell(program, {"LD_PRELOAD": str(tmp / "clock.so"), "CLOCK_AHEAD": str(tmp / "ahead"), "PATH": f"{tmp}/bin:{os.environ['PATH']}"})
     try:
         TESTS[name](shell, tmp)

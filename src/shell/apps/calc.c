@@ -1,6 +1,8 @@
 #include "calc.h"
 #include <float.h>
+#include <locale.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* GNU extensions that musl does not have. */
@@ -111,6 +113,21 @@ static long double call(Parser *s, const char *name, long double v)
   return fail(s, "Unknown function");
 }
 
+/* Most operands fit in this buffer, even after normalizing separators and
+ * exponent spelling. Only an exceptionally long token needs a heap string. */
+enum { NUMBER_LOCAL_SIZE = 64 };
+G_ALWAYS_INLINE
+static inline void number_append(char local[NUMBER_LOCAL_SIZE], guint *len, GString **overflow, char c)
+{
+  if (G_LIKELY(*len < NUMBER_LOCAL_SIZE - 1)) {
+    local[(*len)++] = c;
+  } else {
+    if (!*overflow)
+      *overflow = g_string_new_len(local, *len);
+    g_string_append_c(*overflow, c);
+  }
+}
+
 static long double number(Parser *s)
 {
   long double v = 0;
@@ -125,15 +142,17 @@ static long double number(Parser *s)
     return v;
   }
   /* Digits are collected and converted at once, for correct rounding. */
-  g_autoptr(GString) digits = g_string_new(NULL);
-  gboolean point = FALSE, any = FALSE;
+  char local[NUMBER_LOCAL_SIZE];
+  guint len = 0;
+  g_autoptr(GString) overflow = NULL;
+  gboolean point = FALSE, any = FALSE, exponent = FALSE;
   for (;; s->p++) {
     if (g_ascii_isdigit(*s->p)) {
       any = TRUE;
-      g_string_append_c(digits, *s->p);
+      number_append(local, &len, &overflow, *s->p);
     } else if ((*s->p == '.' || *s->p == ',') && !point) {
       point = TRUE;
-      g_string_append_c(digits, '.');
+      number_append(local, &len, &overflow, '.');
     } else if (*s->p == '_' && any) {
       continue;
     } else if (any && starts_with(s->p, "\u202f") && g_ascii_isdigit(s->p[3])) {
@@ -147,22 +166,53 @@ static long double number(Parser *s)
   if ((*s->p == 'e' || *s->p == 'E') &&
       (g_ascii_isdigit(s->p[1]) || ((s->p[1] == '-' || s->p[1] == '+') && g_ascii_isdigit(s->p[2])))) {
     s->expression = TRUE;
-    g_string_append_c(digits, 'e');
+    exponent = TRUE;
+    number_append(local, &len, &overflow, 'e');
     for (s->p++; g_ascii_isdigit(*s->p) || *s->p == '-' || *s->p == '+'; s->p++) {
-      g_string_append_c(digits, *s->p);
+      number_append(local, &len, &overflow, *s->p);
       if (!g_ascii_isdigit(s->p[1]))
         { s->p++; break; }
     }
   }
-  /* strtold follows the locale; andesite programs run with '.' or ',' */
-  char *end;
-  v = strtold(digits->str, &end);
-  if (*end) {
-    for (char *c = digits->str; *c; c++)
-      if (*c == '.')
-        *c = ',';
-    v = strtold(digits->str, &end);
+  /* Up to 15 decimal digits are exactly representable (10^15 < 2^50).
+   * No locale conversion is needed for a normalized plain integer. */
+  if (FLT_RADIX == 2 && LDBL_MANT_DIG >= 50 && !point && !exponent && !overflow && len <= 15) {
+    guint64 integer = 0;
+    for (guint i = 0; i < len; i++)
+      integer = integer * 10 + (local[i] - '0');
+    return (long double)integer;
   }
+  /* strtold() follows LC_NUMERIC. Our normalized form always uses '.', so
+   * replace it with the locale's decimal separator before converting, and
+   * require the whole token to be consumed. */
+  local[len] = '\0';
+  char *digits = overflow ? overflow->str : local;
+  const char *sep = localeconv()->decimal_point;
+  if (!sep || !*sep)
+    sep = ".";
+  const char *text = digits;
+  g_autofree char *localized = NULL;
+  if (strcmp(sep, ".") != 0) {
+    char *dot = strchr(digits, '.');
+    if (dot) {
+      if (!sep[1]) {
+        *dot = sep[0];
+      } else {
+        size_t prefix = (size_t)(dot - digits);
+        size_t suffix = strlen(dot + 1);
+        size_t plen = strlen(sep);
+        localized = g_malloc(prefix + plen + suffix + 1);
+        memcpy(localized, digits, prefix);
+        memcpy(localized + prefix, sep, plen);
+        memcpy(localized + prefix + plen, dot + 1, suffix + 1);
+        text = localized;
+      }
+    }
+  }
+  char *end;
+  v = strtold(text, &end);
+  if (end == text || *end)
+    return fail(s, "This is not a number");
   return v;
 }
 
@@ -367,9 +417,18 @@ char *calc_format(long double v, gboolean group)
   g_snprintf(buf, sizeof buf, "%.*Lg", 15, v);
   if (a >= 1e15L && a < 1e18L && v == floorl(v))
     g_snprintf(buf, sizeof buf, "%.0Lf", v); /* long double holds these exactly */
-  for (char *c = buf; *c; c++)
-    if (*c == ',')
-      *c = '.';
+  /* Always present a decimal point as '.', as the parser expects, even when
+   * LC_NUMERIC uses another separator. */
+  const char *sep = localeconv()->decimal_point;
+  if (sep && *sep && strcmp(sep, ".") != 0) {
+    char *dot = strstr(buf, sep);
+    if (dot) {
+      size_t plen = strlen(sep);
+      *dot = '.';
+      if (plen > 1)
+        memmove(dot + 1, dot + plen, strlen(dot + plen) + 1);
+    }
+  }
   if (!group || strchr(buf, 'e'))
     return g_strdup(buf);
   GString *out = g_string_new(*buf == '-' ? "-" : NULL);

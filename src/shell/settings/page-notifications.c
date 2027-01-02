@@ -126,7 +126,7 @@ static gboolean add_rows(gpointer data)
         return G_SOURCE_REMOVE;
     }
     gint64 until = g_get_monotonic_time() + ROW_BATCH_US;
-    do {
+    while (s->next < s->apps->len) {
         AppEntry *e = s->apps->pdata[s->next++];
         GtkWidget *row = adw_switch_row_new();
         GtkWidget *icon = e->icon ? gtk_image_new_from_gicon(e->icon) : gtk_image_new_from_icon_name("application-x-executable-symbolic");
@@ -138,7 +138,9 @@ static gboolean add_rows(gpointer data)
         g_object_set_data_full(G_OBJECT(row), "app-id", g_strdup(e->id), g_free);
         g_signal_connect(row, "notify::active", G_CALLBACK(on_app), NULL);
         adw_preferences_group_add(s->group, row);
-    } while (s->next < s->apps->len && g_get_monotonic_time() < until);
+        if (g_get_monotonic_time() >= until)
+            break;
+    }
     if (s->next >= s->apps->len) {
         g_clear_pointer(&s->apps, g_ptr_array_unref);
         s->idle_id = 0;
@@ -160,7 +162,10 @@ static void on_apps_ready(GObject *source, GAsyncResult *result, gpointer data)
     }
     s->apps = apps;
     s->next = 0;
-    s->idle_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, add_rows, apps_state_ref(s), apps_state_unref);
+    if (s->apps->len)
+        s->idle_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, add_rows, apps_state_ref(s), apps_state_unref);
+    else
+        g_clear_pointer(&s->apps, g_ptr_array_unref);
     apps_state_unref(s);
 }
 

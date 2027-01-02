@@ -45,6 +45,21 @@ static void widget_init(Widget *widget)
     widget->visible = TRUE;
 }
 static const char *daemon_profile = "balanced";
+static const char *const all_modes[] = { "power-saver", "balanced", "performance", NULL };
+static const char *const limited_modes[] = { "power-saver", "balanced", NULL };
+static const char *const *daemon_modes = all_modes;
+static GDBusProxy *andesite_system(const char *iface)
+{
+    (void)iface;
+    return (GDBusProxy *)1; /* identity only: no real bus in this test */
+}
+static GVariant *cached_property(GDBusProxy *proxy, const char *property)
+{
+    (void)proxy;
+    return !strcmp(property, "Profiles") && daemon_modes
+        ? g_variant_ref_sink(g_variant_new_strv(daemon_modes, -1)) : NULL;
+}
+#define g_dbus_proxy_get_cached_property cached_property
 static char *last_toast;
 static gboolean finish_success;
 static gboolean call_seen;
@@ -172,6 +187,7 @@ int main(void)
         Widget *check = g_object_new(widget_get_type(), NULL);
         g_object_set_data(G_OBJECT(group), profile_titles[i][0], check);
         g_object_set_data(G_OBJECT(check), "profile-group", group);
+        g_object_set_data(G_OBJECT(check), "profile-row", g_object_new(widget_get_type(), NULL));
     }
     daemon_profile = "balanced";
     update_profiles(group);
@@ -179,6 +195,29 @@ int main(void)
         fprintf(stderr, "initial profile did not match the daemon\n");
         return 1;
     }
+    daemon_profile = "";
+    daemon_modes = limited_modes;
+    update_profiles(group);
+    Widget *performance = g_object_get_data(G_OBJECT(group), "performance");
+    Widget *balanced = g_object_get_data(G_OBJECT(group), "balanced");
+    Widget *perf_row = g_object_get_data(G_OBJECT(performance), "profile-row");
+    Widget *balanced_row = g_object_get_data(G_OBJECT(balanced), "profile-row");
+    if (!group->visible || !balanced_row->visible || perf_row->visible ||
+        !check_state(group, (gboolean[3]){ FALSE, FALSE, FALSE })) {
+        fprintf(stderr, "mixed profile hid supported modes or offered an unsupported mode\n");
+        return 1;
+    }
+    daemon_modes = NULL;
+    update_profiles(group);
+    if (group->visible) {
+        fprintf(stderr, "profile group stayed visible without supported modes\n");
+        return 1;
+    }
+    daemon_modes = all_modes;
+    daemon_profile = "balanced";
+    update_profiles(group);
+    if (!group->visible || !perf_row->visible)
+        return 1;
     click(group, 2);
     if (call_seen) {
         if (strcmp(call_iface ? call_iface : "", "Power") ||

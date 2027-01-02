@@ -29,11 +29,22 @@ static void update_profiles(gpointer data)
 {
     GtkWidget *group = data;
     g_autofree char *now = andesite_get_string("Power", "Profile", "");
+    GDBusProxy *proxy = andesite_system("Power");
+    g_autoptr(GVariant) modes = proxy ? g_dbus_proxy_get_cached_property(proxy, "Profiles") : NULL;
+    g_auto(GStrv) available = modes && g_variant_is_of_type(modes, G_VARIANT_TYPE_STRING_ARRAY)
+        ? g_variant_dup_strv(modes, NULL) : NULL;
+    gboolean any = FALSE;
     for (guint i = 0; i < G_N_ELEMENTS(profile_titles); i++) {
         GtkWidget *check = g_object_get_data(G_OBJECT(group), profile_titles[i][0]);
-        gtk_check_button_set_active(GTK_CHECK_BUTTON(check), g_str_equal(now, profile_titles[i][0]));
+        GtkWidget *row = g_object_get_data(G_OBJECT(check), "profile-row");
+        gboolean offered = available && g_strv_contains((const char *const *)available, profile_titles[i][0]);
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(check), offered && g_str_equal(now, profile_titles[i][0]));
+        gtk_widget_set_visible(row, offered);
+        any |= offered;
     }
-    gtk_widget_set_visible(group, *now != '\0');
+    /* A mixed or firmware-default CPU preference has no selected radio
+     * button; the modes that can be chosen still need to stay visible. */
+    gtk_widget_set_visible(group, any);
 }
 
 static void on_profile_called(GObject *source, GAsyncResult *result, gpointer data)
@@ -101,6 +112,7 @@ GtkWidget *page_power_new(void)
         adw_action_row_set_activatable_widget(ADW_ACTION_ROW(r), check);
         g_object_set_data(G_OBJECT(mode), profile_titles[i][0], check);
         g_object_set_data(G_OBJECT(check), "profile-group", mode);
+        g_object_set_data(G_OBJECT(check), "profile-row", r);
         g_signal_connect(check, "toggled", G_CALLBACK(on_profile), (gpointer)profile_titles[i][0]);
         adw_preferences_group_add(mode, r);
     }

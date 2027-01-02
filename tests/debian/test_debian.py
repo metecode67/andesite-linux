@@ -27,6 +27,7 @@ sys.path.insert(0, str(TOP / "src/debian"))
 import archive  # noqa: E402
 import convert  # noqa: E402
 import distributions  # noqa: E402
+import helper  # noqa: E402
 import resolve  # noqa: E402
 import tex  # noqa: E402
 import versions  # noqa: E402
@@ -77,7 +78,9 @@ class Versions(unittest.TestCase):
 
     def test_dependencies(self):
         self.assertEqual(versions.dependencies("libc6 (>= 2.14), a:any | b (<< 1~), c:i386, d [amd64]"),
-                         [[("libc6", ">=", "2.14")], [("a", None, None), ("b", "<<", "1~")], [], [("d", None, None)]])
+                         [[("libc6", ">=", "2.14")], [("a", None, None), ("b", "<<", "1~")], [("i386-c", None, None)], [("d", None, None)]])
+        self.assertEqual(versions.dependencies("a:amd64, b:native, c:arm64 | d:i386 (= 2), e:arm64"),
+                         [[("a:amd64", None, None)], [("b", None, None)], [("i386-d", "=", "2")], []])
         with self.assertRaises(ValueError):
             versions.dependencies("a; rm -rf /")
 
@@ -543,6 +546,180 @@ class Tex(unittest.TestCase):
             "updmap.cfg-TEXLIVEDIST": b"", "updmap.cfg-DEBIAN": b"Map own.map"})
 
 
+class Results(unittest.TestCase):
+    """What programs without rights leave for the helper, which reads it with rights."""
+    def setUp(self):
+        import pwd
+        from unittest import mock
+        self.t = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.t)
+        self.work, self.secret = self.t / "work", self.t / "secret"
+        (self.work / "made/deep/er").mkdir(parents=True)
+        self.secret.mkdir()
+        (self.secret / "key").write_text("secret")
+        for patch in (mock.patch.object(helper, "WORK", self.work), mock.patch.object(helper, "USER", pwd.getpwuid(os.getuid()).pw_name)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_ordinary(self):
+        (self.work / "made/a").write_text("1")
+        (self.work / "made/deep/er/b").write_text("2")
+        self.assertEqual(list(helper.results("made")), [("a", b"1"), ("deep/er/b", b"2")])
+        self.assertEqual(list(helper.results("made/deep")), [("er/b", b"2")])
+        self.assertEqual(list(helper.results("absent/too")), [])
+
+    def test_links_lead_nowhere(self):
+        (self.work / "made/file").symlink_to(self.secret / "key")
+        (self.work / "made/dir").symlink_to(self.secret)
+        (self.work / "made/deep/er/dir").symlink_to(self.secret)
+        os.link(self.secret / "key", self.work / "made/hard")
+        os.mkfifo(self.work / "made/pipe")
+        self.assertEqual(list(helper.results("made")), [])
+        (self.work / "top").symlink_to(self.secret)
+        (self.work / "middle").symlink_to(self.t)
+        for top in ("top", "middle/secret", "made/deep/er/dir"):
+            self.assertEqual(list(helper.results(top)), [], top)
+
+    def test_names_and_size(self):
+        (self.work / "made/a\n").write_text("a second line in the list of files that go later")
+        (self.work / "made/.hidden").write_text("1")
+        self.assertEqual(list(helper.results("made")), [])
+        (self.work / "made/big").write_bytes(bytes(100))
+        with self.assertRaisesRegex(OSError, "larger"):
+            list(helper.results("made", 99))
+
+    def test_tex(self):
+        """The programs run without rights, and a link that they leave in place of a directory gives nothing."""
+        from unittest import mock
+        have, var = self.t / "have", self.t / "var"
+        have.mkdir()
+        for made, want in (((lambda d: d.symlink_to(self.secret)), {}), ((lambda d: (d.mkdir(), (d / "latex.fmt").write_bytes(b"f"), (d / "a.log").write_bytes(b""))), {"latex.fmt": b"f"})):
+            kept = {}
+
+            def run(what, to):
+                (self.work / to).mkdir(parents=True)
+                if what == "formats":
+                    made(self.work / to / "var")
+            with mock.patch.multiple(tex, HAVE=have, VAR=var), mock.patch.object(tex.os, "access", return_value=True):
+                tex.generate(lambda path, data: kept.update({str(path.relative_to(var)): data}), set(), run, helper.results)
+            self.assertEqual({k: v for k, v in kept.items() if k not in ("ls-R", "state")}, want)
+            shutil.rmtree(self.work / "tex")
+
+
+class LocalProviders(unittest.TestCase):
+    """Resolve explicit local .debs against a generated catalogue without downloads."""
+    def setUp(self):
+        import worker
+        self.worker = worker
+        self.temp = tempfile.TemporaryDirectory(prefix="quarry-local-provides.")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.catalogue = archive.Catalogue(self.root / "catalogue.db", readonly=False)
+        self.addCleanup(self.catalogue.db.close)
+
+    def add(self, name, version="1", **fields):
+        r = {"Package": name, "Version": version, "Architecture": "amd64",
+             "Filename": f"pool/{name}.deb", "Size": "1", "SHA256": "0" * 64} | fields
+        self.catalogue.add(io.StringIO("".join(f"{k}: {v}\n" for k, v in r.items()) + "\n"),
+                           "https://example.invalid", "test", "test")
+        self.catalogue.finish()
+
+    def local(self, name, version="1", **fields):
+        r = {"Package": name, "Version": version, "Architecture": "amd64"} | fields
+        return self.worker.local(deb(self.root / f"{name}.deb", r, {}))
+
+    def choose(self, *local):
+        files = {rec["name"]: rec for rec in local}
+        return resolve.resolve(self.worker.With(self.catalogue, files), files, "Test")
+
+    def test_explicit_local_provides(self):
+        self.add("archive-helper", Provides="virtual-plain, virtual-api (= 2:1.0)")
+        app = self.local("app", Depends="virtual-plain, virtual-api (>= 2:1.0~rc1)")
+        helper = self.local("local-helper", "1", Architecture="all",
+                            Provides="virtual-plain, virtual-api (= 2:1.0)")
+        chosen, needs, native = self.choose(app, helper)
+        self.assertEqual(set(chosen), {"app", "local-helper"})
+        self.assertEqual(needs["app"], ["local-helper"])
+        self.assertEqual(chosen["local-helper"]["origin"], "file")
+        self.assertEqual(chosen["local-helper"]["sha256"], helper["sha256"])
+        self.assertEqual(native, {})
+
+    def test_only_local_provider_satisfies(self):
+        app = self.local("app", **{"Pre-Depends": "virtual-api (= 2)"})
+        helper = self.local("local-helper", Provides="virtual-api (= 2)")
+        chosen, needs, _ = self.choose(app, helper)
+        self.assertEqual(set(chosen), {"app", "local-helper"})
+        self.assertEqual(needs["app"], ["local-helper"])
+
+    def test_work_makes_concrete_dependencies_without_downloading(self):
+        from unittest import mock
+        app = self.local("app", Depends="virtual-api (>= 2)")
+        helper = self.local("local-helper", "7", Provides="virtual-api (= 2)")
+        root, out = self.root / "system", self.root / "out"
+        root.mkdir()
+        out.mkdir()
+        work = self.worker.Work(root=root)
+        with mock.patch.multiple(self.worker, DEBS=self.root / "debs", OUT=out), \
+                mock.patch.object(self.worker, "download", side_effect=AssertionError("unexpected download")):
+            files = {r["name"]: r for r in (app, helper)}
+            blocks = work.make(self.catalogue, list(files), files)
+            work.index(blocks)
+        self.assertEqual(set(blocks), {"app", "local-helper"})
+        app_info = self.worker.fields(blocks["app"])
+        helper_info = self.worker.fields(blocks["local-helper"])
+        self.assertEqual(app_info["depend"], ["debian-local-helper>=7-0"])
+        self.assertEqual(helper_info["origin"], ["file"])
+        self.assertEqual(helper_info["debsha256"], [helper["sha256"]])
+        self.assertNotIn("provide", helper_info)
+        self.assertEqual((out / "requested").read_text(), "debian-app\ndebian-local-helper\n")
+        for info in (app_info, helper_info):
+            self.assertEqual(hashlib.sha256((out / info["file"][0]).read_bytes()).hexdigest(), info["sha256"][0])
+
+    def test_unversioned_or_older_provision_does_not_satisfy_version(self):
+        app = self.local("app", Depends="virtual-api (>= 2)")
+        for provides in ("virtual-api", "virtual-api (= 1.9)"):
+            with self.subTest(provides=provides):
+                helper = self.local("local-helper", "99", Provides=provides)
+                with self.assertRaisesRegex(resolve.Unavailable, r"app needs virtual-api"):
+                    self.choose(app, helper)
+
+    def test_overridden_catalogue_provider_cannot_satisfy_dependency(self):
+        self.add("archive-helper", "8", Provides="virtual-api (= 3)")
+        app = self.local("app", Depends="virtual-api (>= 3)")
+        for fields in ({}, {"Provides": "virtual-api (= 1)"}):
+            with self.subTest(fields=fields):
+                replacement = self.local("archive-helper", "1", **fields)
+                with self.assertRaisesRegex(resolve.Unavailable, r"app needs virtual-api"):
+                    self.choose(app, replacement)
+
+    def test_overridden_catalogue_provider_falls_through_to_real_provider(self):
+        self.add("archive-helper", "8", Provides="virtual-api (= 3)")
+        self.add("other-helper", "2", Provides="virtual-api (= 3)")
+        app = self.local("app", Depends="virtual-api (>= 3)")
+        replacement = self.local("archive-helper", "1")
+        chosen, needs, _ = self.choose(app, replacement)
+        self.assertEqual(needs["app"], ["other-helper"])
+        self.assertEqual(chosen["archive-helper"]["origin"], "file")
+        self.assertEqual(chosen["other-helper"]["origin"], "test")
+
+    def test_invalid_local_provides_is_not_a_satisfaction_claim(self):
+        for field in ("virtual-api (>= 2)", "virtual-api | alt", "virtual-api:i386",
+                      "virtual-api [amd64]", "virtual-api (= 1:bad)", "virtual-api (= 1-)", "virtual-api,"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Provides"):
+                self.local("local-helper", Provides=field)
+
+    def test_catalogue_and_native_selection_unchanged(self):
+        self.add("archive-helper", "8", Provides="virtual-api (= 3)")
+        self.assertEqual(self.catalogue.provider("virtual-api", ">=", "3")["name"], "archive-helper")
+        self.assertIsNone(self.catalogue.provider("virtual-api", ">>", "3"))
+        app = self.local("app", Depends="virtual-api (>= 3), procps")
+        helper = self.local("local-helper", Provides="procps")
+        chosen, needs, native = self.choose(app, helper)
+        self.assertEqual(needs["app"], ["archive-helper"])
+        self.assertEqual(native, {"app": {"procps-ng"}})
+        self.assertEqual(set(chosen), {"app", "local-helper", "archive-helper"})
+
+
 class Choosing(Archive):
     def names(self, *wanted, i386=False):
         self.publish_all()
@@ -613,6 +790,15 @@ class Choosing(Archive):
         self.assertEqual(set(self.names("wine")[0]), {"wine"})
         with self.assertRaisesRegex(resolve.Unavailable, "no package"):
             self.names("i386-app")
+        # One may ask for the other kind by name
+        self.add("both", Depends="lib:i386, real:native")
+        self.add("back", Architecture="i386", Depends="lib:amd64 (>= 1), real:any")
+        self.add("newer", Depends="lib:i386 (>= 9) | absent:i386")
+        self.assertEqual(self.names("both", i386=True)[1]["both"], ["real", "i386-lib"])
+        self.assertEqual(set(self.names("i386-back", i386=True)[1]["i386-back"]), {"lib", "i386-real"})
+        with self.assertRaisesRegex(resolve.Unavailable, "newer needs i386-lib .>= 9. | i386-absent") as e:
+            self.names("newer", i386=True)
+        self.assertTrue(e.exception.wide)
 
     def test_circles(self):
         self.add("a", Depends="b")
@@ -685,6 +871,10 @@ class Whole(Archive):
         self.assertTrue(db().has_i386())
         self.worker("sync")
         self.assertFalse(db().has_i386())
+        f = deb(self.work / "local.deb", {"Package": "launcher", "Version": "1", "Architecture": "amd64", "Depends": "lib:i386"}, {"opt/launcher/x": b"x"})
+        self.worker("prepare", f.name)  # a 64-bit one that names a 32-bit one
+        self.assertEqual(self.index(), [("debian-i386-lib", "1.0-1"), ("debian-launcher", "1-0")])
+        self.worker("sync")
         self.worker("prepare", "runtime32")  # nothing of that list is in this archive
         self.assertEqual(self.index(), [("debian-runtime32", "1-1")])
 

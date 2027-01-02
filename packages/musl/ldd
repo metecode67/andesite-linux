@@ -1,0 +1,33 @@
+#!/bin/sh
+# Lists the libraries that a program loads. Each C library's loader does this for its own programs,
+# and there are two here as soon as a program of another distribution is installed (docs/foreign.md).
+#
+# Packages for Node.js look for the name of a C library in this file, and load the build that they
+# have for it, also when the program around them was built for the other one. Without a name here
+# they ask the running program itself, which is right for both. So Andesite's is not spelled out.
+if [ $# -eq 0 ]; then
+	echo "usage: ldd FILE..." >&2
+	exit 1
+fi
+status=0
+for file; do
+	[ $# -eq 1 ] || echo "$file:"
+	case $file in */*) ;; *) file=./$file ;; esac
+	if [ ! -f "$file" ]; then
+		echo "ldd: $file: no such file" >&2
+		status=1
+		continue
+	fi
+	loader=$(echo /lib/ld-mus*.so.1)
+	if grep -qaF GLIBC_2. "$file"; then
+		loader=/lib64/ld-linux-x86-64.so.2
+		[ "$(od -An -tu1 -j4 -N1 "$file" | tr -d ' ')" = 2 ] || loader=/lib/ld-linux.so.2
+		if [ ! -x "$loader" ]; then
+			echo "ldd: $file is for glibc, which is not installed (quarry install debian-runtime)" >&2
+			status=1
+			continue
+		fi
+	fi
+	"$loader" --list "$file" || status=1
+done
+exit $status

@@ -17,27 +17,143 @@ about 3 ms at the start of a session ([What it costs](#what-it-costs)).
 * **A `.deb` file** opens in Software, which shows what it is and what else it needs.
 * **An AppImage** opens in Software the first time, with a warning that nobody has checked it.
   *Add to Start* unpacks it. From then on a double click on the file starts it at once.
-* **Another downloaded program** runs when its libraries are here: `quarry install debian-runtime`
-  gets those that most need, and so does the first AppImage. A 32-bit one needs `debian-runtime32`.
+* **Another downloaded program** may run when its required libraries are available:
+  `doas quarry install debian-runtime` installs common ones, and `debian-runtime32` those for a
+  32-bit program. Software offers them when its check reports them missing; it is not a
+  guarantee that every program will work.
 * **A Windows program** (`.exe`, `.msi`) opens with Wine, or shows Wine's page in Software when it
   is not installed.
 
-On the command line:
+From a normal user's terminal, install and refresh the optional catalogue. Commands that
+change system packages use `doas quarry`; the catalogue search and info commands do not:
 
 ```sh
-quarry install quarry-debian && quarry sync
+doas quarry install quarry-debian && doas quarry sync
 quarry-debian search paint          # look through Debian's packages
 quarry-debian info debian-gimp      # what it is, and what else it needs
-quarry install debian-gimp ./downloaded.deb
-quarry upgrade                      # updates Debian's packages too
+doas quarry install debian-gimp
+```
+
+`quarry-debian search` looks in the saved foreign catalogue, whereas ordinary
+`quarry search` searches Quarry's package indexes (including foreign packages
+already prepared for Quarry). The foreign search excludes names in Andesite's
+native-package mapping (which does not always name a native package), then
+shows up to 60 matching names. If a broad search misses a program, narrow
+the search or ask for its exact package name with
+`quarry-debian info debian-NAME`. Also try ordinary `quarry search` for a
+native equivalent.
+
+Read any `Problem:` line from `quarry-debian info` before installing. For
+example, a missing dependency can be reported together with `Packages: 0`
+and a successful command exit status. The displayed package count, download
+and disk sizes estimate newly selected foreign packages using catalogue
+metadata (plus a supplied local file, with no download counted for that file).
+They exclude native dependencies and catalogue packages already installed by
+name, even if versions need changing. They are not an install-plan preview,
+an exact free-space requirement or a compatibility test.
+
+For a downloaded `.deb` file from a source you trust, inspect its information first.
+This does not authenticate the local file. Install it only if you want it:
+
+```sh
+quarry-debian info ./downloaded.deb
+doas quarry install ./downloaded.deb
+```
+
+If a trusted publisher supplies an application and a separate companion `.deb`
+that it needs, give both files to Quarry in the same install transaction:
+
+```sh
+doas quarry install ./application.deb ./companion.deb
+```
+
+The importer can match a dependency to a supplied file's simple `Provides`
+declaration. An unversioned alias does not satisfy a versioned dependency;
+a declared provided version must meet the requirement. Quarry records
+the concrete package dependency, not an alias for future transactions.
+`quarry-debian info` examines one file at a time and may report a missing
+companion that was not supplied to that query. There is no `quarry --dry-run` preview of these helper
+packages. Check every file's source; neither multi-file import nor dependency
+resolution authenticates a local file or guarantees that the program runs.
+
+To add a trusted AppImage from the command line, install its common runtime first.
+Unlike Software's guided installation, `andesite-appimage add` does not install that
+runtime for you. Run the add command as your normal user, not with `doas`:
+
+```sh
+doas quarry install debian-runtime
 andesite-appimage add Joplin.AppImage
 ```
 
-Updates are downloaded and prepared when they are found, by the daily check for updates or by
-`quarry sync`, and wait on the *Updates* page like all others.
+AppImages added to Start are managed for your own account, not in Quarry's
+system package database. Their installed pages in Software have **Update** and
+**Remove** buttons. From your regular user's terminal, list the AppImages you
+have added:
 
-`/etc/quarry-debian.conf` chooses the distribution: `debian-13` or `ubuntu-26.04`. Both put their
-libraries in the same directory, so there is one at a time.
+```sh
+andesite-appimage list
+```
+
+Replace `ID` in the following commands with the exact ID before the colon in
+the list. `andesite-appimage info appimage-ID` shows its details;
+`andesite-appimage check ID` can contact the update source, and
+`andesite-appimage update ID` replaces the unpacked copy if a different
+matching release asset is found and its digest and application ID checks
+succeed. These commands do not need `doas`. The updater currently supports
+embedded GitHub Releases (`gh-releases-zsync`) update information with a
+matching asset and its SHA-256 digest. Checking that digest is not publisher
+authentication.
+If an update is unavailable this way, you can obtain a newer file from a
+publisher you trust and open it in Software; **Replace the One in Start**
+appears when its application ID matches one already added.
+
+Removing from the installed page (or using `andesite-appimage remove ID`)
+removes the unpacked copy and its Start entry. It does not remove a separate original
+download, your files and settings outside that copy, or the system-wide
+`debian-runtime` package.
+
+The daily check for updates, when enabled, and `doas quarry sync` refresh
+repository indexes. Sync also downloads and prepares newer versions of installed
+catalogue packages; native package archives are fetched as needed during upgrade,
+not during index refresh. Available updates appear on the *Updates* page; the
+daily check can also install them automatically if automatic installation is
+enabled. `doas quarry upgrade` updates native and catalogue packages, not your
+per-user AppImages; an imported local `.deb` does not acquire a trusted vendor
+update source just by being imported.
+
+The default source is Debian 13 (`debian-13`, main); Ubuntu 26.04 (`ubuntu-26.04`,
+main and universe) is another catalogue source in `/etc/quarry-debian.conf`. The current
+catalogue and local `.deb` importer accept `amd64` and architecture-independent `all`
+packages. Other architectures are not supported by this importer, and an accepted
+package may still need dependencies that are unavailable. The downloaded-program
+launcher also checks for x86-64 ELF. Prefer packages built for the configured
+distribution and release.
+
+Both distributions put their libraries in the same directory, so do not mix them.
+Before changing the configuration, use `quarry list` to identify all installed
+`debian-` packages. Remove them, including their runtime, using the package manager;
+review the removals (see [Quarry](quarry.md#everyday-use)). Do not remove library files
+by hand. Existing AppImages may need the runtime installed again.
+
+After those packages are removed, edit the existing `[source]` section of
+`/etc/quarry-debian.conf` as an administrator. For example, to choose Ubuntu:
+
+```ini
+[source]
+distribution = ubuntu-26.04
+```
+
+Use `debian-13` to choose Debian instead; the same removal requirement applies
+when switching back. Do not add a second distribution or change signature
+settings or keys.
+
+After the change, run `doas quarry sync` and wait for a successful refresh
+before installing or importing more programs. If the refresh fails, the
+saved catalogue may still contain the previous distribution's packages.
+For a known catalogue package (not a local `.deb`), replace `NAME` with its
+package name in `quarry-debian info debian-NAME`. The `Source:` line should
+name the chosen distribution. Do not continue with foreign installs until
+both the refresh has succeeded and that label matches.
 
 ## How it works
 
@@ -101,9 +217,14 @@ an entry in Start. All of that happens as the user.
 the first one opens a window. Xwayland itself comes from Debian, together with the first program
 that could need it. Until then there is a socket and nothing else.
 
-**Looks.** Most programs ask the desktop portal whether they should be dark. `andesite-session`
-answers that one question (`src/shell/shell/portal.c`) and writes the same into GTK 3's settings
-file. Qt's programs follow GTK 3.
+**Looks.** `andesite-session` implements the Settings part of the desktop portal
+(`src/shell/shell/portal.c`) when the GNOME interface settings schema is available.
+`org.freedesktop.appearance` reports the preferred colour scheme and, when available, the accent
+colour. `org.gnome.desktop.interface` reports the interface settings: `session.c` mirrors the desktop's
+colour scheme, text size, animations and cursor size, and sets Andesite's standard fonts and cursor
+theme. It also updates GTK 3's dark/light preference and defaults `QT_QPA_PLATFORMTHEME` to `gtk3`
+unless it is already set. Some Qt 5 programs still keep their own colours
+(see [what does not work](#what-does-not-work)).
 
 ## Why this way
 
@@ -111,7 +232,7 @@ Four ways were tried on the same programs, or ruled out:
 
 | | Runs | Cost | Why not |
 |---|---|---|---|
-| **Packages at their own places** (chosen) | GIMP, VLC, Inkscape, LibreOffice, Firefox, Meld, Qt and X11 programs, AppImages | none: the kernel starts the program | |
+| **Packages at their own places** (chosen) | GIMP, VLC, Inkscape, LibreOffice, Firefox, Meld, Qt and X11 programs, AppImages | No extra compatibility container or emulator for a dynamically linked Debian ELF; uses its glibc loader | |
 | A tree of its own, and a wrapper that starts the loader with a list of libraries | 1 of 6 of the same programs | 36 ms more at every start | `/proc/self/exe` is then the loader, so Electron and others do not find their files; absolute paths such as `/usr/lib/libreoffice` lead nowhere; a program that starts another one leaves the tree |
 | A container (bubblewrap) with a whole Debian | most | 3 ms at a start; a second system on disk | not wanted: programs are shut in, or see a system that is not this one |
 | `gcompat`, which pretends to be glibc on musl | small command-line programs | none | no C++ library, no versioned symbols, none of the libraries that a program with a window needs |
@@ -146,7 +267,7 @@ repository from the **same** test build of this branch (including `quarry-debian
 build's source commit and the SHA-256 of its ISO and repository index:
 
 ```sh
-tests/debian/boot.py "$ISO" "$REPO" f4-evidence --f4 --trial-pin "$PIN" \
+python3 -B tests/debian/boot.py "$ISO" "$REPO" f4-evidence --f4 --trial-pin "$PIN" \
     --iso-sha256 "$ISO_SHA256" --repo-index-sha256 "$INDEX_SHA256"
 ```
 
@@ -171,7 +292,10 @@ not as a working program. Review the pictures and log before changing the survey
 
 ## What it costs
 
-Measured on GitHub's machines with Debian 13 (1 January 2027):
+Historical trial on GitHub's machines using Debian 13's packages (1 January
+2027). The reported installation and compositor timings describe that test
+environment, not expected results on older or newer physical computers.
+They are not paired application startup measurements against native Debian:
 
 | | |
 |---|---|
@@ -179,7 +303,7 @@ Measured on GitHub's machines with Debian 13 (1 January 2027):
 | GIMP, LibreOffice Writer and Calc, VLC, Inkscape, Meld, FeatherPad, Chromium, Firefox and xterm at once | 589 packages, 2.1 GiB on the disk, about a minute with the download |
 | GIMP alone, from Software | 183 MB to download, 776 MB on the disk, 18 s |
 | Wine, with its 32-bit half | 197 packages, 171 of them 32-bit, 1.9 GiB on the disk |
-| Starting a program | as on Debian: nothing stands between the kernel and the program |
+| Starting a Debian program | Kernel execution with the glibc loader for a dynamically linked ELF; no paired app startup-time comparison with Debian is established here |
 | A system that never turns it on | no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
 
 ## What is checked
@@ -235,7 +359,7 @@ programs, as everywhere, but not those of Wayland programs.
 | | |
 |---|---|
 | `src/quarry/repo.c`, `foreign.c` | the two keys, the calls of the helper, and what quarry refuses |
-| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage` |
+| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `versions` (versions and dependencies), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage` |
 | `packages/quarry-debian/` | its package: keys, configuration, trigger |
 | `src/shell/software/foreign.c`, `appimage.c` | the pages in Software |
 | `src/shell/shell/portal.c`, `session.c` | dark and light, accent colour and fonts; the variables that programs get |
@@ -244,13 +368,51 @@ programs, as everywhere, but not those of Wayland programs.
 
 ## Tests
 
+Run these developer checks from the repository root as a regular user.
+`make test-debian` exercises generated packages, signatures, dependency
+resolution and AppImages. It needs Python 3, gpg, gpgv, curl, zstd and
+squashfs-tools and local loopback HTTP sockets, but no Internet connection
+or ISO. Without `QUARRY` set it skips the installation integration test.
+
+For the foreign-package checks in Quarry itself and the integration test,
+build and test Quarry first. With the default build directory:
+
 ```sh
-make test-debian                          # conversion, signatures, choice, AppImages; no network, no root
-tests/quarry/test_quarry.py Foreign       # what quarry refuses
-tests/software/test_foreign.py BUILD      # the pages in Software
-sudo tests/debian/trial.sh ROOT           # real programs from Debian on an unpacked Andesite
-sudo tests/debian/survey.sh ROOT tests/debian/programs.txt   # does each of these open a window?
+tests/quarry/run.sh Foreign
+make test-debian QUARRY="$PWD/build/test/quarry-plain/quarry"
 ```
 
-`trial.sh` needs the network and a few minutes. Run it when `resolve.py`, `convert.py` or
-`foreign.c` changes, and before moving to another release of Debian.
+The runner builds plain and sanitizer-enabled test binaries; when using a
+different `ANDESITE_BUILD` directory, adjust the path to the plain binary.
+See [developer build requirements](building.md#check-a-change).
+
+For Software's pages, use the full [development desktop build](shell.md#test-the-desktop-on-a-development-host)
+and [mock session prerequisites](shell.md#run-the-uninstalled-desktop), plus
+at-spi2-core for the accessibility driver. Leave `MOCK_HOME` unset so the
+runner uses its temporary home:
+
+```sh
+python3 -B tests/software/test_foreign.py build/desktop
+```
+
+Replace `build/desktop` if your Meson build is elsewhere. This test uses
+mock catalogue, AppImage and package-service responses; it does not install
+or launch real foreign programs.
+
+The following developer trial requires root and the network. It changes the
+supplied root and installs and starts real foreign programs without booting
+that system. Use **only a disposable test VM** with an expendable, separately
+unpacked Andesite root and its matching package repository at `ROOT/srv/repo`.
+Never use `/`, a live or personal installation, or a root containing personal
+files or shared/mounted host disks. Substitute that expendable directory for
+`ROOT`:
+
+```sh
+sudo bash tests/debian/trial.sh ROOT
+```
+
+`trial.sh` uses test-specific configuration. Its results are useful smoke-test
+evidence for changes to `resolve.py`, `convert.py` or `foreign.c`, and before
+moving to another release of Debian. They do not verify normal boot, signed
+updates, the application's full functionality, sandbox behavior or physical
+hardware. Do not alter normal system trust or sandbox settings for this test.
