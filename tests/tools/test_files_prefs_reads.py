@@ -33,14 +33,36 @@ gint __wrap_g_key_file_get_integer(GKeyFile *file, const char *group, const char
     } \
 } while (0)
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argv;
     g_autofree char *path = g_build_filename(g_get_user_config_dir(), "andesite", "files.ini", NULL);
     g_autofree char *dir = g_path_get_dirname(path);
     if (g_mkdir_with_parents(dir, 0700) != 0)
         return 10;
-    if (!g_file_set_contents(path, "[Files]\nhidden=1\ncount=7\n", -1, NULL))
+    gboolean malformed = argc > 1;
+    if (!g_file_set_contents(path, malformed ? "[Files]\ncount=not-a-number\n" : "[Files]\nhidden=1\ncount=7\n", -1, NULL))
         return 11;
+
+    if (malformed) {
+        /* A malformed value is cached as absent and returns each caller's fallback. */
+        if (prefs_int("count", 7) != 7)
+            return 30;
+        CHECK_READS(1, 31);
+        if (prefs_int("count", 13) != 13)
+            return 32;
+        CHECK_READS(1, 33);
+        for (int i = 0; i < 1000; i++)
+            if (prefs_int("count", 7) != 7)
+                return 34;
+        CHECK_READS(1, 35);
+        prefs_set_int("count", 5);
+        CHECK_READS(1, 36);
+        if (prefs_int("count", 99) != 5)
+            return 37;
+        CHECK_READS(1, 38);
+        return 0;
+    }
 
     if (prefs_int("hidden", 0) != 1)
         return 12;
@@ -102,15 +124,23 @@ class FilesPreferenceReads(unittest.TestCase):
         if hasattr(cls, "tmp"):
             cls.tmp.cleanup()
 
-    def test_repeated_reads_use_cache_and_missing_fallbacks_stay_per_call(self):
+    def run_harness(self, *args):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"))
-            result = subprocess.run([str(self.binary)], env=env, capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            saved = (root / "config/andesite/files.ini").read_text()
-            self.assertIn("hidden=0", saved)
-            self.assertIn("missing=5", saved)
+            result = subprocess.run([str(self.binary), *args], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, f"{args}: {result.stdout}{result.stderr}")
+            return (root / "config/andesite/files.ini").read_text()
+
+    def test_repeated_reads_use_cache_and_missing_fallbacks_stay_per_call(self):
+        saved = self.run_harness()
+        self.assertIn("hidden=0", saved)
+        self.assertIn("missing=5", saved)
+
+    def test_malformed_value_is_cached_missing_and_can_be_replaced(self):
+        saved = self.run_harness("malformed")
+        self.assertIn("count=5", saved)
+        self.assertNotIn("not-a-number", saved)
 
 
 if __name__ == "__main__":

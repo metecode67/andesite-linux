@@ -302,6 +302,29 @@ class MkSources(unittest.TestCase):
         self.assertTrue(src.is_dir())
         self.assertFalse(list(self.out.iterdir()))
 
+    def test_unreadable_source_between_fetch_and_pack_is_a_clean_error(self):
+        digest = self.source("alpha.tar", b"upstream")
+        src = self.sources / "alpha.tar"
+        recipe = SimpleNamespace(name="alpha", version="1.0")
+        found = [(recipe, [(src, digest)])]
+        self.out.mkdir()
+        old_tar = self.out / "andesite-1.0-sources-1.tar"
+        old_list = self.out / "andesite-1.0-sources.txt"
+        old_tar.write_bytes(b"previous archive")
+        old_list.write_text("previous listing\n")
+        pack = runpy.run_path(str(TOP / "tools/mksources"))["pack_sources"]
+        for kind in ("missing", "broken-link"):
+            with self.subTest(kind=kind):
+                src.unlink(missing_ok=True)
+                if kind == "broken-link":
+                    src.symlink_to(self.sources / "absent.tar")
+                with self.assertRaisesRegex(andesite.Error, r"alpha\.tar: cannot read source archive"):
+                    pack(self.out, found)
+                self.assertEqual(old_tar.read_bytes(), b"previous archive")
+                self.assertEqual(old_list.read_text(), "previous listing\n")
+                self.assertEqual(sorted(p.name for p in self.out.iterdir()),
+                                 ["andesite-1.0-sources-1.tar", "andesite-1.0-sources.txt"])
+
     def test_failed_pack_keeps_the_old_release_and_cleans_up(self):
         alpha = self.source("alpha.tar.zst", b"alpha archive\n")
         self.recipe("alpha", "https://example.invalid/alpha.tar.zst", alpha)

@@ -32,7 +32,12 @@ def main(argv=None):
         import PIL  # noqa: F401
     except ImportError as error:
         ap.error(f"Pillow is required: {error}")
-    os.makedirs(args.out, exist_ok=True)
+    if os.path.exists(args.out) and not os.path.isdir(args.out):
+        ap.error(f"output path is not a directory: {args.out}")
+    try:
+        os.makedirs(args.out, exist_ok=True)
+    except OSError as error:
+        ap.error(f"cannot create output directory {args.out}: {error}")
     box(args.out, "menu", SURFACE + (225,), LINE + (255,), 10)
     box(args.out, "select", EMBER + (46,), EMBER + (150,), 6)
     box(args.out, "term", (20, 23, 28, 245), LINE + (255,), 10)
