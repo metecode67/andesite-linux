@@ -50,9 +50,12 @@ class BootArtifacts(unittest.TestCase):
         self.assertNotIn("continue-on-error:", desktop)
         self.assertNotIn("continue-on-error:", standard)
         self.assertTrue(final.startswith("if: always()"))
-        for s in (verified, repo):
-            self.assertNotIn("if:", s)  # implicit success() gate
-            self.assertNotIn("continue-on-error:", s)
+        for name, s in (("images", verified), ("repo", repo)):
+            with self.subTest(artifact=name):
+                self.assertNotIn("if:", s)  # implicit success() gate
+                self.assertNotIn("continue-on-error:", s)
+                # A successful trial must deliver its canonical artifacts.
+                self.assertIn("          if-no-files-found: error", s.splitlines())
         publish = workflow.split("\n  publish:\n", 1)[1]
         self.assertIn("    needs: image\n    if: inputs.publish", publish)
 
