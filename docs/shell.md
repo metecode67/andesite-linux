@@ -113,6 +113,25 @@ of `wheel` and a recent password check, except for these:
 `andesited` runs commands with an argument vector, never through a shell, and validates
 every name it is given. On the live system `wheel` needs no password.
 
+### Programs that need the administrator
+
+Programs made for other systems start themselves with polkit's `pkexec` when they need root.
+Andesite has no polkit. Its `pkexec` (`src/shell/shell/pkexec.c`) has no rights and passes only
+the program's name to `Programs.Start`; `andesited` then starts the program itself, after the
+same password prompt. It does so only if all of this is true:
+
+* The program is in the list in `daemon/programs.c`. Today that is GParted. Another one is
+  added there after somebody has looked at what it does as root.
+* It and the packages of the other distribution that it needs came from the signed archive,
+  not from a downloaded file.
+* Its file belongs to root, and nobody else can write to it.
+
+The program gets a connection to the compositor and nothing else of the caller's: no arguments,
+no variables, no session bus. It can therefore not show settings such as the dark style. It is a
+program that runs as root on the user's desktop, as on other systems: another program of the same
+user could press its buttons while it is open. So programs that only read or change the user's
+own files do not belong in the list.
+
 ## Settings store
 
 GSettings with the keyfile backend (`GSETTINGS_BACKEND=keyfile`), schema

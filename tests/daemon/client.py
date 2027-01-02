@@ -30,6 +30,19 @@ def conv(sig, x):
     return GLib.Variant(sig, x)
 
 
+def start(name, kind):
+    """Programs.Start with a file descriptor: the end of a socket, or something else."""
+    import os
+    import socket
+    here, there = socket.socketpair() if kind == "socket" else (None, open(os.devnull))
+    fds = Gio.UnixFDList.new()
+    at = fds.append(there.fileno())
+    there.close()
+    bus.call_with_unix_fd_list_sync(NAME, PATH, NAME + ".Programs", "Start", GLib.Variant("(sh)", (name, at)), None, 0, 60000, fds, None)
+    here.settimeout(10)
+    return here.recv(1000).decode()
+
+
 def pump(seconds=0.0):
     ctx = GLib.MainContext.default()
     end = GLib.get_monotonic_time() + seconds * 1e6
@@ -86,6 +99,8 @@ for line in sys.stdin:
             reply(["ok", v.unpack()])
         elif op == "batch":
             reply(["ok", batch(*a)])
+        elif op == "start":
+            reply(["ok", start(*a)])
         elif op == "get":
             path, iface, prop = a
             v = bus.call_sync(NAME, path or PATH, "org.freedesktop.DBus.Properties", "Get",
