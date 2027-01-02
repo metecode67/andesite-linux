@@ -346,7 +346,7 @@ programs, as everywhere, but not those of Wayland programs.
 | | |
 |---|---|
 | `src/quarry/repo.c`, `foreign.c` | the two keys, the calls of the helper, and what quarry refuses |
-| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `versions` (versions and dependencies), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage` |
+| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `versions` (versions and dependencies), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage`. Not joined to the rest yet: `rpm`, `archpkg`, `sonames`, `units` |
 | `packages/quarry-debian/` | its package: keys, configuration, trigger |
 | `src/shell/software/foreign.c`, `appimage.c` | the pages in Software |
 | `src/shell/shell/portal.c`, `session.c` | dark and light, accent colour and fonts; the variables that programs get |
