@@ -1,6 +1,6 @@
 name=glib
 version=2.90.3
-release=2
+release=3
 summary="Core application building blocks"
 url="https://www.gtk.org/"
 license="LGPL-2.1-or-later"

@@ -314,6 +314,7 @@ static gboolean list_should_follow_top(const Monitor *m, GtkAdjustment *a, gbool
 static void refresh_list(Monitor *m, GPtrArray *now, guint64 ticks)
 {
   g_autoptr(GPtrArray) added = g_ptr_array_new_with_free_func(g_object_unref);
+  gboolean commands_changed = FALSE;
   /* A rate baseline also resets after a pause; only the first list
    * population should force the initial scroll position. */
   gboolean first_list = !m->gen;
@@ -364,8 +365,10 @@ static void refresh_list(Monitor *m, GPtrArray *now, guint64 ticks)
       it->state = p->state;
       if (changed)
         g_signal_emit(it, item_changed, 0);
-      if (command_changed)
+      if (command_changed) {
         g_signal_emit(it, item_info_changed, 0);
+        commands_changed = TRUE;
+      }
     }
     it->ticks = p->ticks;
   }
@@ -384,6 +387,9 @@ static void refresh_list(Monitor *m, GPtrArray *now, guint64 ticks)
   }
   if (added->len)
     g_list_store_splice(m->store, g_list_model_get_n_items(G_LIST_MODEL(m->store)), 0, added->pdata, added->len);
+  if (commands_changed && m->filter && m->search &&
+      *gtk_editable_get_text(GTK_EDITABLE(m->search)))
+    gtk_filter_changed(m->filter, GTK_FILTER_CHANGE_DIFFERENT);
   /* The list view keeps the row at the top in sight when the order changes. Somebody
    * who looks at the top wants to see the busiest, not the row that was there. */
   if (!m->list || !m->sorter || !m->selection)

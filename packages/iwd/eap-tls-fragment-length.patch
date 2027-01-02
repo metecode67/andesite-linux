@@ -1,0 +1,43 @@
+iwd 3.12: reject short and overflowing EAP-TLS fragments (CVE-2026-156847)
+
+Backport of the fix posted to iwd@lists.linux.dev on 2026-12-12
+(Message-ID: <179704780344.2433035.9175528578619111859@uc.surf>,
+patchwork 15082587). eap_tls_handle_fragmented_request() subtracted 4 from
+len whenever the L flag was set, but eap_tls_init_request_assembly() skips
+the length check when a reassembly buffer already exists. A later fragment
+shorter than 4 bytes underflowed len, wrapped the capacity check and reached
+databuf_append() with a huge length, overflowing the heap buffer.
+
+Check len >= 4 in the L-flag branch and make the capacity comparison
+overflow-safe. The upstream patch's second hunk had whitespace-mangled
+context; the context below matches the iwd 3.12 source without fuzz.
+
+diff --git a/src/eap-tls-common.c b/src/eap-tls-common.c
+index 1035870..9d90a54 100644
+--- a/src/eap-tls-common.c
++++ b/src/eap-tls-common.c
+@@ -601,6 +601,15 @@ static int eap_tls_handle_fragmented_request(struct eap_state *eap,
+ 		if (r && r != -EAGAIN)
+ 			return r;
+ 
++		/*
++		 * When the reassembly buffer already exists,
++		 * eap_tls_init_request_assembly() returns without
++		 * checking len, so validate it here before skipping
++		 * the 4-byte TLS Message Length field.
++		 */
++		if (len < 4)
++			return -EINVAL;
++
+ 		pkt += 4;
+ 		len -= 4;
+ 	}
+@@ -608,7 +617,7 @@ static int eap_tls_handle_fragmented_request(struct eap_state *eap,
+ 	if (!eap_tls->rx_pdu_buf)
+ 		return -EINVAL;
+ 
+-	if (eap_tls->rx_pdu_buf->capacity < eap_tls->rx_pdu_buf->len + len) {
++	if (len > eap_tls->rx_pdu_buf->capacity - eap_tls->rx_pdu_buf->len) {
+ 		l_error("%s: Request fragment pkt size mismatch.",
+ 						eap_get_method_name(eap));
+ 		return -EINVAL;
