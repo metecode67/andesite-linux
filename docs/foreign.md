@@ -262,8 +262,9 @@ line. On Debian 13 (1 January 2027) 242 did, and building a program with Debian'
 since then. The others:
 
 * GParted needs the administrator. Andesite starts it since 2 January, after a password ([shell.md](shell.md#programs-that-need-the-administrator)).
-* BleachBit's second menu entry wants to run as root too, and came first.
-* SuperTux looks for its files in the wrong place, and Yakuake crashes without Plasma.
+* BleachBit has a second menu entry for root, which came first, and SuperTux looks for its files in the
+  wrong place (`/usr/bin/share/games`). Both open since then, and so does GHC, which has its packages in `/var`.
+* Yakuake crashes, because it asks Plasma's service for global shortcuts, and nothing else could open its window.
 * Flameshot only has an icon in the tray, which the taskbar does not show.
 * GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
   a graphics card or a system service that the test does not have. They were not tried elsewhere.
@@ -319,7 +320,8 @@ programs, as everywhere, but not those of Wayland programs.
 ## What does not work
 
 * **Programs that change the system as root** through `pkexec`: only those in the list of `andesited`, which has
-  GParted ([shell.md](shell.md#programs-that-need-the-administrator)). BleachBit works for the user's own files.
+  GParted ([shell.md](shell.md#programs-that-need-the-administrator)). Menu entries that call `pkexec` themselves are
+  left out. BleachBit works for the user's own files.
 * **Services.** systemd units are left out. A package that is a server (`postgresql`, `docker.io`)
   installs its programs, and nothing starts them. Andesite's own packages have dinit services.
 * **Programs that need setuid** or file capabilities, unless Andesite has the tool itself.

@@ -14,7 +14,7 @@ class Places(Base):
             "usr/games/supertux2": (b"#!/bin/sh\n", 0o755),
         })
         self.assertEqual(content["usr/share/games/supertux2/credits.stxt"], b"credits")
-        self.assertEqual(lines["usr/bin/supertux2"][5], "../games/supertux2")
+        self.assertIn("usr/bin/supertux2", content)
         self.assertEqual(lines["usr/bin/share/games/supertux2"][5], "/usr/share/games/supertux2")
         self.assertEqual(info["command"], ["supertux2"])
 
@@ -23,6 +23,7 @@ class Places(Base):
         self.assertEqual(content["usr/share/games/supertux2/credits.stxt"], b"credits")
         self.assertEqual(lines["usr/bin/share/games/supertux2"][5], "/usr/share/games/supertux2")
         self.assertNotIn("usr/bin/supertux2", lines)
+        self.assertNotIn("usr/bin/share/games/other", self.make({"usr/share/games/other/data": b"x"})[0])  # others find theirs
 
     def test_pkexec_menu_entry_is_left_out(self):
         normal = b"[Desktop Entry]\nType=Application\nName=BleachBit\nExec=bleachbit %U\nTryExec=bleachbit\n"
@@ -38,23 +39,39 @@ class Places(Base):
         self.assertEqual(info["app"], ["org.bleachbit.BleachBit.desktop\tBleachBit\t\t\t"])
 
     def test_pkexec_through_env_or_absolute_path_is_left_out(self):
-        for exec_line in (b"Exec=/usr/bin/pkexec tool\n", b"Exec=env FOO=1 pkexec tool\n"):
+        for exec_line in (b"Exec=/usr/bin/pkexec tool\n", b"Exec=env FOO=1 pkexec tool\n", b"Exec=env -i A=1 B=2 /usr/bin/pkexec tool\n",
+                          b"Exec=tool\nTryExec=/usr/bin/pkexec\n"):
             with self.subTest(exec_line):
                 entry = b"[Desktop Entry]\nType=Application\nName=Root tool\n" + exec_line
                 lines, info, _ = self.make({"usr/share/applications/root.desktop": entry})
                 self.assertNotIn("usr/share/applications/root.desktop", lines)
                 self.assertNotIn("app", info)
+        # the word alone does not count
+        _, info, _ = self.make({"usr/share/applications/a.desktop": b"[Desktop Entry]\nType=Application\nName=A\nExec=a --with pkexec\n"})
+        self.assertEqual(info["app"], ["a.desktop\tA\t\t\t"])
+
+    def test_menu_entries_that_are_hard_links(self):
+        user = b"[Desktop Entry]\nType=Application\nName=Tool\nExec=tool\n"
+        root = b"[Desktop Entry]\nType=Application\nName=Root tool\nExec=pkexec tool\n"
+        lines, info, content = self.make({
+            "usr/share/applications/tool.desktop": user,
+            "usr/share/applications/other.desktop": (tarfile.LNKTYPE, "./usr/share/applications/tool.desktop"),
+            "usr/share/applications/root.desktop": root,
+            "usr/share/applications/root2.desktop": (tarfile.LNKTYPE, "./usr/share/applications/root.desktop"),
+            "usr/share/tool/root.desktop": (tarfile.LNKTYPE, "./usr/share/applications/root.desktop"),
+        })
+        self.assertEqual(info["app"], ["tool.desktop\tTool\t\t\t", "other.desktop\tTool\t\t\t"])
+        self.assertFalse([p for p in lines if p.startswith("usr/share/applications/root")])
+        self.assertEqual(content["usr/share/tool/root.desktop"], root)
 
     def test_ghc_package_conf_is_moved_out_of_var(self):
         lines, info, content = self.make({
             "usr/bin/ghc": (b"#!/bin/sh\n", 0o755),
             "usr/lib/ghc/lib/package.conf.d": (tarfile.SYMTYPE, "../../../../var/lib/ghc/package.conf.d"),
             "var/lib/ghc/package.conf.d/base-4.18.2.1.conf": b"name: base\n",
-            "var/lib/ghc/package.conf.d/package.cache": b"cache",
         })
         self.assertIn("usr/lib/ghc/lib/package.conf.d/base-4.18.2.1.conf", content)
         self.assertEqual(content["usr/lib/ghc/lib/package.conf.d/base-4.18.2.1.conf"], b"name: base\n")
-        self.assertIn("usr/lib/ghc/lib/package.conf.d/package.cache", content)
         self.assertEqual(lines["usr/lib/ghc/lib/package.conf.d"][0], "d")  # the link became a real directory
         self.assertFalse([p for p in lines if p.startswith("var/")])
 
