@@ -282,12 +282,12 @@ They are not paired application startup measurements against native Debian:
 
 | | |
 |---|---|
-| The first list | 6 s from the click in Software, with the list of 68,922 packages and 2,045 programs |
+| The first list | 4 to 6 s when Software is first open: 23 MB to download, 56 MB on the disk, 68,922 packages and 2,045 programs |
 | GIMP, LibreOffice Writer and Calc, VLC, Inkscape, Meld, FeatherPad, Chromium, Firefox and xterm at once | 589 packages, 2.1 GiB on the disk, about a minute with the download |
 | GIMP alone, from Software | 183 MB to download, 776 MB on the disk, 18 s |
 | Wine, with its 32-bit half | 197 packages, 171 of them 32-bit, 1.9 GiB on the disk |
 | Starting a Debian program | Kernel execution with the glibc loader for a dynamically linked ELF; no paired app startup-time comparison with Debian is established here |
-| A system that never uses it | `quarry-debian` and `gpgv` on the disk, SIZE; no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
+| A system that never uses it | `quarry-debian` and `gpgv` on the disk, 0.8 MB, all else that it needs is there anyway; no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
 
 ## What is checked
 
