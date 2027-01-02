@@ -832,6 +832,31 @@ printf 'LIST=%s\n' "${INSTALL_LIST[*]}"
 ''')
         self.assertIn("LIST=" + " ".join(minimal + ["cryptsetup"]), out)
 
+        # The desktop decodes video on the graphics card; an older repository may not have the drivers for Intel.
+        desktop = [word for line in (LIB / "profiles/desktop").read_text().splitlines()
+                   for word in line.split("#", 1)[0].split()]
+        video = ["intel-media-driver", "intel-vaapi-driver"]
+        for vendor, names, expected in (("0x8086", video, ["linux-firmware-intel", *video]),
+                                        ("0x8086", video[:1], ["linux-firmware-intel", *video[:1]]),
+                                        ("0x1002", video, ["linux-firmware-amd"])):
+            with self.subTest(vendor=vendor, names=names):
+                db = "".join(f"name = {n}\n" for n in ["linux-firmware-intel", "linux-firmware-amd", *names])
+                out = self.shell(f"""
+cat() {{
+    case "$*" in *"/sys/bus/pci/devices/"*) echo {vendor} ;; *) command cat "$@" ;; esac
+}}
+find_repo() {{ :; }}
+REPO="$T/repo"
+mkdir -p "$REPO"
+printf %s {shlex.quote(db)} >"$REPO/andesite.db"
+PROFILE=desktop
+ENCRYPT=no
+PACKAGES=
+select_packages
+printf 'LIST=%s\\n' "${{INSTALL_LIST[*]}}"
+""")
+                self.assertIn("LIST=" + " ".join(desktop + expected) + "\n", out + "\n")
+
         for bad in ("-vim", "./vim.qpk", "tools/vim"):
             with self.subTest(package=bad):
                 out = self.shell(f'''
