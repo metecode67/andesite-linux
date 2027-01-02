@@ -1,17 +1,17 @@
 name=fcft
-version=3.3.3
+version=3.4.1
 release=1
 summary="Font loading and glyph rasterization"
 url="https://codeberg.org/dnkl/fcft"
 license="MIT"
-sources=("https://distfiles.alpinelinux.org/distfiles/v3.24/fcft-$version.tar.gz")
-sha256=("c0d8d485b45b1af829f73101d6588f404a32bf3c7543236b1a4707d44be81b60")
+sources=("https://codeberg.org/dnkl/fcft/releases/download/$version/fcft-$version.tar.gz")
+sha256=("710b72975778fdeeb4103eff2413f4487fc68938d370f63f2fd39aa914743203")
 depends=(freetype fontconfig harfbuzz pixman utf8proc)
 makedepends=(meson tllist scdoc)
 
 build() {
 	meson setup build --prefix=/usr --libdir=lib --sysconfdir=/etc --localstatedir=/var --sbindir=bin --buildtype=plain --wrap-mode=nodownload \
-		-Dgrapheme-shaping=enabled -Drun-shaping=enabled -Ddocs=enabled
+		-Dgrapheme-shaping=enabled -Drun-shaping=enabled -Ddocs=enabled -Dsvg-backend=nanosvg
 	ninja -C build -j"$JOBS"
 }
 
