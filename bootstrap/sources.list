@@ -23,6 +23,6 @@ zlib-1.4.tar.gz https://github.com/madler/zlib/archive/refs/tags/v1.4.tar.gz 433
 zstd-1.6.0.tar.gz https://github.com/facebook/zstd/archive/refs/tags/v1.6.0.tar.gz 289bb207935e5b4f241239f9832e665fa6b9636c3f87f479e125371e13842b8e
 xz-5.8.5.tar.gz https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.gz 7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789
 bzip2-1.0.8.tar.gz https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
-flex-2.7.26.tar.gz https://github.com/westes/flex/releases/download/v2.7.26/flex-2.7.26.tar.gz 418b74589bac73cfedf49730422a8ec6bc20f68ff564e9e65aa9a8873f18f0bc
+flex-2.7.31.tar.gz https://github.com/westes/flex/releases/download/v2.7.31/flex-2.7.31.tar.gz ace70dc21e7a2d7632208f56a80520a578ed7fc174d3215d8cf611027261cb89
 pkgconf-3.0.11.tar.xz https://distfiles.ariadne.space/pkgconf/pkgconf-3.0.11.tar.xz d0cd841bc8e55b9da888106c00dc256d05b7d1d8e5a46f4be4eb4c5125bd2dc4
 perl-5.44.0.tar.xz https://www.cpan.org/src/5.0/perl-5.44.0.tar.xz 505cf43912e9480495c344c70260452e32aa2a73c546a026b3f100053b23ce91
