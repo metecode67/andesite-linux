@@ -184,13 +184,17 @@ static void get_first(gpointer window)
     static gboolean done;
     g_autofree char *network = andesite_get_string("Network", "State", "");
     if (done || programs || !store_ready() || !foreign_on() || g_file_test(catalogue(), G_FILE_TEST_EXISTS) ||
-        andesite_get_bool("Host", "Live", FALSE) || !g_str_equal(network, "online"))
+        andesite_get_bool("Host", "Live", TRUE) || !g_str_equal(network, "online"))
         return;
     done = TRUE;
     store_start(window, "Refresh", NULL, "refresh", "Get the list of programs");
 }
 
-void foreign_watch(GtkWidget *window) { store_watch(window, get_first, window); }
+void foreign_watch(GtkWidget *window)
+{
+    store_watch(window, get_first, window);
+    andesite_watch("Network", window, get_first, window); /* it may come later */
+}
 
 /* --- turning it on: install the package, then get the list --- */
 

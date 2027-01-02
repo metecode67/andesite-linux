@@ -75,22 +75,10 @@ Use free programs whose installation accepts no terms. Steam, Chrome and the lik
 About 880 packages have a service, and none starts: systemd's units are left out. The plan is that the
 administrator turns one on, and that it then runs as a user of its own, never as root.
 
-**S1. From a unit to a service**
-
-* Delivers: a function that reads the text of a systemd unit and returns the text of a dinit service
-  ([services.md](services.md)), or a refusal with the reason. It refuses what runs as root or without a
-  `User`, and every setting that it does not know and that protects something.
-* Files: new `src/debian/units.py`, new `tests/debian/test_units.py`.
-* Needs: nothing. Proof: tests with the units of Redis, PostgreSQL, Mosquitto and nginx, and with bad ones.
-* Out of bounds: installing, starting or writing anything. It is a function from text to text.
-
-**S2. What servers need to start**
-
-* Delivers: a table for Redis, PostgreSQL, MariaDB, Mosquitto and nginx: started by hand as an ordinary
-  user, which directories, settings and first steps did each need?
-* Files: new `tests/debian/servers.sh` and `tests/debian/servers.md`.
-* Proof: the script starts each one, asks it something and stops it.
-* Out of bounds: running a server or an install script as root.
+`src/debian/units.py` makes a dinit service ([services.md](services.md)) of the text of a unit, or says why not. It
+refuses what starts as root, and every setting that protects something, because dinit has nothing like it. Of the
+five units of Redis, PostgreSQL, Mosquitto and nginx it takes none, so servers as well known as these get a service
+written for Andesite, from what [servers.md](../tests/debian/servers.md) says that each needs.
 
 ## Packages from Fedora and Arch
 
@@ -98,25 +86,8 @@ These come last, because whoever offers a program as an `.rpm` nearly always has
 too. Only downloaded files are meant, not whole repositories: their libraries belong in `/usr/lib64` or
 `/usr/lib`, where Andesite has its own. The libraries come from Debian.
 
-**P1. Reading an `.rpm`**
-
-* Delivers: name, version, what it requires, and its files one after the other with path, mode, kind and
-  content, without the program `rpm`. Scripts are left out, and a damaged file is an error.
-* Files: new `src/debian/rpm.py`, new `tests/debian/test_rpm.py`.
-
-**P2. Reading a `.pkg.tar.zst`**
-
-* Delivers: the same for a package of Arch.
-* Files: new `src/debian/archpkg.py`, new `tests/debian/test_archpkg.py`.
-
-**P3. From a library to Debian's package**
-
-* Delivers: a function that turns `libgtk-3.so.0()(64bit)` into the names that Debian's package may have
-  (`libgtk-3-0`, `libgtk-3-0t64`), and one that says which glibc a program needs at least.
-* Files: new `src/debian/sonames.py`, new `tests/debian/test_sonames.py`.
-
-For all three: they need nothing first; the tests make their own small files and need no network; and they
-only read. They unpack nothing to the disk, run nothing from the file, and change no other module.
+`src/debian/rpm.py` and `archpkg.py` read both kinds of package already, and `sonames.py` has the names that
+Debian's package with a library may have. They only read. Joining them to the rest is the author's part (see below).
 
 ## Not to be claimed
 
@@ -127,6 +98,6 @@ may review them. Report a fault in a comment on the newest pull request about it
 * What is read out of install scripts, and where foreign files may go: `links()`, `PLACES`, `DROP` and
   `settle()` in `convert.py`, and `src/quarry/foreign.c` and `repo.c`.
 * The loaders of both C libraries: `packages/musl`, and the change to glibc's.
-* Everything that runs as root: turning on a server with what S1 and S2 found, and a way for programs such as
+* Everything that runs as root: turning on a server, and a way for programs such as
   GParted to ask for the administrator's password (`daemon/programs.c`, see [shell.md](shell.md#programs-that-need-the-administrator)).
 * Joining P1, P2 and P3 to the worker, Quarry and Software.

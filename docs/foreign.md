@@ -15,8 +15,8 @@ not want it can remove it in Software or with `doas quarry remove quarry-debian`
 * **Software** gets the list of Debian's programs when it is first open. They are then in the
   categories and in the search, marked *Debian*. They are installed, updated and removed like all
   others, and open from Start. On the live system, where the list would fill the memory, it comes with
-  *Load List*. On an Andesite from before 2 January 2027, or one without the desktop, the package
-  has to be installed first: with *Turn On* in the same place.
+  *Load List*. Where the package is missing, as on an older installation, *Turn On* in the same place
+  installs it.
 * **A `.deb` file** opens in Software, which shows what it is and what else it needs.
 * **An AppImage** opens in Software the first time, with a warning that nobody has checked it.
   *Add to Start* unpacks it. From then on a double click on the file starts it at once.
@@ -262,9 +262,11 @@ line. On Debian 13 (1 January 2027) 242 did, and building a program with Debian'
 since then. The others:
 
 * GParted needs the administrator. Andesite starts it since 2 January, after a password ([shell.md](shell.md#programs-that-need-the-administrator)).
-* BleachBit's second menu entry wants to run as root too, and came first.
-* SuperTux looks for its files in the wrong place, and Yakuake crashes without Plasma.
-* Flameshot has only an icon in the tray. The taskbar shows those since then (`src/shell/shell/tray.c`).
+* BleachBit has a second menu entry for root, which came first, and SuperTux looks for its files in the
+  wrong place (`/usr/bin/share/games`). Both open since then, and so does GHC, which has its packages in `/var`.
+* Yakuake crashes, because it asks Plasma's service for global shortcuts, and nothing else could open its window.
+* Flameshot has only an icon in the tray. The taskbar shows those since then (`src/shell/shell/tray.c`), and its menu opens.
+  It takes no picture yet: it asks the desktop's portal for one, and Andesite's has only the settings.
 * GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
   a graphics card or a system service that the test does not have. They were not tried elsewhere.
 
@@ -344,7 +346,7 @@ programs, as everywhere, but not those of Wayland programs.
 | | |
 |---|---|
 | `src/quarry/repo.c`, `foreign.c` | the two keys, the calls of the helper, and what quarry refuses |
-| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `versions` (versions and dependencies), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage` |
+| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `versions` (versions and dependencies), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage`. Not joined to the rest yet: `rpm`, `archpkg`, `sonames`, `units` |
 | `packages/quarry-debian/` | its package: keys, configuration, trigger |
 | `src/shell/software/foreign.c`, `appimage.c` | the pages in Software |
 | `src/shell/shell/portal.c`, `session.c` | dark and light, accent colour and fonts; the variables that programs get |

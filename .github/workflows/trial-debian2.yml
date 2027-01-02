@@ -8,7 +8,7 @@ permissions:
   contents: read
 env:
   ANDESITE_UNSIGNED: 1
-  PACKAGES: musl xorgproto xcb-proto libxau libxcb xcb-util-wm wlroots labwc npth libassuan libksba gnupg quarry quarry-debian andesite-base andesite-shell andesite-installer
+  PACKAGES: quarry quarry-debian
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [main]
+        what: [servers]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/prepare
@@ -54,24 +54,9 @@ jobs:
           mv build/host/bin/quarry /tmp/quarry; sudo tools/mkrepo --app-icons; mv /tmp/quarry build/host/bin/quarry  # no signature: the key is not here
           sudo build/host/bin/quarry --root /srv/andesite --repo "$PWD/build/repo" --allow-unsigned --no-sync --yes install desktop quarry-debian 2>&1 | tail -5
           sudo mkdir -p /srv/andesite/srv/repo && sudo mount --bind build/repo /srv/andesite/srv/repo
-      - name: Survey
-        if: matrix.what != 'main'
-        run: |
-          sudo apt-get install -qqy python3-pil >/dev/null 2>&1
-          cp tests/debian/trial-list.txt /tmp/list
-          sudo bash -c '. tests/debian/inside.sh; root=/srv/andesite; prepare; cp tests/debian/e2e.py $root/root/; chmod 755 $root/root
-            mkdir -p $root/tmp/.X11-unix; chmod 1777 $root/tmp/.X11-unix; inside root "quarry sync | tail -1; quarry --yes install debian-gparted | tail -1; DAEMON=/usr/lib/andesite/andesited PKEXEC=/usr/bin/pkexec timeout 60 python3 /root/e2e.py 2>&1 | grep -v ontconfig"; cp $root/tmp/gp2.png /srv/andesite/home/test/shots/ || { mkdir -p $root/home/test/shots; cp $root/tmp/gp2.png $root/home/test/shots/; }'
-          sudo python3 - <<'P'
-          import base64, glob, io, os
-          from PIL import Image
-          fs = sorted(glob.glob("/srv/andesite/home/test/shots/*.png"))
-          s = Image.new("RGB", (8 * 240, (len(fs) + 7) // 8 * 135))
-          for i, f in enumerate(fs):
-              s.paste(Image.open(f).convert("RGB").resize((240, 135)), (i % 8 * 240, i // 8 * 135))
-          print("SHEET", *[os.path.basename(f)[:-4] for f in fs])
-          b = io.BytesIO(); s.save(b, "JPEG", quality=70); d = base64.b64encode(b.getvalue()).decode()
-          for i in range(0, len(d), 4000): print("PICTURE", d[i:i + 4000])
-          P
+      - name: Servers
+        if: matrix.what == 'servers'
+        run: sudo PREPARE=1 tests/debian/servers.sh /srv/andesite
       - name: Start an image
         if: matrix.what == 'main'
         run: |

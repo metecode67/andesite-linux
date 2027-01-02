@@ -200,16 +200,18 @@ def generate():
     ghc, packages = Path("/usr/bin/ghc-pkg"), Path("/usr/lib/ghc/lib/package.conf.d")
     if os.access(ghc, os.X_OK) and any(packages.glob("*.conf")):
         (WORK / "ghc").is_dir() and not (WORK / "ghc").is_symlink() and shutil.rmtree(WORK / "ghc")
-        without_rights(["/usr/bin/sh", "-c", 'mkdir ghc && cp "$1"/*.conf ghc/ && ghc-pkg recache --package-db=ghc', "sh", str(packages)],
+        r = without_rights(["/usr/bin/sh", "-c", 'mkdir ghc && cp "$1"/*.conf ghc/ && ghc-pkg recache --package-db=ghc', "sh", str(packages)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for file, data in results("ghc"):
-            if file == "package.cache":
-                keep(packages / file, data)
+        made = dict(results("ghc")).get("package.cache") if r.returncode == 0 else None
+        if made:
+            keep(packages / "package.cache", made)
+        elif str(packages / "package.cache") in before:  # better than none
+            now.add(str(packages / "package.cache"))
     sys.path.insert(0, str(HERE))
     import tex
     made = WORK / "tex"
     made.is_dir() and not made.is_symlink() and shutil.rmtree(made)
-    now |= {str(p) for p in tex.generate(keep, before, lambda what, to: without_rights([sys.executable, "-I", str(HERE / "tex.py"), what, to]), results)}
+    now |= {str(p) for p in tex.generate(keep, before, lambda what, to: not without_rights([sys.executable, "-I", str(HERE / "tex.py"), what, to]).returncode, results)}
     made.is_dir() and not made.is_symlink() and shutil.rmtree(made)
     for old in before - now:
         path = Path(old)
