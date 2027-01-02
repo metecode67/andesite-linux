@@ -160,6 +160,41 @@ static void test_number_tokens(void)
   }
   if (!comma)
     g_test_message("No installed comma-decimal locale");
+
+  /* Other decimal separators (for example ps_AF uses U+066B) must work too:
+   * the parser used to try only '.' and ',' and silently truncate. */
+  const char *other_names[] = { "ps_AF.UTF-8", "ps_AF" };
+  gboolean other = FALSE;
+  for (guint i = 0; i < G_N_ELEMENTS(other_names); i++) {
+    const char *sep = NULL;
+    if (setlocale(LC_NUMERIC, other_names[i]) &&
+        strcmp(sep = localeconv()->decimal_point, ".") &&
+        strcmp(sep, ",")) {
+      long double v = 0;
+      const char *error = NULL;
+      g_assert_true(calc_eval("1.5+0.25", FALSE, 0, &v, &error));
+      g_assert_null(error);
+      g_assert_true(fabsl(v - 1.75L) < 1e-18L);
+      g_autofree char *formatted = calc_format(v, FALSE);
+      g_assert_cmpstr(formatted, ==, "1.75");
+      g_autofree char *grouped = calc_format(1234.5L, TRUE);
+      g_assert_cmpstr(grouped, ==, "1\u202f234.5");
+      g_autofree char *searched = calc_search("3/4");
+      g_assert_cmpstr(searched, ==, "0.75");
+      g_assert_true(calc_eval("1,5+0.25", FALSE, 0, &v, &error));
+      g_assert_true(fabsl(v - 1.75L) < 1e-18L);
+      g_assert_true(calc_eval(formatted, FALSE, 0, &v, &error));
+      g_assert_true(v == 1.75L);
+      g_assert_true(calc_eval("1.", FALSE, 0, &v, &error));
+      g_assert_true(v == 1.0L);
+      g_assert_true(calc_eval("1.5e-2", FALSE, 0, &v, &error));
+      g_assert_true(fabsl(v - 0.015L) < 1e-18L);
+      other = TRUE;
+      break;
+    }
+  }
+  if (!other)
+    g_test_message("No installed locale with another decimal separator");
   g_assert_nonnull(setlocale(LC_NUMERIC, locale));
   g_assert_cmpint(fesetround(rounding), ==, 0);
   feclearexcept(FE_ALL_EXCEPT);
