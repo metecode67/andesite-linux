@@ -178,6 +178,41 @@ class ImageBuildTests(unittest.TestCase):
             self.assertEqual(len(copied), 450)
             self.assertTrue(all(Path(c[0]).name == "cp" and c[1] == "--reflink=auto" and c[2] == "-t" for c in cp_calls))
 
+    def test_live_overlay_modes_do_not_depend_on_the_checkout(self):
+        for directory, data in ((0o700, 0o600), (0o775, 0o664)):
+            with self.subTest(directory=oct(directory)), tempfile.TemporaryDirectory() as t:
+                tmp = Path(t)
+                img = self.image(tmp)
+                r = img.root
+                (r / "etc/andesite").mkdir(parents=True)
+                (r / "etc/group").write_text("wheel:x:10:\n")
+                (r / "etc/hosts").write_text("127.0.0.1 localhost\n")
+                private = r / "etc/doas.conf"
+                private.touch()
+                private.chmod(0o600)
+                overlay = tmp / "live"
+                shutil.copytree(TOP / "image/live", overlay)
+                command = Path("usr/lib/andesite/boot/live-setup")
+                overlay.chmod(directory)
+                for p in overlay.rglob("*"):
+                    if not p.is_symlink():
+                        p.chmod(directory if p.is_dir() or p == overlay / command else data)
+                (overlay / "etc/reference").symlink_to("doas.conf")
+
+                with mock.patch.object(self.mod, "HERE", tmp), mock.patch.object(img, "chroot"), \
+                        mock.patch.object(self.mod, "say"):
+                    img.make_live()
+
+                for rel in (".", "etc", "etc/andesite", "etc/quarry.d", "usr", "usr/lib",
+                            "usr/lib/dinit.d", "usr/lib/andesite/boot", command):
+                    self.assertEqual((r / rel).stat().st_mode & 0o777, 0o755, rel)
+                for rel in ("etc/motd", "etc/quarry.d/0-medium.repo", "usr/lib/dinit.d/live-setup",
+                            "etc/hostname", "etc/andesite/live"):
+                    self.assertEqual((r / rel).stat().st_mode & 0o777, 0o644, rel)
+                self.assertTrue((r / "etc/reference").is_symlink())
+                self.assertEqual(private.stat().st_mode & 0o777, 0o600)
+                self.assertEqual((overlay / command).stat().st_mode & 0o777, directory)
+
     def test_make_live_creates_user_rule_and_removes_live_state(self):
         motd = "\n  This is the live system.\n\n    andesite-install\n    iwctl                connect\n    doas <command>\n"
         for has_iwctl in (False, True):

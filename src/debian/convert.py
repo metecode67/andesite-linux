@@ -29,7 +29,7 @@ DROP = re.compile(r"""(
         login|logrotate|mkinitramfs|modprobe\.d|modules|network|nftables|nsswitch|pam|passwd|polkit-1|profile|quarry|rc|resolv|security|
         shadow|shells|skel|ssh|ssl/|sub|sudo|sysctl|syslog|systemd|tmpfiles\.d|udev|xdg/autostart|X11/X|zsh) |
     usr/lib/(andesite|binfmt\.d|dinit\.d|environment\.d|firmware|init|ld-musl|modprobe\.d|modules|pam|quarry|security|sysctl\.d|
-        systemd|sysusers\.d|tmpfiles\.d|udev|debug/) |
+        systemd|sysusers\.d|tmpfiles\.d|udev|debug/|python[^/]*(\.zip|/site-packages/)) |
     usr/local | usr/share/(andesite|apport|bash-completion/bash_completion|bug/|dbus-1/system|doc-base/|info/|initramfs-tools|lintian/|menu/|
         mkinitramfs|polkit-1|quarry|wayland-sessions|xsessions) |
     usr/share/doc/[^/]+/(?!copyright$) )""", re.X)
@@ -145,6 +145,7 @@ class System:
     def __init__(self, root="/", prefix="debian", python=None, perl=None):
         self.root, self.prefix, self.python, self.perl = root, prefix, python, perl
         self.native, self.commands, self.foreign = {}, {}, {}
+        self.reals = {}  # directory -> where links on the disk take it
 
     def real(self, path):
         return os.path.join(self.root, path)
@@ -283,12 +284,12 @@ def settle(unpacked, rec, native, system):
         other = system.foreign.get(path)
         if owner and path.startswith("usr/bin/"):
             natives.add(owner)
-        if owner or (other and other != name) or _in_the_way(system, path):
+        if owner or (other and other != name) or _in_the_way(system, path) or _closed(system, path):
             entry = entries.pop(path)
             # A header for glibc instead of the one for musl: Debian's compilers look into this directory first
             own = path.replace("usr/include/", f"usr/include/{LIBS32[8:] if rec['name'].startswith(I386) else LIBS[8:]}/", 1)
             if owner and path.startswith("usr/include/") and entry[0] == "f" and not (
-                    own in entries or own in system.native or own in system.foreign or _in_the_way(system, own)):
+                    own in entries or own in system.native or own in system.foreign or _in_the_way(system, own) or _closed(system, own)):
                 entries[own] = entry
     for path in entries:
         system.foreign[path] = name
@@ -314,6 +315,15 @@ def _through_links(entries):
             raise ValueError(f"/{path} lies below links that go round in circles")
         out.setdefault(path, e)
     return out
+
+
+def _closed(system, path):
+    """Whether links on the disk lead from there to a place that is closed: quarry would refuse the package."""
+    up, last = posixpath.split(path)
+    if up not in system.reals:
+        system.reals[up] = os.path.relpath(os.path.realpath(system.real(up)), os.path.realpath(system.root))
+    real = system.reals[up]
+    return real != up and (not f"{real}/".startswith(PLACES) or bool(DROP.match(f"{real}/{last}")))
 
 
 def _in_the_way(system, path):
