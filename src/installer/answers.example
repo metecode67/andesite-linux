@@ -15,6 +15,8 @@ HOSTNAME=andesite
 TIMEZONE=Europe/Istanbul
 KEYMAP=us
 XKB_LAYOUT=us
+# Optional XKB variant (for example nodeadkeys); empty for none
+XKB_VARIANT=
 LANGUAGE=en_US.UTF-8
 # minimal, standard or desktop
 PROFILE=standard
@@ -28,9 +30,17 @@ USER_ADMIN=yes
 ROOT_PASSWORD=
 SSH=no
 AUTOLOGIN=no
+# Desktop look for the first user: dark, light or auto; accent ember, blue,
+# teal, green, yellow, red, pink, purple or slate; style taskbar or dock
+COLOR_SCHEME=dark
+ACCENT=ember
+DESKTOP_STYLE=taskbar
 # yes: speech is on at the graphical login screen and for the first user
 SCREEN_READER=no
 KERNEL_OPTIONS=
+# Repository as a directory, file:/// or HTTP(S) URL; empty uses the medium,
+# then the live system's /etc/quarry.d/ files
+REPO=
 # reboot, poweroff or nothing
 FINISH=nothing
 #
