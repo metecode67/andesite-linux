@@ -5,6 +5,7 @@ With no argument, compare GitHub's PR merge preview with its first parent.
 An explicit base commit is useful when checking a local branch.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 import signal
@@ -57,14 +58,23 @@ def read_snapshot(commit, root):
     old = andesite.TOP, andesite.PACKAGES, andesite.BUILD
     andesite.TOP, andesite.PACKAGES, andesite.BUILD = root, root / "packages", root / "build"
     try:
+        def recipe_state(name):
+            try:
+                r = andesite.Recipe(name)
+                return (r.fullversion, r.hash), [r.name] + r.subpackages, None
+            except andesite.Error as error:
+                return None, None, error
+
+        names = andesite.all_recipes()
         packages = {}
-        for name in andesite.all_recipes():
-            r = andesite.Recipe(name)
-            state = (r.fullversion, r.hash)
-            for output in [r.name] + r.subpackages:
-                if output in packages:
-                    raise andesite.Error(f"duplicate package {output} in {commit}")
-                packages[output] = state
+        with ThreadPoolExecutor(4) as pool:
+            for state, outputs, error in pool.map(recipe_state, names):
+                if error:
+                    raise error
+                for output in outputs:
+                    if output in packages:
+                        raise andesite.Error(f"duplicate package {output} in {commit}")
+                    packages[output] = state
         return packages
     finally:
         andesite.TOP, andesite.PACKAGES, andesite.BUILD = old
