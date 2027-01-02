@@ -190,15 +190,11 @@ static GtkWidget *graph_card(Graph *g, const char *title)
 
 /* --- Data ---------------------------------------------------------------- */
 
+/* uid-to-name lookups happen in the sample worker; the GUI thread only reads
+ * the cache filled from its result. */
 static const char *user_name(Monitor *m, guint uid)
 {
-  char *n = g_hash_table_lookup(m->users, GUINT_TO_POINTER(uid));
-  if (!n) {
-    struct passwd *pw = getpwuid(uid);
-    n = pw ? g_strdup(pw->pw_name) : g_strdup_printf("%u", uid);
-    g_hash_table_insert(m->users, GUINT_TO_POINTER(uid), n);
-  }
-  return n;
+  return g_hash_table_lookup(m->users, GUINT_TO_POINTER(uid));
 }
 
 typedef struct {
@@ -343,7 +339,8 @@ static void refresh_list(Monitor *m, GPtrArray *now, guint64 ticks)
       it->seen = gen;
       it->name = g_steal_pointer(&p->name);
       it->command = g_steal_pointer(&p->command);
-      it->user = g_strdup(user_name(m, p->uid));
+      const char *user = user_name(m, p->uid);
+      it->user = user ? g_strdup(user) : g_strdup_printf("%u", p->uid);
       it->own = p->uid == getuid();
       it->kernel = p->kernel;
       apply_app_label(m, it);
@@ -514,6 +511,8 @@ typedef struct {
   Machine machine;
   gint64 sampled_at;
   GPtrArray *procs;
+  GHashTable *known_users;    /* uid set snapshot from Monitor.users */
+  GHashTable *resolved_users; /* uid -> name, filled by the worker */
   gboolean want_procs;
 } Sample;
 
@@ -524,7 +523,28 @@ static void sample_free(gpointer data)
   Sample *s = data;
   g_weak_ref_clear(&s->window);
   g_clear_pointer(&s->procs, g_ptr_array_unref);
+  g_clear_pointer(&s->known_users, g_hash_table_unref);
+  g_clear_pointer(&s->resolved_users, g_hash_table_unref);
   g_free(s);
+}
+
+static gboolean resolve_users(GTask *task, Sample *s)
+{
+  s->resolved_users = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+  for (guint i = 0; i < s->procs->len; i++) {
+    guint uid = ((Proc *)s->procs->pdata[i])->uid;
+    gpointer key = GUINT_TO_POINTER(uid);
+    if (g_hash_table_contains(s->known_users, key) || g_hash_table_contains(s->resolved_users, key))
+      continue;
+    if (g_task_return_error_if_cancelled(task))
+      return FALSE;
+    struct passwd *pw = getpwuid(uid);
+    if (g_task_return_error_if_cancelled(task))
+      return FALSE;
+    g_hash_table_insert(s->resolved_users, key,
+                        pw && pw->pw_name ? g_strdup(pw->pw_name) : g_strdup_printf("%u", uid));
+  }
+  return TRUE;
 }
 
 static void sample_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -542,6 +562,10 @@ static void sample_thread(GTask *task, gpointer source, gpointer data, GCancella
     return;
   if (s->want_procs) {
     s->procs = procs_read();
+    if (g_task_return_error_if_cancelled(task))
+      return;
+    if (s->procs && !resolve_users(task, s))
+      return;
     if (g_task_return_error_if_cancelled(task))
       return;
   }
@@ -562,8 +586,16 @@ static void on_sample_done(GObject *source, GAsyncResult *result, gpointer data)
   Monitor *m = g_object_get_data(owner, "monitor");
   if (!m || m->sample_task != task)
     return;
-  if (ok && m->active && m->sample_cancel && !g_cancellable_is_cancelled(m->sample_cancel))
+  if (ok && m->active && m->sample_cancel && !g_cancellable_is_cancelled(m->sample_cancel)) {
+    if (s->resolved_users) {
+      GHashTableIter it;
+      gpointer key, value;
+      g_hash_table_iter_init(&it, s->resolved_users);
+      while (g_hash_table_iter_next(&it, &key, &value))
+        g_hash_table_replace(m->users, key, g_strdup(value));
+    }
     apply_sample(m, &s->machine, s->procs, s->sampled_at);
+  }
   gboolean restart = m->active && m->sample_pending;
   m->sample_pending = FALSE;
   g_clear_object(&m->sample_task);
@@ -584,6 +616,14 @@ static void start_sample(Monitor *m)
   Sample *s = g_new0(Sample, 1);
   g_weak_ref_init(&s->window, m->window);
   s->want_procs = !m->gen || (m->list && gtk_widget_get_mapped(m->list));
+  if (s->want_procs) {
+    s->known_users = g_hash_table_new(g_direct_hash, g_direct_equal);
+    GHashTableIter it;
+    gpointer key;
+    g_hash_table_iter_init(&it, m->users);
+    while (g_hash_table_iter_next(&it, &key, NULL))
+      g_hash_table_add(s->known_users, key);
+  }
   g_clear_object(&m->sample_cancel);
   m->sample_cancel = g_cancellable_new();
   GTask *task = g_task_new(NULL, m->sample_cancel, on_sample_done, NULL);
