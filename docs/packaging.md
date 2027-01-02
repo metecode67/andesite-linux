@@ -190,10 +190,12 @@ that recipe and all it needs; `-n`/`--dry-run` only shows the plan. When several
 targets are named, earlier targets and their prerequisites have priority,
 including when named by a subpackage or a versioned virtual provide. `-p N` builds
 N packages at once, `-l LOAD` starts no further package above that load average,
-`--check` rebuilds all selected packages and runs `check()`, `--time-limit
-MINUTES` starts no further package after that time and exits with status 3 if
-packages are left unstarted (a failure takes precedence), and `--self-host`
-rebuilds packages that stage1 built after everything else. A recipe is up to date
+`--prefer RECIPE` (repeatable, in priority order) tries that exact recipe first
+when eligible without adding targets or changing the `--dry-run` plan, `--check`
+rebuilds all selected packages and runs `check()`, `--time-limit MINUTES` starts
+no further package after that time and exits with status 3 if packages are left
+unstarted (a failure takes precedence), and `--self-host` rebuilds packages that
+stage1 built after everything else. A recipe is up to date
 when its recipe hash and version match the index and every output package matches
 its recorded size and SHA-256.
 Dependents of a changed library are not rebuilt by themselves:
