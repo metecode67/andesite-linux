@@ -67,6 +67,7 @@ struct _Widget {
     GPtrArray *children;
     char *title;
     char *subtitle;
+    char *description;
     char *text;
     gboolean expanded;
     guint selected;
@@ -82,6 +83,7 @@ static void widget_finalize(GObject *object)
     g_clear_pointer(&w->children, g_ptr_array_unref);
     g_free(w->title);
     g_free(w->subtitle);
+    g_free(w->description);
     g_free(w->text);
     G_OBJECT_CLASS(widget_parent_class)->finalize(object);
 }
@@ -234,8 +236,7 @@ static void adw_preferences_group_set_title(AdwPreferencesGroup *group, const ch
 }
 static void adw_preferences_group_set_description(AdwPreferencesGroup *group, const char *description)
 {
-    (void)group;
-    (void)description;
+    set_text(&((Widget *)group)->description, description);
 }
 
 static gulong widget_connect(void *instance, const char *signal, GCallback callback, gpointer data)
@@ -276,20 +277,32 @@ static GtkWidget *app_icon(const char *icon, int size)
     (void)size;
     return (GtkWidget *)widget_new(WIDGET_IMAGE);
 }
+static guint show_details_calls;
+static char show_details_package[64];
 static void show_details(const char *package)
 {
-    (void)package;
+    show_details_calls++;
+    g_strlcpy(show_details_package, package ? package : "", sizeof show_details_package);
 }
+static guint launch_calls, toast_calls;
+static char launch_id[128], toast_message[128];
+static gboolean launch_has_uri, launch_ok = TRUE;
+static GtkWidget *toast_widget;
 static gboolean andesite_launch(const char *desktop_id, const char *uri)
 {
-    (void)desktop_id;
-    (void)uri;
-    return TRUE;
+    launch_calls++;
+    g_strlcpy(launch_id, desktop_id ? desktop_id : "", sizeof launch_id);
+    launch_has_uri = uri != NULL;
+    return launch_ok;
 }
 static void andesite_toast(GtkWidget *widget, const char *format, ...)
 {
-    (void)widget;
-    (void)format;
+    va_list ap;
+    toast_calls++;
+    toast_widget = widget;
+    va_start(ap, format);
+    vsnprintf(toast_message, sizeof toast_message, format, ap);
+    va_end(ap);
 }
 
 typedef struct {
@@ -477,6 +490,29 @@ static int check_rows(Widget *expander, guint count, const char *prefix)
     return 0;
 }
 
+static Widget *find_group(GtkWidget *holder, const char *title)
+{
+    for (guint i = 0; i < child_count(holder); i++) {
+        Widget *group = child_at(holder, i);
+        if (group->kind == WIDGET_GROUP && group->title && g_str_equal(group->title, title))
+            return group;
+    }
+    return NULL;
+}
+
+static void reset_actions(void)
+{
+    show_details_calls = 0;
+    show_details_package[0] = '\0';
+    launch_calls = 0;
+    launch_id[0] = '\0';
+    launch_has_uri = TRUE;
+    launch_ok = TRUE;
+    toast_calls = 0;
+    toast_message[0] = '\0';
+    toast_widget = NULL;
+}
+
 static void init_apps(void)
 {
     test_apps = g_ptr_array_new();
@@ -492,6 +528,103 @@ static void init_apps(void)
     g_ptr_array_add(test_apps, &app);
 }
 
+static int check_apps(void)
+{
+    init_apps();
+    test_reply = make_reply(0, 0);
+    GtkWidget *page = installed_new();
+    deliver_list_installed();
+    Installed *w = g_object_get_data(G_OBJECT(page), "installed");
+    CHECK(w != NULL, "installed page was not created");
+    Widget *group = find_group(w->holder, "Apps");
+    CHECK(group != NULL, "installed page has no Apps group");
+    CHECK(group->description == NULL || *group->description == '\0',
+          "installed Apps group unexpectedly has description: %s", group->description);
+    CHECK(child_count((GtkWidget *)group) == 1,
+          "Apps group has %u rows, expected 1", child_count((GtkWidget *)group));
+    Widget *row = child_at((GtkWidget *)group, 0);
+    CHECK(row->kind == WIDGET_ACTION, "Apps group child is not an action row");
+    CHECK(g_str_equal(row->title, "Fixture App"), "wrong app row title: %s", row->title);
+    CHECK(g_str_equal(row->subtitle, "An installed app"), "wrong app row subtitle: %s", row->subtitle);
+
+    Widget *size_label = NULL, *open = NULL;
+    guint labels = 0, buttons = 0;
+    for (guint i = 0; i < child_count((GtkWidget *)row); i++) {
+        Widget *child = child_at((GtkWidget *)row, i);
+        if (child->kind == WIDGET_LABEL) {
+            labels++;
+            size_label = child;
+        } else if (child->kind == WIDGET_BUTTON) {
+            buttons++;
+            open = child;
+        }
+    }
+    g_autofree char *size = g_format_size(7);
+    CHECK(labels == 1 && size_label && g_str_equal(size_label->text, size),
+          "app row size label is not %s", size);
+    CHECK(buttons == 1 && open && g_str_equal(open->text, "Open"),
+          "app row has no single Open button");
+    CHECK(g_str_equal(row->signal, "activated") && row->callback != NULL,
+          "app row has no activated handler");
+    CHECK(g_str_equal(open->signal, "clicked") && open->callback != NULL,
+          "Open button has no clicked handler");
+
+    reset_actions();
+    ((void (*)(GtkWidget *, gpointer))row->callback)((GtkWidget *)row, row->callback_data);
+    CHECK(show_details_calls == 1 && g_str_equal(show_details_package, "fixture-app"),
+          "row activation did not call show_details(fixture-app)");
+    CHECK(launch_calls == 0 && toast_calls == 0,
+          "row activation unexpectedly launched the app or showed a toast");
+
+    reset_actions();
+    launch_ok = TRUE;
+    ((void (*)(GtkButton *, gpointer))open->callback)((GtkButton *)open, open->callback_data);
+    CHECK(launch_calls == 1 && g_str_equal(launch_id, "fixture.desktop") && !launch_has_uri,
+          "successful Open did not call andesite_launch(fixture.desktop, NULL)");
+    CHECK(toast_calls == 0, "successful Open showed %u toast(s)", toast_calls);
+
+    reset_actions();
+    launch_ok = FALSE;
+    ((void (*)(GtkButton *, gpointer))open->callback)((GtkButton *)open, open->callback_data);
+    CHECK(launch_calls == 1 && g_str_equal(launch_id, "fixture.desktop") && !launch_has_uri,
+          "failed Open did not call andesite_launch(fixture.desktop, NULL)");
+    CHECK(toast_calls == 1, "failed Open showed %u toast(s), expected 1", toast_calls);
+    CHECK(toast_widget == (GtkWidget *)open,
+          "failed Open toast was not attached to the Open button");
+    CHECK(g_str_equal(toast_message, "The app could not be started"),
+          "unexpected failed Open toast: %s", toast_message);
+
+    g_object_unref(page);
+    g_ptr_array_unref(test_apps);
+    g_variant_unref(test_reply);
+    printf("installed app rows and actions: ok\n");
+    return 0;
+}
+
+static int check_empty(void)
+{
+    test_apps = g_ptr_array_new();
+    test_reply = make_reply(0, 0);
+    GtkWidget *page = installed_new();
+    deliver_list_installed();
+    Installed *w = g_object_get_data(G_OBJECT(page), "installed");
+    CHECK(w != NULL, "installed page was not created");
+    CHECK(child_count(w->holder) == 1,
+          "empty installed page has %u groups, expected only Apps", child_count(w->holder));
+    Widget *group = child_at(w->holder, 0);
+    CHECK(group->kind == WIDGET_GROUP && g_str_equal(group->title, "Apps"),
+          "empty installed page does not start with the Apps group");
+    CHECK(child_count((GtkWidget *)group) == 0,
+          "empty Apps group has %u rows", child_count((GtkWidget *)group));
+    CHECK(group->description && g_str_equal(group->description, "No apps are installed."),
+          "empty Apps group description is %s", group->description ? group->description : "(null)");
+    g_object_unref(page);
+    g_ptr_array_unref(test_apps);
+    g_variant_unref(test_reply);
+    printf("empty apps state: ok\n");
+    return 0;
+}
+
 static gboolean start_installed(GtkWidget **page_out)
 {
     test_reply = make_reply(300, 200);
@@ -499,8 +632,12 @@ static gboolean start_installed(GtkWidget **page_out)
     return TRUE;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc > 1 && g_str_equal(argv[1], "apps"))
+        return check_apps();
+    if (argc > 1 && g_str_equal(argv[1], "empty"))
+        return check_empty();
     init_apps();
     GtkWidget *page = NULL;
     start_installed(&page);
@@ -610,8 +747,12 @@ class SoftwareInstalled(unittest.TestCase):
         if hasattr(cls, "tmp"):
             cls.tmp.cleanup()
 
+    @classmethod
+    def run_binary(cls, *args, timeout=20):
+        return subprocess.run([str(cls.binary), *args], capture_output=True, text=True, timeout=timeout)
+
     def test_package_rows_are_lazy_and_expandable(self):
-        result = subprocess.run([str(self.binary)], capture_output=True, text=True, timeout=20)
+        result = self.run_binary()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         timing = re.search(r"fill_ms=([0-9.]+)", result.stdout)
         expand = re.search(r"expand_ms=([0-9.]+)", result.stdout)
@@ -619,6 +760,16 @@ class SoftwareInstalled(unittest.TestCase):
         self.assertIsNotNone(expand, result.stdout)
         self.assertGreater(float(timing.group(1)), 0)
         self.assertGreater(float(expand.group(1)), 0)
+
+    def test_installed_app_rows_and_actions(self):
+        result = self.run_binary("apps")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("installed app rows and actions: ok", result.stdout)
+
+    def test_installed_apps_empty_state(self):
+        result = self.run_binary("empty")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("empty apps state: ok", result.stdout)
 
 
 if __name__ == "__main__":
