@@ -2,6 +2,7 @@
 import configparser
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -11,6 +12,8 @@ import unittest
 TOP = Path(__file__).resolve().parents[2]
 DESKTOP = TOP / "src/shell/files/org.andesite.Files.desktop"
 DESKTOP_ID = DESKTOP.name
+SOURCE = TOP / "src/shell/files/main.c"
+PRGNAME_CALL = re.compile(r"\bg_set_prgname\s*\(")
 
 PROBE = r"""
 #include <gio/gio.h>
@@ -110,6 +113,10 @@ class FilesDesktop(unittest.TestCase):
         executable = shlex.split(entry["Exec"])[0].rsplit("/", 1)[-1]
         self.assertEqual(entry.get("StartupWMClass"), executable,
                          "StartupWMClass must match the X11 WM_CLASS of andesite-files")
+
+    def test_main_does_not_override_gtk_prgname(self):
+        self.assertIsNone(PRGNAME_CALL.search(SOURCE.read_text(encoding="utf-8")),
+                          "g_set_prgname() would change the X11 WM_CLASS derived from the executable")
 
     def test_desktop_actions_match_declared_names_and_exec(self):
         desktop = configparser.ConfigParser(interpolation=None, strict=True)
