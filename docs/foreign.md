@@ -37,9 +37,9 @@ doas quarry install debian-gimp
 `quarry-debian search` looks in the saved foreign catalogue, whereas ordinary
 `quarry search` searches Quarry's package indexes (including foreign packages
 already prepared for Quarry). The foreign search excludes names in Andesite's
-native-package mapping (which does not always name a native package), then
-shows up to 60 matching names. If a broad search misses a program, narrow
-the search or ask for its exact package name with
+native-package mapping (which does not always name a native package) and their
+32-bit-prefixed variants, then shows up to 60 matching names. If a broad search
+misses a program, narrow the search or ask for its exact package name with
 `quarry-debian info debian-NAME`. Also try ordinary `quarry search` for a
 native equivalent.
 
@@ -52,8 +52,12 @@ that file). They include installed foreign packages whose selected version is
 newer and can be recognized as an update by Quarry. If the version comparison
 returns no usable result, Debian-newer versions are counted conservatively.
 The figures exclude native dependencies and count whole package sizes, not
-the difference in disk use or only downloads not already cached. They are not
-an install-plan preview, an exact free-space requirement or a compatibility test.
+the difference in disk use or only downloads not already cached. Before the
+optional 32-bit catalogue is available, info for a local 32-bit package or one
+that needs a 32-bit dependency may count only the named package. An empty
+`Problem:` field does not establish that its dependencies are available.
+These figures are not an install-plan preview, an exact free-space requirement
+or a compatibility test.
 
 For a downloaded `.deb` file from a source you trust, inspect its information first.
 This does not authenticate the local file. Install it only if you want it:
@@ -126,10 +130,11 @@ update source just by being imported.
 
 The default source is Debian 13 (`debian-13`, main); Ubuntu 26.04 (`ubuntu-26.04`,
 main and universe) is another catalogue source in `/etc/quarry-debian.conf`. The current
-catalogue and local `.deb` importer accept `amd64` and architecture-independent `all`
-packages. Other architectures are not supported by this importer, and an accepted
-package may still need dependencies that are unavailable. The downloaded-program
-launcher also checks for x86-64 ELF. Prefer packages built for the configured
+catalogue and local `.deb` importer accept `amd64`, `i386` and architecture-independent
+`all` packages. The list of 32-bit packages is loaded on demand. Other architectures
+are not supported by this importer, and an accepted package may still need
+dependencies that are unavailable. The downloaded-program launcher recognizes
+little-endian x86-64 and 32-bit x86 ELF. Prefer packages built for the configured
 distribution and release.
 
 Both distributions put their libraries in the same directory, so do not mix them.

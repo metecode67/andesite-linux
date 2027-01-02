@@ -13,17 +13,36 @@ static gboolean tick(gpointer label)
     return G_SOURCE_CONTINUE;
 }
 
-static void on_unmap_clock(GtkWidget *label, gpointer data)
+static void stop_clock_timer(GtkWidget *label)
 {
     guint id = GPOINTER_TO_UINT(g_object_steal_data(G_OBJECT(label), "timer"));
     if (id)
         g_source_remove(id);
 }
 
+static void on_unmap_clock(GtkWidget *label, gpointer data)
+{
+    stop_clock_timer(label);
+}
+
 static void on_map_clock(GtkWidget *label, gpointer data)
 {
+    stop_clock_timer(label);
     tick(label);
     g_object_set_data(G_OBJECT(label), "timer", GUINT_TO_POINTER(g_timeout_add_seconds(1, tick, label)));
+}
+
+static void on_time_change(gpointer label)
+{
+    if (gtk_widget_get_mapped(label))
+        tick(label);
+}
+
+static void on_clock_format(GSettings *settings, const char *key, gpointer label)
+{
+    (void)settings;
+    (void)key;
+    on_time_change(label);
 }
 
 static void update_ntp(gpointer row)
@@ -366,6 +385,8 @@ GtkWidget *page_time_new(void)
     g_object_set_data(G_OBJECT(clock), "date", date);
     g_signal_connect(clock, "map", G_CALLBACK(on_map_clock), NULL);
     g_signal_connect(clock, "unmap", G_CALLBACK(on_unmap_clock), NULL);
+    g_signal_connect_object(andesite_settings(), "changed::clock-24h", G_CALLBACK(on_clock_format), clock, 0);
+    andesite_watch("Time", clock, on_time_change, clock);
     adw_preferences_group_add(group_new(page, NULL, NULL), box);
 
     AdwPreferencesGroup *group = group_new(page, NULL, NULL);
