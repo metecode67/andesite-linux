@@ -67,7 +67,7 @@ for line in open(f"/home/test/list{n}"):
     if line.partition(": ")[2].startswith("sh "):  # without a window
         r = subprocess.run(["timeout", "-k5", "60", *words], env=env, cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         last = (r.stdout.strip() or "-").splitlines()
-        print(f"{f'ENDED {r.returncode}' if r.returncode else 'OK'}\t{package}\t0\t{last[0][:100]}", *(f"    {x[:220]}" for x in last[-6:] if r.returncode), sep="\n", flush=True)
+        print(f"{f'ENDED {r.returncode}' if r.returncode else 'OK'}\t{package}\t0\t{last[0][:100]}", *(f"    {x[:220]}" for x in last[-25:] if r.returncode), sep="\n", flush=True)
         continue
     log = open(f"/home/test/shots/{package}.log", "wb")
     start, title = time.time(), ""
