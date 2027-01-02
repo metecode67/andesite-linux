@@ -36,7 +36,7 @@ top of it. Three rules make it so:
   account, look), the same pages as in Settings. The live system offers "Try" and
   "Install", and the installer is graphical.
 * Taskbar at the bottom: Start, pinned and running apps with window previews or
-  lists, tray area (network, volume, battery), clock, notification count, show-desktop corner.
+  lists, icons of programs that go on without a window (`tray.c`), tray area (network, volume, battery), clock, notification count, show-desktop corner.
 * Or, in Settings → Look → Desktop, choose **Menu bar and dock**: a menu bar at
   the top, a dock, a full-screen app launcher and window buttons on the left.
   Ordinary app windows can still float, snap or maximize. `taskbar.c` draws the

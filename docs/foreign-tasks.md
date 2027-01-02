@@ -69,16 +69,6 @@ Use free programs whose installation accepts no terms. Steam, Chrome and the lik
 * Proof: a test for each rule, and `survey.sh` with the three programs.
 * Out of bounds: taking a package out of `NATIVE`, and installing everything that Debian recommends.
 
-**F3. Icons of running programs in the taskbar**
-
-* Delivers: Flameshot can be used. It runs, but has only an icon in the tray (StatusNotifierItem), and the
-  taskbar shows none.
-* Files: a new `src/shell/shell/tray.c` with its test, `taskbar.c`, `meson.build` and `shell.css` there,
-  a new `tests/shell/test_tray.py`.
-* Needs: nothing. Proof: a test with a made-up item that appears, is pressed and goes away.
-* Out of bounds: a new process or a timer. Without such a program nothing runs and nothing is shown.
-  Names, pictures and menus come from other programs: limit their size, and never wait for them.
-
 **F4. The ones that the test could not judge**
 
 * Delivers: what happens on a started system with sound and graphics. In the survey GNOME Disks found

@@ -76,6 +76,72 @@ app.run()
 """
 
 
+# A program with an icon and no window. Like KDE's, it has the item on another connection than the one that registers it.
+TRAY = r"""
+import sys
+import gi
+from gi.repository import Gio, GLib
+V = GLib.Variant
+kind, events = sys.argv[1:]
+state = {"Id": V("s", "test"), "Title": V("s", "Lamp"), "Status": V("s", "Active"), "IconName": V("s", "no-such-icon"), "Menu": V("o", "/Menu"),
+         "IconPixmap": V("a(iiay)", [(512, 512, bytes(4)), (40, 40, bytes(8)), (1, 1, bytes(5)), (32, 32, bytes([255, 250, 5, 200]) * 1024)])}
+ITEM = '''<node><interface name="org.kde.StatusNotifierItem">%s
+<signal name="NewTitle"/><signal name="NewStatus"><arg type="s"/></signal>%s</interface></node>''' % (
+    "" if kind != "lamp" else '<method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>',
+    "".join(f'<property name="{k}" type="{v.get_type_string()}" access="read"/>' for k, v in state.items()))
+MENU = '''<node><interface name="com.canonical.dbusmenu">
+<method name="AboutToShow"><arg type="i" direction="in"/><arg type="b" direction="out"/></method>
+<method name="GetLayout"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="as" direction="in"/>
+<arg type="u" direction="out"/><arg type="(ia{sv}av)" direction="out"/></method>
+<method name="Event"><arg type="i" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="in"/><arg type="u" direction="in"/></method>
+</interface></node>'''
+
+def entry(n, label, children=(), **props):
+    kinds = {bool: "b", int: "i", str: "s"}
+    return V("(ia{sv}av)", (n, {"label": V("s", label), **{k.replace("_", "-"): V(kinds[type(v)], v) for k, v in props.items()}}, list(children)))
+
+def menu():
+    hidden = [entry(1000 + i, "Hidden", visible=False) for i in range(5000 if kind == "flood" else 3)]
+    return [entry(1, "Brighter", toggle_type="checkmark", toggle_state=1), entry(2, "", type="separator"),
+            entry(3, "Colour", [entry(4, "Green")], children_display="submenu"), entry(5, "Broken", enabled=False), *hidden, entry(6, "Switch off")]
+
+def note(text):
+    with open(events, "a") as f:
+        f.write(text + "\n")
+
+def call(conn, sender, path, iface, method, args, inv):
+    note(f"{method} {args.unpack()[0]}")
+    if method == "GetLayout":
+        inv.return_value(V("(u(ia{sv}av))", (1, (0, {}, menu()))))
+    else:
+        inv.return_value(V("(b)", (False,)) if method == "AboutToShow" else None)
+
+def connect():
+    return Gio.DBusConnection.new_for_address_sync(Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION),
+                                                   Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
+
+def change(fd, condition):
+    words = sys.stdin.readline().split()
+    if not words:
+        sys.exit()
+    state[words[0]] = V("s", words[1])
+    item.emit_signal(None, "/StatusNotifierItem", "org.kde.StatusNotifierItem", f"New{words[0]}", V("(s)", (words[1],)) if words[0] == "Status" else None)
+    return True
+
+item, other, short = connect(), connect(), connect()
+item.register_object("/StatusNotifierItem", Gio.DBusNodeInfo.new_for_xml(ITEM).interfaces[0], call, lambda c, s, p, i, name: state[name], None)
+item.register_object("/Menu", Gio.DBusNodeInfo.new_for_xml(MENU).interfaces[0], call, None, None)
+NAME = f"org.kde.StatusNotifierItem-{kind}-1"
+item.call_sync("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "RequestName", V("(su)", (NAME, 0)), None, 0, 5000, None)
+for c in (other, short):
+    c.call_sync("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem",
+                V("(s)", (NAME,)), None, 0, 5000, None)
+short.close_sync(None)  # and the icon stays
+GLib.io_add_watch(0, GLib.IO_IN | GLib.IO_HUP, change)
+GLib.MainLoop().run()
+"""
+
+
 class Shell:
     def __init__(self, program, env):
         from gi.repository import Gio
@@ -241,6 +307,65 @@ def test_preview(shell, tmp):
     finally:
         windows.terminate()
         windows.wait(10)
+
+
+def test_tray(shell, tmp):
+    """A program without a window has an icon, and its menu opens."""
+    from gi.repository import GLib
+    events = tmp / "events"
+
+    def item(kind):
+        return subprocess.Popen([sys.executable, "-c", TRAY, kind, str(events)], stdin=subprocess.PIPE, text=True)
+
+    def noted(text):
+        return events.exists() and text in events.read_text().splitlines()
+
+    def items():
+        return shell.session.call_sync("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.freedesktop.DBus.Properties", "Get",
+                                       GLib.Variant("(ss)", ("org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems")), None, 0, 5000, None).unpack()[0]
+
+    def change(program, text):
+        program.stdin.write(text + "\n")
+        program.stdin.flush()
+
+    lamp = item("lamp")
+    try:
+        button = shell.wait("the icon", lambda: shell.shown("Lamp"))
+        assert items() == ["org.kde.StatusNotifierItem-lamp-1"], items()
+        shell.wait("its colour", lambda: bytes([250, 5, 200]) * 12 in subprocess.run(["grim", "-t", "ppm", "-"], stdout=subprocess.PIPE, check=True).stdout)
+        shell.bus.press(button)
+        shell.wait("the press", lambda: noted("Activate 0"))
+        change(lamp, "Title Lantern")
+        shell.wait("its new name", lambda: shell.shown("Lantern"))
+        change(lamp, "Status Passive")
+        shell.wait("the icon to hide", lambda: not shell.shown("Lantern"))
+        change(lamp, "Status Active")
+        shell.wait("the icon again", lambda: shell.shown("Lantern"))
+    finally:
+        lamp.terminate()
+        lamp.wait(10)
+    shell.wait("the icon to go away", lambda: not shell.shown("Lantern") and not items())
+    lamp = item("flood")  # so many entries that the shell stops reading
+    try:
+        shell.bus.press(shell.wait("the icon", lambda: shell.shown("Lamp")))
+        shell.wait("the start of its menu", lambda: shell.shown("Broken") and not shell.shown("Switch off"))
+    finally:
+        lamp.terminate()
+        lamp.wait(10)
+    shell.wait("the icon to go away with its open menu", lambda: not shell.shown("Lamp") and not shell.shown("Broken"))
+    lamp = item("menu")  # it has nothing else
+    try:
+        button = shell.wait("the icon", lambda: shell.shown("Lamp"))
+        shell.bus.press(button)
+        shell.wait("its menu", lambda: shell.shown("✓ Brighter") and shell.shown("Colour") and not shell.shown("Hidden"))
+        shell.bus.press(shell.shown("Switch off"))
+        shell.wait("the choice", lambda: noted("Event 6"))
+        shell.bus.press(button)
+        shell.wait("its menu again", lambda: shell.shown("Switch off"))
+    finally:
+        lamp.terminate()
+        lamp.wait(10)
+    shell.wait("the icon to go away with its open menu", lambda: not shell.shown("Lamp") and not shell.shown("Switch off"))
 
 
 TESTS = {n[5:]: f for n, f in globals().items() if n.startswith("test_")}

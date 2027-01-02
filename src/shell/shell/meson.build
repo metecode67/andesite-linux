@@ -18,7 +18,7 @@ shell_res = gnome.compile_resources('shell-resources', 'shell.gresource.xml', c_
 executable('andesite-shell',
   'main.c', 'apps.c', 'auth.c', '../apps/calc.c', 'center.c', 'desktop.c', 'idle.c', 'lock.c',
   'menubar.c', 'notify.c', 'osd.c', 'panel.c', 'power.c', 'quick.c', 'screenshot.c', 'screenshot-file.c', 'search.c', 'start.c', 'start-query.c', 'status.c',
-  'taskbar.c', 'watch.c', 'windows.c', 'wl.c',
+  'taskbar.c', 'tray.c', 'watch.c', 'windows.c', 'wl.c',
   proto_src, shell_dbus, shell_res,
   # gtk4-layer-shell has to come before libwayland-client in the link order.
   dependencies: [dependency('gtk4-layer-shell-0'), andesite_dep, dependency('gtk4-wayland'), wayland_client,

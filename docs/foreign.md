@@ -260,7 +260,7 @@ since then. The others:
 * GParted needs the administrator. Andesite starts it since 2 January, after a password ([shell.md](shell.md#programs-that-need-the-administrator)).
 * BleachBit's second menu entry wants to run as root too, and came first.
 * SuperTux looks for its files in the wrong place, and Yakuake crashes without Plasma.
-* Flameshot only has an icon in the tray, which the taskbar does not show.
+* Flameshot has only an icon in the tray. The taskbar shows those since then (`src/shell/shell/tray.c`).
 * GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
   a graphics card or a system service that the test does not have. They were not tried elsewhere.
 
