@@ -61,14 +61,17 @@ static char *file_of(const Program *p)
 
 static void own_session(gpointer unused)
 {
+	dup2(STDOUT_FILENO, STDERR_FILENO);
 	setsid(); /* it goes on when this daemon is restarted: it may be moving somebody's files */
 }
 
 static void on_ended(GObject *o, GAsyncResult *res, gpointer data)
 {
 	Program *p = data;
-	g_subprocess_wait_finish(G_SUBPROCESS(o), res, NULL);
-	g_message("%s has ended", p->name);
+	GSubprocess *s = G_SUBPROCESS(o);
+	g_subprocess_wait_finish(s, res, NULL);
+	g_message("%s has ended (%s %d)", p->name, g_subprocess_get_if_exited(s) ? "status" : "signal",
+		  g_subprocess_get_if_exited(s) ? g_subprocess_get_exit_status(s) : g_subprocess_get_term_sig(s));
 	g_clear_object(&p->running);
 }
 
@@ -111,10 +114,14 @@ static void start(Call *c)
 	g_autofree char *set = conf_get("/etc/locale.conf", "LANG"), *lang = g_strconcat("LANG=", set && *set ? set : "C.UTF-8", NULL);
 	const char *env[] = { "PATH=/usr/bin", "HOME=/root", "USER=root", "WAYLAND_SOCKET=3", "GDK_BACKEND=wayland", "XDG_CURRENT_DESKTOP=Andesite",
 			      "DBUS_SESSION_BUS_ADDRESS=disabled:", lang, NULL };
-	g_autoptr(GSubprocessLauncher) l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+	g_autoptr(GSubprocessLauncher) l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_NONE);
 	g_autoptr(GError) error = NULL;
 	g_subprocess_launcher_set_environ(l, (char **)env);
 	g_subprocess_launcher_set_cwd(l, "/");
+	/* What it says goes to a file and not to this daemon's log: a pipe would break when the daemon is restarted. */
+	g_autofree char *run = root_path("/run/andesite"), *log = g_strconcat(run, "/", p->name, ".log", NULL);
+	g_mkdir_with_parents(run, 0755);
+	g_subprocess_launcher_set_stdout_file_path(l, log);
 	g_subprocess_launcher_set_child_setup(l, own_session, NULL, NULL);
 	g_subprocess_launcher_take_fd(l, fd, 3);
 	p->running = g_subprocess_launcher_spawn(l, &error, file, NULL);
