@@ -135,6 +135,18 @@ class Conversion(Base):
         self.assertEqual(info["command"], ["a", "b", "c"])
         self.assertTrue(all(f[1] == "0755" for f in lines.values() if f[0] == "d"))
 
+    def test_headers_of_both_c_libraries(self):
+        """Andesite's own are for musl. A compiler of Debian's finds the ones for glibc first."""
+        for path in ("usr/include/features.h", "usr/include/both.h"):
+            self.system.native[path] = "musl"
+        files = {"usr/include/features.h": b"glibc", "usr/include/other.h": b"o", "usr/include/both.h": b"above",
+                 "usr/include/x86_64-linux-gnu/both.h": b"own"}
+        _, _, content = self.make(files)
+        self.assertEqual({p[12:]: c for p, c in content.items() if p.startswith("usr/include/")}, {
+            "x86_64-linux-gnu/features.h": b"glibc", "other.h": b"o", "x86_64-linux-gnu/both.h": b"own"})
+        _, _, content = self.make({"usr/include/features.h": b"glibc"}, dict(name="i386-y"))
+        self.assertIn("usr/include/i386-linux-gnu/features.h", content)
+
     def test_rights_and_special_files(self):
         lines, _, _ = self.make({"usr/bin/su": (b"x", 0o4755), "usr/bin/wall": (b"x", 0o2755), "usr/share/x/open": (b"x", 0o666),
                                  "usr/share/x/dev": (tarfile.CHRTYPE, ""), "usr/share/x/pipe": (tarfile.FIFOTYPE, "")})
