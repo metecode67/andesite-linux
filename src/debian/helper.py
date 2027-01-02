@@ -244,9 +244,18 @@ def languages():
     return sorted(set(re.findall(r"^(?:LANG|LC_[A-Z]+)=[\"']?([a-z]{2,3}_[A-Z]{2}(?:@[a-z]+)?)\.(?:UTF-8|utf8)", text, re.M)))
 
 
+def used(root="/"):
+    """Andesite comes with this package. Somebody who does not use it should not have its list fetched
+    by the daily check, so the first one comes when Software opens, or with "quarry sync"."""
+    root = Path(root)
+    return (root / "var/cache/quarry-debian/catalogue.db").exists() or any((root / "var/lib/quarry/installed").glob("debian-*"))
+
+
 def main(action, *names):
     if os.geteuid() != 0:
         raise PermissionError("this is called by quarry")
+    if action == "sync" and "QUARRY_AUTOMATIC" in os.environ and not used():
+        return 0
     me = pwd.getpwnam(USER)
     for d in (STATE, WORK):
         d.mkdir(mode=0o755, parents=True, exist_ok=True)

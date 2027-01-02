@@ -18,6 +18,7 @@ TOP = HERE.parents[1]
 
 DEBIAN = r"""#!/bin/sh
 shift # --porcelain
+[ -e "$ANDESITE_TEST_CATALOGUE" ] || { echo "There is no list of packages yet." >&2; exit 1; }
 case "$1" in
 apps) printf 'source\tDebian 13\n'
 	printf 'app\tdebian-harbor\tharbor.desktop\tHarbor Paint\tDraw harbours\tGraphics;\tharbor\n'
@@ -81,8 +82,7 @@ def driver(result):
     def software(*args):
         subprocess.Popen(["andesite-software", *args])
 
-    try:
-        see("Programs from Debian 13", "2 programs are in the categories")
+    def everything():
         software("--search", "harbor")
         see("Apps from Debian 13", "Harbor Paint", "Other Software from Debian 13", "debian-libharbor1")
         software("--details", "debian-harbor")
@@ -108,6 +108,21 @@ def driver(result):
         assert (state / "adds").read_text() == "sail\noars\n"
         software("--installed")
         see("Sail", "Oars", "Apps")
+
+    first = os.environ.get("FIRST")
+    try:
+        if first == "live":
+            see("Programs from Debian", "Load List", role="button")
+            software("--details", "debian-harbor")
+            bus.press(see("This Program Was Made for Debian", "The list of programs is not here yet", "Load List", role="button"))
+            see("From Debian 13", "Install", role="button")
+        else:
+            if first == "later":
+                see("The list of programs is not here yet", "Load List", role="button")
+                (state / "network").touch()
+            see("Programs from Debian 13", "2 programs are in the categories")
+        if not first:
+            everything()
         outcome = "ok"
     except (AssertionError, StopIteration) as e:
         outcome = f"{type(e).__name__}: {e}; after {steps}"
@@ -122,6 +137,14 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__.strip())
     build = Path(sys.argv[1]).resolve()
+    run(build)
+    run(build, "installed")  # the list comes by itself when Software is first open
+    run(build, "later")  # or when there is a network
+    run(build, "live")  # but it would fill the memory there
+    print("programs from elsewhere in Software: passed")
+
+
+def run(build, first=""):
     with tempfile.TemporaryDirectory(prefix="andesite-software-test.") as temp:
         temp = Path(temp)
         for name, text in (("quarry-debian", DEBIAN), ("andesite-appimage", APPIMAGE)):
@@ -130,15 +153,17 @@ def main():
         for name in ("Sail", "Oars"):
             (temp / f"{name}.AppImage").write_bytes(b"test fixture\n")
         result = temp / "result"
-        env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", STATE=str(temp), MOCK_LIVE="1", NO_AT_BRIDGE="0",
+        if not first:
+            (temp / "catalogue").touch()
+        env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", STATE=str(temp), MOCK_LIVE="" if first in ("installed", "later") else "1", FIRST=first, MOCK_NETWORK_LATER=str(temp / "network") if first == "later" else "", NO_AT_BRIDGE="0",
+                   ANDESITE_TEST_CATALOGUE=str(temp / "catalogue"),
                    MOCK_APPIMAGE_RUNTIME_MARKER=str(temp / "runtime"),
                    SHELL_CMD=f"{sys.executable} -B {Path(__file__).resolve()} --driver {result}")
-        run = subprocess.run([str(TOP / "tests/mock/run"), str(build), str(build / "software/andesite-software")],
-                             cwd=TOP, env=env, text=True, capture_output=True, timeout=120)
+        r = subprocess.run([str(TOP / "tests/mock/run"), str(build), str(build / "software/andesite-software")],
+                           cwd=TOP, env=env, text=True, capture_output=True, timeout=120)
         outcome = json.loads(result.read_text()) if result.exists() else "the driver did not finish"
         if outcome != "ok":
-            sys.exit(f"{outcome}\n{run.stdout}\n{run.stderr}")
-    print("programs from elsewhere in Software: passed")
+            sys.exit(f"{outcome}\n{r.stdout}\n{r.stderr}")
 
 
 if __name__ == "__main__":

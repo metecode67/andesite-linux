@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Programs from Debian and AppImages in a started Andesite: turned on, installed and opened in Software.
+"""Programs from Debian and AppImages in a started Andesite: found, installed and opened in Software.
 
   tests/debian/boot.py ISO REPO OUT    REPO is build/repo, where quarry-debian is; pictures go to OUT
 
@@ -76,15 +76,18 @@ def main(iso, repo, out):
         say("before: " + vm.run("echo DISPLAY=$DISPLAY; ls /tmp/.X11-unix; pgrep -l -i xwayland; grep Pss: /proc/$(pidof labwc)/smaps_rollup; "
                                 "command -v quarry-debian; free -m | sed -n 2p; cat /proc/uptime", check=False))
         vm.run("doas rm -f /etc/quarry.d/0-medium.repo; pkill andesite-welcom", check=False)
-        vm.run(f"printf 'url = http://10.0.2.2:{server.server_port}\\nsignature = optional\\n' | doas tee /etc/quarry.d/andesite.repo >/dev/null; doas quarry sync", 120)
+        vm.run(f"printf 'url = http://10.0.2.2:{server.server_port}\\nsignature = optional\\n' | doas tee /etc/quarry.d/andesite.repo >/dev/null; doas env QUARRY_AUTOMATIC=1 quarry sync", 120)
+        if vm.run("command -v quarry-debian >/dev/null && ! test -e /var/cache/quarry-debian/catalogue.db && echo yes", check=False) != "yes":
+            say("it should be here, without a list")
+            bad.append("installed at first")
         show("1-software", "andesite-software", 5, close=False)
-        vm.click(0.769, 0.3225)  # Turn On
+        vm.click(0.769, 0.3225)  # Load List
         time.sleep(2)
-        vm.screenshot("2-turning-on")
-        if not wait("turned on in Software", "command -v quarry-debian && test -s /var/cache/quarry-debian/catalogue.db", 90):
-            vm.run("doas quarry --yes install quarry-debian && doas quarry sync", 180)
+        vm.screenshot("2-loading")
+        if not wait("list loaded in Software", "test -s /var/cache/quarry-debian/catalogue.db", 90):
+            vm.run("doas quarry sync", 180)
         time.sleep(4)
-        vm.screenshot("3-turned-on")
+        vm.screenshot("3-loaded")
         show("4-gimp-page", "andesite-software --details debian-gimp", 5, close=False)
         vm.key("ret")  # Install has the focus
         time.sleep(6)
