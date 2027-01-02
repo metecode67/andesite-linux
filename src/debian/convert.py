@@ -122,11 +122,9 @@ def as_administrator(keys):
         words = shlex.split(keys.get("Exec", ""))
     except ValueError:
         words = keys.get("Exec", "").split()
-    if words and posixpath.basename(words[0]) == "env":  # with options and variables for the program
-        words = words[1:]
-        while words and (words[0][:1] == "-" or "=" in words[0]):
-            words = words[1:]
-    return "pkexec" in [posixpath.basename(w) for w in words[:1] + [keys.get("TryExec", "")]]
+    if words[:1] and posixpath.basename(words[0]) != "env":  # which comes with options and variables of its own
+        words = words[:1]
+    return "pkexec" in [posixpath.basename(w) for w in words + [keys.get("TryExec", "")]]
 
 
 def application(name, keys):

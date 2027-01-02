@@ -653,10 +653,21 @@ class Results(unittest.TestCase):
                 (self.work / to).mkdir(parents=True)
                 if what == "formats":
                     made(self.work / to / "var")
+                return True
             with mock.patch.multiple(tex, HAVE=have, VAR=var), mock.patch.object(tex.os, "access", return_value=True):
                 tex.generate(lambda path, data: kept.update({str(path.relative_to(var)): data}), set(), run, helper.results)
             self.assertEqual({k: v for k, v in kept.items() if k not in ("ls-R", "state")}, want)
+            self.assertIn("state", kept)
             shutil.rmtree(self.work / "tex")
+        # When a program fails, what there was stays, and the next time tries again
+        for name in ("latex.fmt", "tex.fmt", "state"):
+            (var / name).parent.mkdir(exist_ok=True)
+            (var / name).write_text("old")
+        kept = {}
+        with mock.patch.multiple(tex, HAVE=have, VAR=var), mock.patch.object(tex.os, "access", return_value=True):
+            stay = tex.generate(lambda path, data: kept.update({path.name: data}), {str(var / n) for n in ("latex.fmt", "tex.fmt", "state", "gone")},
+                                lambda what, to: run(what, to) and what != "formats", helper.results)
+        self.assertEqual((set(kept), {p.name for p in stay}), ({"latex.fmt", "ls-R"}, {"latex.fmt", "tex.fmt"}))
 
 
 class LocalProviders(unittest.TestCase):
