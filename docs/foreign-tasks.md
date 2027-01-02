@@ -118,14 +118,8 @@ These come last, because whoever offers a program as an `.rpm` nearly always has
 too. Only downloaded files are meant, not whole repositories: their libraries belong in `/usr/lib64` or
 `/usr/lib`, where Andesite has its own. The libraries come from Debian.
 
-**P3. From a library to Debian's package**
-
-* Delivers: a function that turns `libgtk-3.so.0()(64bit)` into the names that Debian's package may have
-  (`libgtk-3-0`, `libgtk-3-0t64`), and one that says which glibc a program needs at least.
-* Files: new `src/debian/sonames.py`, new `tests/debian/test_sonames.py`.
-
-`src/debian/rpm.py` and `archpkg.py` read both kinds of package already. P3 needs nothing first either: its
-tests need no network, and it only reads and changes no other module.
+`src/debian/rpm.py` and `archpkg.py` read both kinds of package already, and `sonames.py` has the names that
+Debian's package with a library may have. They only read. Joining them to the rest is the author's part (see below).
 
 ## Not to be claimed
 
