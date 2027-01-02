@@ -25,6 +25,7 @@ executable('andesite-shell',
     cc.find_library('m')],
   install: true)
 
+executable('pkexec', 'pkexec.c', dependencies: gio + [dependency('xcb')], install: true)
 executable('andesite-session', 'session.c', 'session-config.c', 'portal.c', dependencies: gio, install: true)
 test('screenshot-file', executable('test-screenshot-file', 'test-screenshot-file.c', 'screenshot-file.c', dependencies: gio))
 test('notify-timeout', executable('test-notify-timeout', 'test-notify-timeout.c', dependencies: gio))

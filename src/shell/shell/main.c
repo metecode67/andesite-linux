@@ -46,6 +46,10 @@ static void on_caller_pid(GObject *source, GAsyncResult *result, gpointer data)
         g_autofree char *exe = g_file_read_link(link, NULL);
         g_autofree char *base = exe ? g_path_get_basename(exe) : NULL;
         GDesktopAppInfo *info = apps_for_window(base);
+        if (!g_strcmp0(base, "pkexec")) { /* it asks for another, which the reason names */
+            g_free(base);
+            base = g_strdup("A program");
+        }
         program = info ? g_strdup(g_app_info_get_display_name(G_APP_INFO(info))) : g_steal_pointer(&base);
         icon = info ? g_app_info_get_icon(G_APP_INFO(info)) : NULL;
     }

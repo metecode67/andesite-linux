@@ -5,7 +5,7 @@ if not crypt_dep.found() and not cc.has_function('crypt_r', prefix: '#include <c
 endif
 
 executable('andesited',
-  'main.c', 'util.c', 'auth.c', 'host.c', 'power.c', 'network.c', 'users.c', 'packages.c', 'services.c', 'storage.c',
+  'main.c', 'util.c', 'auth.c', 'host.c', 'power.c', 'network.c', 'users.c', 'packages.c', 'services.c', 'storage.c', 'programs.c',
   system_dbus,
   dependencies: gio + [dependency('libudev'), crypt_dep, cc.find_library('m', required: false)],
   install: true, install_dir: get_option('libexecdir'))
