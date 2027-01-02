@@ -45,6 +45,7 @@ jobs:
         with: { name: packages, path: /tmp/new }
       - name: Install Andesite
         run: |
+          sudo apt-get install -qqy python3-pil >/dev/null 2>&1
           sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0  # Ubuntu's own; Andesite has nothing like it
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc  # the runner's, to have space
           sudo mkdir -p /srv/old /srv/andesite; set -o pipefail
