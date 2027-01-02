@@ -75,8 +75,9 @@ root or downloads. See [packaging](docs/packaging.md) for recipe changes and
 2. **stage1**: stage0 compiles a small seed system.
 3. **packages**: every shipped package is compiled natively in a clean, offline
    chroot by `tools/mkpkg`. The host compiler never touches a shipped binary.
-4. **images**: `quarry` assembles the live system and the ISO from the signed
-   package repository.
+4. **images**: `image/build` uses `quarry --root` to install the live system
+   into a root file system from the signed package repository, then packs it
+   with `mksquashfs` and builds the ISO with `xorriso`.
 
 The boot tests in `tests/boot/run` start the finished images in QEMU, install
 from them with both installers, and use the installed system.
