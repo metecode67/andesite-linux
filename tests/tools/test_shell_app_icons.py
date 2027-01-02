@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 TOP = Path(__file__).resolve().parents[2]
 GENERATOR = TOP / "src/shell/data/icons/generate.py"
 ICON_DIR = TOP / "src/shell/data/icons/hicolor/scalable/apps"
+SITE_ICONS = TOP / "site/icons"
 LAUNCHER_DIRS = (
     TOP / "src/shell/apps",
     TOP / "src/shell/browser",
@@ -40,6 +41,21 @@ class ShellAppIcons(unittest.TestCase):
         for name in sorted(generated):
             self.assertEqual(generated[name], committed[name],
                              f"{name} differs from generate.py; regenerate the icons")
+
+    def test_website_app_icons_match_generated(self):
+        generated = {path.stem.rsplit(".", 1)[-1].lower(): path
+                     for path in ICON_DIR.glob("org.andesite.*.svg")}
+        matched = set()
+        for path in sorted(SITE_ICONS.glob("*.svg")):
+            source = generated.get(path.stem)
+            if source is None:
+                continue
+            matched.add(path.stem)
+            with self.subTest(path.name):
+                self.assertEqual(path.read_bytes(), source.read_bytes(),
+                                 f"{path.relative_to(TOP)} differs from {source.relative_to(TOP)}; "
+                                 "copy the generated icon")
+        self.assertIn("browser", matched)
 
     def test_committed_svgs_are_valid_xml(self):
         files = sorted(ICON_DIR.glob("*.svg"))
