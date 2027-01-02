@@ -1,6 +1,7 @@
 """Compile and exercise src/shell/greeter/gpu-check.c with stub EGL/GBM/glob."""
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -210,7 +211,7 @@ class GpuCheck(unittest.TestCase):
         cls.binary = root / "gpu-check"
         subprocess.run(
             ["cc", "-D_GNU_SOURCE", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror",
-             "-I", str(stubs), "-Dglob=fixture_glob", str(SOURCE), str(stub),
+             "-I", str(stubs), "-Dglob=fixture_glob", "-DSECONDS=2", str(SOURCE), str(stub),
              "-o", str(cls.binary)],
             check=True, capture_output=True, text=True, timeout=30)
 
@@ -268,6 +269,10 @@ class GpuCheck(unittest.TestCase):
         result, _, paths = self.run_gpu_check(renderer="")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(f"{paths[0]}: no OpenGL ES", result.stdout)
+
+    def test_limit_leaves_time_for_a_slow_disk(self):
+        limit = int(re.search(r"^#define SECONDS (\d+)$", SOURCE.read_text(), re.M)[1])
+        self.assertTrue(10 <= limit <= 20, limit)
 
     def test_hanging_egl_call_is_killed_within_alarm_bound(self):
         result, elapsed, _ = self.run_gpu_check(hang=True, timeout=5)
