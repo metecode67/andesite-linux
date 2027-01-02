@@ -351,6 +351,12 @@ static void deliver_cancelled(guint index)
     g_task_return_new_error(c->task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
 }
 
+static void deliver_error(guint index, const char *message)
+{
+    FakeCall *c = calls->pdata[index];
+    g_task_return_new_error(c->task, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", message);
+}
+
 static void pump(void)
 {
     for (guint i = 0; i < 1000 && g_main_context_iteration(NULL, FALSE); i++)
@@ -446,6 +452,19 @@ int main(void)
     deliver(6, make_apps_list(1));
     pump();
     CHECK(group->rows == 1 && group->clears == 5, "latest ListApps reply was not installed");
+
+    emit_packages();
+    CHECK(calls->len == 8, "visible signal did not request ListApps before error test");
+    deliver_error(7, "cannot list apps");
+    pump();
+    CHECK(calls->len == 8, "failed ListApps started another request");
+    CHECK(group->rows == 0 && group->clears == 6, "failed ListApps did not clear Installed apps rows exactly once");
+
+    emit_packages();
+    CHECK(calls->len == 9, "Packages.Changed after a failed ListApps did not request a fresh list");
+    deliver(8, make_apps_list(2));
+    pump();
+    CHECK(group->rows == 2 && group->clears == 7, "refresh after failed ListApps did not install fresh rows");
     return 0;
 }
 """

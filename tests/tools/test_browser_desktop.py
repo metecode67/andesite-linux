@@ -220,6 +220,15 @@ class BrowserDesktopTests(unittest.TestCase):
             r"install_dir:\s*get_option\('datadir'\)\s*/\s*'applications'\s*\)",
         )
 
+    def test_startup_notification_matches_the_x11_window_class(self):
+        self.assertEqual(self.entry.get("StartupNotify"), "true")
+        tokens = self.entry.get("Exec", "").split()
+        self.assertTrue(tokens, "missing Exec in Desktop Entry")
+        # X11 WM_CLASS comes from the executable basename unless main.c sets
+        # g_set_prgname(); keep the launcher association in sync with it.
+        self.assertIsNone(re.search(r"\bg_set_prgname\s*\(", self.main))
+        self.assertEqual(self.entry.get("StartupWMClass"), Path(tokens[0]).name)
+
     def test_gresource_prefix_and_c_resource_literals(self):
         root = ET.parse(GRESOURCE).getroot()
         self.assertEqual(root.tag, "gresources")

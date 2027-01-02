@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 
 TOP = Path(__file__).resolve().parents[2]
@@ -149,16 +150,42 @@ static AdwPreferencesGroup *group_new(AdwPreferencesPage *page, const char *titl
     adw_preferences_group_set_description(group, description);
     return group;
 }
+typedef struct { char *title, *subtitle, *key; } SwitchCall;
+static SwitchCall switch_rows[16];
+static guint n_switch_rows;
+typedef struct { char *title, *subtitle, *key; double min, max, step; } SliderCall;
+static SliderCall slider_rows[8];
+static guint n_slider_rows;
+
 static GtkWidget *row_switch(AdwPreferencesGroup *g, const char *t, const char *s, const char *k)
 {
-    (void)g; (void)t; (void)s; (void)k;
-    return (GtkWidget *)g_object_new(test_combo_row_get_type(), NULL);
+    (void)g;
+    if (n_switch_rows < G_N_ELEMENTS(switch_rows)) {
+        SwitchCall *r = &switch_rows[n_switch_rows++];
+        r->title = g_strdup(t);
+        r->subtitle = g_strdup(s ? s : "");
+        r->key = g_strdup(k);
+    }
+    TestComboRow *row = g_object_new(test_combo_row_get_type(), NULL);
+    row_text(row, t, s);
+    return (GtkWidget *)row;
 }
 static GtkWidget *row_slider(AdwPreferencesGroup *g, const char *t, const char *s, const char *k,
                              double a, double b, double c, const char *d, const char *e)
 {
-    (void)g; (void)t; (void)s; (void)k; (void)a; (void)b; (void)c; (void)d; (void)e;
-    return (GtkWidget *)g_object_new(test_combo_row_get_type(), NULL);
+    (void)g; (void)d; (void)e;
+    if (n_slider_rows < G_N_ELEMENTS(slider_rows)) {
+        SliderCall *r = &slider_rows[n_slider_rows++];
+        r->title = g_strdup(t);
+        r->subtitle = g_strdup(s ? s : "");
+        r->key = g_strdup(k);
+        r->min = a;
+        r->max = b;
+        r->step = c;
+    }
+    TestComboRow *row = g_object_new(test_combo_row_get_type(), NULL);
+    row_text(row, t, s);
+    return (GtkWidget *)row;
 }
 static GtkWidget *button_row;
 static GCallback button_cb;
@@ -307,6 +334,25 @@ int main(int argc, char **argv)
         print_style_state("restored", G_OBJECT(page));
         return 0;
     }
+    if (strcmp(argv[1], "styles-dock") == 0 && argc == 2) {
+        g_settings_set_enum(andesite_settings(), "desktop-style", 1);
+        GtkWidget *page = page_taskbar_new();
+        if (!style_cb)
+            return 5;
+        print_style_state("initial", G_OBJECT(page));
+        return 0;
+    }
+    if (strcmp(argv[1], "rows") == 0 && argc == 2) {
+        page_taskbar_new();
+        printf("switches=%u\n", n_switch_rows);
+        for (guint i = 0; i < n_switch_rows; i++)
+            printf("switch_%u=%s|%s|%s\n", i, switch_rows[i].title, switch_rows[i].subtitle, switch_rows[i].key);
+        printf("sliders=%u\n", n_slider_rows);
+        for (guint i = 0; i < n_slider_rows; i++)
+            printf("slider_%u=%s|%s|%s|%g|%g|%g\n", i, slider_rows[i].title, slider_rows[i].subtitle,
+                   slider_rows[i].key, slider_rows[i].min, slider_rows[i].max, slider_rows[i].step);
+        return 0;
+    }
     if (strcmp(argv[1], "look") == 0 && argc == 2) {
         page_taskbar_new();
         if (!button_cb || g_strcmp0(button_title, "Desktop style") != 0)
@@ -373,12 +419,40 @@ class SettingsTaskbar(unittest.TestCase):
                                  f"workspaces={value} must select its matching label")
                 self.assertEqual(out["labels"], "1,2,3,4,5,6,7,8,9")
 
-    def test_emitting_selected_writes_the_workspace_count(self):
-        for value in ("5", "7", "8"):
+    def test_emitting_selected_writes_every_workspace_count(self):
+        for value in map(str, range(1, 10)):
             with self.subTest(workspaces=value):
                 out = self.run_harness("emit", "4", value)
                 self.assertEqual(out["written"], value,
                                  f"selecting {value} workspaces must write {value} to GSettings")
+
+    def test_rows_use_expected_labels_keys_and_bounds(self):
+        out = self.run_harness("rows")
+        self.assertEqual(out["switches"], "5")
+        switches = [out[f"switch_{i}"].split("|") for i in range(int(out["switches"]))]
+        self.assertEqual(switches, [
+            ["Magnify", "Icons grow under the pointer", "dock-magnify"],
+            ["Hide when a window needs the space", "Move the pointer to the bottom edge to show it", "taskbar-autohide"],
+            ["Battery percentage", "", "show-battery-percent"],
+            ["24-hour clock", "", "clock-24h"],
+            ["Seconds", "", "clock-seconds"],
+        ])
+        self.assertEqual(out["sliders"], "1")
+        slider = out["slider_0"].split("|")
+        self.assertEqual(slider[:3], ["Size", "", "dock-size"])
+        self.assertEqual([float(value) for value in slider[3:]], [32.0, 80.0, 4.0])
+
+        schema = ET.parse(SCHEMA).getroot()
+        def schema_key(name):
+            return schema.find(f".//key[@name='{name}']")
+        for _, _, key in switches:
+            element = schema_key(key)
+            self.assertIsNotNone(element, f"{key} is missing from the desktop schema")
+            self.assertEqual(element.get("type"), "b", f"{key} must be a boolean key")
+        element = schema_key("dock-size")
+        self.assertIsNotNone(element)
+        self.assertEqual(element.get("type"), "i")
+        self.assertEqual(element.find("range").attrib, {"min": "32", "max": "80"})
 
     def assert_style_state(self, out, prefix, title, description, align, size, magnify):
         self.assertEqual(out[f"{prefix}_title"], title)
@@ -401,6 +475,12 @@ class SettingsTaskbar(unittest.TestCase):
         self.assertEqual(out["button"], "Desktop style")
         self.assertEqual(out["subtitle"], "Taskbar, or menu bar and dock")
         self.assertEqual(out["opened"], "look")
+
+    def test_initial_dock_style_state(self):
+        out = self.run_harness("styles-dock")
+        dock_description = ("Right click on an app in the launcher or in the dock to keep it there. "
+                            "Drag the icons to sort them.")
+        self.assert_style_state(out, "initial", "Dock", dock_description, "0", "1", "1")
 
 
 if __name__ == "__main__":
