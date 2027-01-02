@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Check that bootstrap/sources.list pins every source the bootstrap scripts use."""
 import re
+import sys
 import unittest
 from pathlib import Path
 from urllib.parse import urlsplit
 
 
 TOP = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(TOP / "tools" / "lib"))
+import andesite  # noqa: E402
 BOOTSTRAP = TOP / "bootstrap"
 SCRIPTS = ("common.sh", "stage0.sh", "stage1.sh")
 HELPER_SOURCES = {"gcc", "gmp", "mpfr", "mpc", "musl"}
@@ -94,6 +97,31 @@ class BootstrapSources(unittest.TestCase):
         self.assertTrue(HELPER_SOURCES <= names, f"helper sources missing: {HELPER_SOURCES - names}")
         self.assertTrue({"linux", "binutils", "bash", "coreutils", "perl", "pkgconf"} <= names)
         self.assertGreater(len(entries), len(names))
+
+    def test_shared_package_pins_match_recipes(self):
+        entries, names = check_bootstrap(self.sources_text, self.scripts)
+        mismatches = []
+        for name in sorted(names):
+            if not (TOP / "packages" / name / "recipe.sh").is_file():
+                continue
+            expected = None
+            for filename, url, digest in andesite.Recipe(name).source_list():
+                if url is not None and re.match(rf"^{re.escape(name)}-[0-9]", filename):
+                    expected = (filename, url, digest)
+                    break
+            if expected is None:
+                continue
+            actual = [(filename, url, digest)
+                      for filename, (url, digest) in entries.items()
+                      if re.match(rf"^{re.escape(name)}-[0-9]", filename)]
+            if len(actual) != 1:
+                mismatches.append(f"{name}: expected one source entry, found {len(actual)}")
+            elif actual[0] != expected:
+                mismatch = actual[0]
+                mismatches.append(
+                    f"{name}: bootstrap {mismatch[0]} ({mismatch[2]}) != "
+                    f"package {expected[0]} ({expected[2]})")
+        self.assertEqual(mismatches, [])
 
     def test_extracts_call_forms_and_helper_sources(self):
         scripts = {
