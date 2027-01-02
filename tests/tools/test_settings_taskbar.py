@@ -1,4 +1,4 @@
-"""Exercise Settings' Taskbar workspaces choice with the shipped GSettings schema."""
+"""Exercise Settings' Taskbar choices and toggles with the shipped GSettings schema."""
 import os
 from pathlib import Path
 import shlex
@@ -321,6 +321,34 @@ int main(int argc, char **argv)
         printf("written=%d\n", g_settings_get_int(andesite_settings(), "workspaces"));
         return 0;
     }
+    if (strcmp(argv[1], "align-check") == 0 && argc == 3) {
+        g_settings_set_string(andesite_settings(), "taskbar-align", argv[2]);
+        page_taskbar_new();
+        row = find_row("Position of the icons");
+        if (!row || !row->model)
+            return 7;
+        printf("selected=%s\n", row->selected < G_MAXUINT && row->model->labels[row->selected]
+               ? row->model->labels[row->selected] : "-");
+        printf("labels=");
+        for (guint i = 0; row->model->labels[i]; i++)
+            printf("%s%s", i ? "," : "", row->model->labels[i]);
+        printf("\n");
+        return 0;
+    }
+    if (strcmp(argv[1], "emit-align") == 0 && argc == 4) {
+        g_settings_set_string(andesite_settings(), "taskbar-align", argv[2]);
+        page_taskbar_new();
+        row = find_row("Position of the icons");
+        if (!row || !row->model)
+            return 8;
+        int index = label_index(row, argv[3]);
+        if (index < 0)
+            return 9;
+        g_object_set(G_OBJECT(row), "selected", (guint)index, NULL);
+        g_settings_sync();
+        printf("written=%s\n", g_settings_get_string(andesite_settings(), "taskbar-align"));
+        return 0;
+    }
     if (strcmp(argv[1], "styles") == 0 && argc == 2) {
         GtkWidget *page = page_taskbar_new();
         if (!style_cb)
@@ -425,6 +453,31 @@ class SettingsTaskbar(unittest.TestCase):
                 out = self.run_harness("emit", "4", value)
                 self.assertEqual(out["written"], value,
                                  f"selecting {value} workspaces must write {value} to GSettings")
+
+    def test_icon_position_choices_match_schema_enum(self):
+        for value, label in (("center", "Center"), ("left", "Left")):
+            with self.subTest(taskbar_align=value):
+                out = self.run_harness("align-check", value)
+                self.assertEqual(out["selected"], label,
+                                 f"taskbar-align={value} must select its matching label")
+                self.assertEqual(out["labels"], "Center,Left")
+
+        schema = ET.parse(SCHEMA).getroot()
+        enum = schema.find("./enum[@id='org.andesite.TaskbarAlign']")
+        self.assertIsNotNone(enum, "TaskbarAlign enum is missing from the desktop schema")
+        self.assertEqual([(value.get("nick"), value.get("value")) for value in enum.findall("value")],
+                         [("center", "0"), ("left", "1")])
+        key = schema.find(".//key[@name='taskbar-align']")
+        self.assertIsNotNone(key, "taskbar-align is missing from the desktop schema")
+        self.assertEqual(key.get("enum"), "org.andesite.TaskbarAlign")
+        self.assertEqual(key.findtext("default"), "'center'")
+
+    def test_emitting_icon_position_writes_taskbar_align(self):
+        for initial, chosen, written in (("center", "Left", "left"), ("left", "Center", "center")):
+            with self.subTest(initial=initial, chosen=chosen):
+                out = self.run_harness("emit-align", initial, chosen)
+                self.assertEqual(out["written"], written,
+                                 f"choosing {chosen} must write {written} to taskbar-align")
 
     def test_rows_use_expected_labels_keys_and_bounds(self):
         out = self.run_harness("rows")
