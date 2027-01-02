@@ -68,6 +68,26 @@ class Repository(unittest.TestCase):
                               env=dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_UNSIGNED="1"),
                               text=True, capture_output=True, timeout=timeout)
 
+    def test_app_icons_rejects_a_custom_repository_before_writing(self):
+        custom = self.build / "custom"
+        custom.mkdir()
+        result = subprocess.run(
+            [str(TOP / "tools/mkrepo"), "--app-icons", str(custom)],
+            env=dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_UNSIGNED="1"),
+            text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("--app-icons", result.stderr)
+        self.assertEqual(list(custom.iterdir()), [])
+        self.assertEqual(list(self.repo.iterdir()), [])
+
+    def test_app_icons_still_runs_on_the_default_repository(self):
+        result = subprocess.run(
+            [str(TOP / "tools/mkrepo"), "--app-icons"],
+            env=dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_UNSIGNED="1"),
+            text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.repo / "andesite.db").is_file())
+
     def check_repo(self, ok, message=None):
         run = self.run_mkrepo()
         self.assertEqual(run.returncode, 0 if ok else 1, run.stdout + run.stderr)

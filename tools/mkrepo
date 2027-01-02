@@ -137,6 +137,8 @@ def main():
     ap.add_argument("--check", action="store_true", help="also check that the repository is complete and free of file conflicts")
     ap.add_argument("--require-signature", action="store_true", help="fail instead of leaving the index unsigned")
     a = ap.parse_args()
+    if a.app_icons and a.dir.resolve() != andesite.REPO:
+        ap.error(f"--app-icons updates only the default repository ({andesite.REPO})")
     andesite.make_dirs()
     with andesite.lock("repo"):
         if a.app_icons:
