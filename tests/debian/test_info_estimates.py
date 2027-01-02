@@ -128,6 +128,33 @@ class InfoEstimates(unittest.TestCase):
                          ("2", "300", str(30 * 1024)))
         self.assertEqual(calls, [["quarry", "vercmp", "1.0-1", "1.0-1"]])
 
+    def test_32bit_named_only_info_rejects_native_names_before_fallback(self):
+        # The optional 32-bit catalogue is not present yet. A local archive
+        # can still be described, but not as an installable native substitute.
+        cat = Catalogue(self.path)
+        self.assertFalse(cat.has_i386())
+        cat.db.close()
+        for name in ("bash", "fontconfig"):
+            with self.subTest(name=name):
+                path = deb(self.root / f"{name}-i386.deb",
+                           {"Package": name, "Architecture": "i386", "Version": "1.0-1",
+                            "Installed-Size": "8"}, {})
+                facts, calls = self.info(path)
+                self.assertEqual(facts["name"], "debian-i386-" + name)
+                self.assertEqual((facts["packages"], facts["download"], facts["disk"]), ("0", "0", "0"))
+                self.assertEqual(facts["problem"], f"Andesite has its own {name}")
+                self.assertEqual(calls, [])
+        # A genuine 32-bit package still gets a named-only estimate when its
+        # optional catalogue has not been fetched; dependency size is unknown.
+        path = deb(self.root / "libsample-i386.deb",
+                   {"Package": "libsample", "Architecture": "i386", "Version": "1.0-1",
+                    "Installed-Size": "8", "Depends": "unlisted-library"}, {})
+        facts, calls = self.info(path)
+        self.assertEqual(facts["name"], "debian-i386-libsample")
+        self.assertEqual((facts["packages"], facts["download"], facts["disk"], facts["problem"]),
+                         ("1", "0", str(8 * 1024), ""))
+        self.assertEqual(calls, [])
+
     def test_worker_eligibility_and_warning_unchanged(self):
         work = object.__new__(worker.Work)
         work.installed = {"present": {"debversion": ["1:1.0-1"]}}

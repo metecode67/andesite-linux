@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/debian"))
-from archive import Catalogue
+from archive import I386, Catalogue
 import command
 from resolve import NATIVE
 
@@ -88,6 +88,45 @@ class NativeSearch(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
             self.search()
         self.assertEqual(e.exception.code, 2)
+
+    def test_32bit_native_names_do_not_take_slots_but_real_variants_remain(self):
+        # A catalogue that has fetched the optional 32-bit index contains
+        # prefixed names, including packages the resolver treats as native.
+        cat = Catalogue(self.path, readonly=False)
+
+        def add32(name, version="1.0-1", part="main i386"):
+            record = {"Package": name, "Architecture": "i386", "Version": version,
+                      "Description": "Needle Blue", "Filename": f"pool/{name}.deb",
+                      "Section": "utils", "Size": "1", "SHA256": "0" * 64}
+            cat.add(io.StringIO("".join(f"{k}: {v}\n" for k, v in record.items()) + "\n"),
+                    "https://example.invalid", "main", part, i386=True)
+
+        hidden32 = ["bash", "dbus", "fontconfig"]
+        self.assertTrue(all(n in NATIVE for n in hidden32))
+        for name in hidden32:
+            add32(name)
+        # An exact native-name exclusion must not hide a real 32-bit library
+        # or another package whose name merely starts like a native one.
+        real32 = [I386 + "libsample", I386 + "bash-extension"]
+        add32("libsample", "1.0-9")
+        add32("libsample", "2:1.0-1", "security i386")
+        add32("bash-extension")
+        cat.finish()
+        self.assertEqual(set(r["name"] for r in cat.search([I386])),
+                         {I386 + n for n in hidden32} | set(real32))
+        cat.db.close()
+
+        rows = [line.split("\t") for line in self.search("needle").splitlines()]
+        eligible = ["needle-tool", *self.names, *real32]
+        eligible.sort(key=lambda name: ("needle" not in name, len(name), name))
+        self.assertEqual([r[1] for r in rows], ["debian-" + n for n in eligible[:60]])
+        self.assertEqual(len(rows), 60)
+        rows32 = [line.split("\t") for line in self.search(I386).splitlines()]
+        self.assertEqual([r[1] for r in rows32], ["debian-" + n for n in sorted(real32, key=lambda n: (len(n), n))])
+        self.assertEqual(next(r[2] for r in rows32 if r[1] == "debian-" + I386 + "libsample"), "2:1.0-1")
+        plain = self.search(I386, porcelain=False)
+        self.assertEqual([line.split()[0] for line in plain.splitlines() if not line.startswith(" ")],
+                         [r[1] for r in rows32])
 
     def test_catalogue_default_limit_and_exclusion(self):
         cat = Catalogue(self.path)
