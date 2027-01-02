@@ -8,3 +8,4 @@ Icon=org.andesite.Monitor
 Categories=GTK;System;Monitor;
 Keywords=process;task;manager;cpu;memory;kill;performance;
 StartupNotify=true
+StartupWMClass=andesite-monitor

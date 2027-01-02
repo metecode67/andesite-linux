@@ -8,4 +8,5 @@ Categories=Settings;System;GTK;
 Keywords=preferences;options;control panel;configuration;
 MimeType=x-scheme-handler/andesite-settings;
 StartupNotify=true
+StartupWMClass=andesite-settings
 DBusActivatable=false
