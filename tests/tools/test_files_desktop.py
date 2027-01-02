@@ -101,6 +101,32 @@ class FilesDesktop(unittest.TestCase):
             self.assertIn(DESKTOP_ID, self.probe(root, "all"))
             self.assertEqual(self.probe(root, "type"), [DESKTOP_ID])
 
+    def test_desktop_actions_match_declared_names_and_exec(self):
+        desktop = configparser.ConfigParser(interpolation=None, strict=True)
+        desktop.read(DESKTOP, encoding="utf-8")
+        entry = desktop["Desktop Entry"]
+        binary = "andesite-files"
+
+        main_exec = shlex.split(entry["Exec"])
+        self.assertEqual(main_exec[0], binary)
+        self.assertEqual(main_exec[1:], ["%U"])
+
+        actions = [name for name in entry["Actions"].strip(";").split(";") if name]
+        self.assertEqual(set(actions), {"home", "trash"})
+        sections = {section for section in desktop.sections() if section.startswith("Desktop Action ")}
+        self.assertEqual(sections, {f"Desktop Action {name}" for name in actions})
+
+        for name in actions:
+            action = desktop[f"Desktop Action {name}"]
+            self.assertTrue(action["Name"].strip())
+            argv = shlex.split(action["Exec"])
+            self.assertEqual(argv[0], binary)
+            if name == "trash":
+                self.assertEqual(argv[1:], ["trash:"])
+            elif name == "home":
+                self.assertEqual(argv[1:], [])
+            self.assertNotIn("%", action["Exec"])
+
 
 if __name__ == "__main__":
     unittest.main()
