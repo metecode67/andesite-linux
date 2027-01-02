@@ -9,6 +9,50 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "li
 import andesite  # noqa: E402
 
 
+SOURCE_WORKERS = 4
+
+
+def fetch_recipe(recipe, verify=True):
+    """Fetch one recipe's sources, downloading its URL sources with bounded workers."""
+    andesite.make_dirs()
+    sources = recipe.source_list()
+    results = [None] * len(sources)
+
+    def fetch_one(item):
+        fn, url, want = item
+        if url is None:
+            return recipe.dir / fn, None
+        dest = andesite.SOURCES / fn
+        with andesite.lock("src." + fn, wait_msg=f"waiting for another download of {fn}"):
+            got = andesite.source_hash(
+                dest, want.startswith(andesite.CONTENT) if verify else andesite.generated(url)
+            ) if dest.exists() else None
+            if got is not None and verify and got != want:
+                bad = dest.with_name(dest.name + ".mismatch")
+                dest.rename(bad)
+                andesite.warn(f"{fn} in build/sources has the wrong sha256; moved to {bad.name}, fetching again")
+                got = None
+            if got is None:
+                got = andesite.download(url, dest, want if verify else None)
+        return dest, got
+
+    jobs = []
+    for i, item in enumerate(sources):
+        if item[1] is None:
+            results[i] = (recipe.dir / item[0], None)
+        else:
+            jobs.append((i, item))
+    if len(jobs) == 1:
+        i, item = jobs[0]
+        results[i] = fetch_one(item)
+    elif jobs:
+        with ThreadPoolExecutor(max_workers=min(SOURCE_WORKERS, len(jobs))) as pool:
+            futures = [(i, pool.submit(fetch_one, item)) for i, item in jobs]
+            for i, future in futures:
+                results[i] = future.result()
+    return results
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("name", nargs="*", help="packages (default: all)")
@@ -23,7 +67,7 @@ def main():
             if a.hash:
                 n = sum(1 for s in r.vars["sources"] if "://" in s)
                 r.vars["sha256"] = ["0" * 64] * n
-            files = andesite.fetch(r, verify=not a.hash)
+            files = fetch_recipe(r, verify=not a.hash)
             if a.hash:
                 sums = [h for _, h in files if h]
                 return True, "sha256=(" + "\n        ".join(f'"{h}"' for h in sums) + ")"

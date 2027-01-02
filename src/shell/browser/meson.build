@@ -29,5 +29,10 @@ if webkit.found() and sqlite.found()
          args: ['python3', meson.current_source_dir() / 'test-open-file.py', browser_exe],
          env: ['GSETTINGS_SCHEMA_DIR=' + (meson.project_build_root() / 'data')],
          timeout: 60)
+    library_test = executable('test-library', 'test-library.c', 'library.c',
+      include_directories: include_directories('../lib'),
+      dependencies: [andesite_dep, webkit])
+    test('browser library batches', test_session, args: [library_test],
+      env: ['G_DEBUG=fatal-criticals'], timeout: 30)
   endif
 endif
