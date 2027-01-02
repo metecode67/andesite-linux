@@ -1,0 +1,11 @@
+supertux
+bleachbit
+ghc: sh -c "echo 'import Data.List (sort); main = print (sort [3,1,2])' > /tmp/x.hs && cd /tmp && ghc -v1 x.hs && ./x"
+doublecmd-common
+lazarus-ide-4.0
+yakuake
+konsole
+hedgewars
+frozen-bubble
+extremetuxracer
+flameshot
