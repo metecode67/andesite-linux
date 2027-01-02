@@ -7,6 +7,7 @@ Needs labwc, wlr-randr, wtype, dbus-daemon, at-spi2-core, a C compiler and Pytho
 """
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -332,7 +333,8 @@ def test_tray(shell, tmp):
     try:
         button = shell.wait("the icon", lambda: shell.shown("Lamp"))
         assert items() == ["org.kde.StatusNotifierItem-lamp-1"], items()
-        shell.wait("its colour", lambda: bytes([250, 5, 200]) * 12 in subprocess.run(["grim", "-t", "ppm", "-"], stdout=subprocess.PIPE, check=True).stdout)
+        if shutil.which("grim"):
+            shell.wait("its colour", lambda: bytes([250, 5, 200]) * 12 in subprocess.run(["grim", "-t", "ppm", "-"], stdout=subprocess.PIPE, check=True).stdout)
         shell.bus.press(button)
         shell.wait("the press", lambda: noted("Activate 0"))
         change(lamp, "Title Lantern")
