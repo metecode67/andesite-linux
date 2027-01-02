@@ -30,15 +30,19 @@ info) case "$3" in
 esac
 """
 APPIMAGE = r"""#!/bin/sh
+# Sail is a 64-bit program, and Oars a 32-bit one
 shift
-have="$STATE/added"
+name=Sail id=sail bits=
+case "$*" in *[Oo]ars*) name=Oars id=oars bits=32 ;; esac
 case "$1" in
-list) [ ! -e "$have" ] || printf 'app\tappimage-sail\tappimage-sail.desktop\tSail\tGo out\tUtility;\tsail\t2.0\t5000000\n' ;;
-info) printf 'kind\tappimage\nid\tsail\nname\tSail\nversion\t2.0\nsize\t4000000\n'
-	[ ! -e "$have" ] || printf 'installed\t1\n'
-	[ -e "$STATE/runtime" ] || { [ -e "$have" ] || printf 'problem\truntime\n'; } ;;
-add) echo x >> "$STATE/adds"; touch "$have"; printf 'id\tsail\n' ;;
-remove) rm "$have" ;;
+list) for x in Sail Oars; do
+	l=$(echo $x | tr SO so)
+	[ ! -e "$STATE/added-$l" ] || printf 'app\tappimage-%s\tappimage-%s.desktop\t%s\tGo out\tUtility;\tsail\t2.0\t5000000\n' $l $l $x; done ;;
+info) printf 'kind\tappimage\nid\t%s\nname\t%s\nversion\t2.0\nsize\t4000000\n' $id $name
+	[ ! -e "$STATE/added-$id" ] || printf 'installed\t1\n'
+	[ -e "$STATE/runtime$bits" ] || { [ -e "$STATE/added-$id" ] || printf 'problem\truntime%s\n' "$bits"; } ;;
+add) echo $id >> "$STATE/adds"; touch "$STATE/added-$id"; printf 'id\t%s\n' $id ;;
+remove) rm "$STATE/added-$id" ;;
 esac
 """
 
@@ -95,10 +99,15 @@ def driver(result):
         bus.press(button)
         see("Sail", "Remove", role="button", seconds=20)
         assert (state / "runtime").exists()  # set by successful mock runtime installation
-        assert (state / "added").exists()
-        assert (state / "adds").read_text() == "x\n"  # once, although the page was read again in between
+        assert not (state / "runtime32").exists()
+        assert (state / "adds").read_text() == "sail\n"  # once, although the page was read again in between
+        software(str(state / "Oars.AppImage"))  # the libraries that are here now are not the ones that it needs
+        bus.press(see("Oars", "It needs libraries that are not here yet", "Add to Start", role="button"))
+        see("Oars", "Remove", role="button", seconds=20)
+        assert (state / "runtime32").exists()
+        assert (state / "adds").read_text() == "sail\noars\n"
         software("--installed")
-        see("Sail")
+        see("Sail", "Oars", "Apps")
         outcome = "ok"
     except (AssertionError, StopIteration) as e:
         outcome = f"{type(e).__name__}: {e}; after {steps}"
@@ -118,7 +127,8 @@ def main():
         for name, text in (("quarry-debian", DEBIAN), ("andesite-appimage", APPIMAGE)):
             (temp / name).write_text(text)
             (temp / name).chmod(0o755)
-        (temp / "Sail.AppImage").write_bytes(b"test fixture\n")
+        for name in ("Sail", "Oars"):
+            (temp / f"{name}.AppImage").write_bytes(b"test fixture\n")
         result = temp / "result"
         env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", STATE=str(temp), MOCK_LIVE="1", NO_AT_BRIDGE="0",
                    MOCK_APPIMAGE_RUNTIME_MARKER=str(temp / "runtime"),

@@ -8,8 +8,10 @@
 
 It runs as root and does as little as possible itself: it starts worker.py without rights and
 moves the finished packages to where quarry reads them. quarry checks them again."""
+import base64
 import ctypes
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import pwd
@@ -17,11 +19,12 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 
 STATE, WORK, HERE = Path("/var/lib/quarry-debian"), Path("/var/cache/quarry-debian"), Path(__file__).resolve().parent
-LIBS = "/usr/lib/x86_64-linux-gnu"
+LIBS = ("/usr/lib/x86_64-linux-gnu", "/usr/lib/i386-linux-gnu")
 USER = "quarry-debian"
 
 
@@ -37,6 +40,50 @@ def without_rights(argv, **kw):
     env |= {k: v for k, v in os.environ.items() if k in ("http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "QUARRY_PORCELAIN")}
     return subprocess.run(argv, user=me.pw_uid, group=me.pw_gid, extra_groups=[], umask=0o022, cwd=WORK, env=env, preexec_fn=prepare,
                           start_new_session=True, **kw)
+
+
+def results(top, limit=1 << 30):
+    """(path, content) of each file in WORK/TOP. A program without rights has made them and may have put a
+    link there, or another's file, to have us read a secret: no link is followed, and only its own count."""
+    uid, left, flags = pwd.getpwnam(USER).pw_uid, limit, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+    def below(d, path, depth):
+        nonlocal left
+        for name in sorted(os.listdir(d)):
+            if not re.fullmatch(r"[A-Za-z0-9@+_-][A-Za-z0-9@+_.-]*", name):  # the list of what was written has a path on each line
+                continue
+            try:
+                f = os.open(name, flags, dir_fd=d)
+            except OSError:  # a link
+                continue
+            try:
+                st = os.fstat(f)
+                if stat.S_ISDIR(st.st_mode) and depth:
+                    yield from below(f, f"{path}{name}/", depth - 1)
+                elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == uid:
+                    with open(f, "rb", closefd=False) as file:
+                        data = file.read(left + 1)
+                    left -= len(data)
+                    if left < 0:
+                        raise OSError(f"{top} is larger than it should be")
+                    yield path + name, data
+            finally:
+                os.close(f)
+
+    d = os.open(WORK, flags | os.O_DIRECTORY)
+    try:
+        for part in top.split("/"):
+            up = d
+            try:
+                d = os.open(part, flags | os.O_DIRECTORY, dir_fd=up)
+            except OSError:  # nothing was made, or a link
+                return
+            finally:
+                if d != up:
+                    os.close(up)
+        yield from below(d, "", 12)
+    finally:
+        os.close(d)
 
 
 def publish():
@@ -100,12 +147,15 @@ def generate():
             new.chmod(0o644)
             new.rename(path)
 
-    for program, result in ((f"{LIBS}/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders", f"{LIBS}/gdk-pixbuf-2.0/2.10.0/loaders.cache"),
-                            (f"{LIBS}/libgtk-3-0t64/gtk-query-immodules-3.0", f"{LIBS}/gtk-3.0/3.0.0/immodules.cache")):
+    for program, result in [x for d in LIBS for x in ((f"{d}/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders", f"{d}/gdk-pixbuf-2.0/2.10.0/loaders.cache"),
+                                                       (f"{d}/libgtk-3-0t64/gtk-query-immodules-3.0", f"{d}/gtk-3.0/3.0.0/immodules.cache"))]:
         if os.access(program, os.X_OK) and Path(result).parent.is_dir():
             r = without_rights([program], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if r.returncode == 0:
                 keep(Path(result), r.stdout)
+    bundle = Path("/etc/ssl/certs/ca-certificates.crt")
+    if Path("/usr/lib/jvm").is_dir() and bundle.is_file():
+        keep(Path("/etc/ssl/certs/java/cacerts"), java_certificates(bundle.read_text()))
     sources = Path("/usr/share/i18n/locales")
     (WORK / "locale").is_dir() and shutil.rmtree(WORK / "locale")
     for name in languages() if sources.is_dir() and os.access("/usr/bin/localedef", os.X_OK) else ():
@@ -113,10 +163,24 @@ def generate():
         if not (target / "LC_CTYPE").exists():
             without_rights(["/usr/bin/mkdir", "-p", "locale"])
             without_rights(["/usr/bin/localedef", "--no-archive", "-i", name, "-f", "UTF-8", f"{WORK}/locale/{name}.utf8"], stderr=subprocess.DEVNULL)
-            for f in sorted((WORK / "locale" / f"{name}.utf8").rglob("*")):
-                if f.is_file() and not f.is_symlink():
-                    keep(target / f.relative_to(WORK / "locale" / f"{name}.utf8"), f.read_bytes())
+            for file, data in results(f"locale/{name}.utf8"):
+                keep(target / file, data)
         now |= {str(f) for f in target.rglob("*") if f.is_file()}
+    # GHC does not look at its packages' files without a list of them
+    ghc, packages = Path("/usr/bin/ghc-pkg"), Path("/usr/lib/ghc/lib/package.conf.d")
+    if os.access(ghc, os.X_OK) and any(packages.glob("*.conf")):
+        (WORK / "ghc").is_dir() and not (WORK / "ghc").is_symlink() and shutil.rmtree(WORK / "ghc")
+        without_rights(["/usr/bin/sh", "-c", 'mkdir ghc && cp "$1"/*.conf ghc/ && ghc-pkg recache --package-db=ghc', "sh", str(packages)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for file, data in results("ghc"):
+            if file == "package.cache":
+                keep(packages / file, data)
+    sys.path.insert(0, str(HERE))
+    import tex
+    made = WORK / "tex"
+    made.is_dir() and not made.is_symlink() and shutil.rmtree(made)
+    now |= {str(p) for p in tex.generate(keep, before, lambda what, to: without_rights([sys.executable, "-I", str(HERE / "tex.py"), what, to]), results)}
+    made.is_dir() and not made.is_symlink() and shutil.rmtree(made)
     for old in before - now:
         path = Path(old)
         path.unlink(missing_ok=True)
@@ -127,6 +191,17 @@ def generate():
                 break
     if now != before:
         done.write_text("".join(f"{p}\n" for p in sorted(now)))
+
+
+def java_certificates(text):
+    """The authorities that Andesite trusts, in the format of Java's keytool (JKS). Its checksum has
+    a password that is the same everywhere, so it only finds damage."""
+    found = [base64.b64decode(c) for c in re.findall("-----BEGIN CERTIFICATE-----(.*?)-----END", text, re.S)]
+    field = lambda b: struct.pack(">H", len(b)) + b
+    data = struct.pack(">III", 0xFEEDFEED, 2, len(found))
+    for i, c in enumerate(found):
+        data += struct.pack(">I", 2) + field(b"ca-%d" % i) + bytes(8) + field(b"X.509") + struct.pack(">I", len(c)) + c
+    return data + hashlib.sha1("changeit".encode("utf-16-be") + b"Mighty Aphrodite" + data).digest()
 
 
 def languages():
