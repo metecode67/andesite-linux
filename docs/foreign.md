@@ -200,9 +200,14 @@ an entry in Start. All of that happens as the user.
 the first one opens a window. Xwayland itself comes from Debian, together with the first program
 that could need it. Until then there is a socket and nothing else.
 
-**Looks.** Most programs ask the desktop portal whether they should be dark. `andesite-session`
-answers that one question (`src/shell/shell/portal.c`) and writes the same into GTK 3's settings
-file. Qt's programs follow GTK 3.
+**Looks.** `andesite-session` implements the Settings part of the desktop portal
+(`src/shell/shell/portal.c`) when the GNOME interface settings schema is available.
+`org.freedesktop.appearance` reports the preferred colour scheme and, when available, the accent
+colour. `org.gnome.desktop.interface` reports the interface settings: `session.c` mirrors the desktop's
+colour scheme, text size, animations and cursor size, and sets Andesite's standard fonts and cursor
+theme. It also updates GTK 3's dark/light preference and defaults `QT_QPA_PLATFORMTHEME` to `gtk3`
+unless it is already set. Some Qt 5 programs still keep their own colours
+(see [what does not work](#what-does-not-work)).
 
 ## Why this way
 
@@ -283,7 +288,7 @@ programs, as everywhere, but not those of Wayland programs.
 | | |
 |---|---|
 | `src/quarry/repo.c`, `foreign.c` | the two keys, the calls of the helper, and what quarry refuses |
-| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage` |
+| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `versions` (versions and dependencies), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage` |
 | `packages/quarry-debian/` | its package: keys, configuration, trigger |
 | `src/shell/software/foreign.c`, `appimage.c` | the pages in Software |
 | `src/shell/shell/portal.c`, `session.c` | dark and light, accent colour and fonts; the variables that programs get |
