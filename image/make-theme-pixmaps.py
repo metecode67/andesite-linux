@@ -3,6 +3,9 @@
 results are committed, so this only runs when the look changes."""
 import argparse
 import os
+from pathlib import Path
+import shutil
+import tempfile
 
 EMBER, SURFACE, LINE = (240, 136, 62), (28, 32, 39), (44, 51, 63)
 
@@ -34,13 +37,28 @@ def main(argv=None):
         ap.error(f"Pillow is required: {error}")
     if os.path.exists(args.out) and not os.path.isdir(args.out):
         ap.error(f"output path is not a directory: {args.out}")
+    out = Path(args.out)
     try:
-        os.makedirs(args.out, exist_ok=True)
+        out.parent.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         ap.error(f"cannot create output directory {args.out}: {error}")
-    box(args.out, "menu", SURFACE + (225,), LINE + (255,), 10)
-    box(args.out, "select", EMBER + (46,), EMBER + (150,), 6)
-    box(args.out, "term", (20, 23, 28, 245), LINE + (255,), 10)
+    tmp = None
+    try:
+        tmp = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
+        box(str(tmp), "menu", SURFACE + (225,), LINE + (255,), 10)
+        box(str(tmp), "select", EMBER + (46,), EMBER + (150,), 6)
+        box(str(tmp), "term", (20, 23, 28, 245), LINE + (255,), 10)
+        if out.exists():
+            for slice_file in sorted(tmp.iterdir()):
+                os.replace(slice_file, out / slice_file.name)
+        else:
+            os.replace(tmp, out)
+            tmp = None
+    except OSError as error:
+        ap.error(f"cannot write theme pixmaps to {args.out}: {error}")
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
