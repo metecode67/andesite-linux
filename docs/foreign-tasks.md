@@ -77,16 +77,8 @@ administrator turns one on, and that it then runs as a user of its own, never as
 
 `src/debian/units.py` makes a dinit service ([services.md](services.md)) of the text of a unit, or says why not. It
 refuses what starts as root, and every setting that protects something, because dinit has nothing like it. Of the
-five units of Redis, PostgreSQL, Mosquitto and nginx it takes none, so servers as well known as these need a service
-written for Andesite, from what S2 finds.
-
-**S2. What servers need to start**
-
-* Delivers: a table for Redis, PostgreSQL, MariaDB, Mosquitto and nginx: started by hand as an ordinary
-  user, which directories, settings and first steps did each need?
-* Files: new `tests/debian/servers.sh` and `tests/debian/servers.md`.
-* Proof: the script starts each one, asks it something and stops it.
-* Out of bounds: running a server or an install script as root.
+five units of Redis, PostgreSQL, Mosquitto and nginx it takes none, so servers as well known as these get a service
+written for Andesite, from what [servers.md](../tests/debian/servers.md) says that each needs.
 
 ## Packages from Fedora and Arch
 
@@ -106,6 +98,6 @@ may review them. Report a fault in a comment on the newest pull request about it
 * What is read out of install scripts, and where foreign files may go: `links()`, `PLACES`, `DROP` and
   `settle()` in `convert.py`, and `src/quarry/foreign.c` and `repo.c`.
 * The loaders of both C libraries: `packages/musl`, and the change to glibc's.
-* Everything that runs as root: turning on a server with what S1 and S2 found, and a way for programs such as
+* Everything that runs as root: turning on a server, and a way for programs such as
   GParted to ask for the administrator's password (`daemon/programs.c`, see [shell.md](shell.md#programs-that-need-the-administrator)).
 * Joining P1, P2 and P3 to the worker, Quarry and Software.
