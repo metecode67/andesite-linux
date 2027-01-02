@@ -853,6 +853,22 @@ class Choosing(Archive):
             self.names("newer", i386=True)
         self.assertTrue(e.exception.wide)
 
+    def test_x_server_of_a_program_alone(self):
+        """Debian's Xwayland ends at once without EGL and its driver, but does not say that it needs them."""
+        for arch in ("amd64", "i386"):
+            self.add("client", Architecture=arch, Depends="libx11-6")
+            self.add("libx11-6", Architecture=arch)
+            self.add("xwayland", Architecture=arch)
+            self.add("libegl1", Architecture=arch)
+            self.add("libegl-mesa0", Architecture=arch)
+        server = {"xwayland", "libegl1", "libegl-mesa0"}
+        for name, i386, more in (("xwayland", False, set()), ("client", False, {"libx11-6"}), ("i386-client", True, {"i386-libx11-6"})):
+            with self.subTest(name):  # one server, a 64-bit one, and the index of i386 only for a program of i386
+                chosen, needs, _ = self.names(name, i386=i386)
+                self.assertEqual(chosen, {name} | server | more)
+                self.assertIn("libegl1", needs["xwayland"])
+                self.assertIn("libegl-mesa0", needs["libegl1"])
+
     def test_circles(self):
         self.add("a", Depends="b")
         self.add("b", Depends="a")
