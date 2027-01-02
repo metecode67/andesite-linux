@@ -1,6 +1,6 @@
 name=util-linux
 version=2.42.4
-release=2
+release=3
 summary="Disk, file system, terminal and process utilities"
 url="https://github.com/util-linux/util-linux"
 license="GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause"
