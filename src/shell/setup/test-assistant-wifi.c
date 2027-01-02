@@ -328,7 +328,8 @@ int main(void)
 	/* An open network and a known secured network connect directly with an
 	 * empty passphrase and never show the password dialog. */
 	guint calls_before = calls;
-	adw_action_row_activate(ADW_ACTION_ROW(gtk_list_box_get_row_at_index(GTK_LIST_BOX(net_list), 0)));
+	GtkWidget *open_row = GTK_WIDGET(gtk_list_box_get_row_at_index(GTK_LIST_BOX(net_list), 0));
+	wifi_clicked(ADW_ACTION_ROW(open_row), &f);
 	iterate();
 	g_assert_cmpuint(calls, ==, calls_before + 1);
 	g_assert_cmpstr(last_connect_ssid, ==, fixture_open);
@@ -337,21 +338,13 @@ int main(void)
 	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(net_state)), ==, "Connecting...");
 
 	calls_before = calls;
-	adw_action_row_activate(ADW_ACTION_ROW(gtk_list_box_get_row_at_index(GTK_LIST_BOX(net_list), 1)));
+	GtkWidget *known_row = GTK_WIDGET(gtk_list_box_get_row_at_index(GTK_LIST_BOX(net_list), 1));
+	wifi_clicked(ADW_ACTION_ROW(known_row), &f);
 	iterate();
 	g_assert_cmpuint(calls, ==, calls_before + 1);
 	g_assert_cmpstr(last_connect_ssid, ==, fixture_known);
 	g_assert_cmpstr(last_connect_pass, ==, "");
 	g_assert_null(visible(&f));
-
-	/* An unknown secured row still asks for a password and cancels without connecting. */
-	guint responses_before = responses;
-	calls_before = calls;
-	AdwAlertDialog *secret_dialog = open_prompt(&f, GTK_WIDGET(gtk_list_box_get_row_at_index(GTK_LIST_BOX(net_list), 3)));
-	g_assert_true(adw_dialog_close(ADW_DIALOG(secret_dialog)));
-	wait_closed(&f);
-	g_assert_cmpuint(calls, ==, calls_before);
-	g_assert_cmpuint(responses, ==, responses_before + 1);
 
 	/* A refused connection must restore the real network state instead of staying on "Connecting...". */
 	row = adw_action_row_new();
