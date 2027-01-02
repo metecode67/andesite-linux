@@ -1,0 +1,29 @@
+xmlRegExecPushStringInternal() enters the multiple-input-sequence loop and
+reads exec->inputStack[++exec->index], but only allocated exec->inputStack
+when the current state had more than one transition. Allocate and save the
+input token before the loop regardless of the transition count, and stop on
+allocation failure.
+
+Fixes CVE-2026-156182 (GNOME libxml2 issue #1256).
+
+--- a/xmlregexp.c
++++ b/xmlregexp.c
+@@ -4030,11 +4030,15 @@
+ 		    /*
+ 		     * this is a multiple input sequence
+ 		     */
++		    if (exec->inputStackNr <= 0) {
++			xmlFARegExecSaveInputString(exec, value, data);
++			if (exec->status != XML_REGEXP_OK)
++			    break;
++		    }
+ 		    if (exec->state->nbTrans > exec->transno + 1) {
+-			if (exec->inputStackNr <= 0) {
+-			    xmlFARegExecSaveInputString(exec, value, data);
+-			}
+ 			xmlFARegExecSave(exec);
++			if (exec->status != XML_REGEXP_OK)
++			    break;
+ 		    }
+ 		    exec->transcount = 1;
+ 		    do {

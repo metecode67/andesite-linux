@@ -69,6 +69,12 @@ class FakeSessiond(unittest.TestCase):
     def fd_count(self):
         return len(os.listdir(f"/proc/{self.proc.pid}/fd"))
 
+    def wait_for_fds(self, baseline):
+        deadline = time.monotonic() + 2
+        while self.fd_count() != baseline and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.fd_count(), baseline)
+
     def assert_error(self, reply, message=None):
         self.assertEqual(reply[:1], ["error"], reply)
         if message is not None:
@@ -134,22 +140,19 @@ class FakeSessiond(unittest.TestCase):
         with self.connect() as client:
             self.send(client, b"status\0")
             self.assertEqual(self.reply(client)[:1], ["ok"])
-        deadline = time.monotonic() + 2
-        while self.fd_count() != baseline and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertEqual(self.fd_count(), baseline)
+        self.wait_for_fds(baseline)
 
         # A client that disconnects without sending anything is closed too.
+        # A following request makes the single-threaded server accept and close
+        # the queued empty connection before it can answer, so polling the fd
+        # count afterwards cannot mistake the still-queued client for a closed one.
         self.connect().close()
-        deadline = time.monotonic() + 2
-        while self.fd_count() != baseline and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertEqual(self.fd_count(), baseline)
+        self.assertEqual(self.request(b"status\0")[:1], ["ok"])
+        self.wait_for_fds(baseline)
 
         for _ in range(20):
             self.assertEqual(self.request(b"users\0")[:2], ["ok", "ada"])
-        time.sleep(0.05)
-        self.assertEqual(self.fd_count(), baseline)
+        self.wait_for_fds(baseline)
         self.assertIsNone(self.proc.poll())
 
 

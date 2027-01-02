@@ -5,15 +5,18 @@ for glibc, and expect libraries in places where Andesite has none. This page des
 run on Andesite all the same: directly, as ordinary programs, without a container, an emulator or
 a second system beside this one.
 
-Nothing of it is installed at first, and a system that does not use it runs no extra process. What
-every system gets is the compositor's ability to start Xwayland later: three small libraries and
-about 3 ms at the start of a session ([What it costs](#what-it-costs)).
+The desktop comes with the package that does this, `quarry-debian`, but with no program or list
+from Debian. A system that does not use it runs no extra process and downloads nothing: the daily
+check for updates leaves it out until there is a list ([What it costs](#what-it-costs)). Who does
+not want it can remove it in Software or with `doas quarry remove quarry-debian`.
 
 ## Using it
 
-* **Software → Programs from Debian → Turn On** installs the package `quarry-debian` and gets the
-  list of programs. They are then in the categories and in the search, marked *Debian*. They are
-  installed, updated and removed like all others, and open from Start.
+* **Software** gets the list of Debian's programs when it is first open. They are then in the
+  categories and in the search, marked *Debian*. They are installed, updated and removed like all
+  others, and open from Start. On the live system, where the list would fill the memory, it comes with
+  *Load List*. Where the package is missing, as on an older installation, *Turn On* in the same place
+  installs it.
 * **A `.deb` file** opens in Software, which shows what it is and what else it needs.
 * **An AppImage** opens in Software the first time, with a warning that nobody has checked it.
   *Add to Start* unpacks it. From then on a double click on the file starts it at once.
@@ -28,7 +31,8 @@ From a normal user's terminal, install and refresh the optional catalogue. Comma
 change system packages use `doas quarry`; the catalogue search and info commands do not:
 
 ```sh
-doas quarry install quarry-debian && doas quarry sync
+doas quarry install quarry-debian   # only where it is not here already
+doas quarry sync                    # gets the list
 quarry-debian search paint          # look through Debian's packages
 quarry-debian info debian-gimp      # what it is, and what else it needs
 doas quarry install debian-gimp
@@ -130,10 +134,11 @@ update source just by being imported.
 
 The default source is Debian 13 (`debian-13`, main); Ubuntu 26.04 (`ubuntu-26.04`,
 main and universe) is another catalogue source in `/etc/quarry-debian.conf`. The current
-catalogue and local `.deb` importer accept `amd64` and architecture-independent `all`
-packages. Other architectures are not supported by this importer, and an accepted
-package may still need dependencies that are unavailable. The downloaded-program
-launcher also checks for x86-64 ELF. Prefer packages built for the configured
+catalogue and local `.deb` importer accept `amd64`, `i386` and architecture-independent
+`all` packages. The list of 32-bit packages is loaded on demand. Other architectures
+are not supported by this importer, and an accepted package may still need
+dependencies that are unavailable. The downloaded-program launcher recognizes
+little-endian x86-64 and 32-bit x86 ELF. Prefer packages built for the configured
 distribution and release.
 
 Both distributions put their libraries in the same directory, so do not mix them.
@@ -203,6 +208,8 @@ What the worker changes in a package (`src/debian/convert.py`):
 * A trigger writes what depends on several packages: the caches of GTK 3, the translations of
   glibc, TeX's index of files, font maps and formats (`src/debian/tex.py`), and the certificates
   that Andesite trusts, in Java's own format. Debian's programs for this run as `quarry-debian`.
+* C headers that musl or Linux have in `/usr/include` too go to `/usr/include/x86_64-linux-gnu`, where
+  Debian's compilers look first. So they never mix the headers of the two C libraries.
 * Games go from `/usr/games` to `/usr/bin`. `/usr/games` is a link to it, for those that are started by their whole path.
 * All files of one install get the same time. Guile (GnuCash, LilyPond) and Emacs compare the
   times of a program and its compiled form, and compile it again at each start if they differ.
@@ -254,9 +261,12 @@ what was there twice was the same in both: icons, MIME types, translations.
 line. On Debian 13 (1 January 2027) 242 did, and building a program with Debian's compiler works
 since then. The others:
 
-* BleachBit and GParted start through `pkexec`, which Andesite does not have.
-* SuperTux looks for its files in the wrong place, and Yakuake crashes without Plasma.
-* Flameshot only has an icon in the tray, which the taskbar does not show.
+* GParted needs the administrator. Andesite starts it since 2 January, after a password ([shell.md](shell.md#programs-that-need-the-administrator)).
+* BleachBit has a second menu entry for root, which came first, and SuperTux looks for its files in the
+  wrong place (`/usr/bin/share/games`). Both open since then, and so does GHC, which has its packages in `/var`.
+* Yakuake crashes, because it asks Plasma's service for global shortcuts, and nothing else could open its window.
+* Flameshot has only an icon in the tray. The taskbar shows those since then (`src/shell/shell/tray.c`), and its menu opens.
+  It takes no picture yet: it asks the desktop's portal for one, and Andesite's has only the settings.
 * GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
   a graphics card or a system service that the test does not have. They were not tried elsewhere.
 
@@ -274,12 +284,12 @@ They are not paired application startup measurements against native Debian:
 
 | | |
 |---|---|
-| Turning it on | 6 s from the click in Software, with the list of 68,922 packages and 2,045 programs |
+| The first list | 4 to 6 s when Software is first open: 23 MB to download, 56 MB on the disk, 68,922 packages and 2,045 programs |
 | GIMP, LibreOffice Writer and Calc, VLC, Inkscape, Meld, FeatherPad, Chromium, Firefox and xterm at once | 589 packages, 2.1 GiB on the disk, about a minute with the download |
 | GIMP alone, from Software | 183 MB to download, 776 MB on the disk, 18 s |
 | Wine, with its 32-bit half | 197 packages, 171 of them 32-bit, 1.9 GiB on the disk |
 | Starting a Debian program | Kernel execution with the glibc loader for a dynamically linked ELF; no paired app startup-time comparison with Debian is established here |
-| A system that never turns it on | no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
+| A system that never uses it | `quarry-debian` and `gpgv` on the disk, 0.8 MB, all else that it needs is there anyway; no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
 
 ## What is checked
 
@@ -310,8 +320,9 @@ programs, as everywhere, but not those of Wayland programs.
 
 ## What does not work
 
-* **Programs that change the system as root** through `pkexec`, such as GParted and BleachBit's second
-  entry: Andesite has no polkit.
+* **Programs that change the system as root** through `pkexec`: only those in the list of `andesited`, which has
+  GParted ([shell.md](shell.md#programs-that-need-the-administrator)). Menu entries that call `pkexec` themselves are
+  left out. BleachBit works for the user's own files.
 * **Services.** systemd units are left out. A package that is a server (`postgresql`, `docker.io`)
   installs its programs, and nothing starts them. Andesite's own packages have dinit services.
 * **Programs that need setuid** or file capabilities, unless Andesite has the tool itself.
@@ -335,7 +346,7 @@ programs, as everywhere, but not those of Wayland programs.
 | | |
 |---|---|
 | `src/quarry/repo.c`, `foreign.c` | the two keys, the calls of the helper, and what quarry refuses |
-| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `versions` (versions and dependencies), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage` |
+| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `versions` (versions and dependencies), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage`. Not joined to the rest yet: `rpm`, `archpkg`, `sonames`, `units` |
 | `packages/quarry-debian/` | its package: keys, configuration, trigger |
 | `src/shell/software/foreign.c`, `appimage.c` | the pages in Software |
 | `src/shell/shell/portal.c`, `session.c` | dark and light, accent colour and fonts; the variables that programs get |

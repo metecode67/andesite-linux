@@ -108,6 +108,7 @@ void users_init(void);
 void packages_init(void);
 void services_init(void);
 void storage_init(void);
+void programs_init(void);
 
 gboolean is_live(void);
 void network_online(void);          /* packages.c: time for a due check */

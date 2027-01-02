@@ -135,6 +135,24 @@ class Conversion(Base):
         self.assertEqual(info["command"], ["a", "b", "c"])
         self.assertTrue(all(f[1] == "0755" for f in lines.values() if f[0] == "d"))
 
+    def test_headers_of_both_c_libraries(self):
+        """Andesite's own are for musl. A compiler of Debian's finds the ones for glibc first."""
+        for path in ("usr/include/features.h", "usr/include/both.h"):
+            self.system.native[path] = "musl"
+        files = {"usr/include/features.h": b"glibc", "usr/include/other.h": b"o", "usr/include/both.h": b"above",
+                 "usr/include/x86_64-linux-gnu/both.h": b"own"}
+        _, _, content = self.make(files)
+        self.assertEqual({p[12:]: c for p, c in content.items() if p.startswith("usr/include/")}, {
+            "x86_64-linux-gnu/features.h": b"glibc", "other.h": b"o", "x86_64-linux-gnu/both.h": b"own"})
+        # An update of the package finds its own file there, and another package's file stays
+        for owner, want in (("debian-x", True), ("debian-other", False)):
+            self.system.foreign = {"usr/include/x86_64-linux-gnu/features.h": owner}
+            _, _, content = self.make({"usr/include/features.h": b"glibc 2"})
+            self.assertEqual("usr/include/x86_64-linux-gnu/features.h" in content, want)
+        self.system.foreign = {}
+        _, _, content = self.make({"usr/include/features.h": b"glibc"}, dict(name="i386-y"))
+        self.assertIn("usr/include/i386-linux-gnu/features.h", content)
+
     def test_rights_and_special_files(self):
         lines, _, _ = self.make({"usr/bin/su": (b"x", 0o4755), "usr/bin/wall": (b"x", 0o2755), "usr/share/x/open": (b"x", 0o666),
                                  "usr/share/x/dev": (tarfile.CHRTYPE, ""), "usr/share/x/pipe": (tarfile.FIFOTYPE, "")})
@@ -635,10 +653,21 @@ class Results(unittest.TestCase):
                 (self.work / to).mkdir(parents=True)
                 if what == "formats":
                     made(self.work / to / "var")
+                return True
             with mock.patch.multiple(tex, HAVE=have, VAR=var), mock.patch.object(tex.os, "access", return_value=True):
                 tex.generate(lambda path, data: kept.update({str(path.relative_to(var)): data}), set(), run, helper.results)
             self.assertEqual({k: v for k, v in kept.items() if k not in ("ls-R", "state")}, want)
+            self.assertIn("state", kept)
             shutil.rmtree(self.work / "tex")
+        # When a program fails, what there was stays, and the next time tries again
+        for name in ("latex.fmt", "tex.fmt", "state"):
+            (var / name).parent.mkdir(exist_ok=True)
+            (var / name).write_text("old")
+        kept = {}
+        with mock.patch.multiple(tex, HAVE=have, VAR=var), mock.patch.object(tex.os, "access", return_value=True):
+            stay = tex.generate(lambda path, data: kept.update({path.name: data}), {str(var / n) for n in ("latex.fmt", "tex.fmt", "state", "gone")},
+                                lambda what, to: run(what, to) and what != "formats", helper.results)
+        self.assertEqual((set(kept), {p.name for p in stay}), ({"latex.fmt", "ls-R"}, {"latex.fmt", "tex.fmt"}))
 
 
 class LocalProviders(unittest.TestCase):
@@ -834,6 +863,37 @@ class Choosing(Archive):
         with self.assertRaisesRegex(resolve.Unavailable, "newer needs i386-lib .>= 9. | i386-absent") as e:
             self.names("newer", i386=True)
         self.assertTrue(e.exception.wide)
+
+    def test_the_first_list_waits_for_somebody(self):
+        from unittest import mock
+        root = self.t / "fresh"
+        self.assertFalse(helper.used(root))
+        for path in ("var/cache/quarry-debian/catalogue.db", "var/lib/quarry/installed/debian-x/info"):
+            with self.subTest(path):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).touch()
+                self.assertTrue(helper.used(root))
+                (root / path).unlink()
+                (root / path).parent.rmdir()
+        with mock.patch.object(helper.os, "geteuid", lambda: 0), mock.patch.object(helper, "used", lambda: False), \
+                mock.patch.object(helper.pwd, "getpwnam", side_effect=AssertionError), mock.patch.dict(os.environ, QUARRY_AUTOMATIC="1"):
+            self.assertEqual(helper.main("sync"), 0)
+
+    def test_x_server_of_a_program_alone(self):
+        """Debian's Xwayland ends at once without EGL and its driver, but does not say that it needs them."""
+        for arch in ("amd64", "i386"):
+            self.add("client", Architecture=arch, Depends="libx11-6")
+            self.add("libx11-6", Architecture=arch)
+            self.add("xwayland", Architecture=arch)
+            self.add("libegl1", Architecture=arch)
+            self.add("libegl-mesa0", Architecture=arch)
+        server = {"xwayland", "libegl1", "libegl-mesa0"}
+        for name, i386, more in (("xwayland", False, set()), ("client", False, {"libx11-6"}), ("i386-client", True, {"i386-libx11-6"})):
+            with self.subTest(name):  # one server, a 64-bit one, and the index of i386 only for a program of i386
+                chosen, needs, _ = self.names(name, i386=i386)
+                self.assertEqual(chosen, {name} | server | more)
+                self.assertIn("libegl1", needs["xwayland"])
+                self.assertIn("libegl-mesa0", needs["libegl1"])
 
     def test_circles(self):
         self.add("a", Depends="b")
