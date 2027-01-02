@@ -32,6 +32,54 @@ static bool below(const char *path, const char *dir)
 	return !strncmp(path, dir, n) && (!path[n] || path[n] == '/');
 }
 
+/* Python loads what it finds under these names into every program of its own, also one of root's. */
+static bool into_python(const char *path)
+{
+	const char *rest = path + strlen("usr/lib/python");
+	if (strncmp(path, "usr/lib/python", strlen("usr/lib/python")))
+		return false;
+	return strstr(rest, "/site-packages/") || (!strchr(rest, '/') && strstr(rest, ".zip"));
+}
+
+static void check_place(const pkg *p, const char *path)
+{
+	const char *who = p->repo->foreign;
+	bool ok = false;
+	for (size_t i = 0; i < sizeof places / sizeof *places; i++)
+		ok |= below(path, places[i]);
+	if (!ok)
+		die("%s: a package from %s cannot have /%s", p->name, who, path);
+	bool taken = into_python(path);
+	for (size_t i = 0; i < sizeof closed / sizeof *closed; i++)
+		taken |= !strncmp(path, closed[i], strlen(closed[i]));
+	if (taken)
+		die("%s: a package from %s cannot have /%s, where the system looks for its own", p->name, who, path);
+	/* musl's loader looks for libraries here; those of another C library have a place of their own */
+	if (!strncmp(path, "usr/lib/lib", 11) && !strchr(path + 11, '/') && strstr(path, ".so"))
+		die("%s: a package from %s cannot have /%s, a library among Andesite's own", p->name, who, path);
+}
+
+/* A link on the disk can lead from an open place to a closed one: one of Andesite's, or one that
+ * another foreign package brought, maybe a moment ago. So this is asked again right before each
+ * of them is installed. */
+void foreign_check_links(const pkg *p)
+{
+	char *last = NULL, *real = NULL;
+	for (size_t i = 0; i < p->files->n; i++) {
+		const entry *e = &p->files->e[i];
+		const char *slash = strrchr(e->path, '/');
+		size_t n = slash ? (size_t)(slash - e->path) : 0;
+		if (!slash || e->type == 'd')
+			continue;
+		if (!last || strlen(last) != n || memcmp(last, e->path, n)) {
+			last = xstrndup(e->path, n);
+			real = fs_real_dir(last);
+		}
+		if (strcmp(last, real))
+			check_place(p, xasprintf("%s/%s", real, slash + 1));
+	}
+}
+
 void foreign_check(const pkg *p)
 {
 	const char *who = p->repo->foreign;
@@ -45,18 +93,9 @@ void foreign_check(const pkg *p)
 				die("%s: a package from %s cannot take the place of %s", p->name, who, claims[i]->v[j]);
 	for (size_t i = 0; i < p->files->n; i++) {
 		const entry *e = &p->files->e[i];
-		bool ok = false;
-		for (size_t j = 0; j < sizeof places / sizeof *places; j++)
-			ok |= below(e->path, places[j]);
-		if (!ok)
-			die("%s: a package from %s cannot have /%s", p->name, who, e->path);
-		for (size_t j = 0; j < sizeof closed / sizeof *closed; j++)
-			if (!strncmp(e->path, closed[j], strlen(closed[j])))
-				die("%s: a package from %s cannot have /%s, where the system looks for its own", p->name, who, e->path);
-		/* musl's loader looks for libraries here; those of another C library have a place of their own */
-		if (!strncmp(e->path, "usr/lib/lib", 11) && !strchr(e->path + 11, '/') && strstr(e->path, ".so"))
-			die("%s: a package from %s cannot have /%s, a library among Andesite's own", p->name, who, e->path);
+		check_place(p, e->path);
 		if (e->type == 'd' ? e->mode != 0755 : e->type == 'f' && (e->mode & ~0755u))
 			die("%s: a package from %s cannot give /%s the mode %04o", p->name, who, e->path, (unsigned)e->mode);
 	}
+	foreign_check_links(p);
 }

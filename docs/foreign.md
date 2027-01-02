@@ -289,7 +289,8 @@ They are not paired application startup measurements against native Debian:
   script; names, provides and replacements outside `debian-…`; files that are setuid, setgid or
   writable for others; libraries in `/usr/lib` itself; and every place that the system starts
   something from: services, D-Bus and polkit files, udev rules, kernel modules, PAM, profile
-  scripts, cron, quarry's own files and more.
+  scripts, cron, what Andesite's Python loads by itself, quarry's own files and more. A link that
+  leads from an open place to one of these does not help.
 * Files of an Andesite package are never replaced. Where one of these packages has the same file,
   quarry keeps Andesite's in place, whichever of the two was installed first.
 * A `.deb` file or an AppImage that somebody downloaded has no signature that could be checked.

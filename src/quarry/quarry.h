@@ -66,6 +66,7 @@ void fs_forget(void); /* drop the cached parent directory */
 void fs_will_sync(int fd); /* fs_sync() includes this file system; those of fs_parent() are */
 void fs_sync(void);
 char *fs_real(const char *path); /* canonical path of the parent directory + base name */
+char *fs_real_dir(const char *dir); /* the same of a directory that need not be there yet, as it is now */
 char *read_fd(int fd, const char *name, size_t *len); /* reads and closes fd */
 char *read_at(int dir, const char *name, size_t *len); /* NULL when absent; dies on other errors */
 void write_at(int dir, const char *name, const void *data, size_t len, bool atomic);
@@ -123,6 +124,7 @@ void archive_load_meta(pkg *p); /* fills info, files, install from p->archive */
 pkg *archive_open_local(const char *path);
 bool native_has(const char *path); /* transaction.c: whether a package of Andesite's own has this file, too */
 void foreign_check(const pkg *p); /* dies unless the package keeps to what a foreign one may do */
+void foreign_check_links(const pkg *p); /* the part that links on the disk can change */
 /* The directories that archive_stage() will create or change, as lines for journal/dirs. */
 buf archive_dirs(const pkg *p);
 /* Write every file of the package under temporary names beside its destination. */
