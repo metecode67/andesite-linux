@@ -2,7 +2,8 @@
  *
  * Others ask polkit, which Andesite does not have: its pkexec runs whatever it is told. Here only the
  * programs of this list can be started so, each from its own package, and only after a password. They
- * get nothing from the caller but a connection to the compositor: no arguments, no variables, no files. */
+ * get nothing from the caller but the way to the desktop: a connection to the compositor, and for older
+ * programs the number of the X server. No arguments, no variables, no files. */
 #include "daemon.h"
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -77,10 +78,10 @@ static void on_ended(GObject *o, GAsyncResult *res, gpointer data)
 
 static void start(Call *c)
 {
-	const char *name;
+	const char *name, *x11;
 	gint32 handle;
 	Program *p = NULL;
-	g_variant_get(c->args, "(&sh)", &name, &handle);
+	g_variant_get(c->args, "(&sh&s)", &name, &handle, &x11);
 	for (gsize i = 0; i < G_N_ELEMENTS(programs); i++)
 		if (!strcmp(name, programs[i].name))
 			p = &programs[i];
@@ -103,6 +104,10 @@ static void start(Call *c)
 		call_fail(c, ERR_NOT_ALLOWED, "%s uses the package %s, which nobody has signed", p->title, from);
 		return;
 	}
+	if (*x11 && (*x11 != ':' || strlen(x11) > 6 || !x11[1] || strspn(x11 + 1, "0123456789") != strlen(x11 + 1))) {
+		call_fail(c, ERR_INVALID, "Not a display of this computer");
+		return;
+	}
 	GUnixFDList *fds = g_dbus_message_get_unix_fd_list(g_dbus_method_invocation_get_message(c->inv));
 	int domain = 0, fd = fds ? g_unix_fd_list_get(fds, handle, NULL) : -1;
 	if (fd < 0 || getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &(socklen_t){ sizeof domain }) || domain != AF_UNIX) {
@@ -111,9 +116,10 @@ static void start(Call *c)
 		call_fail(c, ERR_INVALID, "This needs a connection to the desktop");
 		return;
 	}
-	g_autofree char *set = conf_get("/etc/locale.conf", "LANG"), *lang = g_strconcat("LANG=", set && *set ? set : "C.UTF-8", NULL);
-	const char *env[] = { "PATH=/usr/bin", "HOME=/root", "USER=root", "WAYLAND_SOCKET=3", "GDK_BACKEND=wayland", "XDG_CURRENT_DESKTOP=Andesite",
-			      "DBUS_SESSION_BUS_ADDRESS=disabled:", lang, NULL };
+	g_autofree char *set = conf_get("/etc/locale.conf", "LANG"), *lang = g_strconcat("LANG=", set && *set ? set : "C.UTF-8", NULL),
+			*display = g_strconcat("DISPLAY=", x11, NULL);
+	const char *env[] = { "PATH=/usr/bin", "HOME=/root", "USER=root", "WAYLAND_SOCKET=3", "GDK_BACKEND=wayland,x11", "XDG_CURRENT_DESKTOP=Andesite",
+			      "DBUS_SESSION_BUS_ADDRESS=disabled:", lang, *x11 ? display : NULL, NULL };
 	g_autoptr(GSubprocessLauncher) l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_NONE);
 	g_autoptr(GError) error = NULL;
 	g_subprocess_launcher_set_environ(l, (char **)env);
