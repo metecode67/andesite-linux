@@ -1,6 +1,6 @@
 name=quarry-debian
 version=1.0
-release=5
+release=6
 summary="Programs from Debian, and AppImages"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
