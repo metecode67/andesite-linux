@@ -5,15 +5,18 @@ for glibc, and expect libraries in places where Andesite has none. This page des
 run on Andesite all the same: directly, as ordinary programs, without a container, an emulator or
 a second system beside this one.
 
-Nothing of it is installed at first, and a system that does not use it runs no extra process. What
-every system gets is the compositor's ability to start Xwayland later: three small libraries and
-about 3 ms at the start of a session ([What it costs](#what-it-costs)).
+The desktop comes with the package that does this, `quarry-debian`, but with no program or list
+from Debian. A system that does not use it runs no extra process and downloads nothing: the daily
+check for updates leaves it out until there is a list ([What it costs](#what-it-costs)). Who does
+not want it can remove it in Software or with `doas quarry remove quarry-debian`.
 
 ## Using it
 
-* **Software → Programs from Debian → Turn On** installs the package `quarry-debian` and gets the
-  list of programs. They are then in the categories and in the search, marked *Debian*. They are
-  installed, updated and removed like all others, and open from Start.
+* **Software** gets the list of Debian's programs when it is first open. They are then in the
+  categories and in the search, marked *Debian*. They are installed, updated and removed like all
+  others, and open from Start. On the live system, where the list would fill the memory, it comes with
+  *Load List*. Where the package is missing, as on an older installation, *Turn On* in the same place
+  installs it.
 * **A `.deb` file** opens in Software, which shows what it is and what else it needs.
 * **An AppImage** opens in Software the first time, with a warning that nobody has checked it.
   *Add to Start* unpacks it. From then on a double click on the file starts it at once.
@@ -28,7 +31,8 @@ From a normal user's terminal, install and refresh the optional catalogue. Comma
 change system packages use `doas quarry`; the catalogue search and info commands do not:
 
 ```sh
-doas quarry install quarry-debian && doas quarry sync
+doas quarry install quarry-debian   # only where it is not here already
+doas quarry sync                    # gets the list
 quarry-debian search paint          # look through Debian's packages
 quarry-debian info debian-gimp      # what it is, and what else it needs
 doas quarry install debian-gimp
@@ -278,12 +282,12 @@ They are not paired application startup measurements against native Debian:
 
 | | |
 |---|---|
-| Turning it on | 6 s from the click in Software, with the list of 68,922 packages and 2,045 programs |
+| The first list | 4 to 6 s when Software is first open: 23 MB to download, 56 MB on the disk, 68,922 packages and 2,045 programs |
 | GIMP, LibreOffice Writer and Calc, VLC, Inkscape, Meld, FeatherPad, Chromium, Firefox and xterm at once | 589 packages, 2.1 GiB on the disk, about a minute with the download |
 | GIMP alone, from Software | 183 MB to download, 776 MB on the disk, 18 s |
 | Wine, with its 32-bit half | 197 packages, 171 of them 32-bit, 1.9 GiB on the disk |
 | Starting a Debian program | Kernel execution with the glibc loader for a dynamically linked ELF; no paired app startup-time comparison with Debian is established here |
-| A system that never turns it on | no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
+| A system that never uses it | `quarry-debian` and `gpgv` on the disk, 0.8 MB, all else that it needs is there anyway; no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
 
 ## What is checked
 

@@ -164,17 +164,19 @@ static void fill(gpointer data)
     widget_clear(p->box);
     if (!d) {
         GtkWidget *w;
-        if (p->error) {
+        gboolean no_list = foreign_on() && !foreign_apps() && (p->need_foreign || (p->package && foreign_package(p->package)));
+        if (p->error && !no_list) {
             w = adw_status_page_new();
             adw_status_page_set_icon_name(ADW_STATUS_PAGE(w), "dialog-error-symbolic");
             adw_status_page_set_title(ADW_STATUS_PAGE(w), p->file ? "This File Cannot Be Installed" : "Not Available");
             g_autofree char *safe = g_markup_escape_text(p->error, -1);
             adw_status_page_set_description(ADW_STATUS_PAGE(w), safe);
-        } else if (p->need_foreign) {
+        } else if (p->need_foreign || no_list) {
             w = adw_status_page_new();
             adw_status_page_set_icon_name(ADW_STATUS_PAGE(w), "package-x-generic");
             adw_status_page_set_title(ADW_STATUS_PAGE(w), "This Program Was Made for Debian");
-            adw_status_page_set_description(ADW_STATUS_PAGE(w), "Turn on programs from Debian to install it. The libraries that it needs come from there.");
+            adw_status_page_set_description(ADW_STATUS_PAGE(w), no_list ? "The libraries that it needs come from there, so the list of Debian's programs has to be here first."
+                                                                             : "Turn on programs from Debian to install it. The libraries that it needs come from there.");
             adw_status_page_set_child(ADW_STATUS_PAGE(w), foreign_group());
         } else {
             w = gtk_spinner_new();
