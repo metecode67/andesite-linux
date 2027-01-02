@@ -3,7 +3,8 @@
 
 static void set_memory(gpointer row)
 {
-    g_autofree char *text = format_size(andesite_get_int("Host", "MemoryTotal", 0));
+    gint64 total = andesite_get_int("Host", "MemoryTotal", 0);
+    g_autofree char *text = total > 0 ? format_size((guint64)total) : NULL;
     row_info_set(row, text);
 }
 

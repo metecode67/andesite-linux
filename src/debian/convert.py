@@ -286,7 +286,7 @@ def settle(unpacked, rec, native, system):
             # A header for glibc instead of the one for musl: Debian's compilers look into this directory first
             own = path.replace("usr/include/", f"usr/include/{LIBS32[8:] if rec['name'].startswith(I386) else LIBS[8:]}/", 1)
             if owner and path.startswith("usr/include/") and entry[0] == "f" and not (
-                    own in entries or own in system.native or own in system.foreign or _in_the_way(system, own) or _closed(system, own)):
+                    own in entries or own in system.native or system.foreign.get(own, name) != name or _in_the_way(system, own) or _closed(system, own)):
                 entries[own] = entry
     for path in entries:
         system.foreign[path] = name

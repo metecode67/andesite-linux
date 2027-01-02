@@ -1218,10 +1218,35 @@ static GMenuModel *language_menu(void)
     g_menu_append(s, gtk_source_language_get_name(l), action);
   }
   for (GTreeNode *n = g_tree_node_first(sections); n; n = g_tree_node_next(n)) {
-    g_menu_append_submenu(m, g_tree_node_key(n), g_tree_node_value(n));
-    g_object_unref(g_tree_node_value(n));
+    /* GtkPopoverMenu creates widgets for every linked item, even in a page
+     * that has never been visited. Link just the category until it opens. */
+    g_autoptr(GMenu) page = g_menu_new();
+    g_object_set_data_full(G_OBJECT(page), "language-rows", g_tree_node_value(n), g_object_unref);
+    g_menu_append_submenu(m, g_tree_node_key(n), G_MENU_MODEL(page));
   }
   return G_MENU_MODEL(m);
+}
+
+static void on_language_page(GtkPopoverMenu *popover, GParamSpec *pspec, gpointer data)
+{
+  g_autofree char *visible = NULL;
+  g_object_get(popover, "visible-submenu", &visible, NULL);
+  GMenuModel *menu = gtk_popover_menu_get_menu_model(popover);
+  if (!menu || !visible)
+    return;
+  for (int i = 0; i < g_menu_model_get_n_items(menu); i++) {
+    g_autofree char *name = NULL;
+    if (!g_menu_model_get_item_attribute(menu, i, G_MENU_ATTRIBUTE_LABEL, "s", &name) || !g_str_equal(name, visible))
+      continue;
+    g_autoptr(GMenuModel) page = g_menu_model_get_item_link(menu, i, G_MENU_LINK_SUBMENU);
+    if (!page)
+      continue; /* A custom category can share the Plain Text action's label. */
+    /* Transfer the already ordered rows in one update; revisiting adds no rows. */
+    g_autoptr(GMenuModel) rows = g_object_steal_data(G_OBJECT(page), "language-rows");
+    if (rows)
+      g_menu_append_section(G_MENU(page), NULL, rows);
+    return;
+  }
 }
 
 /* Language metadata and the popover are only needed if it is opened.
@@ -1232,6 +1257,8 @@ static void create_language_popup(GtkMenuButton *button, gpointer data)
   if (!gtk_menu_button_get_menu_model(button)) {
     g_autoptr(GMenuModel) languages = language_menu();
     gtk_menu_button_set_menu_model(button, languages);
+    GtkPopover *popover = gtk_menu_button_get_popover(button);
+    g_signal_connect(popover, "notify::visible-submenu", G_CALLBACK(on_language_page), NULL);
   }
 }
 

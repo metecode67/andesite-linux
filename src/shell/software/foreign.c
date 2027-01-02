@@ -1,15 +1,25 @@
-/* Programs from another distribution: the package quarry-debian, which is not installed at
- * first. Its command reads the list of programs, as the person who uses Software. */
+/* Programs from another distribution: the package quarry-debian. Its command reads the list of
+ * programs, as the person who uses Software. The list comes when Software is first open. */
 #include "software.h"
 #include <glib/gstdio.h>
 
 #define PACKAGE "quarry-debian"
-#define CATALOGUE "/var/cache/quarry-debian/catalogue.db"
 
 static GPtrArray *programs, *images; /* NULL until there is a list */
 static char *title;
 static gint64 read_at = -1; /* the catalogue's time when it was last read */
 static gboolean reading;
+/* An image list request is superseded by any later one; only its generation
+ * may replace the images array or notify stores. */
+static guint images_generation;
+static GCancellable *images_cancel;
+typedef struct { guint generation; } ImageList;
+
+static const char *catalogue(void)
+{
+    const char *test = g_getenv("ANDESITE_TEST_CATALOGUE");
+    return test ? test : "/var/cache/quarry-debian/catalogue.db";
+}
 
 gboolean foreign_package(const char *package) { return g_str_has_prefix(package, "debian-"); }
 const char *foreign_title(void) { return title ? title : "Debian"; }
@@ -97,16 +107,24 @@ static GPtrArray *parse_apps(char *out, gboolean images)
     return list;
 }
 
-static void on_list(GObject *source, GAsyncResult *result, gpointer is_images)
+static void on_list(GObject *source, GAsyncResult *result, gpointer data)
 {
+    g_autofree ImageList *request = data;
     g_autofree char *out = NULL;
-    GPtrArray **list = is_images ? &images : &programs;
+    gboolean is_images = request != NULL;
     if (!is_images)
         reading = FALSE;
-    if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &out, NULL, NULL) || !g_subprocess_get_successful(G_SUBPROCESS(source)))
+    gboolean complete = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &out, NULL, NULL);
+    if (is_images) {
+        if (request->generation != images_generation)
+            return;
+        g_clear_object(&images_cancel);
+    }
+    if (!complete || !g_subprocess_get_successful(G_SUBPROCESS(source)))
         return;
+    GPtrArray **list = is_images ? &images : &programs;
     GPtrArray *old = *list;
-    *list = parse_apps(out, is_images != NULL);
+    *list = parse_apps(out, is_images);
     store_merge();
     if (old)
         g_ptr_array_unref(old);
@@ -114,19 +132,40 @@ static void on_list(GObject *source, GAsyncResult *result, gpointer is_images)
 
 GPtrArray *foreign_images(void) { return images; }
 
+static void cancel_images(void)
+{
+    if (images_cancel) {
+        g_cancellable_cancel(images_cancel);
+        g_clear_object(&images_cancel);
+    }
+}
+
 void foreign_images_changed(void)
 {
-    if (foreign_on())
-        foreign_run("andesite-appimage", "list", NULL, NULL, on_list, &images, NULL);
+    guint generation = ++images_generation;
+    cancel_images();
+    if (!foreign_on())
+        return;
+    ImageList *request = g_new0(ImageList, 1);
+    request->generation = generation;
+    GCancellable *cancel = g_cancellable_new();
+    if (!foreign_run("andesite-appimage", "list", NULL, cancel, on_list, request, NULL)) {
+        g_object_unref(cancel);
+        g_free(request);
+        return;
+    }
+    images_cancel = cancel;
 }
 
 /* Reads the list if it is new. Called when the window opens and when packages have changed. */
 void foreign_load(void)
 {
     GStatBuf st;
-    gint64 now = g_stat(CATALOGUE, &st) ? 0 : st.st_mtime;
+    gint64 now = g_stat(catalogue(), &st) ? 0 : st.st_mtime;
     if (!foreign_on()) {
         read_at = -1;
+        images_generation++;
+        cancel_images();
         g_clear_pointer(&programs, g_ptr_array_unref);
         g_clear_pointer(&images, g_ptr_array_unref);
         return;
@@ -138,6 +177,20 @@ void foreign_load(void)
         reading = foreign_run(PACKAGE, "apps", NULL, NULL, on_list, NULL, NULL);
     }
 }
+
+/* Nobody should have to ask for the first list. On the live system it would fill the memory. */
+static void get_first(gpointer window)
+{
+    static gboolean done;
+    g_autofree char *network = andesite_get_string("Network", "State", "");
+    if (done || programs || !store_ready() || !foreign_on() || g_file_test(catalogue(), G_FILE_TEST_EXISTS) ||
+        andesite_get_bool("Host", "Live", FALSE) || !g_str_equal(network, "online"))
+        return;
+    done = TRUE;
+    store_start(window, "Refresh", NULL, "refresh", "Get the list of programs");
+}
+
+void foreign_watch(GtkWidget *window) { store_watch(window, get_first, window); }
 
 /* --- turning it on: install the package, then get the list --- */
 

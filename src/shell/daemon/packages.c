@@ -226,7 +226,8 @@ static void queue_next(void)
 	prop_set("Packages", "Busy", g_variant_new_boolean(j != NULL));
 	if (!j || strcmp(j->state, "waiting"))
 		return;
-	static const char *const env[] = { "PATH=/usr/bin", "HOME=/root", "LC_ALL=C.UTF-8", NULL };
+	/* quarry-debian gets its first list only when somebody asks for it */
+	const char *env[] = { "PATH=/usr/bin", "HOME=/root", "LC_ALL=C.UTF-8", j->automatic ? "QUARRY_AUTOMATIC=1" : NULL, NULL };
 	g_autoptr(GSubprocessLauncher) l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
 	g_autoptr(GError) error = NULL;
 	g_subprocess_launcher_set_environ(l, (char **)env);

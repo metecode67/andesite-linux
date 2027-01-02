@@ -144,6 +144,12 @@ class Conversion(Base):
         _, _, content = self.make(files)
         self.assertEqual({p[12:]: c for p, c in content.items() if p.startswith("usr/include/")}, {
             "x86_64-linux-gnu/features.h": b"glibc", "other.h": b"o", "x86_64-linux-gnu/both.h": b"own"})
+        # An update of the package finds its own file there, and another package's file stays
+        for owner, want in (("debian-x", True), ("debian-other", False)):
+            self.system.foreign = {"usr/include/x86_64-linux-gnu/features.h": owner}
+            _, _, content = self.make({"usr/include/features.h": b"glibc 2"})
+            self.assertEqual("usr/include/x86_64-linux-gnu/features.h" in content, want)
+        self.system.foreign = {}
         _, _, content = self.make({"usr/include/features.h": b"glibc"}, dict(name="i386-y"))
         self.assertIn("usr/include/i386-linux-gnu/features.h", content)
 
@@ -846,6 +852,37 @@ class Choosing(Archive):
         with self.assertRaisesRegex(resolve.Unavailable, "newer needs i386-lib .>= 9. | i386-absent") as e:
             self.names("newer", i386=True)
         self.assertTrue(e.exception.wide)
+
+    def test_the_first_list_waits_for_somebody(self):
+        from unittest import mock
+        root = self.t / "fresh"
+        self.assertFalse(helper.used(root))
+        for path in ("var/cache/quarry-debian/catalogue.db", "var/lib/quarry/installed/debian-x/info"):
+            with self.subTest(path):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).touch()
+                self.assertTrue(helper.used(root))
+                (root / path).unlink()
+                (root / path).parent.rmdir()
+        with mock.patch.object(helper.os, "geteuid", lambda: 0), mock.patch.object(helper, "used", lambda: False), \
+                mock.patch.object(helper.pwd, "getpwnam", side_effect=AssertionError), mock.patch.dict(os.environ, QUARRY_AUTOMATIC="1"):
+            self.assertEqual(helper.main("sync"), 0)
+
+    def test_x_server_of_a_program_alone(self):
+        """Debian's Xwayland ends at once without EGL and its driver, but does not say that it needs them."""
+        for arch in ("amd64", "i386"):
+            self.add("client", Architecture=arch, Depends="libx11-6")
+            self.add("libx11-6", Architecture=arch)
+            self.add("xwayland", Architecture=arch)
+            self.add("libegl1", Architecture=arch)
+            self.add("libegl-mesa0", Architecture=arch)
+        server = {"xwayland", "libegl1", "libegl-mesa0"}
+        for name, i386, more in (("xwayland", False, set()), ("client", False, {"libx11-6"}), ("i386-client", True, {"i386-libx11-6"})):
+            with self.subTest(name):  # one server, a 64-bit one, and the index of i386 only for a program of i386
+                chosen, needs, _ = self.names(name, i386=i386)
+                self.assertEqual(chosen, {name} | server | more)
+                self.assertIn("libegl1", needs["xwayland"])
+                self.assertIn("libegl-mesa0", needs["libegl1"])
 
     def test_circles(self):
         self.add("a", Depends="b")

@@ -8,3 +8,4 @@ Icon=org.andesite.Calculator
 Categories=GTK;Utility;Calculator;
 Keywords=math;sum;
 StartupNotify=true
+StartupWMClass=andesite-calculator

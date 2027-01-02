@@ -1,11 +1,11 @@
 name=x11-locale
-version=1.8.13
-release=2
+version=1.8.14
+release=3
 summary="Compose tables: dead keys and the Compose key for programs that use libxkbcommon"
 url="https://www.x.org/"
 license="MIT"
 sources=("https://www.x.org/releases/individual/lib/libX11-$version.tar.xz")
-sha256=("69606f485c2c07c14ef64f75b7bb326d48587af33795d9ab3e607c0b5f94f11c")
+sha256=("bbc78c46217174655c2b32b138ad119f3ac15f50808b4d0b3a2677a4b1afc950")
 depends=()
 
 # Only the data of libX11, and of it only what is for UTF-8. As in nls/Makefile.am.

@@ -2,11 +2,13 @@
 import configparser
 from pathlib import Path
 import re
+import shlex
 import unittest
 
 
 TOP = Path(__file__).resolve().parents[2]
 DESKTOP = TOP / "src/shell/apps/org.andesite.ImageViewer.desktop"
+SOURCE = TOP / "src/shell/apps/viewer.c"
 PACKAGES = TOP / "packages"
 
 # MIME types registered by the built-in loaders in gdk-pixbuf 2.44.
@@ -27,6 +29,7 @@ BUILTIN_MIME = {
     "xpm": {"image/x-xpixmap"},
 }
 OTHERS = {"bmp", "icns", "ico", "pnm", "qtif", "tga", "xbm", "xpm"}
+ICO_ALIAS = "image/vnd.microsoft.icon"
 
 
 def meson_options(recipe):
@@ -53,6 +56,9 @@ def gdk_pixbuf_mime_types():
     mime_types = set()
     for loader in enabled:
         mime_types |= BUILTIN_MIME.get(loader, set())
+    if "ico" in enabled:
+        # GIO reports .ico files as image/vnd.microsoft.icon; the ico loader decodes them.
+        mime_types.add(ICO_ALIAS)
     return mime_types
 
 
@@ -85,10 +91,22 @@ class ImageViewerMimeTypes(unittest.TestCase):
         unsupported = advertised - supported
         self.assertFalse(unsupported,
                          f"Image Viewer advertises formats the packaged loaders cannot decode: {sorted(unsupported)}")
-        required = {"image/png", "image/jpeg", "image/gif", "image/webp",
-                    "image/bmp", "image/tiff", "image/x-icon"}
+        required = packaged_loader_mime_types()
         self.assertTrue(required <= advertised,
                         f"Image Viewer no longer advertises decodable formats: {sorted(required - advertised)}")
+        self.assertIn(ICO_ALIAS, supported)
+
+    def test_desktop_entry_uses_executable_wm_class(self):
+        desktop = configparser.ConfigParser(interpolation=None)
+        desktop.read(DESKTOP)
+        entry = desktop["Desktop Entry"]
+        self.assertEqual(entry["StartupNotify"], "true")
+        tokens = shlex.split(entry["Exec"])
+        self.assertTrue(tokens)
+        self.assertEqual(entry.get("StartupWMClass"), Path(tokens[0]).name,
+                         "StartupWMClass must match the X11 WM_CLASS of the executable")
+        self.assertIsNone(re.search(r"\bg_set_prgname\s*\(", SOURCE.read_text(encoding="utf-8")),
+                          "a g_set_prgname override would change WM_CLASS")
 
 
 if __name__ == "__main__":

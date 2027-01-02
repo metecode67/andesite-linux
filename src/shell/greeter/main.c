@@ -17,6 +17,7 @@ typedef struct {
 	char *last_user;
 	guint focus_idle, clock_timer;
 	GdkDevice *keyboard;
+	GCancellable *calls;
 	gboolean busy, caps, retry, selected;
 } Greeter;
 
@@ -97,6 +98,8 @@ static void login_done(GObject *source, GAsyncResult *result, gpointer data)
 	Greeter *g = data;
 	g_autoptr(GError) error = NULL;
 	g_auto(GStrv) reply = sessiond_call_finish(result, &error);
+	if (!g->window)
+		return;
 	if (reply) { /* the session starts when this program has ended */
 		g_application_quit(g_application_get_default());
 		return;
@@ -125,7 +128,7 @@ static void login(Greeter *g)
 	}
 	set_busy(g, TRUE);
 	hint(g, NULL, FALSE);
-	sessiond_call(NULL, login_done, g, "login", name, password,
+	sessiond_call(g->calls, login_done, g, "login", name, password,
 		      g->session ? g->session : "", NULL);
 	/* Whatever is typed from now on is the next password, while this one is checked. */
 	gtk_editable_set_text(GTK_EDITABLE(g->password), "");
@@ -168,6 +171,8 @@ static void users_done(GObject *source, GAsyncResult *result, gpointer data)
 	Greeter *g = data;
 	g_autoptr(GError) error = NULL;
 	g_auto(GStrv) r = sessiond_call_finish(result, &error);
+	if (!g->window)
+		return;
 	User *first = NULL;
 	for (guint i = 0; r && g_strv_length(r + i) >= 5; i += 5) {
 		User *u = g_new0(User, 1);
@@ -197,6 +202,8 @@ static void status_done(GObject *source, GAsyncResult *result, gpointer data)
 {
 	Greeter *g = data;
 	g_auto(GStrv) r = sessiond_call_finish(result, NULL);
+	if (!g->window)
+		return;
 	if (r && g_strv_length(r) >= 3) {
 		if (*r[0]) {
 			AdwDialog *d = adw_alert_dialog_new(_("The last session ended with a problem"), r[0]);
@@ -211,22 +218,25 @@ static void status_done(GObject *source, GAsyncResult *result, gpointer data)
 					g->session = g_strdup(r[2]);
 				}
 	}
-	sessiond_call(NULL, users_done, g, "users", NULL);
+	sessiond_call(g->calls, users_done, g, "users", NULL);
 }
 
 /* --- bar: keyboard, session, power ------------------------------------------ */
 
 static void power_done(GObject *source, GAsyncResult *result, gpointer data)
 {
+	Greeter *g = data;
 	g_autoptr(GError) error = NULL;
 	g_auto(GStrv) r = sessiond_call_finish(result, &error);
-	if (!r)
-		hint(data, error->message, TRUE);
+	if (g->window && !r)
+		hint(g, error->message, TRUE);
 }
 
 static void power(GSimpleAction *action, GVariant *param, gpointer data)
 {
-	sessiond_call(NULL, power_done, data, g_action_get_name(G_ACTION(action)), NULL);
+	Greeter *g = data;
+	if (g->calls)
+		sessiond_call(g->calls, power_done, g, g_action_get_name(G_ACTION(action)), NULL);
 }
 
 static void session_action(GSimpleAction *action, GVariant *param, gpointer data)
@@ -385,6 +395,17 @@ static gboolean focus_first(gpointer data)
 	return G_SOURCE_REMOVE;
 }
 
+static void stop_window(Greeter *g)
+{
+	/* The window can close before the first idle or between clock ticks. */
+	g_clear_handle_id(&g->focus_idle, g_source_remove);
+	g_clear_handle_id(&g->clock_timer, g_source_remove);
+	if (g->keyboard) {
+		g_signal_handlers_disconnect_by_func(g->keyboard, caps_changed, g);
+		g_clear_object(&g->keyboard);
+	}
+}
+
 static void mapped(GtkWidget *w, Greeter *g)
 {
 	/* The field takes keys from the first frame, before the login service answers. */
@@ -402,13 +423,17 @@ static void mapped(GtkWidget *w, Greeter *g)
 
 static void unmapped(GtkWidget *w, Greeter *g)
 {
-	/* The window can close before the first idle or between clock ticks. */
-	g_clear_handle_id(&g->focus_idle, g_source_remove);
-	g_clear_handle_id(&g->clock_timer, g_source_remove);
-	if (g->keyboard) {
-		g_signal_handlers_disconnect_by_func(g->keyboard, caps_changed, g);
-		g_clear_object(&g->keyboard);
+	stop_window(g);
+}
+
+static void destroyed(GtkWidget *w, Greeter *g)
+{
+	g->window = NULL;
+	if (g->calls) {
+		g_cancellable_cancel(g->calls);
+		g_clear_object(&g->calls);
 	}
+	stop_window(g);
 }
 
 static void activate(GApplication *app, gpointer data)
@@ -416,6 +441,8 @@ static void activate(GApplication *app, gpointer data)
 	Greeter *g = data;
 	GtkWidget *w = adw_application_window_new(GTK_APPLICATION(app));
 	g->window = GTK_WINDOW(w);
+	g_clear_object(&g->calls);
+	g->calls = g_cancellable_new();
 	g->users = g_ptr_array_new_with_free_func(user_free);
 	load_sessions(g);
 	gtk_window_set_title(g->window, _("Log in"));
@@ -488,10 +515,11 @@ static void activate(GApplication *app, gpointer data)
 	gtk_widget_add_controller(w, keys);
 	g_signal_connect(w, "map", G_CALLBACK(mapped), g);
 	g_signal_connect(w, "unmap", G_CALLBACK(unmapped), g);
+	g_signal_connect(w, "destroy", G_CALLBACK(destroyed), g);
 	adw_application_window_set_content(ADW_APPLICATION_WINDOW(w), over);
 	gtk_window_fullscreen(g->window);
 	gtk_window_present(g->window);
-	sessiond_call(NULL, status_done, g, "status", NULL);
+	sessiond_call(g->calls, status_done, g, "status", NULL);
 }
 
 static void startup(GApplication *app, gpointer data)

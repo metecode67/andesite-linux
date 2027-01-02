@@ -110,7 +110,10 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
             if rec is None or not accepts(rec["version"], op, version):
                 rec = catalogue.provider(name, op, version)
             if rec is not None:
-                if rec["name"].removeprefix(I386) in NATIVE:
+                provider = rec["name"].removeprefix(I386)
+                if provider in NATIVE:
+                    if NATIVE[provider]:
+                        native.setdefault(by, set()).add(NATIVE[provider])
                     return None
                 take(rec)
                 return rec["name"]

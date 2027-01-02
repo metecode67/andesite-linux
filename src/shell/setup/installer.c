@@ -2,9 +2,11 @@
  * andesite-install does the work, from the answers it gets on standard input. */
 #include "setup.h"
 #include <glib/gi18n.h>
+#include <math.h>
 #include <stdlib.h>
 
 #define MIN_BYTES (8ll << 30)
+#define MIN_ENCRYPTED_BYTES (9ll << 30)
 
 static const char *backend(void)
 {
@@ -17,6 +19,7 @@ static const char *backend(void)
 static GtkWidget *disk_group, *disk_status, *crypt_row, *pass1, *pass2, *disk_note;
 static GPtrArray *disk_rows;
 static GSubprocess *scan;
+static gint64 selected_disk_size;
 
 static void disk_check(Flow *f)
 {
@@ -27,9 +30,14 @@ static void disk_check(Flow *f)
 	f->a.encrypt = adw_expander_row_get_enable_expansion(ADW_EXPANDER_ROW(crypt_row));
 	gboolean ok = f->a.disk != NULL;
 	if (f->a.encrypt) {
-		ok = ok && *a && g_str_equal(a, b);
-		if (*b && !g_str_equal(a, b) && !g_str_has_prefix(a, b))
-			note = _("The two passphrases are different.");
+		if (f->a.disk && selected_disk_size < MIN_ENCRYPTED_BYTES) {
+			ok = FALSE;
+			note = _("This disk is too small for encryption. 9 GiB are needed.");
+		} else {
+			ok = ok && *a && g_str_equal(a, b);
+			if (*b && !g_str_equal(a, b) && !g_str_has_prefix(a, b))
+				note = _("The two passphrases are different.");
+		}
 	}
 	gtk_label_set_text(GTK_LABEL(disk_note), note);
 	flow_set_ready(f, ok);
@@ -42,6 +50,8 @@ static void disk_chosen(GtkCheckButton *c, Flow *f)
 	g_free(f->a.disk), g_free(f->a.disk_title);
 	f->a.disk = g_strdup(g_object_get_data(G_OBJECT(c), "device"));
 	f->a.disk_title = g_strdup(g_object_get_data(G_OBJECT(c), "title"));
+	gint64 *size = g_object_get_data(G_OBJECT(c), "size");
+	selected_disk_size = size ? *size : 0;
 	disk_check(f);
 }
 
@@ -85,6 +95,9 @@ static void disks_listed(GObject *o, GAsyncResult *r, gpointer data)
 		gtk_widget_set_sensitive(row, size >= MIN_BYTES);
 		g_object_set_data_full(G_OBJECT(c), "device", g_strdup(v[0]), g_free);
 		g_object_set_data_full(G_OBJECT(c), "title", g_strdup(title), g_free);
+		gint64 *size_data = g_new(gint64, 1);
+		*size_data = size;
+		g_object_set_data_full(G_OBJECT(c), "size", size_data, g_free);
 		if (first)
 			gtk_check_button_set_group(GTK_CHECK_BUTTON(c), GTK_CHECK_BUTTON(first));
 		else
@@ -117,6 +130,7 @@ static void disk_enter(Flow *f)
 	for (guint i = 0; i < disk_rows->len; i++)
 		adw_preferences_group_remove(ADW_PREFERENCES_GROUP(disk_group), disk_rows->pdata[i]);
 	g_ptr_array_set_size(disk_rows, 0);
+	selected_disk_size = 0;
 	gtk_widget_set_visible(disk_status, TRUE);
 	g_autoptr(GError) e = NULL;
 	scan = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &e, backend(), "--disks", NULL);
@@ -132,6 +146,7 @@ static void disk_enter(Flow *f)
 static void rescan(GtkButton *b, Flow *f)
 {
 	g_clear_pointer(&f->a.disk, g_free);
+	selected_disk_size = 0;
 	disk_enter(f);
 }
 
@@ -268,9 +283,22 @@ static gboolean next_tip(gpointer data)
 
 static gboolean glide(gpointer data)
 {
-	shown += (target - shown) * 0.08;
+	double gap = target - shown;
+	if (fabs(gap) < 0.001) {
+		shown = target;
+		gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), shown);
+		glide_timer = 0;
+		return G_SOURCE_REMOVE;
+	}
+	shown += gap * 0.08;
 	gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), shown);
 	return G_SOURCE_CONTINUE;
+}
+
+static void glide_start(void)
+{
+	if (!glide_timer && shown != target)
+		glide_timer = g_timeout_add(50, glide, NULL);
 }
 
 static void exited(GObject *o, GAsyncResult *r, gpointer data)
@@ -316,6 +344,7 @@ static void line_read(GObject *o, GAsyncResult *r, gpointer data)
 		gint64 percent = g_ascii_strtoll(l + 9, &rest, 10);
 		if (rest != l + 9 && *rest == ' ' && percent >= 0 && percent <= 100) {
 			target = percent / 100.0;
+			glide_start();
 			gtk_label_set_text(GTK_LABEL(bar_text), g_strstrip(rest));
 		}
 	} else if (g_str_has_prefix(l, "ERROR ")) {
@@ -383,7 +412,7 @@ static void install_enter(Flow *f)
 	gtk_label_set_text(GTK_LABEL(bar_text), _("Starting the installer…"));
 	next_tip(NULL);
 	tips_timer = g_timeout_add_seconds(9, next_tip, NULL);
-	glide_timer = g_timeout_add(50, glide, NULL);
+	glide_start();
 	lines = g_data_input_stream_new(g_subprocess_get_stdout_pipe(job));
 	g_data_input_stream_read_line_async(lines, G_PRIORITY_DEFAULT, NULL, line_read, f);
 }

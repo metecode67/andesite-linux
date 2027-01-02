@@ -303,6 +303,35 @@ static void test_enter_before_users_load(void)
 	close_screen(&s);
 }
 
+static void test_pending_status_reply_after_close_is_ignored(void)
+{
+	Screen s;
+	open_screen(&s);
+	g_assert_cmpuint(calls->len, ==, 1);
+	close_screen(&s);
+	/* A reply that was already on its way must not start the account request. */
+	answer_status(call_at(0), "ada");
+	g_assert_cmpuint(calls->len, ==, 1);
+}
+
+static void test_pending_login_reply_after_close_is_ignored(void)
+{
+	Screen s;
+	open_screen(&s);
+	Greeter *g = &s.g;
+	answer_status(call_at(0), "ada");
+	answer_users(call_at(1), "ada", "Ada Lovelace", "password");
+	g_assert_true(g->current == g->users->pdata[0]);
+	gtk_editable_set_text(GTK_EDITABLE(g->password), "wrong");
+	g_signal_emit_by_name(g->password, "activate");
+	g_assert_cmpuint(calls->len, ==, 3);
+	FakeCall *login = call_at(2);
+	close_screen(&s);
+	/* The failed-login callback must not touch widgets of the closed window. */
+	answer(login, "The password is wrong. Please try again.");
+	g_assert_cmpuint(calls->len, ==, 3);
+}
+
 int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
@@ -311,5 +340,7 @@ int main(int argc, char **argv)
 	g_test_add_func("/greeter/startup-takes-typing-at-once", test_startup_takes_typing_at_once);
 	g_test_add_func("/greeter/enter-before-users-load", test_enter_before_users_load);
 	g_test_add_func("/greeter/wrong-password-keeps-quick-typing", test_wrong_password_keeps_quick_typing);
+	g_test_add_func("/greeter/status-reply-after-close", test_pending_status_reply_after_close_is_ignored);
+	g_test_add_func("/greeter/login-reply-after-close", test_pending_login_reply_after_close_is_ignored);
 	return g_test_run();
 }

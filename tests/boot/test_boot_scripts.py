@@ -195,7 +195,7 @@ echo() {{
         early = set((INIT / "services/sysinit").read_text().split()) & set(files)
         self.assertEqual(waits - early, {"sysinit", "early-fs", "root-fs", "udevd", "udev-coldplug", "splash", "dbus",
                                          "dbus-machine-id", "seatd", "andesited",
-                                         # andesited comes after these; dinit only starts them.
+                                         # andesited is ordered after these while they start
                                          "dhcpcd", "iwd"})
         # Decides about the automatic login of the live system, which the login screen reads.
         self.assertIn("before: greeter\n", (top / "image/live/usr/lib/dinit.d/live-setup").read_text())

@@ -11,9 +11,16 @@
 #include <fcntl.h>
 #include <gbm.h>
 #include <glob.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+/* Far above what reading the driver from a slow disk takes: too little would leave a
+ * computer with a good graphics processor without it. */
+#ifndef SECONDS
+#define SECONDS 15
+#endif
 
 static int check(const char *node)
 {
@@ -38,6 +45,16 @@ static int check(const char *node)
 
 int main(void)
 {
+	/* A driver can hang inside open or EGL instead of failing. This deadline
+	 * covers only work after main starts, not process startup or the dynamic
+	 * loader; a caller that needs a whole-process bound must time the process.
+	 * End by signal without the driver's exit handlers, like a crash. */
+	sigset_t alarm_set;
+	sigemptyset(&alarm_set);
+	sigaddset(&alarm_set, SIGALRM);
+	sigprocmask(SIG_UNBLOCK, &alarm_set, NULL);
+	signal(SIGALRM, SIG_DFL);
+	alarm(SECONDS);
 	glob_t g;
 	if (glob("/dev/dri/renderD*", 0, NULL, &g))
 		return 1;

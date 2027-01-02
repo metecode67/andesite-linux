@@ -129,9 +129,10 @@ same password prompt. It does so only if all of this is true:
 The program gets a connection to the compositor and nothing else of the caller's: no arguments,
 no variables, no session bus. For programs that know only X11, `pkexec` lets root into the user's
 Xwayland, and the program gets its number. It can therefore not show settings such as the dark style. It is a
-program that runs as root on the user's desktop, as on other systems: another program of the same
-user could press its buttons while it is open. So programs that only read or change the user's
-own files do not belong in the list.
+program that runs as root on the user's desktop, as on other systems: while it is open, another
+program of the same user could press its buttons, and through the X server have it load a module
+(the setting `Gtk/Modules`), which is as good as being root. So programs that only read or change
+the user's own files do not belong in the list.
 
 ## Settings store
 

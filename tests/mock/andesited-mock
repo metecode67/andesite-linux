@@ -247,7 +247,12 @@ def handle(iface, method, a, sender):
             u["icon"] = ""
         emit("Users", "UsersChanged")
     elif method == "Refresh":
-        return job("refresh", [], lambda: change("Packages", LastCheck=int(time.time())))
+        def checked():
+            if "ANDESITE_TEST_CATALOGUE" in os.environ:
+                Path(os.environ["ANDESITE_TEST_CATALOGUE"]).touch()
+                emit("Packages", "Changed")
+            change("Packages", LastCheck=int(time.time()))
+        return job("refresh", [], checked)
     elif method == "ListApps":
         return ("aa{sv}", [d(**x) for x in apps])
     elif method == "Search":
