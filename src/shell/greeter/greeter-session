@@ -5,9 +5,10 @@ program=/usr/bin/andesite-greeter
 [ "${1-}" = setup ] && program="/usr/bin/andesite-setup"
 export XDG_CONFIG_HOME=/var/lib/greeter/config XDG_CACHE_HOME=/var/lib/greeter/cache
 export XCURSOR_THEME=Andesite XCURSOR_SIZE=24
-# Without a graphics processor, draw in software. A driver that hangs must not
-# hold up the login screen either: wait 2 s, then kill the probe 1 s later.
-if ! timeout -k 1 2 /usr/lib/andesite/gpu-check; then
+# Without a graphics processor, draw in software. A driver that hangs must not hold
+# up the login screen for good either. The limit is far above what a slow disk needs:
+# the first start after boot reads about 45 MB of libraries in hundreds of pieces.
+if ! timeout -k 1 15 /usr/lib/andesite/gpu-check; then
 	export WLR_RENDERER=pixman GSK_RENDERER=cairo WLR_NO_HARDWARE_CURSORS=1
 fi
 # A copy, because the assistant changes the keyboard layout in it.
