@@ -168,6 +168,7 @@ static void on_startup(GApplication *a, gpointer data)
     start_init();
     quick_init();
     center_init();
+    tray_init();
     taskbar_init();
     menubar_init();
     lock_init();

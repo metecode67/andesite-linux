@@ -265,7 +265,8 @@ since then. The others:
 * BleachBit has a second menu entry for root, which came first, and SuperTux looks for its files in the
   wrong place (`/usr/bin/share/games`). Both open since then, and so does GHC, which has its packages in `/var`.
 * Yakuake crashes, because it asks Plasma's service for global shortcuts, and nothing else could open its window.
-* Flameshot only has an icon in the tray, which the taskbar does not show.
+* Flameshot has only an icon in the tray. The taskbar shows those since then (`src/shell/shell/tray.c`), and its menu opens.
+  It takes no picture yet: it asks the desktop's portal for one, and Andesite's has only the settings.
 * GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
   a graphics card or a system service that the test does not have. They were not tried elsewhere.
 
