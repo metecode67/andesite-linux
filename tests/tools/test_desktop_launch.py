@@ -105,6 +105,22 @@ class DesktopLaunch(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("gi") and all(map(shutil.which, MOCK_TOOLS)),
                          "needs PyGObject, D-Bus and GLib tools")
+    def test_mock_cleanup_kills_term_ignoring_background(self):
+        env = dict(self.env, SHELL_CMD="trap '' TERM; while :; do sleep 1; done")
+        result = subprocess.run([RUN, "-m", self.home, "true"], env=env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(importlib.util.find_spec("gi") and all(map(shutil.which, MOCK_TOOLS)),
+                         "needs PyGObject, D-Bus and GLib tools")
+    def test_mock_cleanup_reaps_normal_background_promptly(self):
+        env = dict(self.env, SHELL_CMD="sleep 60")
+        result = subprocess.run([RUN, "-m", self.home, "true"], env=env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(importlib.util.find_spec("gi") and all(map(shutil.which, MOCK_TOOLS)),
+                         "needs PyGObject, D-Bus and GLib tools")
     def test_mock_is_ready_and_early_exits_fail(self):
         result = subprocess.run([RUN, "-m", self.home, "gdbus", "introspect", "--system",
                                  "--dest", "org.andesite.System1", "--object-path", "/org/andesite/System1"],

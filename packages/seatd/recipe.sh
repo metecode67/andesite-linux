@@ -1,6 +1,6 @@
 name=seatd
 version=0.9.3
-release=1
+release=2
 summary="Seat management daemon and library"
 url="https://sr.ht/~kennylevinsen/seatd/"
 license="MIT"

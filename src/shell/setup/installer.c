@@ -2,6 +2,7 @@
  * andesite-install does the work, from the answers it gets on standard input. */
 #include "setup.h"
 #include <glib/gi18n.h>
+#include <math.h>
 #include <stdlib.h>
 
 #define MIN_BYTES (8ll << 30)
@@ -268,9 +269,22 @@ static gboolean next_tip(gpointer data)
 
 static gboolean glide(gpointer data)
 {
-	shown += (target - shown) * 0.08;
+	double gap = target - shown;
+	if (fabs(gap) < 0.001) {
+		shown = target;
+		gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), shown);
+		glide_timer = 0;
+		return G_SOURCE_REMOVE;
+	}
+	shown += gap * 0.08;
 	gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), shown);
 	return G_SOURCE_CONTINUE;
+}
+
+static void glide_start(void)
+{
+	if (!glide_timer && shown != target)
+		glide_timer = g_timeout_add(50, glide, NULL);
 }
 
 static void exited(GObject *o, GAsyncResult *r, gpointer data)
@@ -316,6 +330,7 @@ static void line_read(GObject *o, GAsyncResult *r, gpointer data)
 		gint64 percent = g_ascii_strtoll(l + 9, &rest, 10);
 		if (rest != l + 9 && *rest == ' ' && percent >= 0 && percent <= 100) {
 			target = percent / 100.0;
+			glide_start();
 			gtk_label_set_text(GTK_LABEL(bar_text), g_strstrip(rest));
 		}
 	} else if (g_str_has_prefix(l, "ERROR ")) {
@@ -383,7 +398,7 @@ static void install_enter(Flow *f)
 	gtk_label_set_text(GTK_LABEL(bar_text), _("Starting the installer…"));
 	next_tip(NULL);
 	tips_timer = g_timeout_add_seconds(9, next_tip, NULL);
-	glide_timer = g_timeout_add(50, glide, NULL);
+	glide_start();
 	lines = g_data_input_stream_new(g_subprocess_get_stdout_pipe(job));
 	g_data_input_stream_read_line_async(lines, G_PRIORITY_DEFAULT, NULL, line_read, f);
 }

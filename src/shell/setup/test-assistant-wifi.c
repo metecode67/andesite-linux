@@ -6,8 +6,30 @@
 
 static const char *fixture_ssid = "Andesite fixture network";
 static const char *fixture_text = "nonsecret fixture text";
-static guint calls, responses;
+static const char *fixture_state = "offline";
+static gboolean fixture_has_wifi = TRUE;
+static guint calls, responses, listwifi_calls;
 static char *answer;
+static GAsyncReadyCallback pending_connect;
+static gpointer pending_connect_data;
+
+char *__wrap_andesite_get_string(const char *iface, const char *prop, const char *fallback)
+{
+	if (g_str_equal(iface, "Network")) {
+		if (g_str_equal(prop, "State"))
+			return g_strdup(fixture_state);
+		if (g_str_equal(prop, "PrimaryType") || g_str_equal(prop, "Ssid"))
+			return g_strdup("");
+	}
+	return g_strdup(fallback);
+}
+
+gboolean __wrap_andesite_get_bool(const char *iface, const char *prop, gboolean fallback)
+{
+	if (g_str_equal(iface, "Network") && g_str_equal(prop, "HasWifi"))
+		return fixture_has_wifi;
+	return fallback;
+}
 
 void __wrap_andesite_call(const char *iface, const char *method, GVariant *params, const char *reason,
                          GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
@@ -15,6 +37,12 @@ void __wrap_andesite_call(const char *iface, const char *method, GVariant *param
 	g_autoptr(GVariant) owned = params ? g_variant_ref_sink(params) : NULL;
 	const char *ssid, *text;
 	g_assert_cmpstr(iface, ==, "Network");
+	if (g_str_equal(method, "ListWifi")) {
+		g_assert_null(owned);
+		g_assert_cmpstr(reason, ==, "");
+		listwifi_calls++;
+		return;
+	}
 	g_assert_cmpstr(method, ==, "ConnectWifi");
 	g_assert_nonnull(owned);
 	g_assert_true(g_variant_is_of_type(owned, G_VARIANT_TYPE("(ss)")));
@@ -22,7 +50,20 @@ void __wrap_andesite_call(const char *iface, const char *method, GVariant *param
 	g_assert_cmpstr(ssid, ==, fixture_ssid);
 	g_assert_cmpstr(text, ==, fixture_text);
 	calls++;
+	pending_connect = callback;
+	pending_connect_data = user_data;
 	/* Intentionally do not contact a service or run an async callback. */
+}
+
+static void refuse_connect(const char *message)
+{
+	g_assert_nonnull(pending_connect);
+	g_autoptr(GTask) task = g_task_new(NULL, NULL, NULL, NULL);
+	g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED, "%s", message);
+	GAsyncReadyCallback callback = pending_connect;
+	gpointer data = pending_connect_data;
+	pending_connect = NULL;
+	callback(NULL, G_ASYNC_RESULT(task), data);
 }
 
 static void on_answer(AdwAlertDialog *d, const char *response, gpointer data)
@@ -133,6 +174,30 @@ int main(void)
 	g_assert_cmpuint(calls, ==, 1);
 	g_assert_cmpuint(responses, ==, 2);
 	g_assert_cmpstr(answer, ==, "cancel");
+
+	/* A refused connection must restore the real network state instead of staying on "Connecting...". */
+	fixture_state = "offline";
+	fixture_has_wifi = TRUE;
+	d = open_prompt(&f, row);
+	entry = adw_alert_dialog_get_extra_child(d);
+	gtk_editable_set_text(GTK_EDITABLE(entry), fixture_text);
+	g_signal_emit_by_name(entry, "activate");
+	wait_closed(&f);
+	g_assert_cmpuint(calls, ==, 2);
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(net_state)), ==, "Connecting...");
+	refuse_connect("The connection was refused");
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(net_state)), ==, "Not connected. Choose a network, or skip this.");
+	g_assert_cmpuint(listwifi_calls, ==, 1);
+	gint64 end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+	AdwDialog *alert = NULL;
+	while (g_get_monotonic_time() < end) {
+		iterate();
+		alert = visible(&f);
+		if (alert && gtk_widget_get_mapped(GTK_WIDGET(alert)))
+			break;
+	}
+	g_assert_nonnull(alert);
+	g_assert_true(ADW_IS_ALERT_DIALOG(alert));
 
 	gtk_window_destroy(f.window);
 	g_cancellable_cancel(cancel);

@@ -134,6 +134,7 @@ static void install_defaults(AdwPreferencesGroup *group, DefaultsData *data)
         adw_combo_row_set_expression(ADW_COMBO_ROW(row), gtk_cclosure_expression_new(G_TYPE_STRING, NULL, 0, NULL, G_CALLBACK(app_name), NULL, NULL));
         adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(store));
         adw_combo_row_set_selected(ADW_COMBO_ROW(row), data->rows[i].selected);
+        g_object_set_data(G_OBJECT(row), "selected", GUINT_TO_POINTER(data->rows[i].selected));
         if (!g_list_model_get_n_items(G_LIST_MODEL(store))) {
             adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "No installed app can do this");
             gtk_widget_set_sensitive(row, FALSE);
@@ -171,7 +172,7 @@ static void add_defaults(AdwPreferencesPage *page)
     g_task_run_in_thread(task, defaults_thread);
 }
 
-typedef struct { GWeakRef row; GAppInfo *info; const Kind *kind; guint32 mask; } DefaultChange;
+typedef struct { GWeakRef row; GAppInfo *info; const Kind *kind; guint32 mask; guint previous, selected; } DefaultChange;
 
 static void default_change_free(gpointer p)
 {
@@ -219,21 +220,34 @@ static void on_default_changed(GObject *source, GAsyncResult *result, gpointer d
     if (!row)
         return;
     gtk_widget_set_sensitive(row, TRUE);
-    if (!ok && error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        andesite_toast(row, "%s", error->message);
+    if (ok) {
+        g_object_set_data(G_OBJECT(row), "selected", GUINT_TO_POINTER(change->selected));
+    } else {
+        g_object_set_data(G_OBJECT(row), "updating", GINT_TO_POINTER(1));
+        adw_combo_row_set_selected(ADW_COMBO_ROW(row), change->previous);
+        g_object_set_data(G_OBJECT(row), "updating", NULL);
+        if (error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            andesite_toast(row, "%s", error->message);
+    }
     g_object_unref(row);
 }
 
 static void on_default(AdwComboRow *row, GParamSpec *pspec, const Kind *kind)
 {
+    if (g_object_get_data(G_OBJECT(row), "updating"))
+        return;
     GAppInfo *info = adw_combo_row_get_selected_item(row);
     if (!info)
         return;
+    guint selected = adw_combo_row_get_selected(row);
+    guint previous = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "selected"));
     gtk_widget_set_sensitive(GTK_WIDGET(row), FALSE);
     DefaultChange *change = g_new0(DefaultChange, 1);
     g_weak_ref_init(&change->row, G_OBJECT(row));
     change->info = g_object_ref(info);
     change->kind = kind;
+    change->previous = previous;
+    change->selected = selected;
     GArray *masks = g_object_get_data(G_OBJECT(adw_combo_row_get_model(row)), "andesite-type-masks");
     change->mask = g_array_index(masks, guint32, adw_combo_row_get_selected(row));
     GApplication *app = g_application_get_default();
