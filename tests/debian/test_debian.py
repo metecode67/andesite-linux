@@ -853,6 +853,21 @@ class Choosing(Archive):
             self.names("newer", i386=True)
         self.assertTrue(e.exception.wide)
 
+    def test_the_first_list_waits_for_somebody(self):
+        from unittest import mock
+        root = self.t / "fresh"
+        self.assertFalse(helper.used(root))
+        for path in ("var/cache/quarry-debian/catalogue.db", "var/lib/quarry/installed/debian-x/info"):
+            with self.subTest(path):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).touch()
+                self.assertTrue(helper.used(root))
+                (root / path).unlink()
+                (root / path).parent.rmdir()
+        with mock.patch.object(helper.os, "geteuid", lambda: 0), mock.patch.object(helper, "used", lambda: False), \
+                mock.patch.object(helper.pwd, "getpwnam", side_effect=AssertionError), mock.patch.dict(os.environ, QUARRY_AUTOMATIC="1"):
+            self.assertEqual(helper.main("sync"), 0)
+
     def test_x_server_of_a_program_alone(self):
         """Debian's Xwayland ends at once without EGL and its driver, but does not say that it needs them."""
         for arch in ("amd64", "i386"):

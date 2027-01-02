@@ -106,6 +106,7 @@ static void create_window(GtkApplication *app)
     adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(ui.window), narrow);
     andesite_watch("Packages", ui.window, sync_badge, NULL);
     store_watch(ui.window, open_wanted, NULL);
+    foreign_watch(GTK_WIDGET(ui.window));
 }
 
 static void show_window(GtkApplication *app)
