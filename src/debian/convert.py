@@ -21,7 +21,7 @@ from versions import for_quarry
 LIBS, LIBS32 = "usr/lib/x86_64-linux-gnu", "usr/lib/i386-linux-gnu"
 PLACES = ("usr/", "etc/", "opt/")
 MERGED = (("bin/", "usr/bin/"), ("sbin/", "usr/bin/"), ("lib/", "usr/lib/"), ("lib64/", "usr/lib/"),
-          ("usr/sbin/", "usr/bin/"), ("usr/lib64/", "usr/lib/"), ("var/lib/tex-common/", "usr/share/tex-common/parts/"))
+          ("usr/sbin/", "usr/bin/"), ("usr/games/", "usr/bin/"), ("usr/lib64/", "usr/lib/"), ("var/lib/tex-common/", "usr/share/tex-common/parts/"))
 # The same places as in foreign.c, and a few that are of no use here. tests/debian compares the two.
 DROP = re.compile(r"""(
     etc/(andesite|apparmor|apt|audit|bash|binfmt\.d|cron|crypttab|dbus-1|default|dinit\.d|doas|dpkg|environment|fstab|group|gshadow|host|init|iwd|ld|
@@ -223,8 +223,6 @@ def unpack(deb, system, work, libs=LIBS):
     for path in list(entries):
         if m := re.fullmatch(r"usr/bin/([^/]+)-stable", path):  # Wine's commands: a tool of Debian's makes the usual names
             entries.setdefault("usr/bin/" + m[1], ("l", 0o777, None, m[1] + "-stable"))
-        elif m := re.fullmatch(r"usr/games/([^/]+)", path):  # not in Andesite's PATH; some games find their files from there
-            entries.setdefault("usr/bin/" + m[1], ("l", 0o777, None, "../games/" + m[1]))
         elif m := re.fullmatch(r"(usr/lib(?:exec)?/gcc/([^/]+)/[^/]+/)collect2", path):  # before /usr/bin, where Andesite's own may be
             for tool in ("as", "ld"):
                 entries.setdefault(m[1] + tool, ("l", 0o777, None, f"/usr/bin/{m[2]}-{tool}"))

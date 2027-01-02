@@ -129,7 +129,7 @@ class Conversion(Base):
             "usr/lib64/ld-linux-x86-64.so.2": (tarfile.SYMTYPE, "../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"),
             "usr/lib/libe.so.1": b"e", "opt/app/run": (b"f", 0o755), "etc/x.conf": b"g", "usr/share/doc/x/copyright": b"h"})
         self.assertEqual({p for p, f in lines.items() if f[0] != "d"}, {
-            "usr/bin/a", "usr/bin/b", "usr/bin/c", "usr/games/c", "usr/lib/x86_64-linux-gnu/libd.so.1", "usr/lib/ld-linux-x86-64.so.2",
+            "usr/bin/a", "usr/bin/b", "usr/bin/c", "usr/lib/x86_64-linux-gnu/libd.so.1", "usr/lib/ld-linux-x86-64.so.2",
             "usr/lib/x86_64-linux-gnu/libe.so.1", "opt/app/run", "etc/x.conf", "usr/share/doc/x/copyright"})
         self.assertEqual(info["conffile"], ["/etc/x.conf"])
         self.assertEqual(info["command"], ["a", "b", "c"])
