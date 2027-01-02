@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 #define MIN_BYTES (8ll << 30)
+#define MIN_ENCRYPTED_BYTES (9ll << 30)
 
 static const char *backend(void)
 {
@@ -18,6 +19,7 @@ static const char *backend(void)
 static GtkWidget *disk_group, *disk_status, *crypt_row, *pass1, *pass2, *disk_note;
 static GPtrArray *disk_rows;
 static GSubprocess *scan;
+static gint64 selected_disk_size;
 
 static void disk_check(Flow *f)
 {
@@ -28,9 +30,14 @@ static void disk_check(Flow *f)
 	f->a.encrypt = adw_expander_row_get_enable_expansion(ADW_EXPANDER_ROW(crypt_row));
 	gboolean ok = f->a.disk != NULL;
 	if (f->a.encrypt) {
-		ok = ok && *a && g_str_equal(a, b);
-		if (*b && !g_str_equal(a, b) && !g_str_has_prefix(a, b))
-			note = _("The two passphrases are different.");
+		if (f->a.disk && selected_disk_size < MIN_ENCRYPTED_BYTES) {
+			ok = FALSE;
+			note = _("This disk is too small for encryption. 9 GiB are needed.");
+		} else {
+			ok = ok && *a && g_str_equal(a, b);
+			if (*b && !g_str_equal(a, b) && !g_str_has_prefix(a, b))
+				note = _("The two passphrases are different.");
+		}
 	}
 	gtk_label_set_text(GTK_LABEL(disk_note), note);
 	flow_set_ready(f, ok);
@@ -43,6 +50,8 @@ static void disk_chosen(GtkCheckButton *c, Flow *f)
 	g_free(f->a.disk), g_free(f->a.disk_title);
 	f->a.disk = g_strdup(g_object_get_data(G_OBJECT(c), "device"));
 	f->a.disk_title = g_strdup(g_object_get_data(G_OBJECT(c), "title"));
+	gint64 *size = g_object_get_data(G_OBJECT(c), "size");
+	selected_disk_size = size ? *size : 0;
 	disk_check(f);
 }
 
@@ -86,6 +95,9 @@ static void disks_listed(GObject *o, GAsyncResult *r, gpointer data)
 		gtk_widget_set_sensitive(row, size >= MIN_BYTES);
 		g_object_set_data_full(G_OBJECT(c), "device", g_strdup(v[0]), g_free);
 		g_object_set_data_full(G_OBJECT(c), "title", g_strdup(title), g_free);
+		gint64 *size_data = g_new(gint64, 1);
+		*size_data = size;
+		g_object_set_data_full(G_OBJECT(c), "size", size_data, g_free);
 		if (first)
 			gtk_check_button_set_group(GTK_CHECK_BUTTON(c), GTK_CHECK_BUTTON(first));
 		else
@@ -118,6 +130,7 @@ static void disk_enter(Flow *f)
 	for (guint i = 0; i < disk_rows->len; i++)
 		adw_preferences_group_remove(ADW_PREFERENCES_GROUP(disk_group), disk_rows->pdata[i]);
 	g_ptr_array_set_size(disk_rows, 0);
+	selected_disk_size = 0;
 	gtk_widget_set_visible(disk_status, TRUE);
 	g_autoptr(GError) e = NULL;
 	scan = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &e, backend(), "--disks", NULL);
@@ -133,6 +146,7 @@ static void disk_enter(Flow *f)
 static void rescan(GtkButton *b, Flow *f)
 {
 	g_clear_pointer(&f->a.disk, g_free);
+	selected_disk_size = 0;
 	disk_enter(f);
 }
 
