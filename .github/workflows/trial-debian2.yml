@@ -8,7 +8,7 @@ permissions:
   contents: read
 env:
   ANDESITE_UNSIGNED: 1
-  PACKAGES: musl xorgproto xcb-proto libxau libxcb xcb-util-wm wlroots labwc npth libassuan libksba gnupg quarry quarry-debian andesite-base andesite-shell
+  PACKAGES: musl xorgproto xcb-proto libxau libxcb xcb-util-wm wlroots labwc npth libassuan libksba gnupg quarry quarry-debian andesite-base andesite-shell andesite-installer
 jobs:
   build:
     runs-on: ubuntu-24.04
