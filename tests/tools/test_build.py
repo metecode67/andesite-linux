@@ -5,6 +5,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -127,6 +128,43 @@ class BuildDeadline(unittest.TestCase):
 
 
 class BuildDispatch(unittest.TestCase):
+    def test_recipes_are_read_concurrently_and_keep_order(self):
+        with mock.patch.object(a, "main"):
+            load_graph = runpy.run_path(str(TOP / "tools/buildall"))["load_graph"]
+        lock = threading.Lock()
+        second_reader = threading.Event()
+        active = max_active = 0
+        names = ["alpha", "broken", "middle"]
+
+        def read(name):
+            nonlocal active, max_active
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+                if active == 2:
+                    second_reader.set()
+            # Sequential loading times out and fails max_active below, rather
+            # than hanging; concurrent loading releases both readers at once.
+            second_reader.wait(1)
+            try:
+                if name == "broken":
+                    raise a.Error(f"{name}: cannot read recipe")
+                return SimpleNamespace(name=name, fullversion="1-1",
+                                       vars={"provides": []}, subpackages=(),
+                                       depends=[], makedepends=[], sub=lambda *_: None)
+            finally:
+                with lock:
+                    active -= 1
+
+        with mock.patch.object(a, "all_recipes", return_value=names), \
+                mock.patch.object(a, "Recipe", side_effect=read):
+            recipes, graph, bad, roots = load_graph([])
+        self.assertGreaterEqual(max_active, 2)
+        self.assertEqual(list(recipes), ["alpha", "middle"])
+        self.assertEqual(set(graph), {"alpha", "middle"})
+        self.assertEqual(bad, {"broken": "broken: cannot read recipe"})
+        self.assertEqual(roots, [])
+
     def test_bootstrap_cycles_keep_required_build_libraries(self):
         libraries = {"less": "ncurses", "binutils": "zstd"}
         with mock.patch.object(a, "main"), mock.patch.object(a, "warn"):

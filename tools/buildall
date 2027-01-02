@@ -3,6 +3,7 @@
 
 While it runs, a package that failed is tried again as soon as its recipe is changed."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import math
 import os
 import subprocess
@@ -18,13 +19,22 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 def load_graph(targets, *, strict=False):
     """recipes, and for each the recipes it needs: {name: (hard, soft)}"""
     recipes, names, unreadable = {}, andesite.PackageNames(), {}
-    for n in andesite.all_recipes():
+    all_names = andesite.all_recipes()
+
+    def read(n):
         try:
-            recipes[n] = andesite.Recipe(n)
+            return andesite.Recipe(n), None
         except andesite.Error as e:
-            unreadable[n] = str(e)
+            return None, str(e)
+
+    with ThreadPoolExecutor(4) as pool:
+        loaded = list(pool.map(read, all_names))
+    for n, (recipe, why) in zip(all_names, loaded):
+        if why is not None:
+            unreadable[n] = why
             continue
-        names.add_recipe(recipes[n])
+        recipes[n] = recipe
+        names.add_recipe(recipe)
     # A recipe's directory is its expected primary output name. A split
     # package with that name is not unambiguously owned even if the other
     # recipe cannot be read; keep the global namespace check strict.
