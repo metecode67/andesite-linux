@@ -225,6 +225,54 @@ class Firmware(unittest.TestCase):
                 source.read_bytes())
             self.assertFalse((firmware / "ti/vpdma-1b8.bin.zst").exists())
 
+    def test_server_network_and_storage_adapters_are_split(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src, pkg, subpkg = (root / p for p in ("src", "pkg", "server"))
+            server = {
+                "bnx2/bnx2-mips-06-6.2.3.fw": b"bnx2 firmware",
+                "adaptec/starfire_rx.bin": b"adaptec firmware",
+                "advansys/mcode.bin": b"advansys firmware",
+                "isci/isci_firmware.bin": b"isci firmware",
+            }
+            for path, data in server.items():
+                payload = src / path
+                payload.parent.mkdir(parents=True, exist_ok=True)
+                payload.write_bytes(data)
+            main_payload = src / "e100/e100-1.bin"
+            main_payload.parent.mkdir(parents=True)
+            main_payload.write_bytes(b"desktop network firmware")
+            (src / "WHENCE").write_text(
+                "\n".join(f"File: {path}" for path in server) + "\n"
+                "Link: bnx2/bnx2-mips-06-6.2.3.alias -> bnx2-mips-06-6.2.3.fw\n"
+                "File: e100/e100-1.bin\n"
+            )
+            (src / "LICENSE").touch()
+            (src / "LICENSES").mkdir()
+            (src / "LICENSES/fixture").touch()
+            env = dict(os.environ, SRC=str(src), PKG=str(pkg),
+                       SUBPKG=str(subpkg), JOBS="2")
+            subprocess.run(
+                ["bash", "-ec", '. "$1"; package; package_linux_firmware_server',
+                 "firmware", str(RECIPE)], env=env, cwd=src, check=True, timeout=15)
+            main_fw = pkg / "usr/lib/firmware"
+            server_fw = subpkg / "usr/lib/firmware"
+            for path, data in server.items():
+                with self.subTest(path=path):
+                    self.assertFalse((main_fw / (path + ".zst")).exists(),
+                                     "server firmware must not stay in main")
+                    target = server_fw / (path + ".zst")
+                    self.assertTrue(target.is_file())
+                    self.assertEqual(
+                        subprocess.check_output(["zstd", "-qdc", str(target)]), data)
+            alias = server_fw / "bnx2/bnx2-mips-06-6.2.3.alias.zst"
+            self.assertTrue(alias.is_symlink())
+            self.assertEqual(alias.resolve(strict=True),
+                             server_fw / "bnx2/bnx2-mips-06-6.2.3.fw.zst")
+            self.assertFalse((main_fw / "bnx2/bnx2-mips-06-6.2.3.alias.zst").exists())
+            self.assertTrue((main_fw / "e100/e100-1.bin.zst").is_file())
+            self.assertFalse((server_fw / "e100/e100-1.bin.zst").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
