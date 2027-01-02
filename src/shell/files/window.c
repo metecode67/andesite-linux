@@ -6,14 +6,38 @@
 #include <stdarg.h>
 #include <string.h>
 
+typedef struct {
+  int sort, descending, hidden, list, size;
+} FilesPrefs;
+
 struct _FilesWindow {
   AdwApplicationWindow parent_instance;
   GtkWidget *split, *overlay, *sidebar, *drives_box, *tabs, *tab_bar, *path_stack, *crumbs, *crumb_scroll, *entry;
   GtkWidget *search_bar, *search, *status, *back, *forward, *up, *jobs_box, *jobs_revealer, *view_button;
   GCancellable *cancel;
   guint jobs_timer, search_timer;
+  FilesPrefs prefs;
 };
 G_DEFINE_FINAL_TYPE(FilesWindow, files_window, ADW_TYPE_APPLICATION_WINDOW)
+
+static FilesPrefs read_prefs(void)
+{
+  return (FilesPrefs){
+    .sort = CLAMP(prefs_int("sort", 0), 0, 3),
+    .descending = prefs_int("descending", 0) != 0,
+    .hidden = prefs_int("hidden", 0) != 0,
+    .list = prefs_int("list", 0) != 0,
+    .size = CLAMP(prefs_int("size", 1), 0, 4),
+  };
+}
+
+static gboolean same_prefs(const FilesPrefs *a, const FilesPrefs *b)
+{
+  return a->sort == b->sort && a->descending == b->descending &&
+         a->hidden == b->hidden && a->list == b->list && a->size == b->size;
+}
+
+static void refresh_views(FilesWindow *w);
 
 static FilesView *current(FilesWindow *w)
 {
@@ -429,7 +453,9 @@ static void on_tab_switched(GObject *o, GParamSpec *ps, gpointer data)
     return;
   g_object_set_data(G_OBJECT(w->crumbs), "location", NULL);
   on_view_changed(v, w);
-  files_view_refresh_prefs(v);
+  FilesPrefs prefs = read_prefs();
+  if (!same_prefs(&w->prefs, &prefs))
+    refresh_views(w);
 }
 
 static void on_tab_count(GObject *o, GParamSpec *ps, gpointer w)
@@ -648,10 +674,11 @@ static void act_search(GSimpleAction *a, GVariant *p, gpointer data)
 
 static void refresh_views(FilesWindow *w)
 {
+  w->prefs = read_prefs();
   for (int i = 0; i < adw_tab_view_get_n_pages(ADW_TAB_VIEW(w->tabs)); i++)
     files_view_refresh_prefs(FILES_VIEW(adw_tab_page_get_child(adw_tab_view_get_nth_page(ADW_TAB_VIEW(w->tabs), i))));
-  gtk_button_set_icon_name(GTK_BUTTON(w->view_button), prefs_int("list", 0) ? "view-grid-symbolic" : "view-list-symbolic");
-  gtk_widget_set_tooltip_text(w->view_button, prefs_int("list", 0) ? "Show as icons" : "Show as a list");
+  gtk_button_set_icon_name(GTK_BUTTON(w->view_button), w->prefs.list ? "view-grid-symbolic" : "view-list-symbolic");
+  gtk_widget_set_tooltip_text(w->view_button, w->prefs.list ? "Show as icons" : "Show as a list");
 }
 
 static void toggle_state(GSimpleAction *a, GVariant *v, gpointer w)
