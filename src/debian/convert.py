@@ -21,14 +21,14 @@ from versions import for_quarry
 LIBS, LIBS32 = "usr/lib/x86_64-linux-gnu", "usr/lib/i386-linux-gnu"
 PLACES = ("usr/", "etc/", "opt/")
 MERGED = (("bin/", "usr/bin/"), ("sbin/", "usr/bin/"), ("lib/", "usr/lib/"), ("lib64/", "usr/lib/"),
-          ("usr/sbin/", "usr/bin/"), ("usr/lib64/", "usr/lib/"), ("var/lib/tex-common/", "usr/share/tex-common/parts/"))
+          ("usr/sbin/", "usr/bin/"), ("usr/games/", "usr/bin/"), ("usr/lib64/", "usr/lib/"), ("var/lib/tex-common/", "usr/share/tex-common/parts/"))
 # The same places as in foreign.c, and a few that are of no use here. tests/debian compares the two.
 DROP = re.compile(r"""(
     etc/(andesite|apparmor|apt|audit|bash|binfmt\.d|cron|crypttab|dbus-1|default|dinit\.d|doas|dpkg|environment|fstab|group|gshadow|host|init|iwd|ld|
         login|logrotate|mkinitramfs|modprobe\.d|modules|network|nftables|nsswitch|pam|passwd|polkit-1|profile|quarry|rc|resolv|security|
         shadow|shells|skel|ssh|ssl/|sub|sudo|sysctl|syslog|systemd|tmpfiles\.d|udev|xdg/autostart|X11/X|zsh) |
     usr/lib/(andesite|binfmt\.d|dinit\.d|environment\.d|firmware|init|ld-musl|modprobe\.d|modules|pam|quarry|security|sysctl\.d|
-        systemd|sysusers\.d|tmpfiles\.d|udev|debug/) |
+        systemd|sysusers\.d|tmpfiles\.d|udev|debug/|python[^/]*(\.zip|/site-packages/)) |
     usr/local | usr/share/(andesite|apport|bash-completion/bash_completion|bug/|dbus-1/system|doc-base/|info/|initramfs-tools|lintian/|menu/|
         mkinitramfs|polkit-1|quarry|wayland-sessions|xsessions) |
     usr/share/doc/[^/]+/(?!copyright$) )""", re.X)
@@ -121,6 +121,7 @@ class System:
     def __init__(self, root="/", prefix="debian", python=None, perl=None):
         self.root, self.prefix, self.python, self.perl = root, prefix, python, perl
         self.native, self.commands, self.foreign = {}, {}, {}
+        self.reals = {}  # directory -> where links on the disk take it
 
     def real(self, path):
         return os.path.join(self.root, path)
@@ -223,8 +224,6 @@ def unpack(deb, system, work, libs=LIBS):
     for path in list(entries):
         if m := re.fullmatch(r"usr/bin/([^/]+)-stable", path):  # Wine's commands: a tool of Debian's makes the usual names
             entries.setdefault("usr/bin/" + m[1], ("l", 0o777, None, m[1] + "-stable"))
-        elif m := re.fullmatch(r"usr/games/([^/]+)", path):  # not in Andesite's PATH; some games find their files from there
-            entries.setdefault("usr/bin/" + m[1], ("l", 0o777, None, "../games/" + m[1]))
         elif m := re.fullmatch(r"(usr/lib(?:exec)?/gcc/([^/]+)/[^/]+/)collect2", path):  # before /usr/bin, where Andesite's own may be
             for tool in ("as", "ld"):
                 entries.setdefault(m[1] + tool, ("l", 0o777, None, f"/usr/bin/{m[2]}-{tool}"))
@@ -244,7 +243,7 @@ def settle(unpacked, rec, native, system):
         other = system.foreign.get(path)
         if owner and path.startswith("usr/bin/"):
             natives.add(owner)
-        if owner or (other and other != name) or _in_the_way(system, path):
+        if owner or (other and other != name) or _in_the_way(system, path) or _closed(system, path):
             del entries[path]
     for path in entries:
         system.foreign[path] = name
@@ -270,6 +269,15 @@ def _through_links(entries):
             raise ValueError(f"/{path} lies below links that go round in circles")
         out.setdefault(path, e)
     return out
+
+
+def _closed(system, path):
+    """Whether links on the disk lead from there to a place that is closed: quarry would refuse the package."""
+    up, last = posixpath.split(path)
+    if up not in system.reals:
+        system.reals[up] = os.path.relpath(os.path.realpath(system.real(up)), os.path.realpath(system.root))
+    real = system.reals[up]
+    return real != up and (not f"{real}/".startswith(PLACES) or bool(DROP.match(f"{real}/{last}")))
 
 
 def _in_the_way(system, path):

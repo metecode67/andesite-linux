@@ -1423,12 +1423,37 @@ class Foreign(Base):
                      "etc/dinit.d/x", "usr/lib/dinit.d/x", "etc/pam.d/x", "etc/doas.conf", "etc/doas.d/x", "usr/share/quarry/keys/x.pub",
                      "usr/lib/quarry/triggers/x", "etc/quarry.d/x.repo", "usr/lib/udev/rules.d/x.rules", "usr/lib/modprobe.d/x.conf",
                      "usr/share/dbus-1/system-services/x.service", "etc/ld.so.conf", "etc/ld-musl-x86_64.path", "usr/lib/libz.so.1",
-                     "usr/lib/ld-musl-x86_64.so.1", "etc/ssl/certs/x.pem", "etc/xdg/autostart/x.desktop"):
+                     "usr/lib/ld-musl-x86_64.so.1", "etc/ssl/certs/x.pem", "etc/xdg/autostart/x.desktop",
+                     "usr/lib/python3.14/site-packages/x.pth", "usr/lib/python314.zip"):
             with self.subTest(path):
                 self.refused({path: F("x")})
         self.made_pkg("deb-ok", {"etc/app/app.conf": F("x"), "opt/app/app": F("x", 0o755), "usr/lib/app/libapp.so": F("x"),
+                                 "usr/lib/python3/dist-packages/x.zip": F("x"), "usr/lib/python3.13/os.py": F("x"),
                                  "usr/lib/ld-linux-x86-64.so.2": L("x86_64-linux-gnu/ld-linux-x86-64.so.2")}, conffile="/etc/app/app.conf")
         self.q("install", "deb-ok")
+
+    def test_links_lead_to_no_closed_place(self):
+        why = "cannot have /etc/dinit.d/x, where the system looks"
+        (self.root / "etc/dinit.d").mkdir()
+        (self.root / "usr/share/native").symlink_to("/etc/dinit.d")
+        (self.root / "usr/share/var").symlink_to("../../var")
+        self.refused({"usr/share/native/x": F("x")}, why)
+        self.refused({"usr/share/native/new/er/x": F("x")}, "cannot have /etc/dinit.d/new/er/x")
+        self.refused({"usr/share/var/x": F("x")}, "cannot have /var/x")
+        # the link and the file in two packages, together and one after the other
+        self.made_pkg("deb-link", {"usr/share/way": L("../../etc/dinit.d")})
+        self.made_pkg("deb-file", {"usr/share/way/x": F("x")}, depend="deb-link")
+        self.q("install", "deb-file", ok=False)
+        self.assertNotIn("deb-file", self.installed())
+        self.q("install", "deb-link")
+        self.assertIn(why, self.q("install", "deb-file", ok=False))
+        self.assertEqual(list((self.root / "etc/dinit.d").iterdir()), [])
+        # links between open places are fine
+        (self.root / "usr/share/open").mkdir()
+        (self.root / "usr/share/way2").symlink_to("open")
+        self.made_pkg("deb-fine", {"usr/share/way2/new/x": F("x")})
+        self.q("install", "deb-fine")
+        self.assertEqual(self.read("usr/share/open/new/x"), "x")
 
     def both(self, who):
         """The file that two packages have: whose it is, and whether quarry is content."""

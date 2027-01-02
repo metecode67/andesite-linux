@@ -4,6 +4,7 @@ path = usr/lib/i386-linux-gnu/gdk-pixbuf-2.0/
 path = usr/lib/i386-linux-gnu/gtk-3.0/
 path = usr/lib/jvm/
 path = usr/share/i18n/
+path = usr/lib/ghc/lib/
 path = usr/share/tex-common/
 path = usr/share/texlive/
 path = usr/share/texmf/

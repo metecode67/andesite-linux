@@ -1,0 +1,26 @@
+Backport bounded fix for CVE-2026-159594 (RH bug 2606219).
+
+encode_pdu() stores the total PDU length in a uint16_t and adds the
+caller-supplied 16-bit length without checking for wraparound. For a
+signed write opcode, pdu_len starts at 1 + BT_ATT_SIGNATURE_LEN (13), so
+a length above UINT16_MAX - pdu_len wraps to a small value that passes
+the MTU check. malloc() then allocates the small wrapped size while
+memcpy() copies the full length.
+
+Reject the PDU when adding length would overflow pdu_len.
+
+--- a/src/shared/att.c
++++ b/src/shared/att.c
+@@ -340,8 +340,11 @@
+ 	if (sign && (op->opcode & ATT_OP_SIGNED_MASK))
+ 		pdu_len += BT_ATT_SIGNATURE_LEN;
+ 
+-	if (length && pdu)
++	if (length && pdu) {
++		if (pdu_len > UINT16_MAX - length)
++			return false;
+ 		pdu_len += length;
++	}
+ 
+ 	if (pdu_len > att->mtu)
+ 		return false;

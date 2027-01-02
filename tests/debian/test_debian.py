@@ -129,7 +129,7 @@ class Conversion(Base):
             "usr/lib64/ld-linux-x86-64.so.2": (tarfile.SYMTYPE, "../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"),
             "usr/lib/libe.so.1": b"e", "opt/app/run": (b"f", 0o755), "etc/x.conf": b"g", "usr/share/doc/x/copyright": b"h"})
         self.assertEqual({p for p, f in lines.items() if f[0] != "d"}, {
-            "usr/bin/a", "usr/bin/b", "usr/bin/c", "usr/games/c", "usr/lib/x86_64-linux-gnu/libd.so.1", "usr/lib/ld-linux-x86-64.so.2",
+            "usr/bin/a", "usr/bin/b", "usr/bin/c", "usr/lib/x86_64-linux-gnu/libd.so.1", "usr/lib/ld-linux-x86-64.so.2",
             "usr/lib/x86_64-linux-gnu/libe.so.1", "opt/app/run", "etc/x.conf", "usr/share/doc/x/copyright"})
         self.assertEqual(info["conffile"], ["/etc/x.conf"])
         self.assertEqual(info["command"], ["a", "b", "c"])
@@ -154,8 +154,23 @@ class Conversion(Base):
         for place in closed:
             path = place + "x" if place.endswith("/") else place
             self.assertTrue(convert.DROP.match(path), path)
+        for path in ("usr/lib/python3.14/site-packages/x.pth", "usr/lib/python314.zip"):
+            self.assertTrue(convert.DROP.match(path), path)
+        for path in ("usr/lib/python3/dist-packages/x.zip", "usr/lib/python3.13/os.py"):
+            self.assertFalse(convert.DROP.match(path), path)
         for path in ("var/lib/x/y", "boot/x", "home/u/x", "root/x", "run/x", "usr/local/bin/x", "lib/systemd/system/x.service"):
             self.assertNotIn(path, self.make({path: b"x", "usr/share/x/y": b""})[0])
+
+    def test_links_lead_to_no_closed_place(self):
+        root = self.t / "root"
+        (root / "usr/lib/ssl").mkdir(parents=True)
+        (root / "usr/share/open").mkdir(parents=True)
+        for link, to in (("usr/lib/ssl/certs", "../../../etc/ssl/certs"), ("usr/share/var", "../../var"), ("usr/share/way", "open")):
+            target = (root / link).parent / to
+            target.mkdir(parents=True, exist_ok=True)
+            (root / link).symlink_to(to)
+        lines = self.make({"usr/lib/ssl/certs/x.pem": b"", "usr/share/var/x": b"", "usr/share/way/x": b""})[0]
+        self.assertEqual([p for p, f in lines.items() if f[0] == "f"], ["usr/share/way/x"])
 
     def test_andesites_own_files_win(self):
         self.system.native["usr/share/common/a"] = "other"
@@ -587,6 +602,26 @@ class Results(unittest.TestCase):
         (self.work / "made/big").write_bytes(bytes(100))
         with self.assertRaisesRegex(OSError, "larger"):
             list(helper.results("made", 99))
+
+    def test_links_take_nothing_elsewhere(self):
+        """A package can have links where the helper writes with rights."""
+        made, key = self.t / "made", self.secret / "key"
+        made.mkdir()
+        file = made / "loaders.cache"
+        for link in (file, made / "loaders.cache.new"):
+            link.symlink_to(key)
+            self.assertTrue(helper.write(file, b"1"))
+            self.assertEqual((file.is_symlink(), file.read_bytes(), key.read_text()), (False, b"1", "secret"))
+            self.assertFalse((made / "loaders.cache.new").is_symlink())
+            file.unlink()
+        (made / "way").symlink_to(self.secret)
+        with contextlib.redirect_stderr(io.StringIO()):
+            for path in (made / "way/key", made / "way/new/er/key"):
+                self.assertFalse(helper.write(path, b"1"))
+                self.assertFalse(helper.reaches(path))
+        self.assertEqual((key.read_text(), os.listdir(self.secret)), ("secret", ["key"]))
+        self.assertTrue(helper.write(made / "new/er/key", b"1"))
+        self.assertEqual((made / "new/er/key").stat().st_mode & 0o777, 0o644)
 
     def test_tex(self):
         """The programs run without rights, and a link that they leave in place of a directory gives nothing."""

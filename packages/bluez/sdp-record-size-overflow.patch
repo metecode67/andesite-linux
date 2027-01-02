@@ -1,0 +1,36 @@
+Backport bounded fix for CVE-2026-159595 (RH bug 2606229).
+
+sdp_gen_record_pdu() first computes the record size with
+sdp_gen_buffer() and then serializes it into an allocation of that size.
+sdp_gen_buffer() only reserved the 2-byte outer sequence header when the
+first attribute had dtd 0, but sdp_append_to_buf() always creates that
+outer sequence for the first attribute. In addition, if the serialized
+record exceeds UCHAR_MAX the outer SDP_SEQ8 is expanded to SDP_SEQ16,
+which needs one more byte. For records whose first attribute is a scalar
+or string this underallocates the buffer by 2 or 3 bytes.
+
+Always reserve the outer sequence header for the first attribute in
+sdp_gen_buffer(), and reserve the extra byte for the outer sequence type
+when sdp_gen_record_pdu() has computed a size above UCHAR_MAX.
+
+--- a/lib/bluetooth/sdp.c
++++ b/lib/bluetooth/sdp.c
+@@ -765,7 +765,7 @@
+ {
+ 	int orig = buf->buf_size;
+ 
+-	if (buf->buf_size == 0 && d->dtd == 0) {
++	if (buf->buf_size == 0) {
+ 		/* create initial sequence */
+ 		buf->buf_size += sizeof(uint8_t);
+ 
+@@ -916,6 +916,9 @@
+ 	memset(buf, 0, sizeof(sdp_buf_t));
+ 	sdp_list_foreach(rec->attrlist, sdp_attr_size, buf);
+ 
++	if (buf->buf_size > UCHAR_MAX)
++		buf->buf_size += sizeof(uint8_t);
++
+ 	buf->data = bt_malloc0(buf->buf_size);
+ 	if (!buf->data)
+ 		return -ENOMEM;

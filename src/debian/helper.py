@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/python3 -IS
 """What quarry calls for the repository "debian":
 
     helper.py prepare NAME|FILE.deb...   make these packages and what they need
@@ -29,6 +29,19 @@ USER = "quarry-debian"
 
 
 def without_rights(argv, **kw):
+    """Runs a program of the foreign packages, or one that reads them. What it leaves running ends too:
+    nothing of that user may change a file while this looks at it, or move a link to where it was."""
+    try:
+        return _run(argv, **kw)
+    finally:
+        stop_leftovers()
+
+
+def stop_leftovers():
+    _run(["/usr/bin/sh", "-c", "kill -KILL -1"], stderr=subprocess.DEVNULL)  # all that this user may end
+
+
+def _run(argv, **kw):
     me = pwd.getpwnam(USER)
     libc = ctypes.CDLL(None)
 
@@ -86,6 +99,28 @@ def results(top, limit=1 << 30):
         os.close(d)
 
 
+def reaches(path):
+    """Whether no link leads from the directory of a file to another place."""
+    return os.path.realpath(path.parent) == str(path.parent)
+
+
+def write(path, data):
+    """Writes a file among those of foreign packages, which can have a link in its place, in that of
+    the new file, or on the way there. None is followed. Returns whether the file is there now."""
+    if not reaches(path):
+        print(f"quarry-debian: {path} was not written, because a link leads away from there", file=sys.stderr)
+        return False
+    if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        new = path.with_name(path.name + ".new")
+        new.unlink(missing_ok=True)
+        with open(new, "xb") as f:
+            f.write(data)
+            os.fchmod(f.fileno(), 0o644)
+        new.rename(path)
+    return True
+
+
 def publish():
     """Takes the worker's results. Nothing of that user runs any more, and only plain files count."""
     out, repo = WORK / "out", STATE / "repo"
@@ -139,13 +174,8 @@ def generate():
     now = set()
 
     def keep(path, data):
-        now.add(str(path))
-        if not path.is_file() or path.read_bytes() != data:
-            path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-            new = path.with_name(path.name + ".new")
-            new.write_bytes(data)
-            new.chmod(0o644)
-            new.rename(path)
+        if write(path, data):
+            now.add(str(path))
 
     for program, result in [x for d in LIBS for x in ((f"{d}/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders", f"{d}/gdk-pixbuf-2.0/2.10.0/loaders.cache"),
                                                        (f"{d}/libgtk-3-0t64/gtk-query-immodules-3.0", f"{d}/gtk-3.0/3.0.0/immodules.cache"))]:
@@ -166,6 +196,15 @@ def generate():
             for file, data in results(f"locale/{name}.utf8"):
                 keep(target / file, data)
         now |= {str(f) for f in target.rglob("*") if f.is_file()}
+    # GHC does not look at its packages' files without a list of them
+    ghc, packages = Path("/usr/bin/ghc-pkg"), Path("/usr/lib/ghc/lib/package.conf.d")
+    if os.access(ghc, os.X_OK) and any(packages.glob("*.conf")):
+        (WORK / "ghc").is_dir() and not (WORK / "ghc").is_symlink() and shutil.rmtree(WORK / "ghc")
+        without_rights(["/usr/bin/sh", "-c", 'mkdir ghc && cp "$1"/*.conf ghc/ && ghc-pkg recache --package-db=ghc', "sh", str(packages)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for file, data in results("ghc"):
+            if file == "package.cache":
+                keep(packages / file, data)
     sys.path.insert(0, str(HERE))
     import tex
     made = WORK / "tex"
@@ -174,6 +213,8 @@ def generate():
     made.is_dir() and not made.is_symlink() and shutil.rmtree(made)
     for old in before - now:
         path = Path(old)
+        if not reaches(path):
+            continue
         path.unlink(missing_ok=True)
         for up in path.parents:
             try:
@@ -210,6 +251,8 @@ def main(action, *names):
     for d in (STATE, WORK):
         d.mkdir(mode=0o755, parents=True, exist_ok=True)
     os.chown(WORK, me.pw_uid, me.pw_gid)
+    if action != "clean":
+        stop_leftovers()
     if action == "generate":
         return generate()
     lock = os.open(STATE / "lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)

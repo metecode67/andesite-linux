@@ -46,11 +46,14 @@ native equivalent.
 Read any `Problem:` line from `quarry-debian info` before installing. For
 example, a missing dependency can be reported together with `Packages: 0`
 and a successful command exit status. The displayed package count, download
-and disk sizes estimate newly selected foreign packages using catalogue
-metadata (plus a supplied local file, with no download counted for that file).
-They exclude native dependencies and catalogue packages already installed by
-name, even if versions need changing. They are not an install-plan preview,
-an exact free-space requirement or a compatibility test.
+and disk sizes estimate selected foreign packages that need preparing, using
+catalogue metadata (plus a supplied local file, with no download counted for
+that file). They include installed foreign packages whose selected version is
+newer and can be recognized as an update by Quarry. If the version comparison
+returns no usable result, Debian-newer versions are counted conservatively.
+The figures exclude native dependencies and count whole package sizes, not
+the difference in disk use or only downloads not already cached. They are not
+an install-plan preview, an exact free-space requirement or a compatibility test.
 
 For a downloaded `.deb` file from a source you trust, inspect its information first.
 This does not authenticate the local file. Install it only if you want it:
@@ -196,7 +199,7 @@ What the worker changes in a package (`src/debian/convert.py`):
 * A trigger writes what depends on several packages: the caches of GTK 3, the translations of
   glibc, TeX's index of files, font maps and formats (`src/debian/tex.py`), and the certificates
   that Andesite trusts, in Java's own format. Debian's programs for this run as `quarry-debian`.
-* Games stay in `/usr/games`, where some look for their files, with a link in `/usr/bin`.
+* Games go from `/usr/games` to `/usr/bin`. `/usr/games` is a link to it, for those that are started by their whole path.
 * All files of one install get the same time. Guile (GnuCash, LilyPond) and Emacs compare the
   times of a program and its compiled form, and compile it again at each start if they differ.
 * A 32-bit package is called `debian-i386-…`. Debian lets both of one library be installed at once
@@ -286,7 +289,8 @@ They are not paired application startup measurements against native Debian:
   script; names, provides and replacements outside `debian-…`; files that are setuid, setgid or
   writable for others; libraries in `/usr/lib` itself; and every place that the system starts
   something from: services, D-Bus and polkit files, udev rules, kernel modules, PAM, profile
-  scripts, cron, quarry's own files and more.
+  scripts, cron, what Andesite's Python loads by itself, quarry's own files and more. A link that
+  leads from an open place to one of these does not help.
 * Files of an Andesite package are never replaced. Where one of these packages has the same file,
   quarry keeps Andesite's in place, whichever of the two was installed first.
 * A `.deb` file or an AppImage that somebody downloaded has no signature that could be checked.
