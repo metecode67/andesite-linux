@@ -6,7 +6,7 @@ typedef struct {
     AndesiteJob *job;
     GCancellable *start_cancel, *load_cancel;
     guint load_serial;
-    gboolean refresh_only, starting;
+    gboolean refresh_only, starting, mapped, dirty;
 } Up;
 
 static void up_free(gpointer p)
@@ -79,6 +79,11 @@ static void on_loaded(GObject *source, GAsyncResult *result, gpointer data)
     Up *u = g_object_get_data(G_OBJECT(page), "up");
     if (!u || serial != u->load_serial)
         return;
+    g_clear_object(&u->load_cancel);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || !u->mapped) {
+        u->dirty = TRUE;
+        return;
+    }
     if (reply) {
         g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
         fill(page, list);
@@ -88,23 +93,59 @@ static void on_loaded(GObject *source, GAsyncResult *result, gpointer data)
         if (text)
             g_message("%s", text);
         fill(page, none);
+        u->dirty = TRUE;
     }
 }
 
-static void reload(GVariant *params, gpointer page)
+static void request_list(Up *u)
 {
+    if (!u->mapped) {
+        u->dirty = TRUE;
+        return;
+    }
+    u->load_serial++;
+    if (u->load_cancel) {
+        g_cancellable_cancel(u->load_cancel);
+        g_clear_object(&u->load_cancel);
+    }
+    u->load_cancel = g_cancellable_new();
+    u->dirty = FALSE;
+    Load *load = g_new0(Load, 1);
+    g_weak_ref_init(&load->page, G_OBJECT(u->page));
+    load->serial = u->load_serial;
+    andesite_call("Packages", "ListUpdates", NULL, NULL, u->load_cancel, on_loaded, load);
+}
+
+static void on_packages_changed(GVariant *params, gpointer page)
+{
+    (void)params;
     Up *u = g_object_get_data(G_OBJECT(page), "up");
     if (!u)
         return;
-    u->load_serial++;
-    if (u->load_cancel)
+    if (u->mapped)
+        request_list(u);
+    else
+        u->dirty = TRUE;
+}
+
+static void on_updates_map(GtkWidget *page, Up *u)
+{
+    (void)page;
+    u->mapped = TRUE;
+    if (u->dirty)
+        request_list(u);
+}
+
+static void on_updates_unmap(GtkWidget *page, Up *u)
+{
+    (void)page;
+    u->mapped = FALSE;
+    if (u->load_cancel) {
+        u->load_serial++;
         g_cancellable_cancel(u->load_cancel);
-    g_clear_object(&u->load_cancel);
-    u->load_cancel = g_cancellable_new();
-    Load *load = g_new0(Load, 1);
-    g_weak_ref_init(&load->page, G_OBJECT(page));
-    load->serial = u->load_serial;
-    andesite_call("Packages", "ListUpdates", NULL, NULL, u->load_cancel, on_loaded, load);
+        g_clear_object(&u->load_cancel);
+        u->dirty = TRUE;
+    }
 }
 
 static void on_finished(AndesiteJob *job, gboolean ok, const char *message, gpointer page)
@@ -117,7 +158,7 @@ static void on_finished(AndesiteJob *job, gboolean ok, const char *message, gpoi
     else if (!u->refresh_only)
         andesite_toast(page, "Everything is up to date");
     update(u);
-    reload(NULL, page);
+    request_list(u);
 }
 
 static void on_progress(AndesiteJob *job, GParamSpec *pspec, gpointer page)
@@ -183,7 +224,7 @@ GtkWidget *page_updates_new(void)
     Up *u = g_new0(Up, 1);
     u->page = GTK_WIDGET(page);
     u->start_cancel = g_cancellable_new();
-    u->load_cancel = g_cancellable_new();
+    u->dirty = TRUE;
     u->status = adw_action_row_new();
     u->button = flat_button("Check now", NULL, FALSE);
     u->bar = gtk_progress_bar_new();
@@ -211,8 +252,9 @@ GtkWidget *page_updates_new(void)
     row_system_switch(automatic, "Install them", "In the background, without asking", "Packages", "AutoInstall", "SetAutoInstall", "Change automatic updates");
 
     g_signal_connect(u->button, "clicked", G_CALLBACK(on_button), u);
+    g_signal_connect(page, "map", G_CALLBACK(on_updates_map), u);
+    g_signal_connect(page, "unmap", G_CALLBACK(on_updates_unmap), u);
     andesite_watch("Packages", page, update, u);
-    andesite_on_signal("Packages", "Changed", page, reload, page);
-    reload(NULL, page);
+    andesite_on_signal("Packages", "Changed", page, on_packages_changed, page);
     return GTK_WIDGET(page);
 }
