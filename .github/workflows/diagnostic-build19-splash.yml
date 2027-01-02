@@ -1,0 +1,83 @@
+# TEMPORARY diagnostic only. Never merge this workflow or publish its results.
+name: Diagnostic - build 19 splash retest
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths: [.github/workflows/diagnostic-build19-splash.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  splash-retest:
+    if: >
+      github.event.pull_request.draft == true &&
+      github.head_ref == 'codex/diagnostic-build19-splash-only' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out only the exact corrected harness
+        uses: actions/checkout@v6
+        with:
+          ref: 1b13a0d1fd520493bed51c480547b095e5bfec76
+          persist-credentials: false
+      - name: Verify pinned diagnostic inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "1b13a0d1fd520493bed51c480547b095e5bfec76"
+          results="$RUNNER_TEMP/andesite-splash-ret19/results"
+          mkdir -p "$results"
+          gh api repos/metecode67/andesite-linux/actions/runs/53110431187/attempts/1 |
+            jq -e '.id == 53110431187 and .run_attempt == 1 and .head_sha == "e7b97743f84362de1711e499f1c044b9a8f2e577" and .status == "completed" and .conclusion == "failure"' >/dev/null
+          gh api repos/metecode67/andesite-linux/actions/artifacts/18403665525 |
+            jq -e '.id == 18403665525 and .name == "unverified-images-1" and .expired == false and .size_in_bytes == 2352173372 and .digest == "sha256:6d507966673095a4e14ab0ddd3ebf3d269a652dc74f7c1a894a556f4e80c0402" and .workflow_run.id == 53110431187 and .workflow_run.head_sha == "e7b97743f84362de1711e499f1c044b9a8f2e577"' >/dev/null
+          printf '%s\n' 'build run: 53110431187 attempt 1' 'image source: e7b97743f84362de1711e499f1c044b9a8f2e577' \
+            'artifact: 18403665525 unverified-images-1 sha256:6d507966673095a4e14ab0ddd3ebf3d269a652dc74f7c1a894a556f4e80c0402' \
+            'harness: 1b13a0d1fd520493bed51c480547b095e5bfec76' > "$results/provenance.txt"
+      - name: Retrieve only the failed trial ISO artifact
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: '18403665525'
+          run-id: '53110431187'
+          repository: metecode67/andesite-linux
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/andesite-splash-ret19/images
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Confirm expected image files and record digests
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/andesite-splash-ret19"
+          desktop="$root/images/andesite-1.0-x86_64.iso"
+          standard="$root/images/andesite-1.0-standard-x86_64.iso"
+          [[ -f "$desktop" && ! -L "$desktop" && -s "$desktop" ]]
+          [[ -f "$standard" && ! -L "$standard" && -s "$standard" ]]
+          test "$(find "$root/images" -type f -name '*.iso' | wc -l)" -eq 2
+          sha256sum -- "$desktop" "$standard" | tee "$root/results/sha256sums.txt"
+      - name: Install QEMU and ISO reader only
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86 qemu-utils xorriso
+      - name: Retest the two existing ISO splash cases sequentially
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/andesite-splash-ret19"
+          rc=0
+          mkdir -p "$root/results/desktop" "$root/results/standard"
+          ANDESITE_NO_KVM=1 ANDESITE_BUILD="$root/results/desktop" \
+            tests/boot/run --expect-profile desktop --require-all -j 1 -k live_splash \
+            "$root/images/andesite-1.0-x86_64.iso" 2>&1 | tee "$root/results/desktop/runner.log" || rc=1
+          ANDESITE_NO_KVM=1 ANDESITE_BUILD="$root/results/standard" \
+            tests/boot/run --expect-profile standard --require-all -j 1 -k live_splash \
+            "$root/images/andesite-1.0-standard-x86_64.iso" 2>&1 | tee "$root/results/standard/runner.log" || rc=1
+          exit "$rc"
+      - name: Save splash screenshots and serial evidence (not ISOs)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build19-splash-retest-evidence
+          path: ${{ runner.temp }}/andesite-splash-ret19/results
+          retention-days: 3
+          if-no-files-found: warn
