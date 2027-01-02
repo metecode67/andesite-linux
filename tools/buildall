@@ -168,7 +168,7 @@ def main():
     ap.add_argument("-n", "--dry-run", action="store_true", help="print the order and what would be built")
     ap.add_argument("-p", "--parallel", type=int, default=2, help="packages to build at once (default 2)")
     ap.add_argument("-l", "--load", type=float, default=(os.cpu_count() or 1) * 1.5,
-                    help="start no further package above this load average")
+                    help="start no further package above this finite non-negative load average")
     ap.add_argument("--prefer", action="append", default=[], metavar="RECIPE",
                     help="try this exact recipe first when eligible (repeatable in priority order; "
                          "does not add targets or change the dry-run plan)")
@@ -180,6 +180,8 @@ def main():
     a = ap.parse_args()
     if a.parallel < 1:
         ap.error("--parallel must be at least 1")
+    if not math.isfinite(a.load) or a.load < 0:
+        ap.error("--load must be a finite non-negative number")
     if len(set(a.prefer)) != len(a.prefer):
         ap.error("--prefer recipe names must be unique")
     if a.time_limit is not None and (a.time_limit < 0 or not math.isfinite(a.time_limit * 60)):
