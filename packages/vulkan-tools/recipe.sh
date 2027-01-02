@@ -1,11 +1,11 @@
 name=vulkan-tools
-version=1.4.370.0
-release=1
+version=1.4.372
+release=2
 summary="vulkaninfo, and the cube that shows whether Vulkan works"
 url="https://github.com/KhronosGroup/Vulkan-Tools"
 license="Apache-2.0"
-sources=("vulkan-tools-$version.tar.gz::https://github.com/KhronosGroup/Vulkan-Tools/archive/refs/tags/vulkan-sdk-$version.tar.gz")
-sha256=("1fd217d1a7adc4dd224840bd4c606bd8d8423771ce98f7d6288baba2419fccc7")
+sources=("vulkan-tools-$version.tar.gz::https://github.com/KhronosGroup/Vulkan-Tools/archive/refs/tags/v$version.tar.gz")
+sha256=("fdd5cf60b773937a0cbcfae410b1a5ea5644ee8f0046ff4d453e3624d3e8b54b")
 depends=(vulkan-loader wayland gcc-libs)
 makedepends=(cmake ninja python vulkan-headers wayland-protocols glslang)
 
