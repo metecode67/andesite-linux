@@ -350,13 +350,16 @@ void group_clear(AdwPreferencesGroup *group)
 }
 
 typedef struct {
+    GtkWidget *owner;
+    char *iface, *method;
+    FillFunc fill;
+    gboolean mapped, dirty;
     guint serial;
     GCancellable *cancel;
 } ListLoad;
 
 typedef struct {
     GWeakRef owner;
-    FillFunc fill;
     guint serial;
     GCancellable *cancel;
 } Load;
@@ -368,6 +371,8 @@ static void list_load_free(gpointer data)
         g_cancellable_cancel(state->cancel);
         g_clear_object(&state->cancel);
     }
+    g_free(state->iface);
+    g_free(state->method);
     g_free(state);
 }
 
@@ -377,7 +382,6 @@ static void on_list(GObject *source, GAsyncResult *result, gpointer data)
     Load *load = data;
     g_autoptr(GtkWidget) owner = g_weak_ref_get(&load->owner);
     guint serial = load->serial;
-    FillFunc fill = load->fill;
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
     g_weak_ref_clear(&load->owner);
@@ -388,19 +392,64 @@ static void on_list(GObject *source, GAsyncResult *result, gpointer data)
     ListLoad *state = g_object_get_data(G_OBJECT(owner), "list-load");
     if (!state || serial != state->serial)
         return; /* a newer request superseded this one */
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    g_clear_object(&state->cancel);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || !state->mapped) {
+        state->dirty = TRUE;
         return;
+    }
     if (!gtk_widget_get_root(owner))
         return; /* the owner is closed, even if another reference keeps it alive */
     if (reply) {
         g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
-        fill(owner, list);
+        state->fill(owner, list);
     } else {
         g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_array(G_VARIANT_TYPE_VARDICT, NULL, 0));
         g_autofree char *text = andesite_error_text(error);
         if (text)
             g_message("%s", text);
-        fill(owner, none);
+        state->fill(owner, none);
+    }
+}
+
+static void request_list(ListLoad *state)
+{
+    if (!state->mapped) {
+        state->dirty = TRUE;
+        return;
+    }
+    if (state->cancel) {
+        g_cancellable_cancel(state->cancel);
+        g_clear_object(&state->cancel);
+    }
+    state->serial++;
+    state->cancel = g_cancellable_new();
+    state->dirty = FALSE;
+    Load *load = g_new0(Load, 1);
+    g_weak_ref_init(&load->owner, G_OBJECT(state->owner));
+    load->serial = state->serial;
+    load->cancel = g_object_ref(state->cancel);
+    andesite_call(state->iface, state->method, NULL, NULL, state->cancel, on_list, load);
+}
+
+static void on_list_map(GtkWidget *owner, gpointer data)
+{
+    (void)owner;
+    ListLoad *state = data;
+    state->mapped = TRUE;
+    if (state->dirty)
+        request_list(state);
+}
+
+static void on_list_unmap(GtkWidget *owner, gpointer data)
+{
+    (void)owner;
+    ListLoad *state = data;
+    state->mapped = FALSE;
+    if (state->cancel) {
+        state->serial++;
+        g_cancellable_cancel(state->cancel);
+        g_clear_object(&state->cancel);
+        state->dirty = TRUE;
     }
 }
 
@@ -409,20 +458,20 @@ void load_list(GtkWidget *owner, const char *iface, const char *method, FillFunc
     ListLoad *state = g_object_get_data(G_OBJECT(owner), "list-load");
     if (!state) {
         state = g_new0(ListLoad, 1);
+        state->owner = owner;
+        state->mapped = gtk_widget_get_mapped(owner);
         g_object_set_data_full(G_OBJECT(owner), "list-load", state, list_load_free);
+        g_signal_connect(owner, "map", G_CALLBACK(on_list_map), state);
+        g_signal_connect(owner, "unmap", G_CALLBACK(on_list_unmap), state);
     }
-    state->serial++;
-    if (state->cancel) {
-        g_cancellable_cancel(state->cancel);
-        g_clear_object(&state->cancel);
-    }
-    state->cancel = g_cancellable_new();
-    Load *load = g_new0(Load, 1);
-    g_weak_ref_init(&load->owner, G_OBJECT(owner));
-    load->fill = fill;
-    load->serial = state->serial;
-    load->cancel = g_object_ref(state->cancel);
-    andesite_call(iface, method, NULL, NULL, state->cancel, on_list, load);
+    g_free(state->iface);
+    state->iface = g_strdup(iface);
+    g_free(state->method);
+    state->method = g_strdup(method);
+    state->fill = fill;
+    state->dirty = TRUE;
+    if (state->mapped)
+        request_list(state);
 }
 
 char *format_size(guint64 bytes) { return g_format_size_full(bytes, G_FORMAT_SIZE_IEC_UNITS); }
