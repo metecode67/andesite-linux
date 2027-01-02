@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -59,20 +60,26 @@ def manifest_entries(archive, name):
 
 
 def read_manifests(repo, index):
-    """Read every package manifest once, concurrently, preserving package order."""
-    items = sorted(index.pkgs.items())
+    """Read ahead one manifest per worker, yielding them in package order."""
+    workers = 4
 
-    def read(item):
-        name, info = item
-        archive = repo / info["file"][0]
+    def read(name):
+        archive = repo / index.pkgs[name]["file"][0]
         return name, list(manifest_entries(archive, name))
 
-    if len(items) > 1:
-        with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
-            manifests = dict(pool.map(read, items))
-    else:
-        manifests = dict(map(read, items))
-    return items, manifests
+    if len(index.pkgs) < 2:
+        yield from map(read, index.pkgs)
+        return
+    # Executor.map can submit every package at once. A slow first archive
+    # would then keep every later result alive until it finishes.
+    pending = deque()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for name in sorted(index.pkgs):
+            pending.append(pool.submit(read, name))
+            if len(pending) == workers:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
 
 
 def file_conflicts(repo, index):
@@ -85,9 +92,8 @@ def file_conflicts(repo, index):
         return (any(satisfies(y, c) for c in x.get("conflict", [])) or
                 any(satisfies(x, c) for c in y.get("conflict", [])))
 
-    items, manifests = read_manifests(repo, index)
-    for n, i in items:
-        for kind, path in manifests[n]:
+    for n, entries in read_manifests(repo, index):
+        for kind, path in entries:
             # Shared directories are normal, and can have hundreds of owners.
             # Only compare owners if at least one claims a non-directory.
             for other in file_owners.get(path, ()):

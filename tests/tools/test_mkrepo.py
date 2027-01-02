@@ -11,6 +11,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -277,6 +278,19 @@ with patch.object(Path, "stat", swapping_stat):
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertIn("a: bad conflict 'bad==2'", run.stderr)
         self.assertNotIn("Traceback", run.stderr)
+
+    def test_manifest_read_ahead_is_bounded(self):
+        with patch.object(andesite, "main", lambda func: None):
+            module = runpy.run_path(str(TOP / "tools/mkrepo"))
+        names = [f"pkg{i:02d}" for i in range(40)]
+        index = SimpleNamespace(pkgs={n: {"file": [n + ".qpk"]} for n in reversed(names)})
+        with patch.object(andesite, "read_meta", return_value="d\t0755\t0\t-\tusr\n") as read:
+            manifests = iter(module["read_manifests"](self.repo, index))
+            first = next(manifests)
+            # A paused consumer must not leave a whole repository queued in RAM.
+            self.assertLessEqual(read.call_count, 4)
+            self.assertEqual([first[0], *(name for name, _ in manifests)], names)
+            self.assertEqual(read.call_count, len(names))
 
     def test_manifests_are_read_concurrently_in_package_order(self):
         for name in ("a", "b", "c"):
