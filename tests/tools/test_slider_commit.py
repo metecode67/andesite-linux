@@ -218,9 +218,22 @@ static void adw_preferences_group_add(AdwPreferencesGroup *group, GtkWidget *row
 #define GTK_ORIENTATION_HORIZONTAL 0
 #define GTK_ALIGN_CENTER 3
 #define GTK_ACCESSIBLE_PROPERTY_LABEL 1
+
+/* Capture the debounce interval actually requested by the extracted slider
+ * implementation, not wall-clock delivery on a busy test runner. */
+static guint timer_requests, max_requested_delay;
+static guint slider_test_timeout_add(guint milliseconds, GSourceFunc function, gpointer data)
+{
+    timer_requests++;
+    max_requested_delay = MAX(max_requested_delay, milliseconds);
+    return g_timeout_add(milliseconds, function, data);
+}
+#define g_timeout_add slider_test_timeout_add
 """
 
 MAIN = r"""
+#undef g_timeout_add
+#define MAX_SLIDER_DELAY_MS 400
 static int changes_int;
 static int changes_double;
 
@@ -245,6 +258,16 @@ static void pump(int milliseconds)
         g_usleep(1000);
     }
 }
+static gboolean wait_change(int *changes, int before, int timeout_ms)
+{
+    gint64 end = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+    while (*changes == before && g_get_monotonic_time() < end) {
+        while (g_main_context_iteration(NULL, FALSE))
+            ;
+        g_usleep(1000);
+    }
+    return *changes != before;
+}
 #define CHECK(condition, message) do { \
     if (!(condition)) { \
         fprintf(stderr, "%s\n", message); \
@@ -266,9 +289,14 @@ int main(void)
     CHECK(fabs(gtk_adjustment_get_value(adjustment) - 10.0) < 1e-9,
           "initial int setting did not reach the slider");
     int before = changes_int;
+    timer_requests = max_requested_delay = 0;
     for (int i = 0; i < 20; i++)
         gtk_adjustment_set_value(adjustment, (double)(20 + i));
-    pump(400);
+    CHECK(timer_requests > 0 && max_requested_delay > 0 && max_requested_delay < MAX_SLIDER_DELAY_MS,
+          "int slider requested an excessive or missing debounce interval");
+    CHECK(wait_change(&changes_int, before, 1000),
+          "int slider did not commit within the event wait");
+    pump(20);
     if (changes_int - before != 1) {
         fprintf(stderr, "an int slider burst committed %d times, expected 1\n", changes_int - before);
         return 1;
@@ -279,7 +307,7 @@ int main(void)
     gtk_adjustment_set_value(adjustment, 77);
     g_object_unref(row);
     CHECK(g_settings_get_int(test_settings, "int-key") == 77, "a pending slider value was not flushed on destroy");
-    pump(300);
+    pump(150);
     CHECK(changes_int - before == 1, "flushing on destroy wrote extra commits");
 
     before = changes_int;
@@ -288,10 +316,10 @@ int main(void)
     CHECK(fabs(gtk_adjustment_get_value(adjustment) - 77.0) < 1e-9,
           "slider did not pick up the existing setting");
     g_settings_set_int(test_settings, "int-key", 42);
-    pump(50);
+    pump(10);
     CHECK(fabs(gtk_adjustment_get_value(adjustment) - 42.0) < 1e-9,
           "an external int setting change did not move the slider");
-    pump(300);
+    pump(150);
     CHECK(changes_int - before == 1, "external int sync caused an extra GSettings commit");
     g_object_unref(row);
 
@@ -300,7 +328,7 @@ int main(void)
     adjustment = last_adjustment;
     gtk_adjustment_set_value(adjustment, 88);
     g_settings_set_int(test_settings, "int-key", 55);
-    pump(300);
+    pump(150);
     CHECK(g_settings_get_int(test_settings, "int-key") == 55,
           "a pending slider commit overwrote an external setting change");
     CHECK(fabs(gtk_adjustment_get_value(adjustment) - 55.0) < 1e-9,
@@ -313,9 +341,14 @@ int main(void)
     CHECK(fabs(gtk_adjustment_get_value(adjustment) - 1.0) < 1e-9,
           "initial double setting did not reach the slider");
     before = changes_double;
+    timer_requests = max_requested_delay = 0;
     for (int i = 0; i < 20; i++)
         gtk_adjustment_set_value(adjustment, 0.80 + i * 0.01);
-    pump(400);
+    CHECK(timer_requests > 0 && max_requested_delay > 0 && max_requested_delay < MAX_SLIDER_DELAY_MS,
+          "double slider requested an excessive or missing debounce interval");
+    CHECK(wait_change(&changes_double, before, 1000),
+          "double slider did not commit within the event wait");
+    pump(20);
     if (changes_double - before != 1) {
         fprintf(stderr, "a double slider burst committed %d times, expected 1\n", changes_double - before);
         return 1;
@@ -325,13 +358,13 @@ int main(void)
     g_object_unref(row);
 
     g_settings_set_double(test_settings, "double-key", 1.75);
-    pump(50);
+    pump(10);
     before = changes_double;
     row = row_slider(group, "Double 2", NULL, "double-key", 0.0, 2.0, 0.01, NULL, NULL);
     adjustment = last_adjustment;
     CHECK(fabs(gtk_adjustment_get_value(adjustment) - 1.75) < 1e-9,
           "a later slider did not pick up the external double setting");
-    pump(300);
+    pump(150);
     CHECK(changes_double - before == 0, "initial sync of an external setting wrote back");
     g_object_unref(row);
 

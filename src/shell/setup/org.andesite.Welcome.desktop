@@ -2,6 +2,7 @@
 Type=Application
 Name=Welcome
 Exec=andesite-welcome
+StartupWMClass=andesite-welcome
 TryExec=andesite-install
 Icon=andesite-logo
 OnlyShowIn=Andesite;

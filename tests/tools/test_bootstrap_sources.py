@@ -66,12 +66,20 @@ def check_bootstrap(sources_text, scripts):
     entries = parse_sources(sources_text)
     names = source_names(scripts)
     missing = []
+    ambiguous = []
     for name in sorted(names):
+        # srcfile() selects the first filename beginning with name-<digit>.
+        # A second matching pin would make that selection depend on line order.
         pattern = re.compile(rf"^{re.escape(name)}-[0-9]")
-        if not any(pattern.match(filename) for filename in entries):
+        matches = sorted(filename for filename in entries if pattern.match(filename))
+        if not matches:
             missing.append(name)
+        elif len(matches) > 1:
+            ambiguous.append(f"{name} ({', '.join(matches)})")
     if missing:
         raise ValueError("sources.list has no entry for: " + ", ".join(missing))
+    if ambiguous:
+        raise ValueError("sources.list has multiple entries for: " + "; ".join(ambiguous))
     return entries, names
 
 
@@ -143,6 +151,44 @@ step coreutils cross coreutils --enable
                 f"foo-1.0.tar.xz https://example.invalid/other.tar.xz {sha}\n")
         with self.assertRaisesRegex(ValueError, "duplicate filename"):
             parse_sources(text)
+
+    def test_rejects_ambiguous_required_source_in_either_order(self):
+        sha = "a" * 64
+        scripts = {"stage0.sh": "unpack foo\n"}
+        first = "foo-1.0.tar.xz"
+        # srcfile() matches only the prefix, not a particular extension or a
+        # full version grammar, so each distinct second name is ambiguous.
+        for second in ("foo-2.0.tar.xz", "foo-1.0.tar.gz", "foo-2notes"):
+            for pair in ((first, second), (second, first)):
+                with self.subTest(pair=pair):
+                    pins = "".join(f"{filename} https://example.invalid/{filename} {sha}\n"
+                                   for filename in pair)
+                    expected = "sources.list has multiple entries for: foo (" + ", ".join(sorted(pair)) + ")"
+                    with self.assertRaises(ValueError) as error:
+                        check_bootstrap(pins, scripts)
+                    self.assertEqual(str(error.exception), expected)
+
+    def test_unrelated_sources_do_not_make_required_pin_ambiguous(self):
+        sha = "b" * 64
+        scripts = {"stage0.sh": "unpack foo\n"}
+        filenames = ("foo-extra-1.tar.xz", "foobar-1.tar.xz", "foo-rc1.tar.xz",
+                     "bar-1.tar.xz", "foo-1.0.tar.xz")
+        pins = "".join(f"{filename} https://example.invalid/{filename} {sha}\n"
+                       for filename in filenames)
+        entries, names = check_bootstrap(pins, scripts)
+        self.assertEqual(set(entries), set(filenames))
+        self.assertEqual(names, {"foo"})
+
+    def test_reports_multiple_ambiguous_names_in_sorted_order(self):
+        sha = "c" * 64
+        scripts = {"stage0.sh": "unpack foo\nunpack bar\n"}
+        filenames = ("foo-2.tar.xz", "bar-2.tar.xz", "foo-1.tar.xz", "bar-1.tar.xz")
+        pins = "".join(f"{filename} https://example.invalid/{filename} {sha}\n"
+                       for filename in filenames)
+        with self.assertRaises(ValueError) as error:
+            check_bootstrap(pins, scripts)
+        self.assertEqual(str(error.exception), "sources.list has multiple entries for: "
+                         "bar (bar-1.tar.xz, bar-2.tar.xz); foo (foo-1.tar.xz, foo-2.tar.xz)")
 
     def test_rejects_bad_sha256(self):
         bad_digests = ("a" * 63, "a" * 65, "g" * 64, "A" * 63 + "z", "")

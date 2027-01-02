@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from archive import I386, Catalogue  # noqa: E402
 from resolve import NATIVE, Unavailable, resolve  # noqa: E402
-from worker import With, local  # noqa: E402
+from worker import With, local, upgrade_status  # noqa: E402
 
 CATALOGUE, INSTALLED = Path("/var/cache/quarry-debian/catalogue.db"), Path("/var/lib/quarry/installed")
 
@@ -75,8 +75,20 @@ def main():
     try:
         if name in NATIVE:
             raise Unavailable(f"Andesite has its own {name}")
+<<<<<<< HEAD
         chosen = {name: r} if small else resolve(With(cat, files), [name], title)[0]
         new = [c for c in chosen.values() if c["name"] in files or not installed(c["name"])]
+=======
+        chosen, _, _ = resolve(With(cat, files), [name], title)
+        new = []
+        for c in chosen.values():
+            if c["name"] in files:
+                new.append(c)
+                continue
+            have = installed(c["name"])
+            if not have or upgrade_status(c["version"], have)[0]:
+                new.append(c)
+>>>>>>> origin/main
         problem = ""
     except Unavailable as e:
         new, problem = [], str(e)
