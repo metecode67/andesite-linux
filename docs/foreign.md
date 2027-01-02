@@ -130,9 +130,27 @@ Both distributions put their libraries in the same directory, so do not mix them
 Before changing the configuration, use `quarry list` to identify all installed
 `debian-` packages. Remove them, including their runtime, using the package manager;
 review the removals (see [Quarry](quarry.md#everyday-use)). Do not remove library files
-by hand. Existing AppImages may need the runtime installed again. After the change,
-run `doas quarry sync` to obtain the new catalogue before installing or importing
-more programs.
+by hand. Existing AppImages may need the runtime installed again.
+
+After those packages are removed, edit the existing `[source]` section of
+`/etc/quarry-debian.conf` as an administrator. For example, to choose Ubuntu:
+
+```ini
+[source]
+distribution = ubuntu-26.04
+```
+
+Use `debian-13` to choose Debian instead; the same removal requirement applies
+when switching back. Do not add a second distribution or change signature
+settings or keys.
+
+After the change, run `doas quarry sync` and wait for a successful refresh
+before installing or importing more programs. If the refresh fails, the
+saved catalogue may still contain the previous distribution's packages.
+For a known catalogue package (not a local `.deb`), replace `NAME` with its
+package name in `quarry-debian info debian-NAME`. The `Source:` line should
+name the chosen distribution. Do not continue with foreign installs until
+both the refresh has succeeded and that label matches.
 
 ## How it works
 
