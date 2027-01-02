@@ -255,9 +255,13 @@ class Catalogue:
     def provider(self, name, op, wanted):
         return next(self.providers(name, op, wanted), None)
 
-    def search(self, words, limit=60):
+    def search(self, words, limit=60, exclude=()):
         where = " AND ".join(["(instr(name, ?) OR instr(lower(summary), ?))"] * len(words))
         args = [w.lower() for w in words for _ in "ab"]
+        excluded = tuple(exclude)
+        if excluded:
+            where += " AND name NOT IN (" + ", ".join("?" for _ in excluded) + ")"
+            args.extend(excluded)
         rows = self.db.execute(f"SELECT DISTINCT name FROM packages WHERE {where} ORDER BY instr(name, ?) = 0, length(name), name LIMIT ?",
                                (*args, words[0].lower(), limit)).fetchall()
         return [self.get(r[0]) for r in rows]

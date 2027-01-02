@@ -42,9 +42,7 @@ def main():
     cat = Catalogue(CATALOGUE)
     title = cat.meta("title")
     if o.action == "search":
-        for r in cat.search(o.words):
-            if r["name"] in NATIVE:
-                continue
+        for r in cat.search(o.words, exclude=NATIVE):
             have = installed(r["name"])
             if o.porcelain:
                 print(f"package\tdebian-{r['name']}\t{r['version']}\t{have}\t{r['section']}\t{r['summary']}")

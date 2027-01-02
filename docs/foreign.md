@@ -33,10 +33,10 @@ doas quarry install debian-gimp
 
 `quarry-debian search` looks in the saved foreign catalogue, whereas ordinary
 `quarry search` searches Quarry's package indexes (including foreign packages
-already prepared for Quarry). The foreign search considers up to 60 matching
-names before excluding names in Andesite's native-package mapping (which
-does not always name a native package). If a broad search misses a program,
-narrow the search or ask for its exact package name with
+already prepared for Quarry). The foreign search excludes names in Andesite's
+native-package mapping (which does not always name a native package), then
+shows up to 60 matching names. If a broad search misses a program, narrow
+the search or ask for its exact package name with
 `quarry-debian info debian-NAME`. Also try ordinary `quarry search` for a
 native equivalent.
 
