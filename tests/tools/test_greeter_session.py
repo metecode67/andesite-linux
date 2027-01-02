@@ -1,5 +1,6 @@
 """Exercise the same outer greeter-session exit status sessiond waits for."""
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -78,6 +79,10 @@ sys.exit(int(os.environ.get('DISPLAY_STATUS', 0)))
         # The probe must be bounded well below this deadline, and the old
         # unbounded probe must time out here instead of reaching labwc.
         self.stub('gpu-check', '#!/bin/sh\nexec sleep 10\n')
+        text = self.script.read_text()
+        limit = int(re.search(r'timeout -k 1 (\d+) ', text)[1])
+        self.assertTrue(10 <= limit <= 20, 'time for a slow disk, and still an end')
+        self.script.write_text(text.replace(f'timeout -k 1 {limit} ', 'timeout -k 1 2 '))
         try:
             result = subprocess.run(['sh', self.script], env=self.env,
                                     capture_output=True, text=True, timeout=5)
@@ -92,6 +97,13 @@ sys.exit(int(os.environ.get('DISPLAY_STATUS', 0)))
         self.assertEqual(self.calls.read_text().splitlines(),
                          ['greeter', '/usr/bin/andesite-greeter'])
         self.assertEqual(list(self.runtime.iterdir()), [])
+
+    def test_slow_gpu_check_keeps_graphics(self):
+        # a hard disk or USB stick needs seconds to read Mesa for the first time
+        self.stub('gpu-check', '#!/bin/sh\nsleep 3\nexit 0\n')
+        self.check(0)
+        self.assertEqual(self.labwc_env.read_text().splitlines(),
+                         ['WLR_RENDERER=', 'GSK_RENDERER=', 'WLR_NO_HARDWARE_CURSORS='])
 
     def test_setup_failure_survives_normal_compositor_exit(self):
         self.check(7, 'setup', PROGRAM_STATUS='7')

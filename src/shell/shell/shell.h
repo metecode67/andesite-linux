@@ -81,6 +81,8 @@ void menubar_init(void);                         /* above, on the desktop with a
 int dock_zone(void);                             /* what windows leave free for it, in pixels */
 /* Network, sound, battery and clock, which open their cards. `compact`: on one line. */
 GtkWidget *status_new(GdkMonitor *monitor, gboolean compact);
+void tray_init(void);                            /* icons of programs without a window */
+GtkWidget *tray_new(int icon_size);
 void start_init(void);
 void start_toggle(GdkMonitor *monitor);          /* on the desktop with a dock: all programs */
 void start_search(GdkMonitor *monitor);          /* there: only the search field */

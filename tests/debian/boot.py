@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Programs from Debian and AppImages in a started Andesite: turned on, installed and opened in Software.
+"""Programs from Debian and AppImages in a started Andesite: found, installed and opened in Software.
 
-  tests/debian/boot.py ISO REPO OUT    REPO is build/repo, where quarry-debian is; pictures go to OUT
+  python3 -B tests/debian/boot.py ISO REPO OUT    REPO is build/repo, where quarry-debian is; pictures go to OUT
 
 Needs QEMU, KVM and the network. Like trial.sh this is for changes of this part, not for every pull request."""
 import argparse
@@ -146,6 +146,26 @@ def f4_context(vm, graphics=False):
                   check=False)[-6000:]
 
 
+def f4_picture(vm, path):
+    """Keep the VM subdirectory and actual screenshot format in the manifest.
+
+    >>> from types import SimpleNamespace
+    >>> vm = SimpleNamespace(dir=Path("/out/foreign-f4"))
+    >>> f4_picture(vm, vm.dir / "before.png")
+    'foreign-f4/before.png'
+    >>> f4_picture(vm, vm.dir / "second.ppm")
+    'foreign-f4/second.ppm'
+    """
+    return str(path.relative_to(vm.dir.parent))
+
+
+def f4_save(out, record):
+    """Replace the previous observation only after the new one is complete."""
+    pending = out / "f4-observations.json.tmp"
+    pending.write_text(json.dumps(record, indent=2) + "\n")
+    pending.replace(out / "f4-observations.json")
+
+
 def f4_observe(vm, name, command, seconds, state=None, save=lambda: None):
     """A disposable user's isolated command; record observations rather than declaring it works."""
     state = {} if state is None else state
@@ -156,7 +176,7 @@ def f4_observe(vm, name, command, seconds, state=None, save=lambda: None):
     wrapper = 'd=$1; shift; echo $$ > "$d/group"; "$@" >"$d/app.log" 2>&1; echo $? > "$d/exit"'
     vm.run(f"mkdir {q}")
     before = vm.screenshot(name + "-before")
-    state["before"] = before.name
+    state["before"] = f4_picture(vm, before)
     save()
     vm.run("(setsid sh -c " + shlex.quote(wrapper) + " f4 " + q + " " +
            shlex.join(command) + " </dev/null >/dev/null 2>&1 &)")
@@ -175,7 +195,7 @@ def f4_observe(vm, name, command, seconds, state=None, save=lambda: None):
             time.sleep(delay * SLOW)
             picture = vm.screenshot(f"{name}-{number}")
             observation = {"after_seconds": round(time.monotonic() - launch_time, 1),
-                           "picture": picture.name}
+                           "picture": f4_picture(vm, picture)}
             state["observations"].append(observation)
             save()
             observation["launcher"] = vm.run(f"if test -f {q}/exit; then printf 'launcher-exit='; cat {q}/exit; "
@@ -247,7 +267,7 @@ def f4_main(a):
     record["completed"] = False
 
     def save():
-        (a.out / "f4-observations.json").write_text(json.dumps(record, indent=2) + "\n")
+        f4_save(a.out, record)
 
     def say(text):
         print(f"[{time.strftime('%H:%M:%S')}] {text}", flush=True)
@@ -269,7 +289,8 @@ def f4_main(a):
                 memory=10240, cpus=2, log=say, extra=F4_SOUND) as vm:
             vm.wait_picture("grub", 90)
             vm.key("ret")
-            f4_wait_desktop(vm)
+            record["desktop"] = f4_picture(vm, f4_wait_desktop(vm))
+            save()
             # Only the fresh live guest's serial port is changed. The shell
             # starts as the live UID, which can request passwordless doas.
             vm.key("meta_l", "ret")
@@ -394,15 +415,18 @@ def main(iso, repo, out):
         say("before: " + vm.run("echo DISPLAY=$DISPLAY; ls /tmp/.X11-unix; pgrep -l -i xwayland; grep Pss: /proc/$(pidof labwc)/smaps_rollup; "
                                 "command -v quarry-debian; free -m | sed -n 2p; cat /proc/uptime", check=False))
         vm.run("doas rm -f /etc/quarry.d/0-medium.repo; pkill andesite-welcom", check=False)
-        vm.run(f"printf 'url = http://10.0.2.2:{server.server_port}\\nsignature = optional\\n' | doas tee /etc/quarry.d/andesite.repo >/dev/null; doas quarry sync", 120)
+        vm.run(f"printf 'url = http://10.0.2.2:{server.server_port}\\nsignature = optional\\n' | doas tee /etc/quarry.d/andesite.repo >/dev/null; doas env QUARRY_AUTOMATIC=1 quarry sync", 120)
+        if vm.run("command -v quarry-debian >/dev/null && ! test -e /var/cache/quarry-debian/catalogue.db && echo yes", check=False) != "yes":
+            say("it should be here, without a list")
+            bad.append("installed at first")
         show("1-software", "andesite-software", 5, close=False)
-        vm.click(0.769, 0.3225)  # Turn On
+        vm.click(0.769, 0.3225)  # Load List
         time.sleep(2)
-        vm.screenshot("2-turning-on")
-        if not wait("turned on in Software", "command -v quarry-debian && test -s /var/cache/quarry-debian/catalogue.db", 90):
-            vm.run("doas quarry --yes install quarry-debian && doas quarry sync", 180)
+        vm.screenshot("2-loading")
+        if not wait("list loaded in Software", "test -s /var/cache/quarry-debian/catalogue.db", 90):
+            vm.run("doas quarry sync", 180)
         time.sleep(4)
-        vm.screenshot("3-turned-on")
+        vm.screenshot("3-loaded")
         show("4-gimp-page", "andesite-software --details debian-gimp", 5, close=False)
         vm.key("ret")  # Install has the focus
         time.sleep(6)

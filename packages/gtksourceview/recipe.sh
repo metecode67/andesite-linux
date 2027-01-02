@@ -1,12 +1,12 @@
 name=gtksourceview
-version=5.20.0
-release=1
+version=5.22.1
+release=2
 summary="Text widget with syntax colours for GTK 4"
 url="https://gitlab.gnome.org/GNOME/gtksourceview"
 license="LGPL-2.1-or-later"
 sources=("https://download.gnome.org/sources/gtksourceview/${version%.*}/gtksourceview-$version.tar.xz")
-sha256=("e38bcd23f52b86eadf0fe4d8bde698e3a8ca102322b8b4cf1a51ac294a448c1b")
-depends=(gtk4 glib libxml2 pcre2 fontconfig pango)
+sha256=("b06b636c44e6bd6381ba7f9f737953492b1ef493ab2b18985426192001bcc2b3")
+depends=(gtk4 glib libxml2 pcre2 fribidi fontconfig pango)
 makedepends=(meson gettext)
 
 build() {

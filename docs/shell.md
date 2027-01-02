@@ -36,7 +36,7 @@ top of it. Three rules make it so:
   account, look), the same pages as in Settings. The live system offers "Try" and
   "Install", and the installer is graphical.
 * Taskbar at the bottom: Start, pinned and running apps with window previews or
-  lists, tray area (network, volume, battery), clock, notification count, show-desktop corner.
+  lists, icons of programs that go on without a window (`tray.c`), tray area (network, volume, battery), clock, notification count, show-desktop corner.
 * Or, in Settings → Look → Desktop, choose **Menu bar and dock**: a menu bar at
   the top, a dock, a full-screen app launcher and window buttons on the left.
   Ordinary app windows can still float, snap or maximize. `taskbar.c` draws the
@@ -112,6 +112,27 @@ of `wheel` and a recent password check, except for these:
 
 `andesited` runs commands with an argument vector, never through a shell, and validates
 every name it is given. On the live system `wheel` needs no password.
+
+### Programs that need the administrator
+
+Programs made for other systems start themselves with polkit's `pkexec` when they need root.
+Andesite has no polkit. Its `pkexec` (`src/shell/shell/pkexec.c`) has no rights and passes only
+the program's name to `Programs.Start`; `andesited` then starts the program itself, after the
+same password prompt. It does so only if all of this is true:
+
+* The program is in the list in `daemon/programs.c`. Today that is GParted. Another one is
+  added there after somebody has looked at what it does as root.
+* It and the packages of the other distribution that it needs came from the signed archive,
+  not from a downloaded file.
+* Its file belongs to root, and nobody else can write to it.
+
+The program gets a connection to the compositor and nothing else of the caller's: no arguments,
+no variables, no session bus. For programs that know only X11, `pkexec` lets root into the user's
+Xwayland, and the program gets its number. It can therefore not show settings such as the dark style. It is a
+program that runs as root on the user's desktop, as on other systems: while it is open, another
+program of the same user could press its buttons, and through the X server have it load a module
+(the setting `Gtk/Modules`), which is as good as being root. So programs that only read or change
+the user's own files do not belong in the list.
 
 ## Settings store
 

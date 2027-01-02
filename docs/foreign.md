@@ -5,15 +5,18 @@ for glibc, and expect libraries in places where Andesite has none. This page des
 run on Andesite all the same: directly, as ordinary programs, without a container, an emulator or
 a second system beside this one.
 
-Nothing of it is installed at first, and a system that does not use it runs no extra process. What
-every system gets is the compositor's ability to start Xwayland later: three small libraries and
-about 3 ms at the start of a session ([What it costs](#what-it-costs)).
+The desktop comes with the package that does this, `quarry-debian`, but with no program or list
+from Debian. A system that does not use it runs no extra process and downloads nothing: the daily
+check for updates leaves it out until there is a list ([What it costs](#what-it-costs)). Who does
+not want it can remove it in Software or with `doas quarry remove quarry-debian`.
 
 ## Using it
 
-* **Software → Programs from Debian → Turn On** installs the package `quarry-debian` and gets the
-  list of programs. They are then in the categories and in the search, marked *Debian*. They are
-  installed, updated and removed like all others, and open from Start.
+* **Software** gets the list of Debian's programs when it is first open. They are then in the
+  categories and in the search, marked *Debian*. They are installed, updated and removed like all
+  others, and open from Start. On the live system, where the list would fill the memory, it comes with
+  *Load List*. Where the package is missing, as on an older installation, *Turn On* in the same place
+  installs it.
 * **A `.deb` file** opens in Software, which shows what it is and what else it needs.
 * **An AppImage** opens in Software the first time, with a warning that nobody has checked it.
   *Add to Start* unpacks it. From then on a double click on the file starts it at once.
@@ -28,7 +31,8 @@ From a normal user's terminal, install and refresh the optional catalogue. Comma
 change system packages use `doas quarry`; the catalogue search and info commands do not:
 
 ```sh
-doas quarry install quarry-debian && doas quarry sync
+doas quarry install quarry-debian   # only where it is not here already
+doas quarry sync                    # gets the list
 quarry-debian search paint          # look through Debian's packages
 quarry-debian info debian-gimp      # what it is, and what else it needs
 doas quarry install debian-gimp
@@ -37,9 +41,9 @@ doas quarry install debian-gimp
 `quarry-debian search` looks in the saved foreign catalogue, whereas ordinary
 `quarry search` searches Quarry's package indexes (including foreign packages
 already prepared for Quarry). The foreign search excludes names in Andesite's
-native-package mapping (which does not always name a native package), then
-shows up to 60 matching names. If a broad search misses a program, narrow
-the search or ask for its exact package name with
+native-package mapping (which does not always name a native package) and their
+32-bit-prefixed variants, then shows up to 60 matching names. If a broad search
+misses a program, narrow the search or ask for its exact package name with
 `quarry-debian info debian-NAME`. Also try ordinary `quarry search` for a
 native equivalent.
 
@@ -52,8 +56,12 @@ that file). They include installed foreign packages whose selected version is
 newer and can be recognized as an update by Quarry. If the version comparison
 returns no usable result, Debian-newer versions are counted conservatively.
 The figures exclude native dependencies and count whole package sizes, not
-the difference in disk use or only downloads not already cached. They are not
-an install-plan preview, an exact free-space requirement or a compatibility test.
+the difference in disk use or only downloads not already cached. Before the
+optional 32-bit catalogue is available, info for a local 32-bit package or one
+that needs a 32-bit dependency may count only the named package. An empty
+`Problem:` field does not establish that its dependencies are available.
+These figures are not an install-plan preview, an exact free-space requirement
+or a compatibility test.
 
 For a downloaded `.deb` file from a source you trust, inspect its information first.
 This does not authenticate the local file. Install it only if you want it:
@@ -126,10 +134,11 @@ update source just by being imported.
 
 The default source is Debian 13 (`debian-13`, main); Ubuntu 26.04 (`ubuntu-26.04`,
 main and universe) is another catalogue source in `/etc/quarry-debian.conf`. The current
-catalogue and local `.deb` importer accept `amd64` and architecture-independent `all`
-packages. Other architectures are not supported by this importer, and an accepted
-package may still need dependencies that are unavailable. The downloaded-program
-launcher also checks for x86-64 ELF. Prefer packages built for the configured
+catalogue and local `.deb` importer accept `amd64`, `i386` and architecture-independent
+`all` packages. The list of 32-bit packages is loaded on demand. Other architectures
+are not supported by this importer, and an accepted package may still need
+dependencies that are unavailable. The downloaded-program launcher recognizes
+little-endian x86-64 and 32-bit x86 ELF. Prefer packages built for the configured
 distribution and release.
 
 Both distributions put their libraries in the same directory, so do not mix them.
@@ -199,6 +208,8 @@ What the worker changes in a package (`src/debian/convert.py`):
 * A trigger writes what depends on several packages: the caches of GTK 3, the translations of
   glibc, TeX's index of files, font maps and formats (`src/debian/tex.py`), and the certificates
   that Andesite trusts, in Java's own format. Debian's programs for this run as `quarry-debian`.
+* C headers that musl or Linux have in `/usr/include` too go to `/usr/include/x86_64-linux-gnu`, where
+  Debian's compilers look first. So they never mix the headers of the two C libraries.
 * Games go from `/usr/games` to `/usr/bin`. `/usr/games` is a link to it, for those that are started by their whole path.
 * All files of one install get the same time. Guile (GnuCash, LilyPond) and Emacs compare the
   times of a program and its compiled form, and compile it again at each start if they differ.
@@ -250,20 +261,24 @@ what was there twice was the same in both: icons, MIME types, translations.
 line. On Debian 13 (1 January 2027) 242 did, and building a program with Debian's compiler works
 since then. The others:
 
-* BleachBit and GParted start through `pkexec`, which Andesite does not have.
-* SuperTux looks for its files in the wrong place, and Yakuake crashes without Plasma.
-* Flameshot only has an icon in the tray, which the taskbar does not show.
-* GNOME Disks found no UDisks, EasyEffects found no PipeWire, and Frozen Bubble and Extreme Tux
-  Racer found no sound. Warzone 2100 stopped in its start script (`bwrap: execvp /sys`).
-* GNU Radio opened a window once, then crashed; the reason is not known.
-
-These are observations from the survey, not from a normally started system with its services,
-sound and graphics. None of these entries establishes that the program works on that system.
+* GParted needs the administrator. Andesite starts it since 2 January, after a password ([shell.md](shell.md#programs-that-need-the-administrator)).
+* BleachBit has a second menu entry for root, which came first, and SuperTux looks for its files in the
+  wrong place (`/usr/bin/share/games`). Both open since then, and so does GHC, which has its packages in `/var`.
+* Yakuake crashes, because it asks Plasma's service for global shortcuts, and nothing else could open its window.
+* Flameshot has only an icon in the tray. The taskbar shows those since then (`src/shell/shell/tray.c`), and its menu opens.
+  It takes no picture yet: it asks the desktop's portal for one, and Andesite's has only the settings.
+* GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
+  a graphics card or a system service that the test does not have. They were not tried elsewhere.
 
 Programs from their projects' own pages were tried too: of 11 `.deb` files and 5 AppImages, all but
-Cura opened (it needs OpenGL through X11, which the test does not have). Those made with Electron go
+Cura opened (it needs OpenGL through X11, which the test did not have then). Those made with Electron go
 through Xwayland when there is no 3D, as in most virtual machines, because many of them show no
 window on Wayland then (`andesite-electron`).
+
+### Check the seven uncertain cases
+
+The survey also saw GNU Radio crash after opening a window. In addition to that case, the collector
+covers GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble, Warzone 2100 and Cura.
 
 To repeat the seven uncertain cases on a normally started Desktop, use the ISO and signed package
 repository from **one test build that includes the foreign application changes in #524**. An older
@@ -271,12 +286,14 @@ ISO paired with newer packages is not a test of that system. Record the build's 
 the SHA-256 of its ISO and repository index from the build evidence:
 
 ```sh
-python3 -B tests/debian/boot.py "$ISO" "$REPO" f4-evidence --f4 --trial-pin "$PIN" \
+python3 -B tests/debian/boot.py "$ISO" "$REPO" f4-gnome-disks --f4 --f4-app gnome-disks --trial-pin "$PIN" \
     --iso-sha256 "$ISO_SHA256" --repo-index-sha256 "$INDEX_SHA256"
 ```
 
 Use `--f4-plan` in place of `--f4` to check the supplied inputs without starting a guest.
-Repeat `--f4-app NAME` to select cases (see `--help`); for Cura, supply a known free AppImage as
+Use one `--f4-app NAME` and a new output directory per invocation for independent results.
+Multiple cases in one guest share previously installed packages. The collector starts the named
+command directly, so check the Start launcher separately. For Cura, supply a known free AppImage as
 `--cura-appimage FILE --cura-sha256 DIGEST`. The test will not choose or download an AppImage
 from elsewhere. The guest requires the repository's signature; do not combine artifacts from
 different test builds or use an unsigned repository.
@@ -287,12 +304,25 @@ can write the guest's serial evidence channel. This is not a sandbox for untrust
 adversarial acceptance test: use only free programs from the checked Debian repository or the
 explicitly supplied Cura fixture, and never use a real installation or user home for this test.
 
-It records the host and virtual hardware, guest services and audio graph, the launcher's state and
-last words, and two pictures after each launch, in a new output directory. Earlier observations
-remain saved if a later screenshot, guest command or cleanup fails. The HDA sound device and PipeWire can be
-examined, but this QEMU configuration does not prove audible sound, gameplay, hardware-accelerated
-OpenGL, or functionality of a window's controls. A missing prerequisite is recorded as blocked,
-not as a working program. Review the pictures and log before changing the survey claims above.
+The collector records the host and virtual hardware, guest services and audio graph, the launcher's
+state and last words, and two pictures after each launch. Picture paths in `f4-observations.json`
+are relative to its directory. Each update replaces the previous report only after writing the new
+one. Even when collection finishes successfully, check the launcher status and last output for an
+early exit. This virtual machine uses unaccelerated virtio graphics and an emulated HDA device with
+a silent backend. It cannot establish audible playback, physical GPU acceleration or usable controls.
+
+### 3D and video
+
+These draw on the graphics card, as programs of Andesite do: OpenGL on Wayland and, through Xwayland, on X11, for
+64-bit and 32-bit programs; Vulkan; WebGL in Chromium; and Direct3D in Wine, which turns it into OpenGL.
+It was tried on a started image with QEMU's virtual card (2 January 2027: `glxinfo`, `glxgears`, `glmark2`, `vkmark`,
+DXVK 2.6.1 and a small Direct3D 9 program). That card has no Vulkan of its own, so Vulkan ran there on the processor.
+Without a card that can do 3D all of them run on the processor, except WebGL, which Chromium then leaves out.
+
+Programs with a window that decode video get Debian's drivers for that, `va-driver-all`, about 21 MB. Debian itself only
+recommends it. A tool like `ffmpeg` alone does not get it, because all that draws would come along, some 350 MB:
+`quarry install debian-va-driver-all`.
+Whether the card then decodes depends on the program: some have a setting for it.
 
 ## What it costs
 
@@ -303,12 +333,12 @@ They are not paired application startup measurements against native Debian:
 
 | | |
 |---|---|
-| Turning it on | 6 s from the click in Software, with the list of 68,922 packages and 2,045 programs |
+| The first list | 4 to 6 s when Software is first open: 23 MB to download, 56 MB on the disk, 68,922 packages and 2,045 programs |
 | GIMP, LibreOffice Writer and Calc, VLC, Inkscape, Meld, FeatherPad, Chromium, Firefox and xterm at once | 589 packages, 2.1 GiB on the disk, about a minute with the download |
 | GIMP alone, from Software | 183 MB to download, 776 MB on the disk, 18 s |
 | Wine, with its 32-bit half | 197 packages, 171 of them 32-bit, 1.9 GiB on the disk |
 | Starting a Debian program | Kernel execution with the glibc loader for a dynamically linked ELF; no paired app startup-time comparison with Debian is established here |
-| A system that never turns it on | no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
+| A system that never uses it | `quarry-debian` and `gpgv` on the disk, 0.8 MB, all else that it needs is there anyway; no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
 
 ## What is checked
 
@@ -339,8 +369,9 @@ programs, as everywhere, but not those of Wayland programs.
 
 ## What does not work
 
-* **Programs that change the system as root** through `pkexec`, such as GParted and BleachBit's second
-  entry: Andesite has no polkit.
+* **Programs that change the system as root** through `pkexec`: only those in the list of `andesited`, which has
+  GParted ([shell.md](shell.md#programs-that-need-the-administrator)). Menu entries that call `pkexec` themselves are
+  left out. BleachBit works for the user's own files.
 * **Services.** systemd units are left out. A package that is a server (`postgresql`, `docker.io`)
   installs its programs, and nothing starts them. Andesite's own packages have dinit services.
 * **Programs that need setuid** or file capabilities, unless Andesite has the tool itself.
@@ -364,7 +395,7 @@ programs, as everywhere, but not those of Wayland programs.
 | | |
 |---|---|
 | `src/quarry/repo.c`, `foreign.c` | the two keys, the calls of the helper, and what quarry refuses |
-| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `versions` (versions and dependencies), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage` |
+| `src/debian/` | the helper: `distributions`, `archive` (signatures, index), `versions` (versions and dependencies), `resolve`, `convert`, `worker`, `helper`, `command` (`quarry-debian`), `appimage`. Not joined to the rest yet: `rpm`, `archpkg`, `sonames`, `units` |
 | `packages/quarry-debian/` | its package: keys, configuration, trigger |
 | `src/shell/software/foreign.c`, `appimage.c` | the pages in Software |
 | `src/shell/shell/portal.c`, `session.c` | dark and light, accent colour and fonts; the variables that programs get |

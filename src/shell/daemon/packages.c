@@ -226,7 +226,8 @@ static void queue_next(void)
 	prop_set("Packages", "Busy", g_variant_new_boolean(j != NULL));
 	if (!j || strcmp(j->state, "waiting"))
 		return;
-	static const char *const env[] = { "PATH=/usr/bin", "HOME=/root", "LC_ALL=C.UTF-8", NULL };
+	/* quarry-debian gets its first list only when somebody asks for it */
+	const char *env[] = { "PATH=/usr/bin", "HOME=/root", "LC_ALL=C.UTF-8", j->automatic ? "QUARRY_AUTOMATIC=1" : NULL, NULL };
 	g_autoptr(GSubprocessLauncher) l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
 	g_autoptr(GError) error = NULL;
 	g_subprocess_launcher_set_environ(l, (char **)env);
@@ -731,18 +732,27 @@ static void return_job(Call *c, Job *j)
 	call_return(c, g_variant_new("(o)", j->path));
 }
 
-static Job *refresh_job(void)
+/* One that somebody asked for does more than the daily one (see queue_next), so it never becomes that, and
+ * comes after it when that runs already. */
+static Job *refresh_job(gboolean automatic)
 {
 	static const char *const none[] = { NULL };
 	for (GList *l = queue.head; l; l = l->next)
-		if (!strcmp(((Job *)l->data)->kind, "refresh"))
-			return l->data;
-	return job_new("refresh", "sync", none, none);
+		if (!strcmp(((Job *)l->data)->kind, "refresh")) {
+			Job *j = l->data;
+			if (!automatic && !strcmp(j->state, "waiting"))
+				j->automatic = FALSE;
+			if (automatic || !j->automatic)
+				return j;
+		}
+	Job *j = job_new("refresh", "sync", none, none);
+	j->automatic = automatic;
+	return j;
 }
 
 static void refresh(Call *c)
 {
-	return_job(c, refresh_job());
+	return_job(c, refresh_job(FALSE));
 }
 
 /* A package file belongs to the caller, who could swap it at any time. So take a private copy,
@@ -931,7 +941,7 @@ static gboolean due(void)
 static gboolean auto_check(gpointer unused)
 {
 	if (prop_bool("Packages", "AutoCheck") && !is_live() && due() && !strcmp(prop_string("Network", "State"), "online")) {
-		refresh_job()->automatic = TRUE;
+		refresh_job(TRUE);
 		auto_pending = TRUE;
 	}
 	return G_SOURCE_CONTINUE;

@@ -114,7 +114,9 @@ sudo make iso
 
 Install QEMU for x86, qemu-img and xorriso (on Debian or Ubuntu:
 `qemu-system-x86`, `qemu-utils` and `xorriso`). UEFI tests also need OVMF
-(`ovmf`).
+(`ovmf`). The test of the desktop on a card with 3D, `live_desktop_3d`, needs
+`xvfb`, `qemu-system-gui`, `qemu-system-modules-opengl` and `libgl1-mesa-dri`:
+QEMU gives the guest a virtual card, and the host's processor draws for it.
 
 For an installation test, give the guest a fresh disk. If the path passed to
 `-d` already exists, QEMU attaches that disk writable: installing again can

@@ -200,16 +200,18 @@ def generate():
     ghc, packages = Path("/usr/bin/ghc-pkg"), Path("/usr/lib/ghc/lib/package.conf.d")
     if os.access(ghc, os.X_OK) and any(packages.glob("*.conf")):
         (WORK / "ghc").is_dir() and not (WORK / "ghc").is_symlink() and shutil.rmtree(WORK / "ghc")
-        without_rights(["/usr/bin/sh", "-c", 'mkdir ghc && cp "$1"/*.conf ghc/ && ghc-pkg recache --package-db=ghc', "sh", str(packages)],
+        r = without_rights(["/usr/bin/sh", "-c", 'mkdir ghc && cp "$1"/*.conf ghc/ && ghc-pkg recache --package-db=ghc', "sh", str(packages)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for file, data in results("ghc"):
-            if file == "package.cache":
-                keep(packages / file, data)
+        made = dict(results("ghc")).get("package.cache") if r.returncode == 0 else None
+        if made:
+            keep(packages / "package.cache", made)
+        elif str(packages / "package.cache") in before:  # better than none
+            now.add(str(packages / "package.cache"))
     sys.path.insert(0, str(HERE))
     import tex
     made = WORK / "tex"
     made.is_dir() and not made.is_symlink() and shutil.rmtree(made)
-    now |= {str(p) for p in tex.generate(keep, before, lambda what, to: without_rights([sys.executable, "-I", str(HERE / "tex.py"), what, to]), results)}
+    now |= {str(p) for p in tex.generate(keep, before, lambda what, to: not without_rights([sys.executable, "-I", str(HERE / "tex.py"), what, to]).returncode, results)}
     made.is_dir() and not made.is_symlink() and shutil.rmtree(made)
     for old in before - now:
         path = Path(old)
@@ -244,9 +246,18 @@ def languages():
     return sorted(set(re.findall(r"^(?:LANG|LC_[A-Z]+)=[\"']?([a-z]{2,3}_[A-Z]{2}(?:@[a-z]+)?)\.(?:UTF-8|utf8)", text, re.M)))
 
 
+def used(root="/"):
+    """Andesite comes with this package. Somebody who does not use it should not have its list fetched
+    by the daily check, so the first one comes when Software opens, or with "quarry sync"."""
+    root = Path(root)
+    return (root / "var/cache/quarry-debian/catalogue.db").exists() or any((root / "var/lib/quarry/installed").glob("debian-*"))
+
+
 def main(action, *names):
     if os.geteuid() != 0:
         raise PermissionError("this is called by quarry")
+    if action == "sync" and "QUARRY_AUTOMATIC" in os.environ and not used():
+        return 0
     me = pwd.getpwnam(USER)
     for d in (STATE, WORK):
         d.mkdir(mode=0o755, parents=True, exist_ok=True)
