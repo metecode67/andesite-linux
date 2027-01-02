@@ -11,14 +11,21 @@ print(subprocess.run("grep wheel /etc/group; id test",shell=True,capture_output=
 d=subprocess.Popen([os.environ.get("DAEMON","/root/andesited"),"--session"],env=dict(PATH="/usr/bin",DBUS_SESSION_BUS_ADDRESS=B),stderr=open("/tmp/dlog","w"))
 u=dict(user=1000,group=1000,extra_groups=[])
 env=dict(PATH="/usr/bin",HOME="/home/test",XDG_RUNTIME_DIR=run,WLR_BACKENDS="headless",WLR_RENDERER="pixman",WLR_LIBINPUT_NO_DEVICES="1")
-lab=subprocess.Popen(["labwc"],env=env,stderr=open("/tmp/lab","w"),**u)
+env["WLR_XWAYLAND"]="/usr/bin/Xwayland"
+lab=subprocess.Popen(["labwc","-s","sh -c 'echo $DISPLAY > /run/user/1000/d'"],env=env,stderr=open("/tmp/lab","w"),**u)
 time.sleep(3)
-import socket
-s=socket.socket(socket.AF_UNIX); s.connect(run+"/wayland-0"); fd=os.dup(s.fileno()); s.close()
-e=dict(PATH="/usr/bin",HOME="/root",USER="root",WAYLAND_SOCKET=str(fd),GDK_BACKEND="wayland",LANG="C.UTF-8",DBUS_SESSION_BUS_ADDRESS="disabled:")
-a=subprocess.Popen(["/usr/libexec/gpartedbin"],env=e,pass_fds=[fd],cwd="/",stdout=open("/tmp/alone","w"),stderr=subprocess.STDOUT); os.close(fd)
-time.sleep(6); print("alone",a.poll()); print(open("/tmp/alone").read()[-2500:]); a.kill(); a.wait(); time.sleep(1)
-p=subprocess.run([os.environ.get("PKEXEC","/home/live/pkexec-t"),"/usr/sbin/gparted"],env=env|dict(WAYLAND_DISPLAY="wayland-0",DBUS_SYSTEM_BUS_ADDRESS=B),capture_output=True,text=True,**u)
+D=open(run+"/d").read().strip(); print("display",D)
+code="""
+import socket,struct,sys
+s=socket.socket(socket.AF_UNIX); s.connect('/tmp/.X11-unix/X'+sys.argv[1]); s.send(struct.pack('<BxHHHHxx',0x6c,11,0,0,0))
+r=s.recv(8); print('setup',r); n=struct.unpack('<H',r[6:8])[0]*4; b=b''
+while len(b)<n: b+=s.recv(n-len(b))
+if r[0]!=1: print(b)
+a=b'localuser\\0root'; pad=(4-len(a)%4)%4
+s.send(struct.pack('<BBHBxH',109,0,2+(len(a)+pad)//4,5,len(a))+a+bytes(pad)+struct.pack('<BxH',43,1)); print('reply',s.recv(32))
+"""
+print(subprocess.run(["python3","-c",code,D.strip(":")],capture_output=True,text=True,**u))
+p=subprocess.run([os.environ.get("PKEXEC","/home/live/pkexec-t"),"/usr/sbin/gparted"],env=env|dict(DISPLAY=D,WAYLAND_DISPLAY="wayland-0",DBUS_SYSTEM_BUS_ADDRESS=B),capture_output=True,text=True,**u)
 print("pkexec",p.returncode,p.stderr[-500:])
 for i in range(6):
     time.sleep(1); print(i, subprocess.run("pgrep -a gpartedbin",shell=True,capture_output=True,text=True).stdout.strip())

@@ -80,7 +80,7 @@ def main(iso, repo, out):
         say(vm.run("doas quarry --yes install quarry-debian 2>&1 | tail -2; doas quarry sync 2>&1 | tail -2; doas quarry --yes install debian-gparted debian-bleachbit 2>&1 | tail -3", 400, check=False))
         say(vm.run("ls -la /usr/bin/pkexec /usr/libexec/gpartedbin /usr/bin/gparted; grep origin /var/lib/quarry/installed/debian-gparted/info", check=False))
         show("g1-live", "gparted", 10, close=False)
-        say("live: " + vm.run("cat /tmp/log; pgrep -a gpartedbin; tail -n 40 /run/andesite/gparted.log | grep -v ontconfig; doas dinitctl catlog andesited | tail -n 5; doas dmesg | tail -n 4", check=False))
+        say("live: " + vm.run("cat /tmp/log; env | grep -i display; ls /usr/bin/Xwayland; pgrep -a Xwayland; pgrep -a gpartedbin; tail -n 40 /run/andesite/gparted.log | grep -v ontconfig; doas dinitctl catlog andesited | tail -n 5; doas dmesg | tail -n 4", check=False))
         say("other: " + vm.run("pkexec bash; echo $?; pkexec --user nobody gparted; echo $?", check=False))
         time.sleep(1)
         vm.screenshot("g2-refused")
