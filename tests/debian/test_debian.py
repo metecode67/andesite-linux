@@ -144,6 +144,12 @@ class Conversion(Base):
         _, _, content = self.make(files)
         self.assertEqual({p[12:]: c for p, c in content.items() if p.startswith("usr/include/")}, {
             "x86_64-linux-gnu/features.h": b"glibc", "other.h": b"o", "x86_64-linux-gnu/both.h": b"own"})
+        # An update of the package finds its own file there, and another package's file stays
+        for owner, want in (("debian-x", True), ("debian-other", False)):
+            self.system.foreign = {"usr/include/x86_64-linux-gnu/features.h": owner}
+            _, _, content = self.make({"usr/include/features.h": b"glibc 2"})
+            self.assertEqual("usr/include/x86_64-linux-gnu/features.h" in content, want)
+        self.system.foreign = {}
         _, _, content = self.make({"usr/include/features.h": b"glibc"}, dict(name="i386-y"))
         self.assertIn("usr/include/i386-linux-gnu/features.h", content)
 
