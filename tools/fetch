@@ -10,6 +10,7 @@ import andesite  # noqa: E402
 
 
 SOURCE_WORKERS = 4
+UNREADABLE = andesite.CONTENT + "unreadable"
 
 
 def fetch_recipe(recipe, verify=True):
@@ -27,13 +28,23 @@ def fetch_recipe(recipe, verify=True):
             got = andesite.source_hash(
                 dest, want.startswith(andesite.CONTENT) if verify else andesite.generated(url)
             ) if dest.exists() else None
-            if got is not None and verify and got != want:
+            if got == UNREADABLE:
+                bad = dest.with_name(dest.name + ".mismatch")
+                dest.rename(bad)
+                andesite.warn(f"{fn} in build/sources is not a readable archive; moved to {bad.name}, fetching again")
+                got = None
+            elif got is not None and verify and got != want:
                 bad = dest.with_name(dest.name + ".mismatch")
                 dest.rename(bad)
                 andesite.warn(f"{fn} in build/sources has the wrong sha256; moved to {bad.name}, fetching again")
                 got = None
             if got is None:
                 got = andesite.download(url, dest, want if verify else None)
+                if got == UNREADABLE:
+                    bad = dest.with_name(dest.name + ".mismatch")
+                    dest.rename(bad)
+                    andesite.warn(f"{fn}: unreadable archive kept as {bad.name}")
+                    raise andesite.Error(f"{fn}: downloaded archive is not a readable tar archive")
         return dest, got
 
     jobs = []
