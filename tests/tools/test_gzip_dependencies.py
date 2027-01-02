@@ -4,7 +4,7 @@ import sys
 import unittest
 
 TOP = Path(__file__).resolve().parents[2]
-REQUIRED = ("bash", "coreutils", "diffutils", "grep", "sed")
+REQUIRED = ("bash", "coreutils", "diffutils", "grep", "sed", "less")
 
 sys.path.insert(0, str(TOP / "tools" / "lib"))
 import andesite  # noqa: E402

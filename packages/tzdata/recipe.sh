@@ -1,6 +1,6 @@
 name=tzdata
 version=2026f
-release=5
+release=6
 summary="Time zone data"
 url="https://www.iana.org/time-zones"
 # LicenseRef-TZ-Public-Domain is the declaration in the installed upstream LICENSE.
@@ -11,7 +11,7 @@ sources=(
 )
 sha256=("5a18da01393679ef2559214dc687563f7f3d05691f6f58b7fbc0166f3e796cd6"
 	"01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d")
-depends=(musl)
+depends=(musl bash coreutils gawk)
 
 # Both archives unpack without a top-level directory.
 build() {

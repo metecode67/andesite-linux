@@ -4,6 +4,7 @@
 # LIST has one package of Debian's on each line, or "package: command" for one without a menu entry.
 # On the output: OK, NO WINDOW or ENDED, the package, the seconds until the window, its title.
 set -eu
+[ "$(realpath "$1")" != / ] || { echo "ROOT is a system that may break, not this one" >&2; exit 2; }
 root=$(realpath "$1") list=$(realpath "$2") here=$(realpath "$(dirname "$0")")
 # shellcheck source=tests/debian/inside.sh
 . "$here/inside.sh"
@@ -12,7 +13,7 @@ root=$(realpath "$1") list=$(realpath "$2") here=$(realpath "$(dirname "$0")")
 cat > "$root/home/test/one" <<'X'
 #!/usr/bin/python3
 # A worker: a compositor of its own, and one program after the other
-import configparser, os, re, shlex, signal, subprocess, sys, time
+import atexit, configparser, os, re, shlex, signal, subprocess, sys, time
 n = int(sys.argv[1])
 home, run = f"/home/test/w{n}", f"/run/user/1000/w{n}"
 for d in (home, run, "/home/test/shots"):
@@ -21,15 +22,20 @@ env = dict(PATH="/usr/bin", HOME=home, XDG_RUNTIME_DIR=run, LANG="C.UTF-8", USER
            WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1", LIBGL_ALWAYS_SOFTWARE="1", WLR_XWAYLAND="/usr/bin/Xwayland", QT_QPA_PLATFORM="wayland;xcb",
            QT_QPA_PLATFORMTHEME="gtk3", GDK_BACKEND="wayland,x11", SDL_VIDEODRIVER="wayland,x11", ELECTRON_OZONE_PLATFORM_HINT="auto", NO_AT_BRIDGE="1",
            DBUS_SESSION_BUS_ADDRESS=f"unix:path={run}/bus", TERM="dumb", SHELL="/bin/bash")
-subprocess.run(["dbus-daemon", "--session", f"--address=unix:path={run}/bus", "--fork"], env=env, check=True)
+bus = subprocess.Popen(["dbus-daemon", "--session", f"--address=unix:path={run}/bus", "--nofork"], env=env)
+atexit.register(bus.terminate)
 
 
 def compositor():
-    for f in ("wayland-0", "wayland-0.lock"):
+    for f in ("wayland-0", "wayland-0.lock", "display"):
         if os.path.exists(f"{run}/{f}"):
             os.unlink(f"{run}/{f}")
     p = subprocess.Popen(["labwc", "-s", f"sh -c 'echo $DISPLAY > {run}/display'"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    while not (os.path.exists(f"{run}/wayland-0") and os.path.exists(f"{run}/display")):
+    end = time.time() + 30
+    while not (os.path.exists(f"{run}/bus") and os.path.exists(f"{run}/wayland-0") and os.path.exists(f"{run}/display") and os.path.getsize(f"{run}/display")):
+        if p.poll() is not None or time.time() > end:
+            p.kill()
+            sys.exit(f"worker {n}: the compositor does not start ({p.poll()})")
         time.sleep(.05)
     env.update(WAYLAND_DISPLAY="wayland-0", DISPLAY=open(f"{run}/display").read().strip())
     return p
@@ -113,4 +119,4 @@ inside root "quarry --yes install debian-wlrctl $packages > /tmp/install.log 2>&
 rm -rf "$root"/home/test/{shots,w[0-9]*}
 split -n "r/${WORKERS:-4}" -a 1 --numeric-suffixes=0 "$root/home/test/list" "$root/home/test/list"
 chown -R 1000:1000 "$root/home/test"
-inside test "for i in $(seq -s ' ' 0 $((${WORKERS:-4} - 1))); do python3 ./one \$i & done; wait"
+inside test "for i in $(seq -s ' ' 0 $((${WORKERS:-4} - 1))); do python3 ./one \$i & all=\"\$all \$!\"; done; bad=0; for p in \$all; do wait \$p || bad=1; done; exit \$bad"

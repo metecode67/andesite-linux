@@ -319,9 +319,29 @@ def newer(info):
     kind, *f = info["update"].split("|")
     if kind != "gh-releases-zsync" or len(f) != 4 or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in f[:3]):
         raise ValueError("This AppImage does not say where its updates are. Download a newer one and open it.")
-    release = "latest" if f[2] in ("latest", "latest-all", "latest-pre") else "tags/" + f[2]
-    with urlopen(Request(f"https://api.github.com/repos/{f[0]}/{f[1]}/releases/{release}", headers={"Accept": "application/vnd.github+json"}), timeout=30) as r:
-        assets = json.loads(r.read(8 << 20))["assets"]
+    channel = f[2]
+    listed = channel in ("latest-all", "latest-pre")
+    suffix = "?per_page=100" if listed else "/latest" if channel == "latest" else "/tags/" + channel
+    with urlopen(Request(f"https://api.github.com/repos/{f[0]}/{f[1]}/releases{suffix}", headers={"Accept": "application/vnd.github+json"}), timeout=30) as r:
+        raw = r.read((8 << 20) + 1)
+    if len(raw) > 8 << 20:
+        raise ValueError("The update response is too large.")
+    release = json.loads(raw)
+    if listed:
+        # Follow AppImage's explicit prerelease-aware channels, in the list
+        # order returned by GitHub, with one bounded page. Never substitute
+        # stable for a prerelease or an older release for a missing asset.
+        if not isinstance(release, list) or len(release) > 100 or any(
+                not isinstance(item, dict) or type(item.get("draft")) is not bool or
+                type(item.get("prerelease")) is not bool for item in release):
+            raise ValueError("The place for updates returned unexpected release information.")
+        release = next((item for item in release if not item["draft"] and
+                        (channel == "latest-all" or item["prerelease"])), None)
+        if release is None:
+            raise ValueError("The place for updates has no matching release on its first page.")
+        if not isinstance(release.get("assets"), list):
+            raise ValueError("The place for updates returned unexpected release information.")
+    assets = release["assets"]
     for a in assets:
         digest = (a.get("digest") or "").removeprefix("sha256:")
         if fnmatch.fnmatchcase(a["name"], f[3].removesuffix(".zsync")) and re.fullmatch(r"[0-9a-f]{64}", digest):

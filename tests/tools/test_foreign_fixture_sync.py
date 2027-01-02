@@ -46,6 +46,11 @@ class RedrawingBus:
         self.state, self.page = state, "explore"
         self.harbor_pending = self.harbor_seen = False
 
+    programs_from_files = {"Sail": "runtime", "Oars": "runtime32"}  # and the libraries that each needs
+
+    def runtime(self):
+        return self.state / self.programs_from_files[self.page]
+
     def programs(self):
         return [("fixture", 999999)]
 
@@ -65,15 +70,15 @@ class RedrawingBus:
                 nodes = [Node("From Debian 13"), Node("Other Packages It Needs"), Node("Install", "button")]
         elif self.page == "broken":
             nodes = [Node("This program cannot be installed"), Node("broken needs systemd")]
-        elif self.page == "sail":
-            nodes = [Node("Sail"), Node("Only open programs you trust"), Node("Add to Start", "button")]
-            if not (self.state / "runtime").exists():
+        elif self.page in self.programs_from_files:
+            nodes = [Node(self.page), Node("Only open programs you trust"), Node("Add to Start", "button")]
+            if not self.runtime().exists():
                 nodes.append(Node("It needs libraries that are not here yet"))
         elif self.page == "added":
-            nodes = [Node("Sail"), Node("Remove", "button")]
+            nodes = [Node(self.added), Node("Remove", "button")]
         else:
             assert self.page == "installed"
-            nodes = [Node("Sail")]
+            nodes = [Node("Apps"), *map(Node, self.programs_from_files)]
         return NS(walk=lambda: nodes)
 
     def press(self, node):
@@ -81,18 +86,18 @@ class RedrawingBus:
             self.harbor_pending = True
             return
         assert node.name == "Add to Start"
-        if self.harbor_pending and (self.state / "runtime").exists():
+        if self.harbor_pending and self.runtime().exists():
             # A late store event redraws the page after the old driver
             # touched the runtime marker, invalidating its button reference.
             self.harbor_pending = False
             return
         assert not self.harbor_pending
-        assert not (self.state / "runtime").exists()
+        assert not self.runtime().exists()
         # Model accepted mock runtime completion, then successful Add.
-        (self.state / "runtime").touch()
-        (self.state / "added").touch()
-        (self.state / "adds").write_text("x\n")
-        self.page = "added"
+        self.runtime().touch()
+        with (self.state / "adds").open("a") as f:
+            f.write(self.page.lower() + "\n")
+        self.added, self.page = self.page, "added"
 
     def software(self, argv):
         assert argv[0] == "andesite-software"
@@ -100,7 +105,8 @@ class RedrawingBus:
             ("--search", "harbor"): "search",
             ("--details", "debian-harbor"): "harbor",
             ("--details", "debian-broken"): "broken",
-            (str(self.state / "Sail.AppImage"),): "sail",
+            (str(self.state / "Sail.AppImage"),): "Sail",
+            (str(self.state / "Oars.AppImage"),): "Oars",
             ("--installed",): "installed",
         }
         self.page = pages[tuple(argv[1:])]
@@ -148,6 +154,12 @@ class ForeignFixtureSync(unittest.TestCase):
                 self.assertFalse(marker.exists())
                 install("debian-runtime")
                 self.assertTrue(marker.exists())
+                wide = marker.with_name("runtime32")  # 32-bit programs need others
+                marker.unlink()
+                install("debian-runtime32", success=False)
+                self.assertFalse(wide.exists())
+                install("debian-runtime32")
+                self.assertTrue(wide.exists() and not marker.exists())
 
     def test_driver_does_not_get_ahead_of_mock_runtime_completion(self):
         with tempfile.TemporaryDirectory() as temp:

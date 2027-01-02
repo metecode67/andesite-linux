@@ -42,6 +42,8 @@ void browser_tab_show_find(BrowserTab *self);
 void browser_tab_set_blocking(BrowserTab *self, gboolean on);
 void browser_tab_refresh_filter(BrowserTab *self);            /* after the shared filter finishes compiling */
 gboolean browser_tab_blocking(BrowserTab *self);
+/* Hand a non-web URI (mailto:, magnet:, ...) to its application without blocking the caller. */
+void browser_tab_open_external(BrowserTab *self, const char *uri);
 
 /* --- window.c ------------------------------------------------------------- */
 #define BROWSER_TYPE_WINDOW (browser_window_get_type())

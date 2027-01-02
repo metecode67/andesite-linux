@@ -26,17 +26,22 @@ class Repository(unittest.TestCase):
         self.repo = self.build / "repo"
         self.repo.mkdir()
 
-    def pkg(self, name, version="1-1", conflicts=(), provides=(), kind="f"):
+    def pkg(self, name, version="1-1", conflicts=(), provides=(), kind="f",
+            depend=(), soname=(), needs=(), path=SHARED, extra_manifest=""):
         data = b"example\n" if kind == "f" else b""
         info = (f"name = {name}\nversion = {version}\narch = x86_64\n"
                 f"summary = test {name}\nsize = {len(data)}\n"
                 + "".join(f"conflict = {c}\n" for c in conflicts)
-                + "".join(f"provide = {p}\n" for p in provides))
+                + "".join(f"provide = {p}\n" for p in provides)
+                + "".join(f"depend = {d}\n" for d in depend)
+                + "".join(f"soname = {s}\n" for s in soname)
+                + "".join(f"needs = {n}\n" for n in needs))
         manifest = "d\t0755\t0\t-\tusr\nd\t0755\t0\t-\tusr/bin\n"
         if kind == "f":
-            manifest += f"f\t0644\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\t{SHARED}\n"
+            manifest += f"f\t0644\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\t{path}\n"
         else:
-            manifest += f"d\t0755\t0\t-\t{SHARED}\n"
+            manifest += f"d\t0755\t0\t-\t{path}\n"
+        manifest += extra_manifest
         raw = io.BytesIO()
         with tarfile.open(fileobj=raw, mode="w") as tar:
             for path, contents in ((".PKGINFO", info.encode()), (".FILES", manifest.encode()),
@@ -57,11 +62,11 @@ class Repository(unittest.TestCase):
                               env=dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_UNSIGNED="1"),
                               text=True, capture_output=True, timeout=timeout)
 
-    def check_repo(self, ok):
+    def check_repo(self, ok, message=None):
         run = self.run_mkrepo()
         self.assertEqual(run.returncode, 0 if ok else 1, run.stdout + run.stderr)
         if not ok:
-            self.assertIn(f"/{SHARED}", run.stdout)
+            self.assertIn(message or f"/{SHARED}", run.stdout)
         return run.stdout
 
     def test_reject_nonregular_archive_without_changing_index(self):
@@ -233,6 +238,57 @@ with patch.object(Path, "stat", swapping_stat):
         self.pkg("a", conflicts=("implementation>=2",))
         self.pkg("b", provides=("implementation",))
         self.check_repo(False)
+
+    def test_malformed_manifest_is_reported_without_traceback(self):
+        for line in ("extra\n", "x\t0644\t0\t-\tusr/bin/other\n",
+                     "f\t0644\t0\tusr/bin/other\n", "f\t0644\t0\t-\tusr/bin/other\textra\n"):
+            with self.subTest(line=line):
+                self.pkg("a", extra_manifest=line)
+                run = self.run_mkrepo()
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn("a: malformed file list", run.stderr)
+                self.assertNotIn("Traceback", run.stderr)
+
+    def test_unsafe_manifest_paths_are_rejected_before_conflicts(self):
+        for path in ("/" + SHARED, "usr/../bin/shared", "usr//bin/shared", "usr/bin/shared/", ""):
+            with self.subTest(path=path):
+                self.pkg("a", path=path)
+                self.pkg("b")
+                run = self.run_mkrepo()
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn("a: unsafe path", run.stderr)
+                self.assertNotIn("Traceback", run.stderr)
+
+    def test_absent_dependency_fails(self):
+        self.pkg("a", kind="d", depend=("absent",))
+        self.check_repo(False, "a: dependency absent is not in the repository")
+
+    def test_too_old_dependency_fails(self):
+        self.pkg("a", kind="d", depend=("b>=2",))
+        self.pkg("b", version="1-1", kind="d")
+        self.check_repo(False, "a: dependency b>=2 is not in the repository")
+
+    def test_dependency_satisfied_by_package_passes(self):
+        self.pkg("a", kind="d", depend=("b>=2",))
+        self.pkg("b", version="2-1", kind="d")
+        out = self.check_repo(True)
+        self.assertNotIn("not in the repository", out)
+
+    def test_dependency_satisfied_by_versioned_provider_passes(self):
+        self.pkg("a", kind="d", depend=("backend>=2",))
+        self.pkg("b", kind="d", provides=("backend=2",))
+        out = self.check_repo(True)
+        self.assertNotIn("not in the repository", out)
+
+    def test_missing_soname_fails(self):
+        self.pkg("a", kind="d", needs=("libmissing.so.1",))
+        self.check_repo(False, "a: needs libmissing.so.1, which no package provides")
+
+    def test_needed_soname_from_another_package_passes(self):
+        self.pkg("a", kind="d", depend=("b",), needs=("libprovided.so.1",))
+        self.pkg("b", kind="d", soname=("libprovided.so.1",))
+        out = self.check_repo(True)
+        self.assertNotIn("which no package provides", out)
 
 
 if __name__ == "__main__":

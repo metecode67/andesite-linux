@@ -42,6 +42,50 @@ def without_rights(argv, **kw):
                           start_new_session=True, **kw)
 
 
+def results(top, limit=1 << 30):
+    """(path, content) of each file in WORK/TOP. A program without rights has made them and may have put a
+    link there, or another's file, to have us read a secret: no link is followed, and only its own count."""
+    uid, left, flags = pwd.getpwnam(USER).pw_uid, limit, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+    def below(d, path, depth):
+        nonlocal left
+        for name in sorted(os.listdir(d)):
+            if not re.fullmatch(r"[A-Za-z0-9@+_-][A-Za-z0-9@+_.-]*", name):  # the list of what was written has a path on each line
+                continue
+            try:
+                f = os.open(name, flags, dir_fd=d)
+            except OSError:  # a link
+                continue
+            try:
+                st = os.fstat(f)
+                if stat.S_ISDIR(st.st_mode) and depth:
+                    yield from below(f, f"{path}{name}/", depth - 1)
+                elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == uid:
+                    with open(f, "rb", closefd=False) as file:
+                        data = file.read(left + 1)
+                    left -= len(data)
+                    if left < 0:
+                        raise OSError(f"{top} is larger than it should be")
+                    yield path + name, data
+            finally:
+                os.close(f)
+
+    d = os.open(WORK, flags | os.O_DIRECTORY)
+    try:
+        for part in top.split("/"):
+            up = d
+            try:
+                d = os.open(part, flags | os.O_DIRECTORY, dir_fd=up)
+            except OSError:  # nothing was made, or a link
+                return
+            finally:
+                if d != up:
+                    os.close(up)
+        yield from below(d, "", 12)
+    finally:
+        os.close(d)
+
+
 def publish():
     """Takes the worker's results. Nothing of that user runs any more, and only plain files count."""
     out, repo = WORK / "out", STATE / "repo"
@@ -119,13 +163,15 @@ def generate():
         if not (target / "LC_CTYPE").exists():
             without_rights(["/usr/bin/mkdir", "-p", "locale"])
             without_rights(["/usr/bin/localedef", "--no-archive", "-i", name, "-f", "UTF-8", f"{WORK}/locale/{name}.utf8"], stderr=subprocess.DEVNULL)
-            for f in sorted((WORK / "locale" / f"{name}.utf8").rglob("*")):
-                if f.is_file() and not f.is_symlink():
-                    keep(target / f.relative_to(WORK / "locale" / f"{name}.utf8"), f.read_bytes())
+            for file, data in results(f"locale/{name}.utf8"):
+                keep(target / file, data)
         now |= {str(f) for f in target.rglob("*") if f.is_file()}
     sys.path.insert(0, str(HERE))
     import tex
-    now |= {str(p) for p in tex.generate(keep, before, WORK, without_rights)}
+    made = WORK / "tex"
+    made.is_dir() and not made.is_symlink() and shutil.rmtree(made)
+    now |= {str(p) for p in tex.generate(keep, before, lambda what, to: without_rights([sys.executable, "-I", str(HERE / "tex.py"), what, to]), results)}
+    made.is_dir() and not made.is_symlink() and shutil.rmtree(made)
     for old in before - now:
         path = Path(old)
         path.unlink(missing_ok=True)

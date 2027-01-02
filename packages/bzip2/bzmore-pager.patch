@@ -1,0 +1,57 @@
+Subject: Use the packaged less as a fallback when more is not installed
+
+Keep the actual more and normal bzless routes unchanged. Less documents
+LESS_IS_MORE as approximate POSIX more compatibility. Avoid acquiring a
+large runtime dependency solely for an optional pager.
+
+--- a/bzmore
++++ b/bzmore
+@@ -12,0 +13,25 @@
++
++# Use the real more whenever it is installed.  Less is already needed by
++# bzless; its compatibility mode makes it a usable fallback if more is absent.
++compat_more=
++if ! command -v "$more" >/dev/null 2>&1; then
++    if test "$more" = more && command -v less >/dev/null 2>&1; then
++        more=less
++        compat_more=1
++    else
++        if test "$more" = more; then
++            echo "$prog: neither more nor less is available" >&2
++        else
++            echo "$prog: less is not available" >&2
++        fi
++        exit 1
++    fi
++fi
++
++page() {
++    if test -n "$compat_more"; then
++        LESS_IS_MORE=1 "$more"
++    else
++        "$more"
++    fi
++}
+@@ -37 +62 @@
+-	bzip2 -cdfq | eval $more
++	bzip2 -cdfq | page
+@@ -55 +80 @@
+-		bzip2 -cdfq "$FILE" | eval $more
++		bzip2 -cdfq "$FILE" | page
+--- a/bzmore.1
++++ b/bzmore.1
+@@ -18,6 +18,14 @@
+ .I bzmore
+ and
+ .I more.
++When
++.I more
++is not installed,
++.I bzmore
++uses
++.I less
++with its more compatibility mode instead.
++Some commands may behave differently in that mode.
+ .SH DESCRIPTION
+ .I  Bzmore
+ is a filter which allows examination of compressed or plain text files

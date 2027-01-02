@@ -87,6 +87,24 @@ class Beside(unittest.TestCase):
         chosen, _, _ = resolve.resolve(c, ["doublecmd-common"])
         self.assertEqual(set(chosen), {"doublecmd-common", "doublecmd-gtk"})
 
+    def test_amd64_request_uses_the_explicit_i386_backend(self):
+        c = self.commander()
+        c.add("i386-doublecmd-qt", depends="doublecmd-common (= 1.1.22-1)")
+        c.add("commander-client", depends="doublecmd-qt:i386")
+        chosen, needs, _ = resolve.resolve(c, ["doublecmd-common", "commander-client"])
+        self.assertEqual(set(chosen), {"commander-client", "doublecmd-common", "i386-doublecmd-qt"})
+        self.assertEqual(needs["commander-client"], ["i386-doublecmd-qt"])
+        self.assertEqual(needs["doublecmd-common"], ["i386-doublecmd-qt"])
+
+    def test_i386_request_uses_the_explicit_amd64_ide(self):
+        c = self.lazarus()
+        c.records.update(self.lazarus(prefix="i386-").records)
+        c.add("i386-ide-client", depends="lazarus-ide-qt5-4.0:amd64")
+        chosen, needs, _ = resolve.resolve(c, ["i386-ide-client"])
+        self.assertEqual(set(chosen), {"i386-ide-client", "lazarus-ide-4.0", "lazarus-ide-qt5-4.0"})
+        self.assertEqual(needs["i386-ide-client"], ["lazarus-ide-qt5-4.0"])
+        self.assertEqual(needs["lazarus-ide-4.0"], ["lazarus-ide-qt5-4.0"])
+
     def test_lazarus_versioned_menu(self):
         # The common package has the desktop entry and startlazarus. The
         # backend package owns the actual IDE and its alternatives link.

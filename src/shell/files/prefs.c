@@ -3,6 +3,8 @@
 
 static GKeyFile *file;
 static char *path;
+typedef struct { int value; gboolean present; } Pref;
+static GHashTable *values;   /* parsed keys, including known-missing ones */
 static gboolean dirty;
 static guint save_id;
 
@@ -88,11 +90,19 @@ static void flush(void)
   }
 }
 
+static void cache_value(const char *key, int value, gboolean present)
+{
+  Pref *p = g_new(Pref, 1);
+  *p = (Pref){ .value = value, .present = present };
+  g_hash_table_replace(values, g_strdup(key), p);
+}
+
 static void load(void)
 {
   if (file)
     return;
   file = g_key_file_new();
+  values = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
   path = g_build_filename(g_get_user_config_dir(), "andesite", "files.ini", NULL);
   g_key_file_load_from_file(file, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
   atexit(flush);
@@ -100,18 +110,36 @@ static void load(void)
 
 int prefs_int(const char *key, int fallback)
 {
-  g_autoptr(GError) e = NULL;
   load();
+  Pref *cached = g_hash_table_lookup(values, key);
+  if (cached)
+    return cached->present ? cached->value : fallback;
+  g_autoptr(GError) e = NULL;
   int v = g_key_file_get_integer(file, "Files", key, &e);
-  return e ? fallback : v;
+  if (e) {
+    cache_value(key, 0, FALSE);
+    return fallback;
+  }
+  cache_value(key, v, TRUE);
+  return v;
 }
 
 void prefs_set_int(const char *key, int value)
 {
-  g_autoptr(GError) e = NULL;
   load();
-  int old = g_key_file_get_integer(file, "Files", key, &e);
-  if (!e && old == value) {
+  Pref *cached = g_hash_table_lookup(values, key);
+  int old = 0;
+  gboolean present = FALSE;
+  if (cached) {
+    old = cached->value;
+    present = cached->present;
+  } else {
+    g_autoptr(GError) e = NULL;
+    old = g_key_file_get_integer(file, "Files", key, &e);
+    present = !e;
+    cache_value(key, old, present);
+  }
+  if (present && old == value) {
     g_mutex_lock(&writer_lock);
     gboolean retry = failed && !writing;
     g_mutex_unlock(&writer_lock);
@@ -119,6 +147,7 @@ void prefs_set_int(const char *key, int value)
       return;
   } else {
     g_key_file_set_integer(file, "Files", key, value);
+    cache_value(key, value, TRUE);
   }
   dirty = TRUE;
   if (save_id)

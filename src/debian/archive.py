@@ -18,7 +18,7 @@ import tempfile
 import time
 from urllib.request import Request, urlopen
 
-from versions import NAME, accepts, compare, dependencies
+from versions import I386, NAME, ONLY64, accepts, compare, dependencies
 
 MAX_FILE = 4 << 30
 FORMAT = "3"  # of the catalogue; another number makes it anew
@@ -123,7 +123,6 @@ def records(file):
 
 
 FIELDS = ("Package", "Version", "Description", "Section", "Source", "Homepage", "Depends", "Pre-Depends", "Replaces", "Installed-Size")
-I386 = "i386-"  # the 32-bit package of a name; only those that exist for no other kind of computer are listed so
 
 
 def applications(file):
@@ -233,6 +232,7 @@ class Catalogue:
                 f"{base}/{r['Filename']}", int(r["Size"]), r["SHA256"], origin, part, r["Architecture"] == "all" or r.get("Multi-Arch") == "foreign"))
             for group in dependencies(r.get("Provides")):
                 for name, _, version in group:
+                    name = name.removesuffix(ONLY64)
                     self.db.execute("INSERT INTO provides VALUES (?,?,?,?,?)", (prefix + name, version, prefix + r["Package"], r["Version"], part))
 
     def add_apps(self, file, icons, part):
@@ -253,18 +253,24 @@ class Catalogue:
                 best = row
         return best
 
-    def provider(self, name, op, wanted):
+    def providers(self, name, op, wanted):
         for row in self.db.execute("SELECT * FROM provides WHERE name = ? ORDER BY package", (name,)):
             if op and not (row["version"] and accepts(row["version"], op, wanted)):
                 continue
             rec = self.get(row["package"])
             if rec and rec["version"] == row["pversion"]:
-                return rec
-        return None
+                yield rec
 
-    def search(self, words, limit=60):
+    def provider(self, name, op, wanted):
+        return next(self.providers(name, op, wanted), None)
+
+    def search(self, words, limit=60, exclude=()):
         where = " AND ".join(["(instr(name, ?) OR instr(lower(summary), ?))"] * len(words))
         args = [w.lower() for w in words for _ in "ab"]
+        excluded = tuple(exclude)
+        if excluded:
+            where += " AND name NOT IN (" + ", ".join("?" for _ in excluded) + ")"
+            args.extend(excluded)
         rows = self.db.execute(f"SELECT DISTINCT name FROM packages WHERE {where} ORDER BY instr(name, ?) = 0, length(name), name LIMIT ?",
                                (*args, words[0].lower(), limit)).fetchall()
         return [self.get(r[0]) for r in rows]

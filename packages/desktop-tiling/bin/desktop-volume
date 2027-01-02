@@ -24,5 +24,23 @@ fi
 case $now in
 *MUTED*) exec notify-send -a desktop-level -r 9101 "$name muted" ;;
 esac
-percent=$(printf '%s\n' "$now" | awk '{printf "%d", $2 * 100 + 0.5}')
+# wpctl reports two decimal places in the C numeric locale. For the
+# ordinary single-digit values, no floating-point parser is needed.
+# Keep the old awk handling for other formats or numeric locales.
+percent=
+case ${LC_ALL:-${LC_NUMERIC:-${LANG:-C}}} in
+C|C.UTF-8|C.utf8|POSIX)
+	case $now in
+	"Volume: "[0123456789].[0123456789][0123456789])
+		volume=${now#Volume: }
+		whole=${volume%.*}
+		fraction=${volume#*.}
+		# The fractional part is decimal, not a shell octal literal.
+		fraction=${fraction#0}
+		percent=$((whole * 100 + fraction))
+		;;
+	esac
+	;;
+esac
+[ -n "$percent" ] || percent=$(printf '%s\n' "$now" | awk '{printf "%d", $2 * 100 + 0.5}')
 exec notify-send -a desktop-level -r 9101 -h "int:value:$percent" "$name $percent%"

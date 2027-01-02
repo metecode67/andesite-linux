@@ -86,9 +86,15 @@ def driver(program):
              if n.role == "button" and ("Choose a picture" in n.description or n.name == "Choose a picture")), None), pid=pid)
         bus.press(button)
         wait("the file dialog", lambda: shown(pid, "Pick a File", "dialog"), pid=pid)
-        subprocess.run(["wtype", "-M", "ctrl", "-k", "l", "-m", "ctrl"], check=True)
-        entry = wait("the location entry", lambda: next(
-            (n for n in nodes(pid) if n.role == "text box" and n.has(atspi.SHOWING, atspi.FOCUSED)), None), pid=pid)
+
+        def location():
+            entry = next((n for n in nodes(pid) if n.role == "text box" and n.has(atspi.SHOWING, atspi.FOCUSED)), None)
+            if not entry:  # the dialog is there a little before the compositor gives it the keyboard
+                subprocess.run(["wtype", "-M", "ctrl", "-k", "l", "-m", "ctrl"], check=True)
+                time.sleep(0.5)
+            return entry
+
+        entry = wait("the location entry", location, pid=pid)
         bus.type(entry, str(path))
         time.sleep(0.2)
         open_button = wait("Open", lambda: next(

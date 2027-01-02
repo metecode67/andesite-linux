@@ -1,12 +1,12 @@
 name=bzip2
 version=1.0.8
-release=3
+release=5
 summary="Block-sorting file compressor"
 url="https://sourceware.org/bzip2/"
 license="bzip2-1.0.6"
 sources=("https://sourceware.org/pub/bzip2/bzip2-$version.tar.gz")
 sha256=("ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269")
-depends=(musl bash coreutils diffutils)
+depends=(musl bash coreutils diffutils grep sed less)
 
 prepare() {
 	sed -i 's/^CFLAGS=.*/CFLAGS+= -D_FILE_OFFSET_BITS=64/' Makefile
@@ -20,6 +20,7 @@ build() {
 check() {
 	make test
 	sh "$RECIPE/test-bzdiff-status.sh"
+	sh "$RECIPE/test-bzmore-pager.sh"
 }
 package() {
 	make PREFIX="$PKG/usr" install

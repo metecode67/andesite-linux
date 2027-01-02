@@ -1,8 +1,7 @@
 """Chooses the packages that a program needs. Andesite does for some of them itself."""
 import re
 
-from archive import I386
-from versions import NAME, accepts, dependencies
+from versions import I386, NAME, ONLY64, accepts, dependencies
 
 # What Andesite provides, and the package that has it, if that may not be installed. Two copies of
 # these would fight over the same files and the same job, or they make no sense without systemd.
@@ -16,7 +15,13 @@ pipewire-bin pipewire-pulse pkexec policykit-1 polkitd pulseaudio pulseaudio-uti
 systemd-sysv systemd-timesyncd systemd-resolved systemd-cryptsetup sysvinit-core sysvinit-utils tar tzdata ucf udev util-linux
 uuid-runtime wireplumber xdg-desktop-portal xdg-user-dirs xkb-data libpam-modules libpam-modules-bin libpam-runtime libpam-systemd
 default-logind logind dconf-cli
-""".split()) | {"openssl": "openssl", "procps": "procps-ng", "psmisc": "psmisc", "gawk": "gawk", "mawk": "gawk", "iproute2": "iproute2"}
+""".split()) | {"fontconfig": "fontconfig", "fontconfig-config": "fontconfig",
+               "shared-mime-info": "shared-mime-info",
+               "hicolor-icon-theme": "hicolor-icon-theme",
+               "adwaita-icon-theme": "adwaita-icon-theme",
+               "desktop-file-utils": "desktop-file-utils",
+               "xdg-user-dirs": "xdg-user-dirs",
+               "openssl": "openssl", "procps": "procps-ng", "psmisc": "psmisc", "gawk": "gawk", "mawk": "gawk", "iproute2": "iproute2"}
 
 # Programs find these through a file in another package, or only say that they would be nice to have
 ALSO = {
@@ -68,7 +73,7 @@ libbz2-1.0 libexpat1 libuuid1 libcom-err2 libkeyutils1 librsvg2-common""".split(
 
 
 class Unavailable(ValueError):
-    pass
+    wide = False  # whether the list of 32-bit packages may have it
 
 
 def resolve(catalogue, wanted, title="the distribution", also=()):
@@ -76,7 +81,9 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
     chosen, needs, native = {}, {}, {}
 
     def variant(name, by):
-        """The package that serves `by`: a 32-bit one needs 32-bit libraries."""
+        """The package that serves `by`: a 32-bit one needs 32-bit libraries, unless it says otherwise."""
+        if name.endswith(ONLY64):
+            return name.removesuffix(ONLY64)
         if not by.startswith(I386) or name.startswith(I386):
             return name
         rec = catalogue.get(name)
@@ -92,9 +99,10 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
             if name in chosen and accepts(chosen[name]["version"], op, version):
                 return name
         for name, op, version in choice:
-            if name in NATIVE:
-                if NATIVE[name]:
-                    native.setdefault(by, set()).add(NATIVE[name])
+            plain = name.removesuffix(ONLY64).removeprefix(I386)
+            if plain in NATIVE:
+                if NATIVE[plain]:
+                    native.setdefault(by, set()).add(NATIVE[plain])
                 return None
             name = variant(name, by)
             rec = catalogue.get(name)
@@ -112,8 +120,10 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
                     take(rec)
                 if rec is not None or RENAMED[name] is None:
                     return rec and rec["name"]
-        text = " | ".join(f"{n} ({o} {v})" if o else n for n, o, v in choice)
-        raise Unavailable(f"{by} needs {text}, which {title} does not have")
+        text = " | ".join(f"{n} ({o} {v})" if o else n for n, o, v in choice) or "a package for another kind of computer"
+        problem = Unavailable(f"{by} needs {text}, which {title} does not have")
+        problem.wide = any(name.startswith(I386) for name, _, _ in choice)
+        raise problem
 
     def take(rec):
         name = rec["name"]

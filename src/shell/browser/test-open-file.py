@@ -5,8 +5,9 @@ Compiles a small LD_PRELOAD shim that delays stat() on files under one
 directory, then drives the real browser through its exported org.gtk.Actions
 interface while measuring main-loop D-Bus latency. Also checks that text files
 open in the default application, executables and launch failures fall back to
-Files (org.freedesktop.FileManager1.ShowItems), and that on_command_line() does
-not block the main loop either.
+Files (org.freedesktop.FileManager1.ShowItems), Show in folder falls back to
+the directory handler when FileManager1 fails, a missing file falls back as
+well, and that on_command_line() does not block the main loop either.
 """
 import json
 import os
@@ -67,7 +68,7 @@ int statx(int dirfd, const char *path, int flags, unsigned int mask, struct stat
 
 FM_HELPER = r"""
 import json, os, sys
-import dbus, dbus.service, dbus.mainloop.glib
+import dbus, dbus.service, dbus.exceptions, dbus.mainloop.glib
 from gi.repository import GLib
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 bus = dbus.SessionBus()
@@ -78,6 +79,9 @@ class FileManager(dbus.service.Object):
         self.log = os.environ["FM_LOG"]
     @dbus.service.method("org.freedesktop.FileManager1", in_signature="ass", out_signature="")
     def ShowItems(self, uris, startup_id):
+        if any("show-fallback.txt" in uri for uri in uris):
+            raise dbus.exceptions.DBusException("simulated FileManager1 failure",
+                                                name="org.freedesktop.FileManager1.Failed")
         with open(self.log, "a") as f:
             f.write(json.dumps(["ShowItems", list(uris)]) + "\n")
     @dbus.service.method("org.freedesktop.FileManager1", in_signature="ass", out_signature="")
@@ -89,6 +93,10 @@ GLib.MainLoop().run()
 """
 
 DELAY_MS = 1500
+
+# A blocking stat delays a reply by the full injected delay. Leave room for
+# normal scheduling and WebKit startup jitter, but stay clearly below it.
+BLOCK_LIMIT = DELAY_MS / 1000 * 0.75
 
 
 def wait_for(pred, seconds, step=0.02):
@@ -120,11 +128,24 @@ def ping_loop(pings, stop):
         stop.wait(0.12)
 
 
-def activate(path):
+def assert_responsive(pings, monitor, start, scenario, duration=None):
+    # A failed D-Bus reply is not a fast reply. Keep the same sampling
+    # windows and latency limit, but do not silently discard failures.
+    assert not monitor.is_alive(), f"D-Bus ping monitor did not stop during {scenario}"
+    during = [(elapsed, error) for ts, elapsed, error in pings
+              if ts >= start and (duration is None or ts - start < duration)]
+    assert during, f"no D-Bus ping samples during {scenario}"
+    failed = sum(error is not None for _, error in during)
+    assert not failed, f"{failed} D-Bus ping(s) failed during {scenario}"
+    ping_max = max(elapsed for elapsed, _ in during)
+    assert ping_max < BLOCK_LIMIT, f"main loop blocked for {ping_max}s during {scenario}"
+
+
+def activate(path, action="open-file"):
     quoted = str(path).replace("'", "\\'")
     return subprocess.Popen(
         ["gdbus", "call", "--session", "--dest", "org.andesite.Browser", "--object-path", "/org/andesite/Browser",
-         "--method", "org.gtk.Actions.Activate", "open-file", f"[<'{quoted}'>]", "{}"],
+         "--method", "org.gtk.Actions.Activate", action, f"[<'{quoted}'>]", "{}"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -159,21 +180,34 @@ def main(binary):
         handler_log = root / "handler.log"
         handler.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$1\" >> {handler_log}\n")
         handler.chmod(0o755)
+        folder_handler = root / "folder-handler.sh"
+        folder_log = root / "folder.log"
+        folder_handler.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$1\" >> {folder_log}\n")
+        folder_handler.chmod(0o755)
         (root / "data/applications/org.example.TextHandler.desktop").write_text(
             "[Desktop Entry]\nType=Application\nName=Text Handler\n"
             f"Exec={handler} %f\nMimeType=text/plain;\nNoDisplay=true\n")
+        (root / "data/applications/org.example.FolderHandler.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Folder Handler\n"
+            f"Exec={folder_handler} %f\nMimeType=inode/directory;\nNoDisplay=true\n")
         (root / "data/applications/org.example.BrokenHandler.desktop").write_text(
             "[Desktop Entry]\nType=Application\nName=Broken Handler\n"
             "Exec=/nonexistent/andesite-missing-open-test %f\nMimeType=application/octet-stream;\nNoDisplay=true\n")
         (root / "config/mimeapps.list").write_text(
             "[Default Applications]\n"
             "text/plain=org.example.TextHandler.desktop;\n"
+            "inode/directory=org.example.FolderHandler.desktop;\n"
             "application/octet-stream=org.example.BrokenHandler.desktop;\n")
 
         note = root / "slow/note.txt"
         note.write_text("a slow text file\n")
         cmd_note = root / "slow/cmdnote.txt"
         cmd_note.write_text("a slow command line file\n")
+        fallback_dir = root / "slow/fallback"
+        fallback_dir.mkdir()
+        fallback_file = fallback_dir / "show-fallback.txt"
+        fallback_file.write_text("shown through the folder handler\n")
+        missing_open = root / "slow/missing-open.txt"
         exe = root / "program"
         shutil.copyfile("/bin/true", exe)
         exe.chmod(0o755)
@@ -219,11 +253,9 @@ def main(binary):
             got_handler = wait_for(lambda: any(str(note) in line for line in lines(handler_log)), 6)
             stop.set()
             mon.join(timeout=10)
-            during = [d for ts, d, e in pings if ts >= t0 and e is None]
-            ping_max = max(during) if during else None
             assert got_handler, f"default handler was not called for {note}"
-            assert activate_s < 0.8, f"app.open-file activation blocked for {activate_s:.3f}s"
-            assert ping_max is not None and ping_max < 0.5, f"main loop blocked for {ping_max}s during app.open-file"
+            assert activate_s < BLOCK_LIMIT, f"app.open-file activation blocked for {activate_s:.3f}s"
+            assert_responsive(pings, mon, t0, "app.open-file")
 
             # Executable file: show in Files, never start it.
             before_handler = len(lines(handler_log))
@@ -241,6 +273,45 @@ def main(binary):
             assert wait_for(lambda: any(str(broken.name) in line and "ShowItems" in line for line in lines(fm_log)[before_fm:]), 5), \
                 f"failed launch did not fall back to Files: {lines(fm_log)[before_fm:]}"
 
+            # Show in folder: when FileManager1 rejects ShowItems, launch the
+            # default directory handler with the parent folder URI, without
+            # blocking the main loop on the slow directory lookup.
+            before_folder = len(lines(folder_log))
+            pings, stop = [], threading.Event()
+            mon = threading.Thread(target=ping_loop, args=(pings, stop), daemon=True)
+            mon.start()
+            time.sleep(0.2)
+            t0 = time.monotonic()
+            p = activate(fallback_file, "show-file")
+            p.wait(timeout=5)
+            got_folder = wait_for(lambda: any(str(fallback_dir) in line for line in lines(folder_log)[before_folder:]), 6)
+            assert got_folder, \
+                f"FileManager1 failure did not launch the folder handler for {fallback_dir}: {lines(folder_log)[before_folder:]}"
+            assert not any(str(fallback_file) in line for line in lines(folder_log)[before_folder:]), \
+                "Show in folder passed the file instead of its parent folder"
+            time.sleep(max(0.0, 0.5 - (time.monotonic() - t0)))
+            stop.set()
+            mon.join(timeout=10)
+            assert_responsive(pings, mon, t0, "Show in folder fallback")
+
+            # open-file for a path that no longer exists: the failed async GFile
+            # query must fall back to ShowItems without blocking the main loop.
+            before_fm = len(lines(fm_log))
+            pings, stop = [], threading.Event()
+            mon = threading.Thread(target=ping_loop, args=(pings, stop), daemon=True)
+            mon.start()
+            time.sleep(0.2)
+            t0 = time.monotonic()
+            p = activate(missing_open)
+            p.wait(timeout=5)
+            got_missing = wait_for(lambda: any(missing_open.name in line and "ShowItems" in line
+                                               for line in lines(fm_log)[before_fm:]), 6)
+            stop.set()
+            mon.join(timeout=10)
+            assert got_missing, \
+                f"missing file did not fall back to Files: {lines(fm_log)[before_fm:]}"
+            assert_responsive(pings, mon, t0, "missing-file open")
+
             # on_command_line(): existence check must not stall the main loop, and a
             # secondary invocation should return while the check is still pending.
             pings, stop = [], threading.Event()
@@ -256,10 +327,28 @@ def main(binary):
             time.sleep(max(0.0, 0.85 * DELAY_MS / 1000 - (time.monotonic() - t0)))
             stop.set()
             mon.join(timeout=10)
-            during = [d for ts, d, e in pings if ts >= t0 and ts - t0 < 0.8 * DELAY_MS / 1000 and e is None]
-            ping_max = max(during) if during else None
-            assert second_exit < 0.8, f"remote command line blocked for {second_exit:.3f}s"
-            assert ping_max is not None and ping_max < 0.5, f"main loop blocked for {ping_max}s during on_command_line"
+            assert second_exit < BLOCK_LIMIT, f"remote command line blocked for {second_exit:.3f}s"
+            assert_responsive(pings, mon, t0, "on_command_line", 0.8 * DELAY_MS / 1000)
+
+            # A missing absolute path takes the address_from_input() fallback
+            # after the async GFile query fails; that fallback must not block
+            # the main loop on another stat of the slow path.
+            pings, stop = [], threading.Event()
+            mon = threading.Thread(target=ping_loop, args=(pings, stop), daemon=True)
+            mon.start()
+            time.sleep(0.2)
+            t0 = time.monotonic()
+            missing = root / "slow/missing.txt"
+            second = subprocess.Popen([browser, str(missing)], env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            procs.append(second)
+            second.wait(timeout=DELAY_MS / 1000 + 4)
+            second_exit = time.monotonic() - t0
+            time.sleep(max(0.0, 1.2 * DELAY_MS / 1000 - (time.monotonic() - t0)))
+            stop.set()
+            mon.join(timeout=10)
+            assert second_exit < BLOCK_LIMIT, f"missing path command line blocked for {second_exit:.3f}s"
+            assert_responsive(pings, mon, t0, "missing path fallback", 1.15 * DELAY_MS / 1000)
             assert app.poll() is None, "browser exited during test"
         finally:
             browser_log.close()

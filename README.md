@@ -37,6 +37,20 @@ The same desktop with a menu bar and a dock, a click away in Settings:
 No other computer has been tried. If you try one, share what worked, failed or
 was not tested in a [hardware report](https://github.com/metecode67/andesite-linux/issues/new?template=hardware-report.md).
 
+## Applications from other distributions
+
+The current source includes an optional layer for compatible applications from
+Debian or Ubuntu, as well as local `.deb` files and Type 2 AppImages from
+sources you trust. The programs run with your user account's ordinary access;
+this is not a sandbox or a guarantee of compatibility. See
+[programs from other distributions](docs/foreign.md) for the supported sources,
+setup and limitations.
+
+If you test a foreign application, share the build and package versions and
+what actually worked or failed in a
+[foreign application report](https://github.com/metecode67/andesite-linux/issues/new?template=foreign-app-report.md).
+A program opening is only the first step; describe the task you tried.
+
 ## Check a fresh checkout
 
 On Linux with GNU Make, Bash and Python 3.11 or later, run these checks from
@@ -61,8 +75,9 @@ root or downloads. See [packaging](docs/packaging.md) for recipe changes and
 2. **stage1**: stage0 compiles a small seed system.
 3. **packages**: every shipped package is compiled natively in a clean, offline
    chroot by `tools/mkpkg`. The host compiler never touches a shipped binary.
-4. **images**: `quarry` assembles the live system and the ISO from the signed
-   package repository.
+4. **images**: `image/build` uses `quarry --root` to install the live system
+   into a root file system from the signed package repository, then packs it
+   with `mksquashfs` and builds the ISO with `xorriso`.
 
 The boot tests in `tests/boot/run` start the finished images in QEMU, install
 from them with both installers, and use the installed system.
