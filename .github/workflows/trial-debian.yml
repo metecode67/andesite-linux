@@ -1,0 +1,97 @@
+# Temporary: tries programs from Debian on Andesite. Only on the branch claude/debian-trial.
+name: Trial of Debian's programs
+concurrency: { group: trial-debian, cancel-in-progress: true }
+on:
+  push:
+    branches: [claude/debian-trial]
+permissions:
+  contents: read
+env:
+  ANDESITE_UNSIGNED: 1
+  PACKAGES: musl xorgproto xcb-proto libxau libxcb xcb-util-wm wlroots labwc npth libassuan libksba gnupg quarry quarry-debian andesite-base andesite-shell
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+      - uses: actions/cache/restore@v6
+        with: { path: build/repo, key: repo-none, restore-keys: repo- }
+      - run: |
+          touch /tmp/start
+          for p in $PACKAGES; do
+            tools/fetch $p
+            sudo --preserve-env=ANDESITE_UNSIGNED tools/mkpkg $p || { tail -60 build/logs/$p.log; exit 1; }
+          done
+          mkdir /tmp/new; find build/repo -name '*.qpk' -newer /tmp/start -exec cp {} /tmp/new/ \;
+          ls /tmp/new
+      - uses: actions/upload-artifact@v5
+        with: { name: packages, path: /tmp/new, retention-days: 3 }
+  try:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [some]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+      - uses: actions/cache/restore@v6
+        with: { path: build/repo, key: repo-none, restore-keys: repo- }
+      - uses: actions/download-artifact@v6
+        with: { name: packages, path: /tmp/new }
+      - name: Install Andesite
+        run: |
+          sudo apt-get install -qqy python3-pil >/dev/null 2>&1
+          sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0  # Ubuntu's own; Andesite has nothing like it
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc  # the runner's, to have space
+          sudo mkdir -p /srv/old /srv/andesite; set -o pipefail
+          [ ${{ matrix.what }} != main ] || sudo build/host/bin/quarry --root /srv/old --repo "$PWD/build/repo" --allow-unsigned --no-sync --yes install desktop 2>&1 | tail -2
+          for f in /tmp/new/*.qpk; do b=$(basename "$f"); rm -f build/repo/"${b%-*-*}"-[0-9]*.qpk; cp "$f" build/repo/; done
+          mv build/host/bin/quarry /tmp/quarry; sudo tools/mkrepo --app-icons; mv /tmp/quarry build/host/bin/quarry  # no signature: the key is not here
+          sudo build/host/bin/quarry --root /srv/andesite --repo "$PWD/build/repo" --allow-unsigned --no-sync --yes install desktop quarry-debian 2>&1 | tail -5
+          sudo mkdir -p /srv/andesite/srv/repo && sudo mount --bind build/repo /srv/andesite/srv/repo
+      - name: Survey
+        if: matrix.what != 'main'
+        run: |
+          sudo apt-get install -qqy python3-pil >/dev/null 2>&1
+          cp tests/debian/trial-list.txt /tmp/list
+          sudo PREPARE=1 bash tests/debian/survey.sh /srv/andesite /tmp/list
+          sudo python3 - <<'P'
+          import base64, glob, io, os
+          from PIL import Image
+          fs = sorted(glob.glob("/srv/andesite/home/test/shots/*.png"))
+          s = Image.new("RGB", (8 * 240, (len(fs) + 7) // 8 * 135))
+          for i, f in enumerate(fs):
+              s.paste(Image.open(f).convert("RGB").resize((240, 135)), (i % 8 * 240, i // 8 * 135))
+          print("SHEET", *[os.path.basename(f)[:-4] for f in fs])
+          b = io.BytesIO(); s.save(b, "JPEG", quality=70); d = base64.b64encode(b.getvalue()).decode()
+          for i in range(0, len(d), 4000): print("PICTURE", d[i:i + 4000])
+          P
+      - name: Try programs from Debian
+        if: matrix.what == 'main'
+        run: |
+          for r in old andesite old andesite; do echo $r; sudo bash tests/debian/compare.sh /srv/$r; done
+          sudo bash tests/debian/trial.sh /srv/andesite
+      - name: Start an image
+        if: matrix.what == 'main'
+        run: |
+          # A tree of its own with a key of its own: the real key is not here, and is not touched.
+          mkdir /tmp/tree && cp -a $(ls -A | grep -vE '^(build|[.]git)$') /tmp/tree/ && rm -f /tmp/tree/keys/*
+          mkdir -p /tmp/tree/build && sudo cp -al build/host build/repo /tmp/tree/build/
+          (cd /tmp/tree; sudo ANDESITE_NEW_KEY=1 tools/mkrepo; sudo ANDESITE_NEW_KEY=1 image/build --profile desktop --level 3 -o /tmp/test.iso 2>&1 | tail -5)
+          sudo python3 -B tests/debian/boot.py /tmp/test.iso build/repo /tmp/boot || true
+          sudo tail -c 2000 /tmp/boot/foreign/serial.log
+          sudo python3 - <<'P'
+          import base64, glob, io, re
+          from PIL import Image
+          for f in sorted(glob.glob("/tmp/boot/foreign/*.p[np][gm]"), key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p)]):
+              b = io.BytesIO()
+              Image.open(f).convert("RGB").resize((960, 600)).save(b, "JPEG", quality=60)
+              d = base64.b64encode(b.getvalue()).decode()
+              for i in range(0, len(d), 4000):
+                  print("SHOT", f.rsplit("/", 1)[1].split(".")[0], d[i:i + 4000])
+          P

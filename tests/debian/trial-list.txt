@@ -1,0 +1,12 @@
+supertux
+supertuxkart
+wesnoth-1.18
+gnome-chess
+hedgewars
+gnome-mines
+kmines
+pychess
+0ad
+tuxmath
+ghc: sh -c "echo 'import Data.List (sort); main = print (sort [3,1,2])' > ~/x.hs && cd && ghc -v1 x.hs && ./x"
+libghc-random-dev: sh -c "mkdir -p ~/r && cd ~/r && echo 'import System.Random; main = print (fst (randomR (5,5::Int) (mkStdGen 1)))' > y.hs && ghc -v1 y.hs && ./y"

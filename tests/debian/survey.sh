@@ -115,7 +115,7 @@ packages=$(sed -n 's/^\([a-z0-9][a-z0-9+.-]*\).*/debian-\1/p' "$root/home/test/l
 inside root "quarry --yes install debian-wlrctl $packages > /tmp/install.log 2>&1 && echo 'All installed together' || {
 	grep -E '^(error|quarry-debian)' /tmp/install.log | head -20
 	for p in debian-wlrctl $packages; do quarry --yes install \$p > /tmp/install.log 2>&1 || echo \"CANNOT INSTALL \$p: \$(grep -hE '^(error|quarry-debian)|conflict|belongs|both' /tmp/install.log | head -5 | tr '\n' ' ')\"; done; }
-	quarry list | grep -c debian-; df -m / | tail -1; quarry verify | tail -3; rm -f /tmp/install.log"
+	quarry list | grep -c debian-; df -m / | tail -1; quarry verify | tail -8; rm -f /tmp/install.log"
 rm -rf "$root"/home/test/{shots,w[0-9]*}
 split -n "r/${WORKERS:-4}" -a 1 --numeric-suffixes=0 "$root/home/test/list" "$root/home/test/list"
 chown -R 1000:1000 "$root/home/test"
