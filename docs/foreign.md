@@ -262,10 +262,9 @@ line. On Debian 13 (1 January 2027) 242 did, and building a program with Debian'
 since then. The others:
 
 * GParted needs the administrator. Andesite starts it since 2 January, after a password ([shell.md](shell.md#programs-that-need-the-administrator)).
-* BleachBit has a second menu entry for root, which came first, and SuperTux looks for its files in the
-  wrong place (`/usr/bin/share/games`). Both open since then, and so does GHC, which has its packages in `/var`.
-* Yakuake crashes, because it asks Plasma's service for global shortcuts, and nothing else could open its window.
-* Flameshot only has an icon in the tray, which the taskbar does not show.
+* BleachBit's second menu entry wants to run as root too, and came first.
+* SuperTux looks for its files in the wrong place, and Yakuake crashes without Plasma.
+* Flameshot has only an icon in the tray. The taskbar shows those since then (`src/shell/shell/tray.c`).
 * GNOME Disks, EasyEffects, Extreme Tux Racer, Frozen Bubble and Warzone 2100 want a sound card,
   a graphics card or a system service that the test does not have. They were not tried elsewhere.
 
