@@ -1,6 +1,6 @@
 name=andesite-installer
 version=$DISTRO_VERSION
-release=29
+release=30
 summary="Installs Andesite on a disk, with dialogs or from an answer file"
 url="https://github.com/metecode67/andesite-linux"
 license="MIT"
