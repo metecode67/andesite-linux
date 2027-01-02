@@ -292,11 +292,36 @@ programs, as everywhere, but not those of Wayland programs.
 
 ## Tests
 
+Run these developer checks from the repository root as a regular user.
+`make test-debian` exercises generated packages, signatures, dependency
+resolution and AppImages. It needs Python 3, gpg, gpgv, curl, zstd and
+squashfs-tools and local loopback HTTP sockets, but no Internet connection
+or ISO. Without `QUARRY` set it skips the installation integration test.
+
+For the foreign-package checks in Quarry itself and the integration test,
+build and test Quarry first. With the default build directory:
+
 ```sh
-make test-debian                          # conversion, signatures, choice, AppImages; no network, no root
-tests/quarry/test_quarry.py Foreign       # what quarry refuses
-tests/software/test_foreign.py BUILD      # the pages in Software
+tests/quarry/run.sh Foreign
+make test-debian QUARRY="$PWD/build/test/quarry-plain/quarry"
 ```
+
+The runner builds plain and sanitizer-enabled test binaries; when using a
+different `ANDESITE_BUILD` directory, adjust the path to the plain binary.
+See [developer build requirements](building.md#check-a-change).
+
+For Software's pages, use the full [development desktop build](shell.md#test-the-desktop-on-a-development-host)
+and [mock session prerequisites](shell.md#run-the-uninstalled-desktop), plus
+at-spi2-core for the accessibility driver. Leave `MOCK_HOME` unset so the
+runner uses its temporary home:
+
+```sh
+python3 -B tests/software/test_foreign.py build/desktop
+```
+
+Replace `build/desktop` if your Meson build is elsewhere. This test uses
+mock catalogue, AppImage and package-service responses; it does not install
+or launch real foreign programs.
 
 The following developer trial requires root and the network. It changes the
 supplied root and installs and starts real foreign programs without booting
