@@ -78,8 +78,10 @@ changed configuration.
 5. `login` starts the login prompts on tty1 to tty6, the graphical login if it is
    installed, and prompts on serial lines named by `console=ttyS0` and the like on
    the kernel command line.
-   The graphical login starts as soon as the services it names are there; it does not
-   wait for the others of step 3 and 4.
+   The graphical login starts once its startup dependencies and ordering conditions
+   are satisfied, rather than waiting for every enabled service in steps 3 and 4.
+   It still waits for `live-setup` on the live image, and for `dhcpcd` and `iwd` when
+   they are starting, because `andesited` is ordered after them.
 
 At shutdown the services stop in the reverse order; then
 `/usr/lib/dinit/shutdown-hook` turns off swap and unmounts the file systems.
