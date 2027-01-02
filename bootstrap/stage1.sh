@@ -197,12 +197,44 @@ if [ "${1:-}" = small ]; then
 	exit
 fi
 # The small ones are mostly single-threaded configure scripts: build the
-# compiler, which is not, at the same time.
-(small_tools) & small=$!
-(compiler) & big=$!
+# compiler, which is not, at the same time. Each half gets its own process
+# group so stopping stage1 stops both of them and their active steps.
+stop_stage1() {
+	trap - INT TERM HUP
+	local -a pids=()
+	local p
+	if [ -n "${small:-}" ]; then
+		pids+=("$small")
+	fi
+	if [ -n "${big:-}" ]; then
+		pids+=("$big")
+	fi
+	# Catch jobs launched just before a signal arrived, before their PID was
+	# assigned to small or big.
+	while IFS= read -r p; do
+		if [ -n "$p" ] && [ "$p" != "${small:-}" ] && [ "$p" != "${big:-}" ]; then
+			pids+=("$p")
+		fi
+	done < <(jobs -p 2>/dev/null || true)
+	stop_groups "${pids[@]}"
+	for p in "${pids[@]}"; do
+		wait "$p" 2>/dev/null || true
+	done
+	exit 130
+}
+
+small='' big=''
+trap stop_stage1 INT TERM HUP
+set -m
+( set +m; STAGE_GROUP=1; small_tools ) & small=$!
+( set +m; STAGE_GROUP=1; compiler ) & big=$!
+set +m
 rc=0
-wait $small || rc=1
-wait $big || rc=1
+wait "$small" || rc=1
+small=''
+wait "$big" || rc=1
+big=''
+trap - INT TERM HUP
 [ $rc -eq 0 ] || die "stage1 is incomplete, see above"
 step perl perl
 step flex native flex "$plain; ln -sf flex /usr/bin/lex"

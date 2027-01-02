@@ -3,12 +3,15 @@
 import hashlib
 import io
 import os
+import runpy
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -27,7 +30,8 @@ class Repository(unittest.TestCase):
         self.repo.mkdir()
 
     def pkg(self, name, version="1-1", conflicts=(), provides=(), kind="f",
-            depend=(), soname=(), needs=(), path=SHARED, extra_manifest=""):
+            depend=(), soname=(), needs=(), path=SHARED, extra_manifest="",
+            raw_manifest=None):
         data = b"example\n" if kind == "f" else b""
         info = (f"name = {name}\nversion = {version}\narch = x86_64\n"
                 f"summary = test {name}\nsize = {len(data)}\n"
@@ -42,9 +46,11 @@ class Repository(unittest.TestCase):
         else:
             manifest += f"d\t0755\t0\t-\t{path}\n"
         manifest += extra_manifest
+        if raw_manifest is None:
+            raw_manifest = manifest.encode()
         raw = io.BytesIO()
         with tarfile.open(fileobj=raw, mode="w") as tar:
-            for path, contents in ((".PKGINFO", info.encode()), (".FILES", manifest.encode()),
+            for path, contents in ((".PKGINFO", info.encode()), (".FILES", raw_manifest),
                                    ("usr", None), ("usr/bin", None), (SHARED, data if kind == "f" else None)):
                 entry = tarfile.TarInfo(path)
                 if contents is None:
@@ -258,6 +264,75 @@ with patch.object(Path, "stat", swapping_stat):
                 self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
                 self.assertIn("a: unsafe path", run.stderr)
                 self.assertNotIn("Traceback", run.stderr)
+
+    def test_non_utf8_manifest_is_reported_cleanly(self):
+        self.pkg("a", raw_manifest=b"f\t0644\t0\t-\tusr/bin/bad\xff\n")
+        run = self.run_mkrepo()
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("a: malformed file list", run.stderr)
+        self.assertNotIn("Traceback", run.stderr)
+
+    def test_malformed_conflict_is_rejected_without_shared_paths(self):
+        self.pkg("a", conflicts=("bad==2",), path="usr/share/a")
+        run = self.run_mkrepo()
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("a: bad conflict 'bad==2'", run.stderr)
+        self.assertNotIn("Traceback", run.stderr)
+
+    def test_manifest_read_ahead_is_bounded(self):
+        with patch.object(andesite, "main", lambda func: None):
+            module = runpy.run_path(str(TOP / "tools/mkrepo"))
+        names = [f"pkg{i:02d}" for i in range(40)]
+        index = SimpleNamespace(pkgs={n: {"file": [n + ".qpk"]} for n in reversed(names)})
+        with patch.object(andesite, "read_meta", return_value="d\t0755\t0\t-\tusr\n") as read:
+            manifests = iter(module["read_manifests"](self.repo, index))
+            first = next(manifests)
+            # A paused consumer must not leave a whole repository queued in RAM.
+            self.assertLessEqual(read.call_count, 4)
+            self.assertEqual([first[0], *(name for name, _ in manifests)], names)
+            self.assertEqual(read.call_count, len(names))
+
+    def test_manifests_are_read_concurrently_in_package_order(self):
+        for name in ("a", "b", "c"):
+            self.pkg(name)
+        env = dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_UNSIGNED="1")
+        prepared = subprocess.run([str(TOP / "tools/mkrepo"), str(self.repo)], env=env,
+                                  text=True, capture_output=True, timeout=30)
+        self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+
+        with patch.object(andesite, "main", lambda func: None):
+            module = runpy.run_path(str(TOP / "tools/mkrepo"))
+        real = andesite.read_meta
+        lock = threading.Lock()
+        active = peak = 0
+        overlap = False
+        barrier = threading.Barrier(3, timeout=1.0)
+
+        def delayed(archive, member, *args):
+            nonlocal active, peak, overlap
+            if member != ".FILES":
+                return real(archive, member, *args)
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                barrier.wait()
+                overlap = True
+                return real(archive, member, *args)
+            finally:
+                with lock:
+                    active -= 1
+
+        index = andesite.Index(self.repo / andesite.DB)
+        with patch.object(andesite, "read_meta", side_effect=delayed):
+            problems = module["file_conflicts"](self.repo, index)
+        self.assertTrue(overlap, "manifests were not read concurrently")
+        self.assertGreaterEqual(peak, 2)
+        self.assertEqual(problems, [
+            "b: /usr/bin/shared is also in a",
+            "c: /usr/bin/shared is also in a",
+            "c: /usr/bin/shared is also in b",
+        ])
 
     def test_absent_dependency_fails(self):
         self.pkg("a", kind="d", depend=("absent",))
