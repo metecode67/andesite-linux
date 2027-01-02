@@ -75,14 +75,10 @@ Use free programs whose installation accepts no terms. Steam, Chrome and the lik
 About 880 packages have a service, and none starts: systemd's units are left out. The plan is that the
 administrator turns one on, and that it then runs as a user of its own, never as root.
 
-**S1. From a unit to a service**
-
-* Delivers: a function that reads the text of a systemd unit and returns the text of a dinit service
-  ([services.md](services.md)), or a refusal with the reason. It refuses what runs as root or without a
-  `User`, and every setting that it does not know and that protects something.
-* Files: new `src/debian/units.py`, new `tests/debian/test_units.py`.
-* Needs: nothing. Proof: tests with the units of Redis, PostgreSQL, Mosquitto and nginx, and with bad ones.
-* Out of bounds: installing, starting or writing anything. It is a function from text to text.
+`src/debian/units.py` makes a dinit service ([services.md](services.md)) of the text of a unit, or says why not. It
+refuses what starts as root, and every setting that protects something, because dinit has nothing like it. Of the
+five units of Redis, PostgreSQL, Mosquitto and nginx it takes none, so servers as well known as these need a service
+written for Andesite, from what S2 finds.
 
 **S2. What servers need to start**
 
