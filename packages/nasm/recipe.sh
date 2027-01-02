@@ -1,11 +1,11 @@
 name=nasm
-version=3.01
+version=3.02
 release=1
 summary="x86 assembler"
 url="https://www.nasm.us/"
 license="BSD-2-Clause"
 sources=("https://www.nasm.us/pub/nasm/releasebuilds/$version/nasm-$version.tar.xz")
-sha256=("b7324cbe86e767b65f26f467ed8b12ad80e124e3ccb89076855c98e43a9eddd4")
+sha256=("87336eba53b4acfe917424ab5d500d2b0054d9f5148d35c2273ccf2cfb712f0d")
 depends=(musl zlib)
 
 # Its compiler.h does not compile as C23 with <stdbool.h>.
