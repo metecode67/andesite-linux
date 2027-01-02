@@ -1868,8 +1868,8 @@ class Builder:
     def pack(self, name, t, made):
         r, main_pkg = self.r, name == self.r.name
         members, manifest, inodes, total = [], [], {}, 0
-        for p in sorted(t.rglob("*"), key=lambda x: x.relative_to(t).as_posix()):
-            rel = p.relative_to(t).as_posix()
+        entries = ((p.relative_to(t).as_posix(), p) for p in t.rglob("*"))
+        for rel, p in sorted(entries, key=lambda entry: entry[0]):
             if re.search(r"[\n\t\r]", rel):
                 raise Error(f"{name}: control character in path {rel!r}")
             st = p.lstat()
