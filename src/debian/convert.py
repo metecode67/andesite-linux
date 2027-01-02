@@ -15,20 +15,20 @@ import subprocess
 import tarfile
 import tempfile
 
-from archive import member
+from archive import I386, member
 from versions import for_quarry
 
-LIBS = "usr/lib/x86_64-linux-gnu"
+LIBS, LIBS32 = "usr/lib/x86_64-linux-gnu", "usr/lib/i386-linux-gnu"
 PLACES = ("usr/", "etc/", "opt/")
 MERGED = (("bin/", "usr/bin/"), ("sbin/", "usr/bin/"), ("lib/", "usr/lib/"), ("lib64/", "usr/lib/"),
-          ("usr/sbin/", "usr/bin/"), ("usr/games/", "usr/bin/"), ("usr/lib64/", "usr/lib/"))
+          ("usr/sbin/", "usr/bin/"), ("usr/games/", "usr/bin/"), ("usr/lib64/", "usr/lib/"), ("var/lib/tex-common/", "usr/share/tex-common/parts/"))
 # The same places as in foreign.c, and a few that are of no use here. tests/debian compares the two.
 DROP = re.compile(r"""(
     etc/(andesite|apparmor|apt|audit|bash|binfmt\.d|cron|crypttab|dbus-1|default|dinit\.d|doas|dpkg|environment|fstab|group|gshadow|host|init|iwd|ld|
         login|logrotate|mkinitramfs|modprobe\.d|modules|network|nftables|nsswitch|pam|passwd|polkit-1|profile|quarry|rc|resolv|security|
         shadow|shells|skel|ssh|ssl/|sub|sudo|sysctl|syslog|systemd|tmpfiles\.d|udev|xdg/autostart|X11/X|zsh) |
     usr/lib/(andesite|binfmt\.d|dinit\.d|environment\.d|firmware|init|ld-musl|modprobe\.d|modules|pam|quarry|security|sysctl\.d|
-        systemd|sysusers\.d|tmpfiles\.d|udev|debug/) |
+        systemd|sysusers\.d|tmpfiles\.d|udev|debug/|python[^/]*(\.zip|/site-packages/)) |
     usr/local | usr/share/(andesite|apport|bash-completion/bash_completion|bug/|dbus-1/system|doc-base/|info/|initramfs-tools|lintian/|menu/|
         mkinitramfs|polkit-1|quarry|wayland-sessions|xsessions) |
     usr/share/doc/[^/]+/(?!copyright$) )""", re.X)
@@ -39,7 +39,7 @@ PERL = re.compile(rb"#!\s*(?:/usr/bin/env\s+perl|/usr/bin/perl)(?=\s)")
 SEARCH, NOWHERE = b"/lib/\0/usr/lib/\0", b"/-no/\0/-no/-no/\0"
 
 
-def place(name):
+def place(name, libs=LIBS):
     """Where a file goes: the merged directories of Andesite, without a leading slash."""
     path = posixpath.normpath(name.lstrip("/") if name.startswith("/") else name)
     if path == ".":
@@ -51,28 +51,55 @@ def place(name):
             path = new + path[len(old):]
             break
     if re.fullmatch(r"usr/lib/lib[^/]*\.so[^/]*", path):  # musl's loader looks there
-        path = f"{LIBS}/{path[8:]}"
+        path = f"{libs}/{path[8:]}"
     return path
 
 
 def links(script):
-    """(link, target) pairs that a postinst makes with update-alternatives or ln, as far as they are written
-    out. The script itself never runs."""
-    out = []
+    """What a postinst does with update-alternatives, ln -s and ucf, as far as it is written out:
+    (link, target) pairs, and (copy, original) pairs. Fixed variables and loops over fixed words
+    count as written out. The script itself never runs."""
+    made, copies, fixed, loops = [], [], {}, {}
+
+    def fill(text, values):
+        return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: values.get(m[1] or m[2], m[0]), text)
+
     for line in script.replace("\\\n", " ").splitlines():
-        if "update-alternatives" not in line and not re.match(r"\s*ln\s", line):
+        if m := re.fullmatch(r"\s*(\w+)=(?:'([^'$`]*)'|\"([^\"`]*)\"|([^\s'\"`;]*))\s*;?", line):
+            value = fill(m[2] or m[3] or m[4] or "", fixed)
+            fixed.pop(m[1], None)
+            if "$(" not in value:
+                fixed[m[1]] = value
+        elif m := re.match(r"\s*for\s+(\w+)\s+in\s+([^;]*)", line):
+            words = fill(m[2], fixed).replace('"', "").split()
+            loops.pop(m[1], None)
+            if len(words) < 100 and not re.search(r"[$`*'(]", " ".join(words)):
+                loops[m[1]] = words
+        if "update-alternatives" not in line and not re.match(r"\s*(ln|ucf)\s", line):
             continue
-        try:
-            words = shlex.split(line.strip().rstrip(";"), comments=True)
-        except ValueError:
-            continue
-        if words[:1] == ["ln"] and len(words) == 4 and re.fullmatch(r"-[sfnT]+", words[1]) and "s" in words[1]:
-            words = ["--slave", words[3], "", words[2]]
-        for i, w in enumerate(words):
-            if w in ("--install", "--slave") and len(words) > i + 3 and words[i + 1][:1] == "/" and words[i + 3][:1] == "/" and \
-                    not re.search(r"[$`*]", words[i + 1] + words[i + 3]):
-                out.append((words[i + 1], words[i + 3]))
-    return out
+        line = fill(line, fixed)
+        lines = [line]
+        for name, words in loops.items():
+            if re.search(rf"\$(\{{{name}\}}|{name}\b)", line):
+                lines = [fill(x, {name: w}) for x in lines for w in words][:1000]
+        for line in lines:
+            try:
+                words = shlex.split(line.strip().rstrip(";"), comments=True)
+            except ValueError:
+                continue
+            whole = lambda *names: all(n[:1] == "/" and not re.search(r"[$`*]", n) for n in names)
+            if words[:1] == ["ucf"]:
+                if len(words) > 2 and whole(*words[-2:]):
+                    copies.append((words[-1], words[-2]))
+                continue
+            if words[:1] == ["ln"]:
+                flags, rest = "".join(w for w in words[1:] if w[:1] == "-"), [w for w in words[1:] if w[:1] != "-"]
+                if len(rest) == 2 and "s" in flags and re.fullmatch("[-sfnTv]+", flags):
+                    words = ["--slave", rest[1], "", rest[0]]
+            for i, w in enumerate(words):
+                if w in ("--install", "--slave") and len(words) > i + 3 and whole(words[i + 1], words[i + 3]):
+                    made.append((words[i + 1], words[i + 3]))
+    return made, copies
 
 
 def application(name, text):
@@ -94,12 +121,13 @@ class System:
     def __init__(self, root="/", prefix="debian", python=None, perl=None):
         self.root, self.prefix, self.python, self.perl = root, prefix, python, perl
         self.native, self.commands, self.foreign = {}, {}, {}
+        self.reals = {}  # directory -> where links on the disk take it
 
     def real(self, path):
         return os.path.join(self.root, path)
 
 
-def unpack(deb, system, work):
+def unpack(deb, system, work, libs=LIBS):
     """Reads a .deb. Returns its files as {path: (kind, mode, (offset, size, sha256), target)}, its
     menu entries, and a temporary file with the contents. Several can run at once."""
     entries, app, state = {}, [], {}
@@ -117,7 +145,7 @@ def unpack(deb, system, work):
 
     with member(deb, "data") as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
         for m in tar:
-            raw, path = posixpath.normpath(m.name), place(m.name)
+            raw, path = posixpath.normpath(m.name), place(m.name, libs)
             if path.startswith("var/lib/") and m.isreg() and m.size < 1 << 22:
                 state["/" + path] = "f", 0o644, store(tar.extractfile(m)), None
             if not path.startswith(PLACES) or DROP.match(path):
@@ -126,8 +154,8 @@ def unpack(deb, system, work):
                 continue  # quarry removes empty ones; the files below bring their own
             if m.issym():
                 target = m.linkname
-                if path.startswith(LIBS) and raw.startswith("./usr/lib/lib") or "\n" in target or "\t" in target:
-                    target = "/" + place(posixpath.join(posixpath.dirname(raw), target))
+                if path.startswith(libs) and raw.startswith("./usr/lib/lib") or "\n" in target or "\t" in target:
+                    target = "/" + place(posixpath.join(posixpath.dirname(raw), target), libs)
                 entries[path] = ("l", 0o777, None, target)
                 continue
             mode = m.mode & 0o755
@@ -137,7 +165,7 @@ def unpack(deb, system, work):
                     raise ValueError(f"{deb}: /{path} is a link to a file that is not there")
             elif m.isreg():
                 file, first = tar.extractfile(m), b""
-                if m.size < 1 << 22 and path.endswith("/ld-linux-x86-64.so.2"):
+                if m.size < 1 << 22 and path.endswith(("/ld-linux-x86-64.so.2", "/ld-linux.so.2")):
                     first = file.read()
                     if SEARCH not in first:
                         raise ValueError("this glibc looks for libraries in another way than expected")
@@ -158,9 +186,25 @@ def unpack(deb, system, work):
                 continue  # a device or a pipe
             origin[raw] = data
             entries[path] = ("f", mode, data, None)
+            # Wine's install script makes its own copy of this library, marked as belonging to it
+            if m := re.fullmatch(r"usr/(i686|x86_64)-w64-mingw32/lib/(zlib[^/]*\.dll)", path):
+                blob.seek(data[0])
+                dll = blob.read(data[1])
+                blob.seek(0, os.SEEK_END)
+                dll = store(io.BytesIO(dll[:64] + b"Wine builtin DLL" + bytes(16) + dll[96:]))
+                for where in (LIBS, LIBS32):
+                    entries[f"{where}/wine/{m[1].replace('i686', 'i386')}-windows/{m[2]}"] = ("f", 0o644, dll, None)
             # LibreOffice's install script copies these where its own links point to
             if path.startswith("usr/lib/libreoffice/share/.registry/"):
                 entries["etc/libreoffice/registry/" + posixpath.basename(path)] = ("f", 0o644, data, None)
+
+    if any(p.endswith("/chrome_100_percent.pak") for p in entries):  # Electron
+        for path, _ in app:
+            at, size, _ = entries[path][2]
+            blob.seek(at)
+            text = re.sub(rb"(?m)^(Exec *= *)(?=\S)", rb"\1andesite-electron ", blob.read(size))
+            blob.seek(0, os.SEEK_END)
+            entries[path] = ("f", 0o644, store(io.BytesIO(text)), None)
 
     for path, e in entries.items():  # data that the package keeps in /var, where only links would lead to it
         if e[0] == "l":
@@ -169,10 +213,24 @@ def unpack(deb, system, work):
     with member(deb, "control") as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
         for m in tar:
             if posixpath.normpath(m.name) == "postinst" and m.isreg() and m.size < 1 << 20:
-                for link, target in links(tar.extractfile(m).read().decode("utf-8", "replace")):
+                made, copies = links(tar.extractfile(m).read().decode("utf-8", "replace"))
+                for copy, original in copies:  # settings that the script puts into /etc
+                    if place(copy).startswith("etc/") and not DROP.match(place(copy)) and place(original) in entries:
+                        entries.setdefault(place(copy), entries[place(original)])
+                for link, target in made:
                     path = place(link)
                     if path.startswith(PLACES) and not DROP.match(path) and place(target) in entries:
                         entries.setdefault(path, ("l", 0o777, None, "/" + place(target)))
+    for path in list(entries):
+        if m := re.fullmatch(r"usr/bin/([^/]+)-stable", path):  # Wine's commands: a tool of Debian's makes the usual names
+            entries.setdefault("usr/bin/" + m[1], ("l", 0o777, None, m[1] + "-stable"))
+        elif m := re.fullmatch(r"(usr/lib(?:exec)?/gcc/([^/]+)/[^/]+/)collect2", path):  # before /usr/bin, where Andesite's own may be
+            for tool in ("as", "ld"):
+                entries.setdefault(m[1] + tool, ("l", 0o777, None, f"/usr/bin/{m[2]}-{tool}"))
+        elif (m := re.fullmatch(r"(etc/php/[^/]+/)mods-available/([^/]+\.ini)", path)) and entries[path][0] == "f":
+            blob.seek(entries[path][2][0])
+            order = re.search(rb"^; *priority *= *(\d\d)", blob.read(min(entries[path][2][1], 4096)), re.M)
+            entries.setdefault(f"{m[1]}cli/conf.d/{order[1].decode() if order else 20}-{m[2]}", ("l", 0o777, None, "/" + path))
     return _through_links(entries), app, blob
 
 
@@ -185,7 +243,7 @@ def settle(unpacked, rec, native, system):
         other = system.foreign.get(path)
         if owner and path.startswith("usr/bin/"):
             natives.add(owner)
-        if owner or (other and other != name) or _in_the_way(system, path):
+        if owner or (other and other != name) or _in_the_way(system, path) or _closed(system, path):
             del entries[path]
     for path in entries:
         system.foreign[path] = name
@@ -211,6 +269,15 @@ def _through_links(entries):
             raise ValueError(f"/{path} lies below links that go round in circles")
         out.setdefault(path, e)
     return out
+
+
+def _closed(system, path):
+    """Whether links on the disk lead from there to a place that is closed: quarry would refuse the package."""
+    up, last = posixpath.split(path)
+    if up not in system.reals:
+        system.reals[up] = os.path.relpath(os.path.realpath(system.real(up)), os.path.realpath(system.root))
+    real = system.reals[up]
+    return real != up and (not f"{real}/".startswith(PLACES) or bool(DROP.match(f"{real}/{last}")))
 
 
 def _in_the_way(system, path):
@@ -242,7 +309,7 @@ def write(unpacked, rec, needs, natives, prefix, out_dir):
     clean = lambda s: re.sub(r"[\x00-\x1f\x7f]", " ", s or "")
     version = for_quarry(rec["version"])
     info = [("name", name), ("version", version), ("arch", "x86_64"), ("base", f"{prefix}-{(rec['source'] or rec['name']).split(' ')[0]}"),
-            ("summary", clean(rec["summary"])), ("url", clean(rec["homepage"])), ("license", f"see /usr/share/doc/{rec['name']}/copyright"),
+            ("summary", clean(rec["summary"])), ("url", clean(rec["homepage"])), ("license", f"see /usr/share/doc/{rec['name'].removeprefix(I386)}/copyright"),
             ("size", size), ("origin", rec["origin"]), ("debversion", rec["version"]), ("debsha256", rec["sha256"])]
     info += [("depend", f"{prefix}-{n}>={for_quarry(r)}") for n, r in needs] + [("depend", n) for n in natives]
     info += [("conffile", "/" + p) for p, e in sorted(entries.items()) if p.startswith("etc/") and e[0] == "f"]

@@ -281,8 +281,8 @@ def handle(iface, method, a, sender):
             # The Software AppImage fixture uses fake runtime availability.
             # Publish it only when the requested mock installation succeeds.
             marker = os.environ.get("MOCK_APPIMAGE_RUNTIME_MARKER")
-            if marker and method == "Install" and names == ["debian-runtime"]:
-                Path(marker).touch()
+            if marker and method == "Install" and names in (["debian-runtime"], ["debian-runtime32"]):
+                Path(marker + names[0].removeprefix("debian-runtime")).touch()
             change("Packages", Updates=sum(1 for p in packages.values() if p["installed"] and p["update"]))
             emit("Packages", "Changed")
         return job(method.lower(), names, done)
