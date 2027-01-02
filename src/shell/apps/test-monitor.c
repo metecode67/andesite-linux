@@ -94,6 +94,8 @@ static void monitor_free_for_test(Monitor *m)
   g_hash_table_unref(m->apps);
   g_hash_table_unref(m->users);
   g_object_unref(m->store);
+  g_free(m->search_text);
+  g_free(m->search_folded);
   g_free(m);
 }
 
@@ -551,6 +553,59 @@ static void test_resume_during_obsolete_sample(void)
   g_mutex_clear(&slow_lock);
 }
 
+static void test_process_search(void)
+{
+  Monitor *m = monitor_new_for_test();
+  g_autoptr(Item) item = g_object_new(TYPE_ITEM, NULL);
+  item->pid = 42;
+  item->name = g_strdup("Straße");
+  item->command = g_strdup("worker --Σίγμα");
+  item->own = TRUE;
+  g_assert_true(item_matches(m, item, ""));
+  g_assert_null(m->search_folded);
+  g_assert_true(item_matches(m, item, "STRASSE"));
+  g_assert_cmpstr(m->search_folded, ==, "strasse");
+  g_assert_true(item_matches(m, item, "STRASSE"));
+  g_assert_true(item_matches(m, item, "ΣΊΓΜΑ"));
+  g_assert_false(item_matches(m, item, "unknown"));
+  g_assert_true(item_matches(m, item, "42"));
+  g_assert_false(item_matches(m, item, "042"));
+  g_assert_false(item_matches(m, item, "2"));
+  g_assert_false(item_matches(m, item, "+42"));
+  g_assert_false(item_matches(m, item, "42 "));
+  /* Decimal text that is not the PID can still occur in a command/title. */
+  g_free(item->command);
+  item->command = g_strdup("worker --042 +42 42");
+  g_assert_true(item_matches(m, item, "042"));
+  g_assert_true(item_matches(m, item, "+42"));
+  g_assert_true(item_matches(m, item, "2"));
+  g_assert_true(item_matches(m, item, "STRASSE"));
+  item->title = g_strdup("New title");
+  g_assert_false(item_matches(m, item, "STRASSE"));
+  g_assert_true(item_matches(m, item, "new TITLE"));
+  g_assert_false(item_matches(m, item, "new argument"));
+  g_free(item->command);
+  item->command = g_strdup("worker --new argument");
+  g_assert_true(item_matches(m, item, "new argument"));
+  item->own = FALSE;
+  g_assert_false(item_matches(m, item, "42"));
+  item->kernel = TRUE;
+  g_assert_false(item_matches(m, item, ""));
+  g_assert_null(m->search_folded);
+  m->all_users = TRUE;
+  g_assert_true(item_matches(m, item, "42"));
+  item->pid = G_MAXINT;
+  g_assert_true(item_matches(m, item, "2147483647"));
+  g_assert_false(item_matches(m, item, "2147483648"));
+  item->pid = G_MININT;
+  g_assert_true(item_matches(m, item, "-2147483648"));
+  g_assert_false(item_matches(m, item, "-2147483649"));
+  g_assert_true(item_matches(m, item, ""));
+  g_assert_null(m->search_text);
+  g_assert_null(m->search_folded);
+  monitor_free_for_test(m);
+}
+
 int main(int argc, char **argv)
 {
   g_test_init(&argc, &argv, NULL);
@@ -562,5 +617,6 @@ int main(int argc, char **argv)
   g_test_add_func("/monitor/only-changed-notify", test_only_changed_values_notify);
   g_test_add_func("/monitor/sampling-off-main-loop", test_sampling_off_main_loop);
   g_test_add_func("/monitor/resume-during-obsolete-sample", test_resume_during_obsolete_sample);
+  g_test_add_func("/monitor/process-search", test_process_search);
   return g_test_run();
 }
