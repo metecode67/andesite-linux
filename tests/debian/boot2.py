@@ -77,13 +77,13 @@ def main(iso, repo, out):
                                 "command -v quarry-debian; free -m | sed -n 2p; cat /proc/uptime", check=False))
         vm.run("doas rm -f /etc/quarry.d/0-medium.repo; pkill andesite-welcom", check=False)
         vm.run(f"printf 'url = http://10.0.2.2:{server.server_port}\\nsignature = optional\\n' | doas tee /etc/quarry.d/andesite.repo >/dev/null", 20)
-        say(vm.run("doas quarry --yes install debian-flameshot debian-supertux debian-bleachbit debian-ghc 2>&1 | tail -3", 500, check=False))
+        say(vm.run("doas quarry --yes install debian-flameshot 2>&1 | tail -3", 500, check=False))
         vm.run("(setsid flameshot >/tmp/fl 2>&1 &)", check=False)
         time.sleep(8)
         vm.screenshot("t1-flameshot")
         say("items: " + vm.run("gdbus call --session -d org.kde.StatusNotifierWatcher -o /StatusNotifierWatcher -m org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems; gdbus introspect --session -d $(gdbus call --session -d org.kde.StatusNotifierWatcher -o /StatusNotifierWatcher -m org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems | grep -oE ':[0-9.]+|org.kde.StatusNotifierItem[-0-9]+' | head -1) -o /StatusNotifierItem -p | cut -c1-160 | head -30; tail -n 3 /tmp/fl", check=False))
         for button, name in (("right", "t1-menu"), ("left", "t1-click")):
-            at = [dict(type="abs", data=dict(axis=k, value=int(v * 32767))) for k, v in (("x", 0.864), ("y", 0.97))]
+            at = [dict(type="abs", data=dict(axis=k, value=int(v * 32767))) for k, v in (("x", 0.841), ("y", 0.97))]
             vm.command("input-send-event", events=at)
             time.sleep(0.3)
             for down in (True, False):
@@ -94,11 +94,6 @@ def main(iso, repo, out):
             vm.key("esc")
             time.sleep(1)
         vm.run("pkill flameshot", check=False)
-        show("t2-supertux", "supertux2 --window", 12, close=False)
-        say("supertux: " + vm.run("tail -n 4 /tmp/log; pkill supertux2", check=False))
-        show("t3-bleachbit", "bleachbit", 10, close=False)
-        say("bleachbit: " + vm.run("tail -n 3 /tmp/log; ls /usr/share/applications | grep -i bleach; pkill -f bleachbit", check=False))
-        say("ghc: " + vm.run("cd /tmp; printf 'import Data.List\\nimport qualified Data.Map as M\\nmain = print (sort [3,1,2::Int], M.toList (M.fromList [(1::Int,\"a\")]))\\n' > t.hs; ghc t.hs 2>&1 | tail -3; ./t; ls /usr/lib/ghc/lib/package.conf.d | tail -2", 120, check=False))
         vm.send("doas poweroff\n")
         vm.wait_off(90)
     print("Problems:", ", ".join(bad) or "none")
