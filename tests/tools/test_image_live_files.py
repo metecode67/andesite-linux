@@ -52,17 +52,17 @@ class ImageLiveFiles(unittest.TestCase):
         self.assertEqual(service.get("restart"), ["false"])
         self.assertIn("# part of the boot sequence", text)
 
-        self.assertEqual(stat.S_IMODE(SERVICE.stat().st_mode), 0o644)
+        # Git tracks the executable bit. Test installed modes in tests/image.
+        self.assertFalse(SERVICE.stat().st_mode & stat.S_IXUSR)
         command = LIVE / service["command"][0].lstrip("/")
         self.assertTrue(command.is_file(), msg=f"missing service command {command}")
-        self.assertEqual(stat.S_IMODE(command.stat().st_mode), 0o755)
+        self.assertTrue(command.stat().st_mode & stat.S_IXUSR)
         self.assertTrue(command.read_text().startswith("#!/bin/sh\n"))
 
         for target in service["depends-on"] + service["before"]:
             base = target.split("@", 1)[0]
-            candidates = [INIT_SERVICES / base, GREETER_SERVICE]
-            self.assertTrue(any(path.is_file() for path in candidates),
-                            msg=f"live-setup refers to unknown service {target}")
+            path = GREETER_SERVICE if base == "greeter" else INIT_SERVICES / base
+            self.assertTrue(path.is_file(), msg=f"live-setup refers to unknown service {target}")
 
         make_live = method_source(BUILD, "make_live")
         self.assertIn('sh("cp", "-a", "--no-preserve=ownership", f"{HERE}/live/.", r)', make_live)
@@ -93,7 +93,7 @@ class ImageLiveFiles(unittest.TestCase):
             self.assertTrue(separator, msg=f"not a repository setting: {line!r}")
             values[key.strip()] = value.strip()
         self.assertEqual(values.get("url"), expected_url)
-        self.assertEqual(stat.S_IMODE(REPO.stat().st_mode), 0o644)
+        self.assertFalse(REPO.stat().st_mode & stat.S_IXUSR)
 
         make_live = method_source(BUILD, "make_live")
         self.assertIn('sh("cp", "-a", "--no-preserve=ownership", f"{HERE}/live/.", r)', make_live)
@@ -106,7 +106,7 @@ class ImageLiveFiles(unittest.TestCase):
             if match:
                 commands.append(match.group(1))
         self.assertEqual(commands, ["andesite-install", "iwctl", "doas"])
-        self.assertEqual(stat.S_IMODE(MOTD.stat().st_mode), 0o644)
+        self.assertFalse(MOTD.stat().st_mode & stat.S_IXUSR)
 
         installer = (TOP / "packages/andesite-installer/recipe.sh").read_text()
         self.assertIn("$PKG/usr/bin/andesite-install", installer)
