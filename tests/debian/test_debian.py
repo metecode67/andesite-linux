@@ -802,6 +802,20 @@ class Choosing(Archive):
         self.assertEqual(set(needs["app"]), {"two", "real", "self", "libc6"})
         self.assertEqual(native, {"app": {"procps-ng"}})
 
+    def test_drivers_of_the_graphics_card(self):
+        """Debian only recommends them, and then a program would draw and decode on the processor."""
+        drivers = {"libgl1-mesa-dri", "mesa-vulkan-drivers", "va-driver-all"}
+        self.add("player", Depends="libva2, libgl1, libvulkan1")
+        self.add("tool", Depends="libva2")
+        for name in {"libgl1", "libvulkan1", "libva2"} | drivers:
+            self.add(name)
+        chosen, needs, _ = self.names("player")
+        self.assertEqual(chosen - set(needs["player"]) - {"player"}, drivers)
+        self.assertEqual(needs["libva2"], ["va-driver-all"])
+        # A tool for the command line does not bring them: with them comes all that draws.
+        chosen, needs, _ = self.names("tool")
+        self.assertEqual((chosen, needs["libva2"]), ({"tool", "libva2"}, []))
+
     def test_old_names(self):
         self.add("app", Depends="libgdk-pixbuf2.0-0, gconf2, libappindicator3-1 | libappindicator1")
         self.add("libgdk-pixbuf-2.0-0")

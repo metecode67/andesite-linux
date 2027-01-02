@@ -271,9 +271,22 @@ since then. The others:
   a graphics card or a system service that the test does not have. They were not tried elsewhere.
 
 Programs from their projects' own pages were tried too: of 11 `.deb` files and 5 AppImages, all but
-Cura opened (it needs OpenGL through X11, which the test does not have). Those made with Electron go
+Cura opened (it needs OpenGL through X11, which the test did not have then). Those made with Electron go
 through Xwayland when there is no 3D, as in most virtual machines, because many of them show no
 window on Wayland then (`andesite-electron`).
+
+### 3D and video
+
+These draw on the graphics card, as programs of Andesite do: OpenGL on Wayland and, through Xwayland, on X11, for
+64-bit and 32-bit programs; Vulkan; WebGL in Chromium; and Direct3D in Wine, which turns it into OpenGL.
+It was tried on a started image with QEMU's virtual card (2 January 2027: `glxinfo`, `glxgears`, `glmark2`, `vkmark`,
+DXVK 2.6.1 and a small Direct3D 9 program). That card has no Vulkan of its own, so Vulkan ran there on the processor.
+Without a card that can do 3D all of them run on the processor, except WebGL, which Chromium then leaves out.
+
+Programs with a window that decode video get Debian's drivers for that, `va-driver-all`, about 21 MB. Debian itself only
+recommends it. A tool like `ffmpeg` alone does not get it, because all that draws would come along, some 350 MB:
+`quarry install debian-va-driver-all`.
+Whether the card then decodes depends on the program: some have a setting for it.
 
 ## What it costs
 

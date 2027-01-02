@@ -40,6 +40,8 @@ ALSO = {
     **dict.fromkeys(("texstudio", "texmaker", "kile", "gummi", "lyx"), ("texlive-latex-recommended",)),
     "wine": (I386 + "wine32",),  # most Windows programs still are, or bring, a 32-bit one
 }
+# The same, but only beside the package in the middle: a tool like ffmpeg would bring the whole of X11 with the drivers
+BESIDE = (("libva2", "libgl1-mesa-dri", "va-driver-all"),)  # without one the processor decodes every video
 # Downloaded .deb files still ask for these. Later releases have renamed them, or nothing is lost without them
 RENAMED = {"libgdk-pixbuf2.0-0": "libgdk-pixbuf-2.0-0", "libappindicator1": "libayatana-appindicator1", "libappindicator3-1": "libayatana-appindicator3-1",
            "gconf2": None, "gconf-service": None, "libgconf-2-4": None, "libgconf2-4": None, "kde-cli-tools": None, "kde-runtime": None, "trash-cli": None, "gvfs-bin": None}
@@ -145,4 +147,8 @@ def resolve(catalogue, wanted, title="the distribution", also=()):
         got = pick(group, by)
         if got and got != by and got not in needs[by]:
             needs[by].append(got)
+        if not queue and not later:
+            for name, beside, extra in ((i386 + n, i386 + b, i386 + e) for i386 in ("", I386) for n, b, e in BESIDE):
+                if name in chosen and beside in chosen and extra not in chosen and catalogue.get(extra) is not None:
+                    queue.append((name, [(extra, None, None)]))
     return chosen, needs, native
