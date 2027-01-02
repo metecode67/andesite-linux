@@ -19,11 +19,13 @@ OVMF = [("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
 KVM = os.access("/dev/kvm", os.W_OK) and not os.environ.get("ANDESITE_NO_KVM")
 # Everything is many times slower without KVM.
 SLOW = 1 if KVM else 6
-KEYS = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", ".": "dot", ",": "comma", "/": "slash", ";": "semicolon",
-        "'": "apostrophe", "\\": "backslash", "[": "bracket_left", "]": "bracket_right", "\t": "tab"}
-SHIFTED = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "&": "7", "*": "8", "(": "9", ")": "0", "_": "minus",
-           "+": "equal", ":": "semicolon", '"': "apostrophe", "?": "slash", ">": "dot", "<": "comma", "|": "backslash", "{": "bracket_left",
-           "}": "bracket_right", "~": "grave_accent"}
+KEYS = {" ": "spc", "\n": "ret", "\r": "ret", "\t": "tab", "-": "minus", "=": "equal", ".": "dot",
+        ",": "comma", "/": "slash", ";": "semicolon", "'": "apostrophe", "\\": "backslash",
+        "[": "bracket_left", "]": "bracket_right", "`": "grave_accent"}
+SHIFTED = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9",
+           ")": "0", "_": "minus", "+": "equal", ":": "semicolon", '"': "apostrophe", "?": "slash",
+           ">": "dot", "<": "comma", "|": "backslash", "{": "bracket_left", "}": "bracket_right",
+           "~": "grave_accent"}
 
 
 class Failure(Exception):
@@ -160,15 +162,20 @@ class VM:
         time.sleep(0.05 * SLOW)
 
     def type(self, text):
+        keys = []
         for c in text:
             if c in KEYS:
-                self.key(KEYS[c])
+                keys.append((KEYS[c],))
             elif c in SHIFTED:
-                self.key("shift", SHIFTED[c])
-            elif c.isupper():
-                self.key("shift", c.lower())
+                keys.append(("shift", SHIFTED[c]))
+            elif c.isascii() and c.isupper():
+                keys.append(("shift", c.lower()))
+            elif c.isascii() and (c.islower() or c.isdigit()):
+                keys.append((c,))
             else:
-                self.key(c)
+                raise ValueError(f"cannot type character {c!r}")
+        for names in keys:
+            self.key(*names)
 
     def click(self, x, y):
         """Click at a place given as fractions of the screen."""
