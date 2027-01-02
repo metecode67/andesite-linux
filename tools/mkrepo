@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 sys.dont_write_bytecode = True
@@ -42,7 +43,11 @@ def valid_path(path):
 
 def manifest_entries(archive, name):
     """Yield (type, path) from a package .FILES manifest, rejecting malformed entries."""
-    for line in andesite.read_meta(archive, ".FILES").splitlines():
+    try:
+        text = andesite.read_meta(archive, ".FILES")
+    except UnicodeDecodeError:
+        raise andesite.Error(f"{name}: malformed file list in {archive.name}") from None
+    for line in text.splitlines():
         f = line.split("\t")
         if (len(f) < 5 or len(f[0]) != 1 or f[0] not in "fdl" or
                 (f[0] == "l" and (len(f) != 6 or not f[5])) or
@@ -51,6 +56,23 @@ def manifest_entries(archive, name):
         if not valid_path(f[4]):
             raise andesite.Error(f"{name}: unsafe path {f[4]!r} in {archive.name}")
         yield f[0], f[4]
+
+
+def read_manifests(repo, index):
+    """Read every package manifest once, concurrently, preserving package order."""
+    items = sorted(index.pkgs.items())
+
+    def read(item):
+        name, info = item
+        archive = repo / info["file"][0]
+        return name, list(manifest_entries(archive, name))
+
+    if len(items) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+            manifests = dict(pool.map(read, items))
+    else:
+        manifests = dict(map(read, items))
+    return items, manifests
 
 
 def file_conflicts(repo, index):
@@ -63,9 +85,9 @@ def file_conflicts(repo, index):
         return (any(satisfies(y, c) for c in x.get("conflict", [])) or
                 any(satisfies(x, c) for c in y.get("conflict", [])))
 
-    for n, i in sorted(index.pkgs.items()):
-        archive = repo / i["file"][0]
-        for kind, path in manifest_entries(archive, n):
+    items, manifests = read_manifests(repo, index)
+    for n, i in items:
+        for kind, path in manifests[n]:
             # Shared directories are normal, and can have hundreds of owners.
             # Only compare owners if at least one claims a non-directory.
             for other in file_owners.get(path, ()):
@@ -90,6 +112,9 @@ def check(index):
     problems = []
     sonames = {s for i in index.pkgs.values() for s in i.get("soname", [])}
     for n, i in sorted(index.pkgs.items()):
+        for c in i.get("conflict", []):
+            if not andesite.DEP_RE.fullmatch(c):
+                raise andesite.Error(f"{n}: bad conflict {c!r}")
         for d in i.get("depend", []):
             if index.find(d) is None:
                 problems.append(f"{n}: dependency {d} is not in the repository")
