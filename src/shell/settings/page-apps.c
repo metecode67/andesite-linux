@@ -456,7 +456,7 @@ static void fill(GtkWidget *owner, GVariant *list)
 
 typedef struct {
     GtkWidget *page, *group;
-    gboolean mapped, dirty;
+    gboolean mapped, dirty, failed;
     guint serial;
     GCancellable *cancel;
 } AppsState;
@@ -495,14 +495,25 @@ static void on_apps_loaded(GObject *source, GAsyncResult *result, gpointer data)
         return;
     }
     if (reply) {
+        if (s->failed) {
+            s->failed = FALSE;
+            adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(s->group), NULL);
+        }
         g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
         fill(s->group, list);
     } else {
-        g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_array(G_VARIANT_TYPE_VARDICT, NULL, 0));
         g_autofree char *text = andesite_error_text(error);
         if (text)
             g_message("%s", text);
-        fill(s->group, none);
+        /* A failed refresh is not an empty list. Keep the existing rows and
+         * their icons; the next map or Packages.Changed will retry once. */
+        s->dirty = TRUE;
+        if (!s->failed) {
+            s->failed = TRUE;
+            const char *message = "Could not load the latest installed apps. Reopen this page to try again.";
+            adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(s->group), message);
+            andesite_say(s->group, message);
+        }
     }
 }
 
