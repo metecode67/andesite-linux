@@ -212,6 +212,30 @@ def f4_observe(vm, name, command, seconds, state=None, save=lambda: None):
     return state
 
 
+def f4_wait_desktop(vm):
+    """Use color count and splash state from a single frame.
+
+    A colorful splash followed by a plain console must not look like a desktop.
+    The mocked screenshots exercise the real VM predicates without starting QEMU.
+
+    >>> from unittest.mock import Mock, patch
+    >>> w, h = 97, 256
+    >>> desktop = b"".join(bytes([y]) * (3 * w) for y in range(h))
+    >>> splash = bytearray(desktop)
+    >>> middle = (h * 105 // 800 * w + w // 2) * 3
+    >>> splash[middle:middle + 3] = bytes([240, 130, 25])
+    >>> guest = VM.__new__(VM)
+    >>> frames = (bytes(splash), bytes(len(desktop)), desktop)
+    >>> guest._screen = Mock(side_effect=[(w, h, p) for p in frames])
+    >>> guest.proc = Mock(); guest.proc.poll.return_value = None
+    >>> guest.screenshot = lambda name: (name, guest._screen.call_count)
+    >>> with patch("time.sleep"):
+    ...     f4_wait_desktop(guest)
+    ('0-desktop', 3)
+    """
+    return vm.wait_picture("0-desktop", 120, at_least=200, skip_splash=True)
+
+
 def f4_main(a):
     record = f4_inputs(a)
     if a.f4_plan:
@@ -245,12 +269,7 @@ def f4_main(a):
                 memory=10240, cpus=2, log=say, extra=F4_SOUND) as vm:
             vm.wait_picture("grub", 90)
             vm.key("ret")
-            end = time.monotonic() + 120 * SLOW
-            while vm.colors("probe") < 200 or vm.is_splash():
-                if time.monotonic() > end:
-                    raise Failure("no desktop")
-                time.sleep(2)
-            vm.screenshot("0-desktop")
+            f4_wait_desktop(vm)
             # Only the fresh live guest's serial port is changed. The shell
             # starts as the live UID, which can request passwordless doas.
             vm.key("meta_l", "ret")
