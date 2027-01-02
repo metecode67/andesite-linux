@@ -27,6 +27,7 @@ sys.path.insert(0, str(TOP / "src/debian"))
 import archive  # noqa: E402
 import convert  # noqa: E402
 import distributions  # noqa: E402
+import helper  # noqa: E402
 import resolve  # noqa: E402
 import tex  # noqa: E402
 import versions  # noqa: E402
@@ -77,7 +78,9 @@ class Versions(unittest.TestCase):
 
     def test_dependencies(self):
         self.assertEqual(versions.dependencies("libc6 (>= 2.14), a:any | b (<< 1~), c:i386, d [amd64]"),
-                         [[("libc6", ">=", "2.14")], [("a", None, None), ("b", "<<", "1~")], [], [("d", None, None)]])
+                         [[("libc6", ">=", "2.14")], [("a", None, None), ("b", "<<", "1~")], [("i386-c", None, None)], [("d", None, None)]])
+        self.assertEqual(versions.dependencies("a:amd64, b:native, c:arm64 | d:i386 (= 2), e:arm64"),
+                         [[("a:amd64", None, None)], [("b", None, None)], [("i386-d", "=", "2")], []])
         with self.assertRaises(ValueError):
             versions.dependencies("a; rm -rf /")
 
@@ -543,6 +546,66 @@ class Tex(unittest.TestCase):
             "updmap.cfg-TEXLIVEDIST": b"", "updmap.cfg-DEBIAN": b"Map own.map"})
 
 
+class Results(unittest.TestCase):
+    """What programs without rights leave for the helper, which reads it with rights."""
+    def setUp(self):
+        import pwd
+        from unittest import mock
+        self.t = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.t)
+        self.work, self.secret = self.t / "work", self.t / "secret"
+        (self.work / "made/deep/er").mkdir(parents=True)
+        self.secret.mkdir()
+        (self.secret / "key").write_text("secret")
+        for patch in (mock.patch.object(helper, "WORK", self.work), mock.patch.object(helper, "USER", pwd.getpwuid(os.getuid()).pw_name)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_ordinary(self):
+        (self.work / "made/a").write_text("1")
+        (self.work / "made/deep/er/b").write_text("2")
+        self.assertEqual(list(helper.results("made")), [("a", b"1"), ("deep/er/b", b"2")])
+        self.assertEqual(list(helper.results("made/deep")), [("er/b", b"2")])
+        self.assertEqual(list(helper.results("absent/too")), [])
+
+    def test_links_lead_nowhere(self):
+        (self.work / "made/file").symlink_to(self.secret / "key")
+        (self.work / "made/dir").symlink_to(self.secret)
+        (self.work / "made/deep/er/dir").symlink_to(self.secret)
+        os.link(self.secret / "key", self.work / "made/hard")
+        os.mkfifo(self.work / "made/pipe")
+        self.assertEqual(list(helper.results("made")), [])
+        (self.work / "top").symlink_to(self.secret)
+        (self.work / "middle").symlink_to(self.t)
+        for top in ("top", "middle/secret", "made/deep/er/dir"):
+            self.assertEqual(list(helper.results(top)), [], top)
+
+    def test_names_and_size(self):
+        (self.work / "made/a\n").write_text("a second line in the list of files that go later")
+        (self.work / "made/.hidden").write_text("1")
+        self.assertEqual(list(helper.results("made")), [])
+        (self.work / "made/big").write_bytes(bytes(100))
+        with self.assertRaisesRegex(OSError, "larger"):
+            list(helper.results("made", 99))
+
+    def test_tex(self):
+        """The programs run without rights, and a link that they leave in place of a directory gives nothing."""
+        from unittest import mock
+        have, var = self.t / "have", self.t / "var"
+        have.mkdir()
+        for made, want in (((lambda d: d.symlink_to(self.secret)), {}), ((lambda d: (d.mkdir(), (d / "latex.fmt").write_bytes(b"f"), (d / "a.log").write_bytes(b""))), {"latex.fmt": b"f"})):
+            kept = {}
+
+            def run(what, to):
+                (self.work / to).mkdir(parents=True)
+                if what == "formats":
+                    made(self.work / to / "var")
+            with mock.patch.multiple(tex, HAVE=have, VAR=var), mock.patch.object(tex.os, "access", return_value=True):
+                tex.generate(lambda path, data: kept.update({str(path.relative_to(var)): data}), set(), run, helper.results)
+            self.assertEqual({k: v for k, v in kept.items() if k not in ("ls-R", "state")}, want)
+            shutil.rmtree(self.work / "tex")
+
+
 class LocalProviders(unittest.TestCase):
     """Resolve explicit local .debs against a generated catalogue without downloads."""
     def setUp(self):
@@ -598,7 +661,8 @@ class LocalProviders(unittest.TestCase):
         work = self.worker.Work(root=root)
         with mock.patch.multiple(self.worker, DEBS=self.root / "debs", OUT=out), \
                 mock.patch.object(self.worker, "download", side_effect=AssertionError("unexpected download")):
-            blocks = work.make(self.catalogue, [str(app["url"]), str(helper["url"])])
+            files = {r["name"]: r for r in (app, helper)}
+            blocks = work.make(self.catalogue, list(files), files)
             work.index(blocks)
         self.assertEqual(set(blocks), {"app", "local-helper"})
         app_info = self.worker.fields(blocks["app"])
@@ -726,6 +790,15 @@ class Choosing(Archive):
         self.assertEqual(set(self.names("wine")[0]), {"wine"})
         with self.assertRaisesRegex(resolve.Unavailable, "no package"):
             self.names("i386-app")
+        # One may ask for the other kind by name
+        self.add("both", Depends="lib:i386, real:native")
+        self.add("back", Architecture="i386", Depends="lib:amd64 (>= 1), real:any")
+        self.add("newer", Depends="lib:i386 (>= 9) | absent:i386")
+        self.assertEqual(self.names("both", i386=True)[1]["both"], ["real", "i386-lib"])
+        self.assertEqual(set(self.names("i386-back", i386=True)[1]["i386-back"]), {"lib", "i386-real"})
+        with self.assertRaisesRegex(resolve.Unavailable, "newer needs i386-lib .>= 9. | i386-absent") as e:
+            self.names("newer", i386=True)
+        self.assertTrue(e.exception.wide)
 
     def test_circles(self):
         self.add("a", Depends="b")
@@ -798,6 +871,10 @@ class Whole(Archive):
         self.assertTrue(db().has_i386())
         self.worker("sync")
         self.assertFalse(db().has_i386())
+        f = deb(self.work / "local.deb", {"Package": "launcher", "Version": "1", "Architecture": "amd64", "Depends": "lib:i386"}, {"opt/launcher/x": b"x"})
+        self.worker("prepare", f.name)  # a 64-bit one that names a 32-bit one
+        self.assertEqual(self.index(), [("debian-i386-lib", "1.0-1"), ("debian-launcher", "1-0")])
+        self.worker("sync")
         self.worker("prepare", "runtime32")  # nothing of that list is in this archive
         self.assertEqual(self.index(), [("debian-runtime32", "1-1")])
 

@@ -2,12 +2,16 @@
 # Installs real programs from Debian on an unpacked Andesite and starts them, without booting it.
 # As root: tests/debian/trial.sh ROOT. ROOT gets changed; its /srv/repo is an Andesite repository.
 set -eu
+[ "$(realpath "$1")" != / ] || { echo "ROOT is a system that may break, not this one" >&2; exit 2; }
+python3 -c 'import PIL' || { echo "This needs Pillow (Debian: python3-pil) on this computer" >&2; exit 2; }
+lists=$(mktemp -d)
+trap 'rm -rf "$lists"' EXIT
 root=$(realpath "$1") here=$(realpath "$(dirname "$0")")
 # shellcheck source=tests/debian/inside.sh
 . "$here/inside.sh"
 prepare tr_TR.UTF-8
 cp "$here/shots.sh" "$root/home/test/"
-find "$root" -xdev \( -type f -o -type l \) ! -path '*/var/*' | sort > /tmp/before
+find "$root" -xdev \( -type f -o -type l \) ! -path '*/var/*' | sort > "$lists/before"
 
 inside root 'time quarry sync
 	python3 -c "import sqlite3; d = sqlite3.connect(\"/var/cache/quarry-debian/catalogue.db\"); print(*[d.execute(q).fetchone()[0] for q in (\"SELECT count(DISTINCT name) FROM packages\", \"SELECT count(*) FROM apps\")])"'
@@ -43,10 +47,6 @@ inside test 'echo "Merhaba dünya, ığüşöç" > a.txt; export LANG=tr_TR.UTF-
 	L
 	grep -i xwayland labwc.log | tail -3
 	andesite-appimage remove joplin; andesite-appimage remove localsend; andesite-appimage remove keepassxc; ls -R .local/share/andesite .local/share/applications'
-python3 - "$root/home/test/shots" <<'P' || true
-import subprocess, sys
-subprocess.run(["sudo", "apt-get", "install", "-qqy", "python3-pil"], stdout=subprocess.DEVNULL)
-P
 python3 - "$root/home/test/shots" <<'P'
 import base64, io, os, sys
 from PIL import Image
@@ -64,5 +64,5 @@ for i in range(0, len(d), 4000):
 P
 inside root 'quarry --yes remove --autoremove $(quarry list -e | grep -o "^debian-[^ ]*") > /tmp/remove.log 2>&1 || tail /tmp/remove.log; quarry list | grep -c debian- || true; cat /var/lib/quarry-debian/generated'
 rm -f "$root"/tmp/*.log
-find "$root" -xdev \( -type f -o -type l \) ! -path '*/var/*' | sort > /tmp/after
-echo "Left behind:"; diff /tmp/before /tmp/after | grep -v /home/test | head -20 || true
+find "$root" -xdev \( -type f -o -type l \) ! -path '*/var/*' | sort > "$lists/after"
+echo "Left behind:"; diff "$lists/before" "$lists/after" | grep -v /home/test | head -20 || true
