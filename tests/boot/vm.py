@@ -37,7 +37,7 @@ def drive_path(path):
 
 class VM:
     def __init__(self, work, name, uefi=False, iso=None, usb=None, disks=(), memory=2048, vga="virtio", log=print,
-                 extra=(), *, cpus=2):
+                 extra=(), *, cpus=2, env=None):
         self.dir = Path(work) / name
         self.dir.mkdir(parents=True, exist_ok=True)
         self.name, self.log = name, log
@@ -78,7 +78,8 @@ class VM:
             self.serial_log = resources.enter_context(open(self.dir / "serial.log", "ab"))
             self.err = resources.enter_context(open(self.dir / "qemu.err", "wb"))
             self.launch_time = time.monotonic()
-            self.proc = subprocess.Popen(list(map(str, cmd)), stdin=subprocess.DEVNULL, stdout=self.err, stderr=self.err)
+            self.proc = subprocess.Popen(list(map(str, cmd)), stdin=subprocess.DEVNULL, stdout=self.err, stderr=self.err,
+                                         env={**os.environ, **env} if env else None)
             resources.callback(self._stop)
             self.ser = resources.enter_context(self._connect(ser))
             self.qmp = resources.enter_context(self._connect(qmp))
