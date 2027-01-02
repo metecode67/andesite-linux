@@ -92,6 +92,15 @@ class With:
                      if rec["name"] not in self.files), None)
 
 
+def upgrade_status(version, old):
+    """Whether an installed package needs conversion, and whether Quarry could not see a newer version."""
+    if compare(version, old) <= 0:
+        return False, False
+    r = subprocess.run(["quarry", "vercmp", for_quarry(version), for_quarry(old)], capture_output=True, text=True)
+    indistinguishable = r.returncode == 0 and r.stdout.strip() in ("0", "-1")
+    return not indistinguishable, indistinguishable
+
+
 class Work:
     def __init__(self, prefix="debian", root="/"):
         self.prefix, self.root = prefix, Path(root)
@@ -134,13 +143,10 @@ class Work:
         if not have:
             return True
         old = have["debversion"][0]
-        if compare(rec["version"], old) <= 0:
-            return False
-        r = subprocess.run(["quarry", "vercmp", for_quarry(rec["version"]), for_quarry(old)], capture_output=True, text=True)
-        if r.returncode == 0 and r.stdout.strip() in ("0", "-1"):
+        due, indistinguishable = upgrade_status(rec["version"], old)
+        if indistinguishable:
             print(f"quarry-debian: {name} {rec['version']} does not look newer than {old} to Quarry; remove and install it to get it", file=sys.stderr)
-            return False
-        return True
+        return due
 
     def make(self, catalogue, wanted):
         """Downloads and converts what `wanted` needs and this system lacks."""

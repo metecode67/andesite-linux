@@ -251,6 +251,20 @@ class SetupDesktopTests(unittest.TestCase):
                         f"{where} names {name}, but andesite-live neither depends on "
                         f"{sorted(package_owners)} nor takes the file")
 
+    def test_startup_wm_class_matches_exec_and_prgname(self):
+        for desktop in DESKTOPS:
+            with self.subTest(desktop=desktop.name):
+                entry = parse_desktop(desktop)["Desktop Entry"]
+                tokens = shlex.split(entry.get("Exec", "").strip())
+                self.assertTrue(tokens, f"{desktop.name} has no Exec")
+                # X11 WM_CLASS comes from the executable basename unless the
+                # program calls g_set_prgname(); keep StartupWMClass in sync.
+                self.assertEqual(entry.get("StartupWMClass", "").strip(), Path(tokens[0]).name)
+        for name in ("installer.c", "welcome.c"):
+            source = strip_c_comments((SETUP / name).read_text(encoding="utf-8"))
+            self.assertIsNone(re.search(r"\bg_set_prgname\s*\(", source),
+                              f"{name} overrides the X11 WM_CLASS with g_set_prgname")
+
     def test_welcome_autostart_is_live_only_and_hidden(self):
         entry = parse_desktop(WELCOME_DESKTOP)["Desktop Entry"]
         self.assertEqual(semicolon_list(entry.get("OnlyShowIn", "")), ["Andesite"])
