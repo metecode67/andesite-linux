@@ -18,6 +18,7 @@ default-logind logind dconf-cli
 """.split()) | {"fontconfig": "fontconfig", "fontconfig-config": "fontconfig",
                "shared-mime-info": "shared-mime-info",
                "hicolor-icon-theme": "hicolor-icon-theme",
+               "adwaita-icon-theme": "adwaita-icon-theme",
                "desktop-file-utils": "desktop-file-utils",
                "xdg-user-dirs": "xdg-user-dirs",
                "openssl": "openssl", "procps": "procps-ng", "psmisc": "psmisc", "gawk": "gawk", "mawk": "gawk", "iproute2": "iproute2"}
