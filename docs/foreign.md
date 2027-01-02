@@ -130,10 +130,11 @@ update source just by being imported.
 
 The default source is Debian 13 (`debian-13`, main); Ubuntu 26.04 (`ubuntu-26.04`,
 main and universe) is another catalogue source in `/etc/quarry-debian.conf`. The current
-catalogue and local `.deb` importer accept `amd64` and architecture-independent `all`
-packages. Other architectures are not supported by this importer, and an accepted
-package may still need dependencies that are unavailable. The downloaded-program
-launcher also checks for x86-64 ELF. Prefer packages built for the configured
+catalogue and local `.deb` importer accept `amd64`, `i386` and architecture-independent
+`all` packages. The list of 32-bit packages is loaded on demand. Other architectures
+are not supported by this importer, and an accepted package may still need
+dependencies that are unavailable. The downloaded-program launcher recognizes
+little-endian x86-64 and 32-bit x86 ELF. Prefer packages built for the configured
 distribution and release.
 
 Both distributions put their libraries in the same directory, so do not mix them.
