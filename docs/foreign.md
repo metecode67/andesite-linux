@@ -91,11 +91,14 @@ removes the unpacked copy and its Start entry. It does not remove a separate ori
 download, your files and settings outside that copy, or the system-wide
 `debian-runtime` package.
 
-For native and catalogue packages, updates are downloaded and prepared when
-they are found, by the daily check for updates or by `doas quarry sync`, and
-wait on the *Updates* page. `doas quarry upgrade` updates these packages, not
-your per-user AppImages; an imported local `.deb` does not acquire a trusted
-vendor update source just by being imported.
+The daily check for updates, when enabled, and `doas quarry sync` refresh
+repository indexes. Sync also downloads and prepares newer versions of installed
+catalogue packages; native package archives are fetched as needed during upgrade,
+not during index refresh. Available updates appear on the *Updates* page; the
+daily check can also install them automatically if automatic installation is
+enabled. `doas quarry upgrade` updates native and catalogue packages, not your
+per-user AppImages; an imported local `.deb` does not acquire a trusted vendor
+update source just by being imported.
 
 The default source is Debian 13 (`debian-13`, main); Ubuntu 26.04 (`ubuntu-26.04`,
 main and universe) is another catalogue source in `/etc/quarry-debian.conf`. The current
