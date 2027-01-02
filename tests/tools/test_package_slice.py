@@ -9,9 +9,29 @@ import unittest
 
 TOP = Path(__file__).resolve().parents[2]
 PROBE = TOP / ".github/scripts/package-slice-ready.sh"
+DEFAULT_RECIPE = ("name=base-devel\nversion=1\nrelease=1\nsummary=Example\n"
+                  "url=https://example.invalid\nlicense=MIT\nsubpackages=(app-data)\n")
 
 
 class PackageSlice(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Build the default package cache once and copy it into each test's
+        # isolated tree. Custom recipes still use their own build.
+        cls.template_tmp = tempfile.TemporaryDirectory(prefix="package-slice-template.")
+        cls.addClassCleanup(cls.template_tmp.cleanup)
+        root = Path(cls.template_tmp.name)
+        build, packages = root / "build", root / "packages"
+        recipe = packages / "base-devel/recipe.sh"
+        recipe.parent.mkdir(parents=True)
+        recipe.write_text(DEFAULT_RECIPE)
+        env = dict(os.environ, ANDESITE_BUILD=str(build), ANDESITE_PACKAGES=str(packages),
+                   ANDESITE_UNSIGNED="1")
+        subprocess.run([sys.executable, "-B", "-c",
+                        "from tools.lib import andesite as a; a.Builder(a.Recipe('base-devel')).build()"],
+                       cwd=TOP, env=env, capture_output=True, check=True, timeout=15)
+        cls.template_repo = build / "repo"
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -20,32 +40,63 @@ class PackageSlice(unittest.TestCase):
         self.packages = self.root / "packages"
         self.recipe = self.packages / "base-devel/recipe.sh"
         self.recipe.parent.mkdir(parents=True)
-        self.recipe.write_text("name=base-devel\nversion=1\nrelease=1\nsummary=Example\n"
-                               "url=https://example.invalid\nlicense=MIT\nsubpackages=(app-data)\n")
+        self.recipe.write_text(DEFAULT_RECIPE)
         self.env = dict(os.environ, ANDESITE_BUILD=str(self.build), ANDESITE_PACKAGES=str(self.packages),
                         ANDESITE_UNSIGNED="1")
 
     def build_cache(self, name="base-devel"):
         # Real metapackage and subpackage plus the index and empty seed list.
+        if name == "base-devel" and self.recipe.read_text() == DEFAULT_RECIPE:
+            repo = self.build / "repo"
+            repo.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(self.template_repo, repo)
+            return
         subprocess.run([sys.executable, "-B", "-c",
                         f"from tools.lib import andesite as a; a.Builder(a.Recipe({name!r})).build()"],
                        cwd=TOP, env=self.env, capture_output=True, check=True, timeout=15)
 
-    def ready(self, expected, cwd=TOP, env=None, diagnostic=None):
+    def ready(self, expected, cwd=TOP, env=None, diagnostic=None, cache=None,
+              closed_stderr=False):
+        """Check both probe modes, reusing cached results for unchanged snapshots."""
         output = "ready=" + ("true" if expected else "false") + "\n"
+        runtime_env = self.env if env is None else env
+        key = ((str(cwd), runtime_env.get("ANDESITE_BUILD"), closed_stderr)
+               if cache is not None else None)
+        results, pending = {}, []
+        try:
+            for required in (False, True):
+                if cache is not None and (key, required) in cache:
+                    results[required] = cache[key, required]
+                    continue
+                mode = ["--require-ready"] if required else []
+                if closed_stderr:
+                    args = ["bash", "-c", 'exec 2>&-; exec bash "$@"', "probe", str(PROBE), *mode]
+                else:
+                    args = ["bash", str(PROBE), *mode]
+                pending.append((required, subprocess.Popen(
+                    args, cwd=cwd, env=runtime_env, text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)))
+            for required, p in pending:
+                stdout, stderr = p.communicate(timeout=15)
+                results[required] = (p.returncode, stdout, stderr)
+                if cache is not None:
+                    cache[key, required] = results[required]
+        finally:
+            for _, p in pending:
+                if p.poll() is None:
+                    p.kill()
+                p.wait()
         for required in (False, True):
             with self.subTest(required=required):
-                args = ["bash", str(PROBE)] + (["--require-ready"] if required else [])
-                p = subprocess.run(args, cwd=cwd, env=self.env if env is None else env, text=True,
-                                   capture_output=True, timeout=15)
-                self.assertEqual(p.returncode, int(required and not expected), p.stderr)
+                returncode, stdout, stderr = results[required]
+                self.assertEqual(returncode, int(required and not expected), stderr)
                 if diagnostic is not None:
-                    self.assertIn(diagnostic, p.stderr)
+                    self.assertIn(diagnostic, stderr)
                 if required:
                     # The final check also logs the plan when the index and marker are valid.
-                    self.assertTrue(p.stdout.endswith(output), p.stdout)
+                    self.assertTrue(stdout.endswith(output), stdout)
                 else:
-                    self.assertEqual(p.stdout, output, p.stderr)
+                    self.assertEqual(stdout, output, stderr)
 
     def test_cold_then_complete_then_recipe_changed(self):
         self.ready(False, diagnostic="missing, empty or non-regular package index")
@@ -229,8 +280,11 @@ class PackageSlice(unittest.TestCase):
         shutil.copytree(complete / "repo", partial / "repo")
         sub, = (partial / "repo").glob("app-data-*.qpk")
         sub.unlink()
-        self.ready(True)
-        self.ready(False, env=dict(self.env, ANDESITE_BUILD=str(partial)))
+        # The complete and partial snapshots do not change during the retry
+        # model, so each probe mode really runs only once per snapshot.
+        probes = {}
+        self.ready(True, cache=probes)
+        self.ready(False, env=dict(self.env, ANDESITE_BUILD=str(partial)), cache=probes)
 
         # Model actual cache matching: exact primary key, then primary
         # prefix, then the ordered restore-key prefixes (newest creation
@@ -256,7 +310,7 @@ class PackageSlice(unittest.TestCase):
             matched, snapshot = restore(f"repo-123-{part}", ["repo-123-", "repo-"])
             self.assertEqual(matched, f"repo-123-{part}-1")
             ready = snapshot == complete
-            self.ready(ready, env=dict(self.env, ANDESITE_BUILD=str(snapshot)))
+            self.ready(ready, env=dict(self.env, ANDESITE_BUILD=str(snapshot)), cache=probes)
             if self.save_needed(terms, ready="true" if ready else "false",
                                 matched=matched, attempt=2):
                 caches.append((f"repo-123-{part}-2", snapshot))
@@ -264,7 +318,7 @@ class PackageSlice(unittest.TestCase):
         # The image has no part-specific primary match. It must receive
         # the promoted complete cache, not the latest partial part 7.
         matched, snapshot = restore("repo-123-image", ["repo-123-"])
-        self.ready(True, env=dict(self.env, ANDESITE_BUILD=str(snapshot)))
+        self.ready(True, env=dict(self.env, ANDESITE_BUILD=str(snapshot)), cache=probes)
         self.assertEqual(matched, "repo-123-8-2")
 
     def test_unrecognised_mode_fails_closed(self):
@@ -307,23 +361,14 @@ class PackageSlice(unittest.TestCase):
         self.assertLess(len(p.stderr), 300)
 
     def test_closed_stderr_keeps_ready_protocol(self):
-        def closed_stderr(expected):
-            for required in (False, True):
-                args = [str(PROBE)] + (["--require-ready"] if required else [])
-                p = subprocess.run(["bash", "-c", 'exec 2>&-; exec bash "$@"', "probe", *args],
-                                   cwd=TOP, env=self.env, capture_output=True, text=True, timeout=15)
-                self.assertEqual(p.returncode, int(required and not expected))
-                output = "ready=" + ("true" if expected else "false") + "\n"
-                if required:
-                    self.assertTrue(p.stdout.endswith(output), p.stdout)
-                else:
-                    self.assertEqual(p.stdout, output)
-        closed_stderr(False)  # missing index
+        def closed(expected):
+            self.ready(expected, closed_stderr=True)
+        closed(False)  # missing index
         self.build_cache()
-        closed_stderr(True)
+        closed(True)
         with self.recipe.open("a") as f:
             f.write("# stale cache\n")
-        closed_stderr(False)  # invalid plan also emits an AWK diagnostic
+        closed(False)  # invalid plan also emits an AWK diagnostic
 
 
 if __name__ == "__main__":
