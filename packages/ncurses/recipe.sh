@@ -1,12 +1,12 @@
 name=ncurses
 version=6.6
-release=2
+release=3
 summary="Terminal handling library with wide character support, and terminfo"
 url="https://invisible-island.net/ncurses/"
 license="MIT"
 sources=("https://mirrors.kernel.org/gnu/ncurses/ncurses-$version.tar.gz")
 sha256=("355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11")
-depends=(musl gcc-libs)
+depends=(musl gcc-libs bash coreutils sed)
 
 build() {
 	./configure --prefix=/usr --libdir=/usr/lib --mandir=/usr/share/man \
