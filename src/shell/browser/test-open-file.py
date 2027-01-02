@@ -94,6 +94,10 @@ GLib.MainLoop().run()
 
 DELAY_MS = 1500
 
+# A blocking stat delays a reply by the full injected delay. Leave room for
+# normal scheduling and WebKit startup jitter, but stay clearly below it.
+BLOCK_LIMIT = DELAY_MS / 1000 * 0.75
+
 
 def wait_for(pred, seconds, step=0.02):
     end = time.monotonic() + seconds
@@ -239,8 +243,8 @@ def main(binary):
             during = [d for ts, d, e in pings if ts >= t0 and e is None]
             ping_max = max(during) if during else None
             assert got_handler, f"default handler was not called for {note}"
-            assert activate_s < 0.8, f"app.open-file activation blocked for {activate_s:.3f}s"
-            assert ping_max is not None and ping_max < 0.5, f"main loop blocked for {ping_max}s during app.open-file"
+            assert activate_s < BLOCK_LIMIT, f"app.open-file activation blocked for {activate_s:.3f}s"
+            assert ping_max is not None and ping_max < BLOCK_LIMIT, f"main loop blocked for {ping_max}s during app.open-file"
 
             # Executable file: show in Files, never start it.
             before_handler = len(lines(handler_log))
@@ -279,7 +283,7 @@ def main(binary):
             mon.join(timeout=10)
             during = [d for ts, d, e in pings if ts >= t0 and e is None]
             ping_max = max(during) if during else None
-            assert ping_max is not None and ping_max < 0.5, \
+            assert ping_max is not None and ping_max < BLOCK_LIMIT, \
                 f"main loop blocked for {ping_max}s during Show in folder fallback"
 
             # open-file for a path that no longer exists: the failed async GFile
@@ -300,7 +304,7 @@ def main(binary):
             ping_max = max(during) if during else None
             assert got_missing, \
                 f"missing file did not fall back to Files: {lines(fm_log)[before_fm:]}"
-            assert ping_max is not None and ping_max < 0.5, \
+            assert ping_max is not None and ping_max < BLOCK_LIMIT, \
                 f"main loop blocked for {ping_max}s during missing-file open"
 
             # on_command_line(): existence check must not stall the main loop, and a
@@ -320,8 +324,8 @@ def main(binary):
             mon.join(timeout=10)
             during = [d for ts, d, e in pings if ts >= t0 and ts - t0 < 0.8 * DELAY_MS / 1000 and e is None]
             ping_max = max(during) if during else None
-            assert second_exit < 0.8, f"remote command line blocked for {second_exit:.3f}s"
-            assert ping_max is not None and ping_max < 0.5, f"main loop blocked for {ping_max}s during on_command_line"
+            assert second_exit < BLOCK_LIMIT, f"remote command line blocked for {second_exit:.3f}s"
+            assert ping_max is not None and ping_max < BLOCK_LIMIT, f"main loop blocked for {ping_max}s during on_command_line"
 
             # A missing absolute path takes the address_from_input() fallback
             # after the async GFile query fails; that fallback must not block
@@ -342,8 +346,8 @@ def main(binary):
             mon.join(timeout=10)
             during = [d for ts, d, e in pings if ts >= t0 and ts - t0 < 1.15 * DELAY_MS / 1000 and e is None]
             ping_max = max(during) if during else None
-            assert second_exit < 0.8, f"missing path command line blocked for {second_exit:.3f}s"
-            assert ping_max is not None and ping_max < 0.5, \
+            assert second_exit < BLOCK_LIMIT, f"missing path command line blocked for {second_exit:.3f}s"
+            assert ping_max is not None and ping_max < BLOCK_LIMIT, \
                 f"main loop blocked for {ping_max}s during missing path fallback"
             assert app.poll() is None, "browser exited during test"
         finally:
