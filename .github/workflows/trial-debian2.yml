@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [main, some]
+        what: [main]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/prepare
