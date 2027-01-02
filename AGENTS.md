@@ -88,10 +88,11 @@ find there on a pull request of theirs instead of opening your own.
   (`src/quarry`), the desktop shell (`src/shell/shell`) and the start of the system
   (`packages/andesite-init`, `packages/andesite-initramfs`) have just had a full round of
   fixes. Start from the newest `main` there, and only with something that is still wrong in it.
-* **1 January 2027:** programs from other distributions and AppImages (`src/debian`,
-  `src/quarry/foreign.c`, `packages/quarry-debian`, `gnupg` and its libraries, Xwayland in
-  `wlroots` and `labwc`, and their pages in `src/shell/software`) are being built. Read
-  [docs/foreign.md](docs/foreign.md) first. It replaces the drafts on `codex/cross-*`.
+* **Open since 1 January 2027: programs from other distributions and AppImages.** Small pieces wait for
+  an agent in [docs/foreign-tasks.md](docs/foreign-tasks.md), which also says how to claim one and what
+  nobody may claim. Read [docs/foreign.md](docs/foreign.md) first. Outside those pieces, the area is
+  taken: `src/debian`, `src/quarry/foreign.c`, `packages/quarry-debian`, `gnupg` and its libraries,
+  Xwayland in `wlroots` and `labwc`, and the pages for it in `src/shell/software`.
 * **Free:** recipes of packages, documentation, the small programs in `src/shell/apps`.
 
 ### The website

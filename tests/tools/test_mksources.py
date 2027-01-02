@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """Exercise tools/mksources with small local recipes and source archives."""
+import errno
+import fcntl
 import hashlib
 import io
 import os
+import queue
 import runpy
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 TOP = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOP / "tools/lib"))
@@ -123,6 +129,139 @@ class MkSources(unittest.TestCase):
         self.assertEqual(rows[-3:], [f"{digest}  alpha.tar  alpha 1.0", f"{digest}  alpha.tar  beta 1.0",
                                      f"{digest}  copy.tar  gamma 1.0"])
 
+    def test_failed_publish_restores_previous_parts_and_listing(self):
+        # Three small sources exceed a lowered part limit, producing three
+        # parts. The old release has two parts and a listing; a failure while
+        # publishing any part or the listing must leave all of them untouched.
+        found = []
+        for index in range(3):
+            name = f"part{index}.tar"
+            digest = self.source(name, bytes([65 + index]) * 1500)
+            found.append((SimpleNamespace(name=f"pkg{index}", version="1.0"),
+                          [(self.sources / name, digest)]))
+        old_files = {
+            "andesite-1.0-sources-1.tar": b"old complete part one\n",
+            "andesite-1.0-sources-2.tar": b"old complete part two\n",
+            "andesite-1.0-sources.txt": b"old complete listing\n",
+            "keep-me.tar": b"unrelated\n",
+        }
+        self.out.mkdir()
+        for name, data in old_files.items():
+            (self.out / name).write_bytes(data)
+
+        module = runpy.run_path(str(TOP / "tools/mksources"))
+        pack = module["pack_sources"]
+        old_limit = pack.__globals__["LIMIT"]
+        self.addCleanup(pack.__globals__.__setitem__, "LIMIT", old_limit)
+        pack.__globals__["LIMIT"] = 2200
+        real_replace = os.replace
+        for failing in ("andesite-1.0-sources-2.tar", "andesite-1.0-sources.txt"):
+            with self.subTest(failing=failing):
+                def fail_replace(src, dst, *args, _failing=failing, **kwargs):
+                    if Path(dst).name == _failing:
+                        raise OSError(f"simulated publish failure on {_failing}")
+                    return real_replace(src, dst, *args, **kwargs)
+                with mock.patch("os.replace", side_effect=fail_replace):
+                    with self.assertRaisesRegex(OSError, "simulated publish failure"):
+                        pack(self.out, found)
+                for name, data in old_files.items():
+                    self.assertEqual((self.out / name).read_bytes(), data, name)
+                self.assertEqual({p.name for p in self.out.iterdir()}, set(old_files))
+
+    def test_interrupt_after_each_filesystem_change_restores_the_set(self):
+        # The kernel may have changed the name when Python delivers a signal,
+        # before the caller has had a chance to record a successful operation.
+        digest = self.source("alpha.tar", b"new source")
+        found = [(SimpleNamespace(name="alpha", version="1.0"), [(self.sources / "alpha.tar", digest)])]
+        pack = runpy.run_path(str(TOP / "tools/mksources"))["pack_sources"]
+        part = "andesite-1.0-sources-1.tar"
+        stale = "andesite-1.0-sources-2.tar"
+        listing = "andesite-1.0-sources.txt"
+        replace, unlink = os.replace, Path.unlink
+        for name, exists in ((part, True), (part, False), (listing, True), (stale, True)):
+            with self.subTest(name=name, exists=exists), tempfile.TemporaryDirectory(dir=self.root) as work:
+                out = Path(work)
+                old = {part: b"old part", listing: b"old listing", stale: b"old second part"}
+                if not exists:
+                    old = {}
+                for path, data in old.items():
+                    (out / path).write_bytes(data)
+
+                def interrupt_replace(src, dst):
+                    replace(src, dst)
+                    if dst == out / name:
+                        raise KeyboardInterrupt
+
+                def interrupt_unlink(path, **kwargs):
+                    unlink(path, **kwargs)
+                    if path == out / stale and name == stale:
+                        raise KeyboardInterrupt
+
+                with mock.patch("os.replace", interrupt_replace), mock.patch.object(Path, "unlink", interrupt_unlink):
+                    with self.assertRaises(KeyboardInterrupt):
+                        pack(out, found)
+                self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, old)
+
+    def test_interrupted_writer_cannot_undo_a_second_writer(self):
+        pack = runpy.run_path(str(TOP / "tools/mksources"))["pack_sources"]
+        self.out.mkdir()
+        found = {}
+        for rev in ("original", "first", "second"):
+            folder = self.root / rev
+            folder.mkdir()
+            source = folder / "file.tar"
+            source.write_bytes(rev.encode())
+            found[rev] = [(SimpleNamespace(name="demo", version=rev),
+                           [(source, hashlib.sha256(rev.encode()).hexdigest())])]
+        pack(self.out, found["original"])
+        part = self.out / "andesite-1.0-sources-1.tar"
+        first_paused, interrupt = threading.Event(), threading.Event()
+        second_state = queue.Queue()
+        writer = threading.local()
+        replace, flock = os.replace, fcntl.flock
+
+        def pause_after_replace(src, dst):
+            replace(src, dst)
+            if dst == part and writer.name == "first":
+                first_paused.set()
+                if not interrupt.wait(10):
+                    raise TimeoutError("first writer left paused")
+                raise KeyboardInterrupt
+
+        def observe_lock(fd, mode):
+            if writer.name == "second" and mode == fcntl.LOCK_EX:
+                try:
+                    return flock(fd, mode | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    second_state.put("waiting")
+            return flock(fd, mode)
+
+        def run(name):
+            writer.name = name
+            pack(self.out, found[name])
+            if name == "second":
+                second_state.put("finished")
+
+        with mock.patch("os.replace", pause_after_replace), mock.patch("fcntl.flock", observe_lock), \
+                ThreadPoolExecutor(2) as pool:
+            first = pool.submit(run, "first")
+            try:
+                self.assertTrue(first_paused.wait(10))
+                second = pool.submit(run, "second")
+                # Wait for real lock contention or for an unprotected writer
+                # to finish, without guessing how long either operation takes.
+                self.assertIn(second_state.get(timeout=10), ("waiting", "finished"))
+            finally:
+                interrupt.set()
+            with self.assertRaises(KeyboardInterrupt):
+                first.result(timeout=10)
+            second.result(timeout=10)
+        with tarfile.open(part) as archive:
+            payload = archive.extractfile("sources/file.tar").read()
+        self.assertEqual(payload, b"second")
+        listing = (self.out / "andesite-1.0-sources.txt").read_text().splitlines()
+        self.assertEqual(listing[-1], f"{hashlib.sha256(payload).hexdigest()}  file.tar  demo second")
+
     def test_pack_failure_on_stale_file_or_content_record_preserves_the_previous_set(self):
         # Fixed inputs from two ordinary revisions exercise the packing stage
         # independently of fetching, with no network or concurrent processes.
@@ -197,6 +336,40 @@ except OSError:
         self.assertEqual(old_list.read_text(), "old complete list\n")
         self.assertEqual(sorted(p.name for p in self.out.iterdir()),
                          ["andesite-1.0-sources-1.tar", "andesite-1.0-sources.txt"])
+
+    def test_non_directory_output_path_is_a_clean_error(self):
+        existing = self.root / "outfile"
+        existing.write_text("not a directory\n")
+        parent_file = self.root / "parent-file"
+        parent_file.write_text("not a directory\n")
+        for path, problem in ((existing, str(existing)), (parent_file / "out", "parent-file/out")):
+            with self.subTest(path=path):
+                output = self.run_tool(path, status=1)
+                self.assertNotIn("Traceback", output)
+                self.assertIn(problem, output)
+                self.assertIn("directory", output)
+
+    def test_inaccessible_output_path_is_a_clean_error(self):
+        main = runpy.run_path(str(TOP / "tools/mksources"))["main"]
+        # Some pathlib versions propagate stat errors from exists() or
+        # is_dir(). Simulate those failures portably, without changing modes
+        # on any directory, and prove no source lookup or output creation.
+        for failing in ("exists", "is_dir"):
+            with (
+                self.subTest(failing=failing),
+                mock.patch.object(sys, "argv", ["mksources", str(self.out)]),
+                mock.patch.object(Path, "exists", return_value=True),
+                mock.patch.object(Path, failing, side_effect=PermissionError(errno.EACCES, "Permission denied")),
+                mock.patch.object(Path, "mkdir") as mkdir,
+                mock.patch.object(andesite, "all_recipes") as recipes,
+            ):
+                with self.assertRaises(andesite.Error) as raised:
+                    main()
+                self.assertIn(str(self.out), str(raised.exception))
+                self.assertIn("Permission denied", str(raised.exception))
+                mkdir.assert_not_called()
+                recipes.assert_not_called()
+        self.assertFalse(self.out.exists())
 
 
 if __name__ == "__main__":

@@ -185,6 +185,99 @@ configure_system
         self.assertIn("SCREEN_READER must be yes or no", r.stdout)
 
 
+class KeymapMenu(unittest.TestCase):
+    def menu(self, catalog, *, cancelled=False, keymap="de", selected="us", fallback=True):
+        # Source actual installer functions, then redirect only the two
+        # catalog reads and intercept the UI and loadkeys. Never change a
+        # real keyboard or run any installer/storage action.
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "catalog").write_text(catalog)
+            maps = t / "keymaps"
+            maps.mkdir()
+            if fallback:
+                for path in ("a/us.map.gz", "a/extra.map.gz",
+                             "b/extra.map.gz", "b/zzz.map.gz", "b/include/hidden.map.gz"):
+                    f = maps / path
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.touch()
+            harness = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+KEYMAP=$FIXTURE_KEYMAP
+awk() {
+    [[ ${@: -1} == /usr/share/andesite/keyboards ]] || exit 90
+    command awk "${@:1:$#-1}" "$MARK/catalog"
+}
+find() {
+    [[ $1 == /usr/share/kbd/keymaps ]] || exit 91
+    shift; command find "$MARK/keymaps" "$@"
+}
+printf() {
+    if [[ $1 == '%-32s %s' || ( $1 == -v && ${3-} == '%-32s %s' ) ]]; then
+        if [[ $BASHPID == $$ ]]; then builtin printf 'parent\n' >> "$MARK/format"
+        else builtin printf 'child\n' >> "$MARK/format"; fi
+    fi
+    builtin printf "$@"
+}
+ui_menu() {
+    builtin printf '%s\0' "$@" > "$MARK/menu"
+    REPLY=$FIXTURE_REPLY
+    return "$FIXTURE_STATUS"
+}
+loadkeys() { builtin printf '%s\0' "$@" > "$MARK/load"; }
+ask_keymap
+status=$?
+builtin printf '%s\n%s\n' "$status" "$KEYMAP"
+'''
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(t),
+                       FIXTURE_KEYMAP=keymap, FIXTURE_REPLY=selected,
+                       FIXTURE_STATUS="1" if cancelled else "0")
+            r = subprocess.run(["bash", "-c", harness], env=env, capture_output=True,
+                               text=True, timeout=5, check=True)
+            menu = (t / "menu").read_bytes().decode().split("\0")[:-1] if (t / "menu").exists() else []
+            load = (t / "load").read_bytes().decode().split("\0")[:-1] if (t / "load").exists() else []
+            formats = (t / "format").read_text().splitlines() if (t / "format").exists() else []
+            return menu, load, formats, r.stdout.splitlines()
+
+    def test_named_layout_labels_are_formatted_in_the_menu_shell(self):
+        catalog = ("# catalog\n"
+                   "English (US)\tus\t\tus\n"
+                   "First duplicate\tde\t\tde\n"
+                   "Second duplicate\tde\tother\tde\n"
+                   "Nested layout\tus\tcolemak\tcolemak/en-latin9\n"
+                   "No console layout\tx\t\t\n")
+        menu, load, formats, result = self.menu(catalog, keymap="", selected="extra")
+        self.assertEqual(menu[:3], ["-f", "-d", "us"])
+        self.assertEqual(menu[5:], [
+            "us", "%-32s %s" % ("English (US)", "us"),
+            "de", "%-32s %s" % ("First duplicate", "de"),
+            "en-latin9", "%-32s %s" % ("Nested layout", "en-latin9"),
+            "extra", "extra", "zzz", "zzz",
+        ])
+        self.assertEqual(formats, ["parent"] * 3)
+        self.assertEqual(load, ["-q", "extra"])
+        self.assertEqual(result, ["0", "extra"])
+
+    def test_fallback_only_and_empty_catalog(self):
+        menu, load, formats, result = self.menu("# empty\n")
+        self.assertEqual(menu[5:], ["extra", "extra", "us", "us", "zzz", "zzz"])
+        self.assertEqual(load, ["-q", "us"])
+        self.assertEqual(formats, [])
+        self.assertEqual(result, ["0", "us"])
+        menu, load, formats, result = self.menu("# empty\n", fallback=False)
+        self.assertEqual((menu, load, formats), ([], [], []))
+        self.assertEqual(result, ["0", "de"])
+
+    def test_cancel_keeps_previous_layout_without_loading_anything(self):
+        catalog = (LIB.parents[1] / "packages/andesite-base/files/keyboards").read_text()
+        menu, load, formats, result = self.menu(catalog, cancelled=True, keymap="de")
+        self.assertEqual(menu[:3], ["-f", "-d", "de"])
+        self.assertEqual(load, [])
+        self.assertEqual(result, ["1", "de"])
+        self.assertGreater(len(formats), 40)
+        self.assertTrue(all(f == "parent" for f in formats))
+
+
 class Storage(unittest.TestCase):
     def shell(self, commands, *, success=True):
         with tempfile.TemporaryDirectory() as target:
@@ -533,11 +626,22 @@ printf 'ROOT:%s MOUNTED:%s\n' "$ROOT_DEV" "$MOUNTED"
             return self.shell(f'''
 df() {{ printf 'Filesystem 1M used avail capacity mounted\\nfs 0 0 {free} 0% /\\n'; }}
 awk() {{ if [[ "$*" == *MemTotal* ]]; then echo {ram}; else command awk "$@"; fi; }}
+# No real allocation: verify mkswap gets an empty, private temporary file.
+# Test the generic path even if the test machine's temporary directory is Btrfs.
+stat() {{
+    if [[ $1 == -f ]]; then echo ext2/ext3; else command stat "$@"; fi
+}}
+run() {{ "$@"; }}
+mkswap() {{
+    [[ $# == 4 && $1 == --file && $2 == --size &&
+       $4 == "$T/"* && -f $4 && ! -s $4 && $(stat -c %a "$4") == 600 ]] || return 93
+    printf '%s\\n' "$3" > "$4"
+}}
 FSTAB=
 SWAP={value}
-T=$ANDESITE_TARGET
 make_swap
 printf 'FSTAB:%s:|\\n' "$FSTAB"
+if [[ -e $T/swapfile ]]; then printf 'created: '; cat "$T/swapfile"; fi
 cat "$LOG" 2>/dev/null || true
 ''')
         for value, free, ram, expected in (
@@ -552,16 +656,119 @@ cat "$LOG" 2>/dev/null || true
             with self.subTest(value=value, free=free, ram=ram):
                 out = swap(value, free, ram)
                 if expected is None:
-                    self.assertNotIn("fallocate", out)
                     self.assertNotIn("/swapfile", out)
+                    self.assertNotIn("created:", out)
                 else:
-                    self.assertIn(f"fallocate -l {expected}", out)
-                    self.assertIn("chmod 600", out)
-                    self.assertIn("mkswap", out)
+                    self.assertIn("created: " + expected, out.splitlines())
                     self.assertIn("/swapfile none swap defaults 0 0", out)
         out = swap("512", 1000, 8192)
-        self.assertNotIn("fallocate", out)
+        self.assertNotIn("/swapfile", out)
         self.assertIn("no room for 512 MiB of swap", out)
+
+    def test_swapfile_never_replaces_an_existing_path(self):
+        setup = r'''
+SWAP=1 FSTAB=
+df() { printf 'fs 1M used avail\nfs 0 0 1000\n'; }
+run() { printf 'UNEXPECTED: %s\n' "$*"; return 1; }
+fail() { echo "$*"; exit 1; }
+'''
+        for prepare in ('echo existing > "$T/swapfile"', 'ln -s missing "$T/swapfile"',
+                        'mkdir "$T/swapfile"'):
+            with self.subTest(prepare=prepare):
+                out = self.shell(setup + prepare + "\nmake_swap", success=False)
+                self.assertIn("/swapfile already exists", out)
+                self.assertNotIn("UNEXPECTED", out)
+        untouched = self.shell(setup + """
+echo existing > "$T/swapfile"
+SWAP=0
+make_swap
+printf 'fstab=[%s] file=%s' "$FSTAB" "$(cat "$T/swapfile")"
+""")
+        self.assertEqual(untouched, "fstab=[] file=existing")
+
+    def test_swapfile_failure_leaves_no_partial_file_or_fstab_entry(self):
+        out = self.shell(r'''
+SWAP=1 FSTAB=
+df() { printf 'fs 1M used avail\nfs 0 0 1000\n'; }
+stat() { echo ext2/ext3; }
+run() { "$@"; }
+mkswap() { printf 'partial header' > "${!#}"; return 1; }
+fail() { echo "failure: $*"; exit 1; }
+remaining() {
+    shopt -s nullglob dotglob
+    files=("$T"/*)
+    printf 'left %s files, fstab=[%s]\n' "${#files[@]}" "$FSTAB"
+}
+trap remaining EXIT
+make_swap
+''', success=False)
+        self.assertIn("failure:", out)
+        self.assertIn("left 0 files, fstab=[]", out)
+
+    def test_btrfs_swapfile_clears_inherited_compression_before_nocow(self):
+        # Mirror the pinned kernel's forbidden flag transitions. No real
+        # ioctl, filesystem or swap operation is performed here. Include a
+        # path containing both C and c so it cannot stand in for file flags.
+        setup = r"""
+SWAP=1 FSTAB=
+T="$T/Contains compression"
+mkdir -- "$T"
+df() { printf 'fs 1M used avail\nfs 0 0 1000\n'; }
+run() { "$@"; }
+fail() { echo "failure: $*"; exit 1; }
+remaining() {
+    shopt -s nullglob dotglob
+    files=("$T"/*)
+    printf 'left %s files, fstab=[%s]\n' "${#files[@]}" "$FSTAB"
+}
+trap remaining EXIT
+stat() {
+    [[ $# == 5 && "$*" == "-f -c %T -- "* && $5 == "$T/"* ]] || return 93
+    [[ ${FAILURE-} != stat ]] || return 1
+    echo btrfs
+}
+# chattr changes are allowed only on the new, empty inode.
+chattr() {
+    [[ $# == 3 && $2 == -- && $3 == "$T/swapfile."* && ! -s $3 ]] || return 93
+    printf 'flags operation %s\n' "$1"
+    case $1 in
+        -cm) [[ ${FAILURE-} != clear ]] || return 1
+             flags=${flags//[cm]/-} ;;
+        +C) [[ $flags != *[cm]* && ${FAILURE-} != set ]] || return 1
+            [[ ${FAILURE-} == silent ]] || flags=C ;;
+        *) return 93 ;;
+    esac
+}
+lsattr() {
+    [[ $# == 2 && $1 == -- && $2 == "$T/swapfile."* ]] || return 93
+    [[ ${FAILURE-} != read ]] || return 1
+    if [[ ${FAILURE-} == read-after && -s $2 ]]; then return 1; fi
+    printf '%s %s\n' "$flags" "$2"
+}
+mkswap() {
+    [[ $# == 4 && $1 == --file && $2 == --size && $3 == 1MiB &&
+       $4 == "$T/swapfile."* && ! -s $4 ]] || return 93
+    # Upstream mkswap attempts NOCOW, but ignores EINVAL when old flags
+    # include c or m. It can format such a file and exit successfully.
+    [[ $flags == *[cm]* || ${FAILURE-} == drop ]] && flags=c
+    printf 'formatted\n'
+    printf 'swap' > "$4"
+}
+"""
+        for inherited in ("c", "m", "C", "-"):
+            with self.subTest(inherited=inherited):
+                out = self.shell(setup + f"\nflags={inherited}; make_swap")
+                self.assertLess(out.index("flags operation -cm"),
+                                out.index("flags operation +C"))
+                self.assertLess(out.index("flags operation +C"), out.index("formatted"))
+                self.assertIn("left 1 files, fstab=[/swapfile none swap defaults 0 0", out)
+        for failure in ("stat", "clear", "set", "read", "silent", "drop", "read-after"):
+            with self.subTest(failure=failure):
+                out = self.shell(setup + f"\nflags=c FAILURE={failure}; make_swap", success=False)
+                self.assertIn("failure:", out)
+                self.assertIn("left 0 files, fstab=[]", out)
+                if failure not in ("drop", "read-after"):
+                    self.assertNotIn("formatted", out)
 
     def test_mount_kernel_mounts_required_trees(self):
         out = self.shell(r'''
@@ -763,26 +970,249 @@ install_boot
         self.assertNotIn("in_target", r.stdout)
 
 
-class InterruptedInstall(unittest.TestCase):
-    def test_interrupt_stops_package_job_and_its_child_before_unmounting(self):
+class PackageProgress(unittest.TestCase):
+    def install(self, records, *, exit_code=0, mode="progress", split=False, inherited=False, chatty=False, flood=False, repo="/fixture/repo"):
+        # Run only the package phase of the actual backend. All storage,
+        # mounting and later installation actions are intercepted.
         with tempfile.TemporaryDirectory() as tmp:
             m = Path(tmp)
-            bin_dir = m / "bin"
-            bin_dir.mkdir()
-            quarry = bin_dir / "quarry"
+            (m / "target/usr").mkdir(parents=True)
+            quarry = m / "quarry"
             quarry.write_text(r'''#!/bin/bash
+printf '%s\n' "$@" > "$MARK/args"
+if [[ $TEST_SPLIT == yes ]]; then
+    printf 'progress\t50'
+    command sleep 1.1
+    printf '.0\t0\tSplit line\n'
+fi
+cat "$MARK/records"
+if [[ $TEST_INHERITED == yes ]]; then
+    (
+        trap '' PIPE
+        deadline=$((SECONDS + 6))
+        while ((SECONDS < deadline)); do
+            if [[ -e "$MARK/advanced" ]]; then
+                printf 'installer advanced\n' > "$MARK/events"
+                exit 0
+            fi
+            if [[ $TEST_FLOOD == yes ]]; then
+                printf 'inherited flood %04070d\n' 0 2>/dev/null || command sleep 0.01
+            else
+                if [[ $TEST_CHATTY == yes ]]; then printf 'inherited diagnostic\n' 2>/dev/null || :; fi
+                command sleep 0.03
+            fi
+        done
+        printf 'timeout\n' > "$MARK/events"
+    ) &
+fi
+printf 'simulated hook diagnostic\n' >&2
+printf 'progress\t99.0\t0\tNot a Quarry event\n' >&2
+printf ':: (1/2) installing Not a Quarry count\n:: (2/2) installing Not a Quarry count\n' >&2
+command sleep 0.05
+exit "$TEST_STATUS"
+''')
+            quarry.chmod(0o755)
+            (m / "records").write_text(records)
+            harness = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+LOG=$MARK/install.log
+T=$MARK/target
+MODE=manual PROFILE=standard BOOT_DISK=none REPO=$TEST_REPO
+prepare_packages() { :; }
+validate_layout() { :; }
+mountpoint() { return 1; }
+mount_manual() { :; }
+make_swap() { :; }
+mount_kernel() { :; }
+ui_progress_start() { :; }
+ui_progress() { printf 'PROGRESS %s %s\n' "$2" "${STEPS[$1]:-Done}"; }
+printf() {
+    # Simulate slow writes only for inherited flood diagnostics.
+    if [[ $TEST_FLOOD == yes && ${2-} == "inherited flood "* ]]; then command sleep 0.04; fi
+    builtin printf "$@"
+}
+du() { printf 'unexpected filesystem scan\n' >> "$MARK/scans"; echo 2000; }
+configure_system() { : > "$MARK/advanced"; echo configured; exit 0; }
+cleanup() { stop_packages; }
+case $TEST_MODE in
+progress) PROGRESS=1 ;;
+ui) UI_ON=1 ;;
+esac
+do_install
+'''
+            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
+                       PATH=str(m) + os.pathsep + os.environ["PATH"],
+                       TEST_STATUS=str(exit_code), TEST_MODE=mode, TEST_REPO=repo,
+                       TEST_SPLIT="yes" if split else "no",
+                       TEST_INHERITED="yes" if inherited else "no",
+                       TEST_CHATTY="yes" if chatty else "no",
+                       TEST_FLOOD="yes" if flood else "no")
+            r = subprocess.run(["bash", "-c", harness], env=env, text=True,
+                               capture_output=True, timeout=10)
+            self.assertEqual(r.returncode, 0 if exit_code == 0 else 1, (r.stdout, r.stderr))
+            log = (m / "install.log").read_text()
+            args = (m / "args").read_text().splitlines()
+            scans = (m / "scans").exists()
+            if inherited:
+                # The child still has the output pipe open; the installer
+                # must advance when its actual worker exits.
+                # The harmless child only closes its pipe after observing
+                # the next installation step, or timing out independently.
+                deadline = time.monotonic() + 6
+                while not (m / "events").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertEqual((m / "events").read_text(), "installer advanced\n")
+            return r.stdout, log, args, scans
+
+    def test_events_are_monotonic_and_bounded(self):
+        records = (
+            "not a progress line\n"
+            "progress\t0.0\t1\tDownloading\n"
+            "progress\t50.0\t0\tInstalling\n"
+            "progress\t10.0\t0\tOut of order\n"
+            "progress\t100.1\t0\tImpossible percent\n"
+            ":: (1/2) installing Untrusted human line\n"
+            ":: (2/2) installing Untrusted human line\n"
+            "progress\t50.1\t0\tDuplicate displayed percentage\n"
+            "progress\t999999999999999999999999\t0\tBad number\n"
+            "progress\t68;touch broken\t0\tBad number\n"
+            "progress\t80\t0\tInteger used by older output\n"
+            "progress\t100.0\t0\tFinishing"
+        )
+        for mode in ("progress", "ui"):
+            with self.subTest(mode=mode):
+                out, log, args, scanned = self.install(records, mode=mode)
+                self.assertIn("--porcelain", args)
+                self.assertFalse(scanned)
+                self.assertEqual([int(line.split()[1]) for line in out.splitlines()
+                                  if line.startswith("PROGRESS ")], [0, 4, 8, 41, 61, 74, 75])
+                self.assertIn("configured", out)
+                for line in records.splitlines():
+                    self.assertIn(line, log)
+                self.assertIn("simulated hook diagnostic", log)
+
+    def test_unknown_output_and_worker_status(self):
+        for exit_code in (0, 7):
+            with self.subTest(exit_code=exit_code):
+                records = "unrecognized output\n"
+                if exit_code:
+                    records += "progress\t100.0\t0\tFinishing\n"
+                out, log, args, scanned = self.install(records, exit_code=exit_code)
+                self.assertIn("--porcelain", args)
+                self.assertFalse(scanned)
+                self.assertIn("unrecognized output", log)
+                if exit_code:
+                    self.assertIn("ERROR The packages could not be installed", out)
+                    self.assertNotIn("configured", out)
+                    self.assertNotIn("PROGRESS 75", out)
+                else:
+                    self.assertIn("PROGRESS 75", out)
+                    self.assertIn("configured", out)
+
+    def test_split_line_and_inherited_output_do_not_stall(self):
+        out, log, _, scanned = self.install("progress\t99.0\t0\tFinishing\n", split=True, inherited=True)
+        self.assertFalse(scanned)
+        self.assertIn("PROGRESS 41 Install the packages", out)
+        self.assertIn("PROGRESS 74 Install the packages", out)
+        self.assertIn("progress\t50.0\t0\tSplit line", log)
+        self.assertIn("configured", out)
+
+    def test_chatty_inherited_stdout_does_not_hold_up_package_completion(self):
+        out, log, _, scanned = self.install("human diagnostic\n", inherited=True,
+                                           chatty=True, repo="")
+        self.assertFalse(scanned)
+        self.assertIn("configured", out)
+        self.assertIn("human diagnostic", log)
+
+    def test_continuous_inherited_output_has_bounded_drain(self):
+        out, log, _, scanned = self.install("human diagnostic\n", inherited=True,
+                                           flood=True, repo="")
+        self.assertFalse(scanned)
+        self.assertIn("configured", out)
+        self.assertIn("human diagnostic", log)
+        self.assertIn("stopped reading inherited package output", log)
+
+    def test_missing_or_unrelated_worker_is_not_success(self):
+        env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB))
+        shell = r'''
+. "$ANDESITE_INSTALL_LIB/andesite-install"
+for PACKAGES_PID in "" -1 0 2147483647; do
+    if follow_packages; then exit 91; fi
+    [[ -z $PACKAGES_PID ]] || exit 92
+done
+'''
+        r = subprocess.run(["bash", "-c", shell], env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_oversized_diagnostic_is_logged_but_not_parsed(self):
+        long_line = "x" * 4096 + "progress\t99.0\t0\tNot a record" + "y" * 5000
+        out, log, _, scanned = self.install(long_line + "\nprogress\t50.0\t0\tActual\n")
+        self.assertFalse(scanned)
+        self.assertNotIn("PROGRESS 74", out)
+        self.assertIn("PROGRESS 41", out)
+        self.assertEqual(log.count("x" * 4096), 1)
+        # Independent stderr writes may interleave with the streamed line.
+        for diagnostic in ("simulated hook diagnostic\n",
+                           "progress\t99.0\t0\tNot a Quarry event\n",
+                           ":: (1/2) installing Not a Quarry count\n",
+                           ":: (2/2) installing Not a Quarry count\n"):
+            log = log.replace(diagnostic, "")
+        self.assertIn(long_line, log)
+
+    def test_network_repos_keep_the_existing_human_progress(self):
+        records = (":: (1/4) installing a 1.0\n"
+                   "progress\t99.0\t0\tUnexpected machine record\n"
+                   ":: (4/4) installing skipped count\n"
+                   ":: (2/2) installing different transaction\n"
+                   ":: (2/4) installing b 1.0\n"
+                   ":: (9999999999/4) installing malformed\n"
+                   ":: (1/0) installing invalid\n"
+                   ":: (3/4) upgrading c 1.0\n"
+                   ":: (1/4) installing out of order\n"
+                   ":: (4/4) removing d 1.0\n")
+        for repo in ("https://example.invalid/repo", ""):
+            with self.subTest(repo=repo):
+                out, log, args, scanned = self.install(records, repo=repo)
+                self.assertNotIn("--porcelain", args)
+                self.assertFalse(scanned)
+                self.assertEqual([int(line.split()[1]) for line in out.splitlines()
+                                  if line.startswith("PROGRESS ")], [0, 4, 8, 24, 41, 58, 75])
+                self.assertIn("configured", out)
+                for line in records.splitlines():
+                    self.assertIn(line, log)
+                self.assertIn("Not a Quarry event", log)
+
+    def test_plain_install_retains_normal_package_log(self):
+        out, log, args, scanned = self.install("human package log\n", mode="plain")
+        self.assertNotIn("--porcelain", args)
+        self.assertFalse(scanned)
+        self.assertIn("human package log", log)
+        self.assertIn("configured", out)
+
+
+class InterruptedInstall(unittest.TestCase):
+    def test_interrupt_stops_package_job_and_its_child_before_unmounting(self):
+        for monitored in (False, True):
+            with self.subTest(monitored=monitored), tempfile.TemporaryDirectory() as tmp:
+                m = Path(tmp)
+                bin_dir = m / "bin"
+                bin_dir.mkdir()
+                quarry = bin_dir / "quarry"
+                quarry.write_text(r'''#!/bin/bash
 printf 'started\n' >> "$MARK/events"
 trap 'printf "term\n" >> "$MARK/events"; exit 0' TERM
 ( trap '' TERM; command sleep 0.5; printf 'late\n' >> "$MARK/events" ) &
 wait
 ''')
-            quarry.chmod(0o755)
-            harness = r'''
+                quarry.chmod(0o755)
+                harness = r'''
 . "$ANDESITE_INSTALL_LIB/andesite-install"
 LOG=$MARK/install.log
 T=$MARK/target
 mkdir -p "$T"
 MODE=manual PROFILE=standard BOOT_DISK=none
+PROGRESS=$TEST_PROGRESS
+REPO=/fixture/repo
 prepare_packages() { :; }
 validate_layout() { :; }
 mountpoint() { return 1; }
@@ -793,25 +1223,26 @@ progress() { :; }
 sleep() { command sleep 0.05; }
 do_install
 '''
-            env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
-                       PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
-            p = subprocess.Popen(["bash", "-c", harness], env=env, text=True,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            events = m / "events"
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and p.poll() is None:
-                if events.exists() and "started" in events.read_text():
-                    break
-                time.sleep(0.02)
-            if not (events.exists() and "started" in events.read_text()):
+                env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
+                           PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+                           TEST_PROGRESS="1" if monitored else "")
+                p = subprocess.Popen(["bash", "-c", harness], env=env, text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                events = m / "events"
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and p.poll() is None:
+                    if events.exists() and "started" in events.read_text():
+                        break
+                    time.sleep(0.02)
+                if not (events.exists() and "started" in events.read_text()):
+                    out, err = p.communicate(timeout=5)
+                    self.fail(f"package job did not start: {out} {err}")
+                p.send_signal(signal.SIGTERM)
                 out, err = p.communicate(timeout=5)
-                self.fail(f"package job did not start: {out} {err}")
-            p.send_signal(signal.SIGTERM)
-            out, err = p.communicate(timeout=5)
-            self.assertEqual(p.returncode, 1, (out, err))
-            self.assertIn("Interrupted.", err)
-            time.sleep(0.8)
-            self.assertNotIn("late", events.read_text())
+                self.assertEqual(p.returncode, 1, (out, err))
+                self.assertIn("Interrupted.", out + err)
+                time.sleep(0.8)
+                self.assertNotIn("late", events.read_text())
 
 
     def test_second_interrupt_cannot_skip_package_cleanup(self):
@@ -877,8 +1308,8 @@ do_install
     def test_interrupt_during_package_pid_capture_stops_worker(self):
         # Interrupt before the PID assignment, both before setsid and after
         # the actual package command has entered its new process group.
-        for before_setsid in (False, True):
-            with self.subTest(before_setsid=before_setsid), tempfile.TemporaryDirectory() as tmp:
+        for before_setsid, monitored in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(before_setsid=before_setsid, monitored=monitored), tempfile.TemporaryDirectory() as tmp:
                 m = Path(tmp)
                 worker = m / ("setsid" if before_setsid else "quarry")
                 worker.write_text(r'''#!/bin/bash
@@ -899,6 +1330,8 @@ LOG=$MARK/install.log
 T=$MARK/target
 mkdir -p "$T"
 MODE=manual PROFILE=standard BOOT_DISK=none
+PROGRESS=$TEST_PROGRESS
+REPO=/fixture/repo
 prepare_packages() { :; }
 validate_layout() { :; }
 mountpoint() { return 1; }
@@ -922,11 +1355,12 @@ trap '
 do_install
 '''
                 env = dict(os.environ, ANDESITE_INSTALL_LIB=str(LIB), MARK=str(m),
-                           PATH=str(m) + os.pathsep + os.environ["PATH"])
+                           PATH=str(m) + os.pathsep + os.environ["PATH"],
+                           TEST_PROGRESS="1" if monitored else "")
                 r = subprocess.run(["bash", "-c", harness], env=env, text=True,
                                    capture_output=True, timeout=8)
                 self.assertEqual(r.returncode, 1, (r.stdout, r.stderr))
-                self.assertIn("Interrupted.", r.stderr)
+                self.assertIn("Interrupted.", r.stdout + r.stderr)
                 self.assertTrue((m / "unmounted").exists())
                 time.sleep(0.2)
                 self.assertEqual((m / "events").read_text().splitlines(), ["ready", "term"])

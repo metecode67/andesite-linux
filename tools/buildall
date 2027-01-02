@@ -82,6 +82,14 @@ def load_graph(targets, *, strict=False):
 def order(graph, roots):
     """Topological order; cycles are broken at run-time-only dependencies."""
     done, result, edges = set(), [], {n: (h | s) & graph.keys() for n, (h, s) in graph.items()}
+    # Count outstanding prerequisites and track which nodes become eligible
+    # when a dependency finishes, rather than rescanning every node each wave.
+    waiting = {n: len(deps) for n, deps in edges.items()}
+    dependents = {n: set() for n in graph}
+    for n, deps in edges.items():
+        for dep in deps:
+            dependents[dep].add(n)
+    ready = sorted(n for n in graph if not waiting[n])
 
     def reach(n):
         seen, todo = set(), [n]
@@ -91,7 +99,6 @@ def order(graph, roots):
                 todo.append(d)
         return seen
     while len(done) < len(graph):
-        ready = sorted(n for n in graph if n not in done and not edges[n] - done)
         if not ready:
             # Look only at a cycle that waits for nothing outside itself: packages
             # that merely depend on a cycle must wait for it, not be built without it.
@@ -104,9 +111,21 @@ def order(graph, roots):
             cut = edges[pick] - done
             andesite.warn(f"dependency cycle: building {pick} before {' '.join(sorted(cut))}")
             edges[pick] -= cut
+            for dep in cut:
+                dependents[dep].remove(pick)
+            waiting[pick] = 0
             ready = [pick]
         result += ready
         done.update(ready)
+        # Preserve the sorted dependency waves: a newly eligible node must
+        # not be inserted ahead of nodes already eligible in this wave.
+        next_ready = []
+        for n in ready:
+            for dependent in dependents[n]:
+                waiting[dependent] -= 1
+                if not waiting[dependent]:
+                    next_ready.append(dependent)
+        ready = sorted(next_ready)
     # Prioritize the needs of targets named first. Work from resolved owners
     # and the remaining edges after breaking any run-time dependency cycles.
     rank = {}
@@ -136,6 +155,13 @@ def changed(name, old):
         return False
 
 
+def dispatch_order(pending, preferred):
+    """Stable ready-worker preference; the caller still checks every edge."""
+    if not preferred:
+        return list(pending)
+    return sorted(pending, key=lambda n: preferred.get(n, len(preferred)))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.replace("\n\n", " "))
     ap.add_argument("name", nargs="*", help="packages to build with everything they need (default: all)")
@@ -143,6 +169,9 @@ def main():
     ap.add_argument("-p", "--parallel", type=int, default=2, help="packages to build at once (default 2)")
     ap.add_argument("-l", "--load", type=float, default=(os.cpu_count() or 1) * 1.5,
                     help="start no further package above this load average")
+    ap.add_argument("--prefer", action="append", default=[], metavar="RECIPE",
+                    help="try this exact recipe first when eligible (repeatable in priority order; "
+                         "does not add targets or change the dry-run plan)")
     ap.add_argument("--check", action="store_true", help="rebuild every recipe and run check()")
     ap.add_argument("--time-limit", type=float, metavar="MINUTES",
                     help="start no further package after this time and exit with status 3 (for CI)")
@@ -151,6 +180,8 @@ def main():
     a = ap.parse_args()
     if a.parallel < 1:
         ap.error("--parallel must be at least 1")
+    if len(set(a.prefer)) != len(a.prefer):
+        ap.error("--prefer recipe names must be unique")
     if a.time_limit is not None and (a.time_limit < 0 or not math.isfinite(a.time_limit * 60)):
         ap.error("--time-limit must be a finite non-negative number of minutes")
     # Checking recipe hashes and cached archives uses the same budget as building.
@@ -158,6 +189,12 @@ def main():
     deadline = start + a.time_limit * 60 if a.time_limit is not None else None
     andesite.make_dirs()
     recipes, graph, bad, seq, edges, built = survey(a.name, strict=a.self_host)
+    for name in a.prefer:
+        if name not in recipes:
+            ap.error(f"--prefer requires a known, readable recipe name: {name}")
+    # A readable recipe outside the selected dependency closure is harmless;
+    # only entries of pending can ever be chosen. Seed rebuild order is unchanged.
+    preferred = {n: i for i, n in enumerate(a.prefer)}
     if a.check:
         # check() runs inside the build root, so an up-to-date package must be
         # built again to run it.
@@ -209,7 +246,7 @@ def main():
             if late and not running:
                 break
             throttled = False
-            for n in list(pending):
+            for n in dispatch_order(pending, preferred):
                 if late or len(running) >= a.parallel:
                     break
                 if edges[n] - done:

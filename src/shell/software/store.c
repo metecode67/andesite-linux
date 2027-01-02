@@ -5,6 +5,7 @@ typedef struct { AndesiteFunc fn; gpointer data, lifetime; } Watch;
 static GPtrArray *apps, *own; /* all that are shown, and those that the system service knows */
 static GList *watches;
 static GHashTable *jobs; /* key -> AndesiteJob */
+static GHashTable *pending; /* keys whose start request has not answered yet */
 static GHashTable *results; /* key -> GINT_TO_POINTER(ok ? 1 : -1) for a finished job */
 static gboolean ready;
 
@@ -152,6 +153,8 @@ void store_watch(gpointer lifetime, AndesiteFunc fn, gpointer data)
         own = g_ptr_array_new_with_free_func(app_free);
         apps = g_ptr_array_new();
         jobs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+        if (!pending)
+            pending = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
         results = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
         andesite_on_signal("Packages", "Changed", g_application_get_default(), on_changed, NULL);
         andesite_watch("Packages", g_application_get_default(), on_presence, NULL);
@@ -212,6 +215,8 @@ static void on_started(GObject *source, GAsyncResult *result, gpointer data)
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = andesite_call_finish(result, &error);
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&s->widget);
+    if (pending)
+        g_hash_table_remove(pending, s->key);
     if (reply) {
         const char *path;
         g_variant_get(reply, "(&o)", &path);
@@ -230,8 +235,11 @@ static void on_started(GObject *source, GAsyncResult *result, gpointer data)
 
 void store_start(GtkWidget *widget, const char *method, const char *const *packages, const char *key, const char *reason)
 {
-    if (store_job(key))
+    if (!pending)
+        pending = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    if (store_job(key) || g_hash_table_contains(pending, key))
         return;
+    g_hash_table_add(pending, g_strdup(key));
     Start *s = g_new0(Start, 1);
     /* The page may be gone when the answer comes; its window is not. */
     g_weak_ref_init(&s->widget, widget);

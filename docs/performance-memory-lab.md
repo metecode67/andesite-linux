@@ -209,7 +209,8 @@ changes=$(delta "$before" "$after") || invalid 'changed counter set or decreasin
 printf '%s\n' "$changes"
 for f in memory.peak memory.swap.peak; do
     if [[ ! -e $cg/$f ]]; then printf '%s unavailable\n' "$f"; continue; fi
-    IFS= read -r peak < "$cg/$f" && [[ $peak =~ ^[0-9]+$ ]] || invalid "cannot read $f"
+    peak=$(awk 'END {if (NR != 1 || $0 !~ /^[0-9]+$/) exit 1; print}' "$cg/$f") ||
+        invalid "cannot read $f"
     printf '%s %s\n' "$f" "$peak"
 done
 ((rc == 0)) || invalid "worker/timeout status $rc"

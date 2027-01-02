@@ -164,15 +164,22 @@ class Recipes(unittest.TestCase):
         bad = ('"GPL-2.0-only LGPL-2.1-only"', '"MIT AND"', '"MIT and Apache-2.0"', '"MIT, Apache-2.0"',
                '"(MIT OR Apache-2.0"', '"MIT WITH"', '"GPL-2.0++"', '"MIT++"', '"++/MIT"',
                '"LicenseRef-Proprietary+"', '"GPL-2.0+foo"')
-        for license in good:
+        # These metadata-only recipes share no dependencies or sources. Check
+        # all valid cases in one real lint invocation, then each invalid case
+        # by its own recipe name in a second invocation.
+        for i, license in enumerate(good):
+            self.recipe(f"good-{i}", license=license)
+        self.assertEqual(self.tool("lint"), f"{len(good)} recipes checked, 0 errors\n")
+        for i, license in enumerate(bad):
+            self.recipe(f"bad-{i}", license=license)
+        lines = self.tool("lint", status=1).splitlines()
+        self.assertEqual(lines[-1], f"{len(good) + len(bad)} recipes checked, {len(bad)} errors")
+        self.assertEqual(len(lines) - 1, len(bad))
+        for i, license in enumerate(bad):
             with self.subTest(license=license):
-                self.recipe("app", license=license)
-                self.tool("lint")
-        for license in bad:
-            with self.subTest(license=license):
-                self.recipe("app", license=license)
-                out = self.tool("lint", status=1)
-                self.assertIn("bad license expression", out)
+                value = license[1:-1]  # the recipe supplies a quoted expression
+                prefix = f"bad-{i}: error: bad license expression {value!r}"
+                self.assertEqual(sum(line.startswith(prefix) for line in lines[:-1]), 1, lines)
 
     def test_metapackage_shell_does_not_build_or_modify_repository(self):
         self.recipe("base")
@@ -308,6 +315,38 @@ runpy.run_path("tools/buildall", run_name="__main__")
         build("cached")
         self.assertEqual(self.tool("buildall", "-n"),
                          "ok    another 1-1\nok    cached 1-1\nok    unrelated 1-1\n")
+
+    def test_warm_layer_reuse_does_not_touch_cached_directory(self):
+        self.recipe("app")
+        self.run_command(sys.executable, "-B", "-c",
+                         "from tools.lib import andesite as a; a.Builder(a.Recipe('app')).build()")
+        script = """
+import os
+import sys
+from unittest.mock import patch
+sys.path.insert(0, "tools/lib")
+import andesite as a
+info = a.Index().pkgs["app"]
+with a.lock("repo", shared=True):
+    lid = a.layer_for(info)  # cold: real archive validation and unpack
+    layer = a.LAYERS / lid
+    os.utime(layer, ns=(1_000_000_000, 1_000_000_000))
+    before = layer.stat()
+    with (patch.object(a, "sha256_file", side_effect=AssertionError("hashed warm layer")),
+          patch.object(a.subprocess, "run", side_effect=AssertionError("unpacked warm layer"))):
+        for _ in range(3):
+            assert a.layer_for(info) == lid
+    after = layer.stat()
+    assert (after.st_atime_ns, after.st_mtime_ns, after.st_ctime_ns) == (
+        before.st_atime_ns, before.st_mtime_ns, before.st_ctime_ns), "warm layer timestamps changed"
+# Recency is not a collection policy: this old, still-indexed layer stays.
+with a.lock("repo"):
+    a.collect_layers()
+assert layer.is_dir()
+print("reused without a timestamp write")
+"""
+        self.assertEqual(self.run_command(sys.executable, "-B", "-c", script),
+                         "reused without a timestamp write\n")
 
     def test_layer_cache_verifies_archive(self):
         for name in ("alpha", "beta"):

@@ -1,6 +1,6 @@
 name=linux
 version=6.18.71
-release=2
+release=5
 summary="Linux kernel (long-term support) and its modules"
 url="https://www.kernel.org/"
 license="GPL-2.0-only WITH Linux-syscall-note"

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Draw the pixmaps of the GRUB theme (packages/grub/theme). Needs Pillow; the
 results are committed, so this only runs when the look changes."""
+import argparse
 import os
-import sys
-from PIL import Image, ImageDraw
 
 EMBER, SURFACE, LINE = (240, 136, 62), (28, 32, 39), (44, 51, 63)
 
 
 def box(out, name, fill, border, r, bar=None):
     """Nine slices of a rounded box, as GRUB's styled boxes want them."""
+    from PIL import Image, ImageDraw
     s, n = 4, 3 * r
     im = Image.new("RGBA", (n * s, n * s))
     d = ImageDraw.Draw(im)
@@ -24,7 +24,19 @@ def box(out, name, fill, border, r, bar=None):
         im.crop((x * r, y * r, (x + 1) * r, (y + 1) * r)).save(os.path.join(out, f"{name}_{k}.png"))
 
 
-out = sys.argv[1]
-box(out, "menu", SURFACE + (225,), LINE + (255,), 10)
-box(out, "select", EMBER + (46,), EMBER + (150,), 6)
-box(out, "term", (20, 23, 28, 245), LINE + (255,), 10)
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("out", help="directory to write the pixmaps into")
+    args = ap.parse_args(argv)
+    try:
+        import PIL  # noqa: F401
+    except ImportError as error:
+        ap.error(f"Pillow is required: {error}")
+    os.makedirs(args.out, exist_ok=True)
+    box(args.out, "menu", SURFACE + (225,), LINE + (255,), 10)
+    box(args.out, "select", EMBER + (46,), EMBER + (150,), 6)
+    box(args.out, "term", (20, 23, 28, 245), LINE + (255,), 10)
+
+
+if __name__ == "__main__":
+    main()

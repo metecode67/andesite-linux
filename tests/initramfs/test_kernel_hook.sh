@@ -79,12 +79,47 @@ stub cpio 'cat >/dev/null; echo archive'
 stub zstd cat
 "$TMP/bin/mkinitramfs" -k 3 >/dev/null
 is grub initramfs-2.img initramfs-3.img vmlinuz-2
-stub cat "case \$* in *main.zst) echo part; exit 1 ;; esac; exec $(command -v cat) \"\$@\""
-if "$TMP/bin/mkinitramfs" -k 3 2>/dev/null; then echo "a failure went unnoticed"; exit 1; fi
-is grub initramfs-2.img initramfs-3.img vmlinuz-2
-rm "$TMP/bin/cat"
 archive=$TMP/boot/initramfs-3.img
 cp "$archive" "$TMP/complete.img"
+
+# A memory-constrained TMPDIR may have space for the unpacked module tree,
+# but not for another compressed archive. Refuse precisely that additional
+# write and allow a private regular file next to the output instead.
+stub zstd "dest=\$(readlink /proc/\$\$/fd/1)
+case \$dest in
+  '$TMP/work/'*) echo partial; exit 1 ;;
+  '$TMP/boot/initramfs-3.img.new.'*) cat >/dev/null; echo archive ;;
+  *) echo unexpected destination >&2; exit 1 ;;
+esac"
+"$TMP/bin/mkinitramfs" -k 3 >/dev/null
+cmp "$TMP/complete.img" "$archive"
+[ "$(stat -c %a "$archive")" = 600 ]
+is grub initramfs-2.img initramfs-3.img vmlinuz-2
+[ -z "$(ls -A "$TMPDIR")" ]
+
+# Do not follow or remove an unrelated predictable .new path. Two generators
+# writing the same image also need different private staging files.
+printf 'untouched' >"$TMP/sentinel"
+ln -s "$TMP/sentinel" "$archive.new"
+"$TMP/bin/mkinitramfs" -k 3 >/dev/null
+[ -L "$archive.new" ] && [ "$(cat "$TMP/sentinel")" = untouched ]
+rm "$archive.new"
+# The published output replaces a symlink itself, never its target.
+rm "$archive"
+ln -s "$TMP/sentinel" "$archive"
+"$TMP/bin/mkinitramfs" -k 3 >/dev/null
+[ ! -L "$archive" ] && [ "$(cat "$TMP/sentinel")" = untouched ]
+cmp "$TMP/complete.img" "$archive"
+stub zstd "dest=\$(readlink /proc/\$\$/fd/1); printf '%s\\n' \"\$dest\" >>'$TMP/destinations'; cat >/dev/null; sleep 0.1; echo archive"
+"$TMP/bin/mkinitramfs" -k 3 >/dev/null & one=$!
+"$TMP/bin/mkinitramfs" -k 3 >/dev/null & two=$!
+wait "$one"
+wait "$two"
+[ "$(sort -u "$TMP/destinations" | wc -l)" = 2 ]
+cmp "$TMP/complete.img" "$archive"
+is grub initramfs-2.img initramfs-3.img vmlinuz-2
+[ -z "$(ls -A "$TMPDIR")" ]
+stub zstd cat
 
 # The compressor can exit successfully after receiving an incomplete archive.
 # Test the direct entry point with an existing image and successful zstd.
@@ -114,12 +149,54 @@ stub zstd 'cat >/dev/null; echo partial; exit 1'
 archive_failure zstd
 stub zstd cat
 
+# Failure to publish a fully assembled image still removes only its private
+# output and leaves the previous image untouched.
+stub mv 'exit 1'
+if "$TMP/bin/mkinitramfs" -k 3 2>/dev/null; then echo "rename failure went unnoticed"; exit 1; fi
+cmp "$TMP/complete.img" "$archive"
+is grub initramfs-2.img initramfs-3.img vmlinuz-2
+[ -z "$(ls -A "$TMPDIR")" ]
+rm "$TMP/bin/mv"
+# An unavailable destination must leave the image and the work directory alone.
+real_mktemp=$(command -v mktemp)
+stub mktemp "case \$* in *initramfs-3.img.new.*) exit 1 ;; esac; exec '$real_mktemp' \"\$@\""
+if "$TMP/bin/mkinitramfs" -k 3 2>"$TMP/err"; then echo "destination creation failure went unnoticed"; exit 1; fi
+grep -Fq "cannot create the temporary initramfs" "$TMP/err"
+cmp "$TMP/complete.img" "$archive"
+is grub initramfs-2.img initramfs-3.img vmlinuz-2
+[ -z "$(ls -A "$TMPDIR")" ]
+rm "$TMP/bin/mktemp"
+
 # The early uncompressed microcode archive must also catch upstream failure.
-mkdir -p "$TMP/usr/lib/firmware/intel-ucode"
-echo microcode >"$TMP/usr/lib/firmware/intel-ucode/test.bin"
+mkdir -p "$TMP/usr/lib/firmware/intel-ucode" "$TMP/usr/lib/firmware/amd-ucode"
+echo intel >"$TMP/usr/lib/firmware/intel-ucode/test.bin"
+echo amd >"$TMP/usr/lib/firmware/amd-ucode/microcode_amd_test.bin"
 stub find "case \$PWD:\$1 in */early:.) echo .; exit 1 ;; esac; exec '$real_find' \"\$@\""
 archive_failure "microcode find" "the microcode archive"
 rm "$TMP/bin/find"
+# A partially written microcode prefix must not replace the previous image.
+stub cpio 'cat >/dev/null; case $PWD in */early) echo part; exit 1 ;; esac; echo archive'
+archive_failure "microcode cpio/write" "the microcode archive"
+
+# A constrained TMPDIR can hold the concatenated firmware, but not another
+# full early archive. Check the output of the actual early cpio stage.
+stub cpio "cat >/dev/null
+case \$PWD in
+*/early)
+	dest=\$(readlink /proc/\$\$/fd/1)
+	case \$dest in
+	'$TMP/boot/initramfs-3.img.new.'*) ;;
+	*) echo 'extra microcode archive in TMPDIR' >&2; exit 1 ;;
+	esac ;;
+esac
+echo archive"
+# The concatenated firmware is no longer needed while compressing the root.
+stub zstd 'for f in "$TMPDIR"/mkinitramfs.*/early/kernel/x86/microcode/*.bin; do
+	[ ! -e "$f" ] || { echo "unused firmware staging file" >&2; exit 1; }
+done; cat'
 "$TMP/bin/mkinitramfs" -k 3 >/dev/null
 [ "$(cat "$archive")" = "$(printf 'archive\narchive')" ]
+[ "$(stat -c %a "$archive")" = 600 ]
+is grub initramfs-2.img initramfs-3.img vmlinuz-2
+[ -z "$(ls -A "$TMPDIR")" ]
 echo "kernel hook: ok"

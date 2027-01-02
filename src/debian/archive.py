@@ -244,14 +244,16 @@ class Catalogue:
                 best = row
         return best
 
-    def provider(self, name, op, wanted):
+    def providers(self, name, op, wanted):
         for row in self.db.execute("SELECT * FROM provides WHERE name = ? ORDER BY package", (name,)):
             if op and not (row["version"] and accepts(row["version"], op, wanted)):
                 continue
             rec = self.get(row["package"])
             if rec and rec["version"] == row["pversion"]:
-                return rec
-        return None
+                yield rec
+
+    def provider(self, name, op, wanted):
+        return next(self.providers(name, op, wanted), None)
 
     def search(self, words, limit=60):
         where = " AND ".join(["(instr(name, ?) OR instr(lower(summary), ?))"] * len(words))

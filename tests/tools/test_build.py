@@ -127,6 +127,19 @@ class BuildDeadline(unittest.TestCase):
 
 
 class BuildDispatch(unittest.TestCase):
+    def test_bootstrap_cycles_keep_required_build_libraries(self):
+        libraries = {"less": "ncurses", "binutils": "zstd"}
+        with mock.patch.object(a, "main"), mock.patch.object(a, "warn"):
+            planner = runpy.run_path(str(TOP / "tools/buildall"))
+            recipes, graph, errors, roots = planner["load_graph"](list(libraries))
+            self.assertEqual(errors, {})
+            order, edges = planner["order"](graph, roots)
+        for name, lib in libraries.items():
+            with self.subTest(name=name):
+                self.assertIn(lib, recipes[name].depends)
+                self.assertIn(lib, edges[name])
+                self.assertLess(order.index(lib), order.index(name))
+
     def test_fill_slots_and_wait_for_dependencies(self):
         with mock.patch.object(a, "main"):
             main = runpy.run_path(str(TOP / "tools/buildall"))["main"]
@@ -275,6 +288,52 @@ class BuildCheck(unittest.TestCase):
         self.assertEqual(started, [[sys.executable, str(TOP / "tools/mkpkg"),
                                     "--ignore-missing", "app", "--check"],
                                    [sys.executable, str(TOP / "tools/mkpkg"), "app", "--check"]])
+
+class MkpkgEnvironment(unittest.TestCase):
+    def run_mkpkg(self, *args, **environment):
+        return subprocess.run([str(TOP / "tools/mkpkg"), *args],
+                              env=dict(os.environ, **environment), text=True, capture_output=True, timeout=10)
+
+    def test_bad_environment_is_a_usage_error_not_a_traceback(self):
+        for variable, message in (("ANDESITE_JOBS", "ANDESITE_JOBS must be an integer"),
+                                  ("ANDESITE_LOAD", "ANDESITE_LOAD must be a number")):
+            with self.subTest(variable=variable):
+                helped = self.run_mkpkg("--help", **{variable: "bad"})
+                self.assertEqual(helped.returncode, 0, helped.stderr)
+                self.assertIn("usage:", helped.stdout.lower())
+                self.assertNotIn("Traceback", helped.stderr)
+
+                rejected = self.run_mkpkg("somepackage", **{variable: "bad"})
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn(message, rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+
+    def test_impossible_jobs_values_are_usage_errors(self):
+        for jobs in ("0", "-1"):
+            with self.subTest(source="environment", value=jobs):
+                rejected = self.run_mkpkg("somepackage", ANDESITE_JOBS=jobs)
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("ANDESITE_JOBS must be a positive integer", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+            with self.subTest(source="command line", value=jobs):
+                rejected = self.run_mkpkg("--jobs", jobs, "somepackage")
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("--jobs must be a positive integer", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+
+    def test_impossible_load_values_are_usage_errors(self):
+        for load in ("nan", "inf", "-inf", "-1"):
+            with self.subTest(source="environment", value=load):
+                rejected = self.run_mkpkg("somepackage", ANDESITE_LOAD=load)
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("ANDESITE_LOAD must be a finite non-negative number", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+            with self.subTest(source="command line", value=load):
+                rejected = self.run_mkpkg(f"--load={load}", "somepackage")
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("--load must be a finite non-negative number", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+
 
 @unittest.skipUnless(os.geteuid() == 0 and (a.STAGE1 / "usr/bin/gcc").is_file(),
                      "native build test needs root and a stage1 seed")

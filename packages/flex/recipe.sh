@@ -1,11 +1,11 @@
 name=flex
-version=2.7.26
-release=2
+version=2.7.31
+release=3
 summary="Fast lexical analyser generator"
 url="https://github.com/westes/flex"
 license="BSD-3-Clause-flex"
 sources=("https://github.com/westes/flex/releases/download/v$version/flex-$version.tar.gz")
-sha256=("418b74589bac73cfedf49730422a8ec6bc20f68ff564e9e65aa9a8873f18f0bc")
+sha256=("ace70dc21e7a2d7632208f56a80520a578ed7fc174d3215d8cf611027261cb89")
 depends=(musl m4)
 
 build() {

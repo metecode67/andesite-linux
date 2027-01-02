@@ -5,7 +5,8 @@ usage: test_andesited.py [unittest arguments]     (as root)
 ANDESITED  the daemon, QUARRY  the package manager
 """
 import crypt_compat
-from fixture_diagnostics import creation_diagnostics
+from fixture_diagnostics import creation_diagnostics, wrap_creation_helper
+from fixture_useradd import SKELETON_FILE, SKELETON_CONTENT, write_useradd_defaults
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -195,7 +196,7 @@ class Base(unittest.TestCase):
         self.put("usr/share/andesite/keyboards", "# comment\nGerman\tde\t\tde-latin1\nGerman, no dead keys\tde\tnodeadkeys\tde-latin1-nodeadkeys\n"
                  "English (US, Colemak)\tus\tcolemak\tcolemak/en-latin9\nUnsafe\tzz\t\t/etc/passwd\n")
         self.put("etc/login.defs", "UID_MIN 1000\nUID_MAX 60000\nGID_MIN 1000\nGID_MAX 60000\nUSERGROUPS_ENAB yes\nCREATE_HOME yes\n")
-        self.put("etc/default/useradd", "SHELL=/bin/bash\nHOME=/home\n")
+        write_useradd_defaults(self.put)
         self.put("usr/share/zoneinfo/Europe/Berlin", "TZif2...")
         self.put("usr/share/zoneinfo/Europe/README", "text")
         (self.root / "home").mkdir()
@@ -369,12 +370,17 @@ class Live(Base):
 class FirstStart(Base):
     first_start = True
 
+    def prepare(self):
+        self.creation_markers = self.t / "creation-markers"
+        wrap_creation_helper(self.bin / "useradd", self.root, self.creation_markers)
+
     def test_setup_assistant(self):
         g = self.client(96)
         g.call("Host.SetHostname", "s", "newpc")
         g.call("Time.SetTimezone", "s", "Europe/Berlin")
-        with creation_diagnostics(self.root, "eve"):
+        with creation_diagnostics(self.root, "eve", self.creation_markers):
             g.call("Users.CreateUser", "ssbs", "eve", "Eve", True, "pw")
+        self.assertEqual(self.read("home/eve/" + SKELETON_FILE), SKELETON_CONTENT)
         self.denied("AuthRequired", g, "Users.DeleteUser", "sb", "anna", True)
         self.denied("AuthRequired", g, "Packages.Remove", "as", ["a"])
         self.denied("AuthRequired", self.ben, "Host.SetHostname", "s", "x")
@@ -655,6 +661,79 @@ class PowerTest(Base):
         self.ben.call("Backlight.SetBrightness", "d", -3)
         self.assertEqual(self.read("sys/class/backlight/intel/brightness"), "2")  # never dark
         self.denied("InvalidArgument", self.ben, "Backlight.SetBrightness", "d", float("nan"))
+
+
+class CpuPowerTest(Base):
+    path = "sys/devices/system/cpu/cpufreq/"
+    epp = "/energy_performance_preference"
+    choices = "/energy_performance_available_preferences"
+
+    def prepare(self):
+        for policy in ("policy4", "policy8"):
+            self.put(self.path + policy + "/affected_cpus", policy[6:] + "\n")
+            self.put(self.path + policy + self.epp, "power\n")
+            self.put(self.path + policy + self.choices, "power balance_performance performance\n")
+            self.put(self.path + policy + "/scaling_driver", "amd-pstate-epp\n")
+        self.put(self.path + "policy9/affected_cpus", "\n")  # offline
+
+    def test_nonzero_policies(self):
+        self.assertEqual(self.ben.get("Power.Profile"), "power-saver")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["power-saver", "balanced", "performance"])
+        self.ben.call("Power.SetProfile", "s", "performance")
+        self.assertEqual(self.ben.get("Power.Profile"), "performance")
+        for policy in ("policy4", "policy8"):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "performance")
+
+    def test_unavailable_choice_rejected_before_writing(self):
+        self.put(self.path + "policy8" + self.choices, "power balance_performance\n")
+        self.denied("Unavailable", self.ben, "Power.SetProfile", "s", "performance")
+        self.assertEqual(self.ben.get("Power.Profile"), "power-saver")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["power-saver", "balanced"])
+        for policy in ("policy4", "policy8"):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "power")
+
+    def test_policy_read_errors_rejected_before_writing(self):
+        # Reading a directory after a successful open fails (EISDIR), just
+        # as a sysfs policy attribute can fail during its show callback.
+        for attr in ("affected_cpus", "scaling_driver"):
+            with self.subTest(attr=attr):
+                name = self.path + "policy8/" + attr
+                path = self.root / name
+                previous = self.read(name)
+                path.unlink()
+                path.mkdir()
+                try:
+                    self.denied("Unavailable", self.ben, "Power.SetProfile", "s", "performance")
+                    self.assertEqual(self.ben.get("Power.Profile"), "")
+                    self.assertEqual(self.ben.get("Power.Profiles"), [])
+                    for policy in ("policy4", "policy8"):
+                        self.assertEqual(self.read(self.path + policy + self.epp).strip(), "power")
+                finally:
+                    path.rmdir()
+                    self.put(name, previous)
+
+    def test_active_intel_performance_governor_rejects_nonzero_before_writing(self):
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.put(self.path + policy + self.epp, "performance\n")
+            self.put(self.path + policy + "/scaling_driver", "intel_pstate\n")
+            self.put(self.path + policy + "/scaling_governor", governor + "\n")
+        self.denied("Unavailable", self.ben, "Power.SetProfile", "s", "balanced")
+        self.assertEqual(self.ben.get("Power.Profile"), "performance")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["performance"])
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "performance")
+            self.assertEqual(self.read(self.path + policy + "/scaling_governor").strip(), governor)
+
+    def test_passive_intel_governor_remains_untouched(self):
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.put(self.path + policy + "/scaling_driver", "intel_cpufreq\n")
+            self.put(self.path + policy + "/scaling_governor", governor + "\n")
+        self.ben.call("Power.SetProfile", "s", "balanced")
+        self.assertEqual(self.ben.get("Power.Profile"), "balanced")
+        self.assertEqual(self.ben.get("Power.Profiles"), ["power-saver", "balanced", "performance"])
+        for policy, governor in (("policy4", "performance"), ("policy8", "powersave")):
+            self.assertEqual(self.read(self.path + policy + self.epp).strip(), "balance_performance")
+            self.assertEqual(self.read(self.path + policy + "/scaling_governor").strip(), governor)
 
 
 class ServicesTest(Base):

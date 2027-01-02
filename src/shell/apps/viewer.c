@@ -201,6 +201,7 @@ typedef struct {
   GCancellable *loading, *listing;
   GdkPixbufAnimationIter *animation;
   guint frame;
+  gboolean animation_visible;
 } Viewer;
 
 typedef struct { GdkTexture *texture; GdkPixbufAnimation *animation; } Loaded;
@@ -278,7 +279,7 @@ static void show_frame(Viewer *v, GdkPixbufAnimation *first)
     canvas_set_texture(v->canvas, t, first != NULL);
   }
   int delay = gdk_pixbuf_animation_iter_get_delay_time(v->animation);
-  if (delay >= 0)
+  if (delay >= 0 && v->animation_visible)
     v->frame = g_timeout_add(MAX(delay, 20), next_frame, v);
 }
 G_GNUC_END_IGNORE_DEPRECATIONS
@@ -289,6 +290,37 @@ static gboolean next_frame(gpointer data)
   v->frame = 0;
   show_frame(v, NULL);
   return G_SOURCE_REMOVE;
+}
+
+/* GTK may keep a minimized or occluded window mapped. Use both the canvas
+ * mapping and the compositor's suspension state; never poll visibility. */
+static void set_animation_visible(Viewer *v, gboolean visible)
+{
+  if (visible == v->animation_visible)
+    return;
+  v->animation_visible = visible;
+  if (!visible)
+    g_clear_handle_id(&v->frame, g_source_remove);
+  else if (v->animation)
+    show_frame(v, NULL); /* catch up to the iterator's clock, skipping unseen frames */
+}
+
+static void on_canvas_map(GtkWidget *w, gpointer data)
+{
+  Viewer *v = data;
+  set_animation_visible(v, !gtk_window_is_suspended(GTK_WINDOW(v->window)));
+}
+
+static void on_canvas_unmap(GtkWidget *w, gpointer data)
+{
+  set_animation_visible(data, FALSE);
+}
+
+static void on_suspended(GObject *w, GParamSpec *p, gpointer data)
+{
+  Viewer *v = data;
+  set_animation_visible(v, gtk_widget_get_mapped(GTK_WIDGET(v->canvas)) &&
+                           !gtk_window_is_suspended(GTK_WINDOW(w)));
 }
 
 static void stop(Viewer *v)
@@ -324,6 +356,7 @@ typedef struct {
   int sw, sh, sstride, n, dw, dh, dstride, y0, y1;
   const guint32 *x0, *x1;
   const guint16 *xf;
+  GCancellable *cancel;
 } ScalePart;
 
 /* Bilinear downsampling, split across two worker threads. */
@@ -344,38 +377,50 @@ static gpointer scale_rows(gpointer data)
     guint32 wy = (guint32)(fy * 256.0 + 0.5), wy0 = 256 - wy;
     const guint8 *r0 = src + (gsize)ya * sstride, *r1 = src + (gsize)yb * sstride;
     guint8 *out = dst + (gsize)y * dstride;
-    for (int x = 0; x < dw; x++, out += n) {
-      guint32 wx = xf[x], wx0 = 256 - wx;
-      const guint8 *a0 = r0 + x0[x] * n, *a1 = r0 + x1[x] * n;
-      const guint8 *b0 = r1 + x0[x] * n, *b1 = r1 + x1[x] * n;
-      if (n == 4) {
-        for (int c = 0; c < 4; c++) {
-          guint32 top = (guint32)a0[c] * wx0 + (guint32)a1[c] * wx;
-          guint32 bot = (guint32)b0[c] * wx0 + (guint32)b1[c] * wx;
-          out[c] = (guint8)((top * wy0 + bot * wy + 32768) >> 16);
-        }
-      } else {
-        for (int c = 0; c < 3; c++) {
-          guint32 top = (guint32)a0[c] * wx0 + (guint32)a1[c] * wx;
-          guint32 bot = (guint32)b0[c] * wx0 + (guint32)b1[c] * wx;
-          out[c] = (guint8)((top * wy0 + bot * wy + 32768) >> 16);
+    /* Very wide pictures can have long individual rows; check between
+     * chunks, not each pixel in the hot interpolation loop. */
+    for (int start = 0; start < dw;) {
+      if (g_cancellable_is_cancelled(p->cancel))
+        return NULL;
+      int end = start + MIN(4096, dw - start);
+      for (int x = start; x < end; x++, out += n) {
+        guint32 wx = xf[x], wx0 = 256 - wx;
+        const guint8 *a0 = r0 + x0[x] * n, *a1 = r0 + x1[x] * n;
+        const guint8 *b0 = r1 + x0[x] * n, *b1 = r1 + x1[x] * n;
+        if (n == 4) {
+          for (int c = 0; c < 4; c++) {
+            guint32 top = (guint32)a0[c] * wx0 + (guint32)a1[c] * wx;
+            guint32 bot = (guint32)b0[c] * wx0 + (guint32)b1[c] * wx;
+            out[c] = (guint8)((top * wy0 + bot * wy + 32768) >> 16);
+          }
+        } else {
+          for (int c = 0; c < 3; c++) {
+            guint32 top = (guint32)a0[c] * wx0 + (guint32)a1[c] * wx;
+            guint32 bot = (guint32)b0[c] * wx0 + (guint32)b1[c] * wx;
+            out[c] = (guint8)((top * wy0 + bot * wy + 32768) >> 16);
+          }
         }
       }
+      start = end;
     }
   }
   return NULL;
 }
 
-static GdkPixbuf *scale_for_display(GdkPixbuf *src, int dw, int dh)
+static GdkPixbuf *scale_for_display(GdkPixbuf *src, int dw, int dh, GCancellable *cancel)
 {
+  if (g_cancellable_is_cancelled(cancel))
+    return NULL;
   int sw = gdk_pixbuf_get_width(src), sh = gdk_pixbuf_get_height(src), n = gdk_pixbuf_get_n_channels(src);
-  GdkPixbuf *dst = gdk_pixbuf_new(GDK_COLORSPACE_RGB, gdk_pixbuf_get_has_alpha(src), 8, dw, dh);
+  g_autoptr(GdkPixbuf) dst = gdk_pixbuf_new(GDK_COLORSPACE_RGB, gdk_pixbuf_get_has_alpha(src), 8, dw, dh);
   if (!dst)
     return NULL;
-  guint32 *x0 = g_new(guint32, dw), *x1 = g_new(guint32, dw);
-  guint16 *xf = g_new(guint16, dw);
+  g_autofree guint32 *x0 = g_new(guint32, dw), *x1 = g_new(guint32, dw);
+  g_autofree guint16 *xf = g_new(guint16, dw);
   double xscale = (double)sw / dw;
   for (int x = 0; x < dw; x++) {
+    if ((x & 4095) == 0 && g_cancellable_is_cancelled(cancel))
+      return NULL;
     double sx = (x + 0.5) * xscale - 0.5;
     int a = sx <= 0 ? 0 : (int)sx, b = MIN(a + 1, sw - 1);
     double f = sx <= 0 ? 0 : sx - floor(sx);
@@ -385,9 +430,9 @@ static GdkPixbuf *scale_for_display(GdkPixbuf *src, int dw, int dh)
   int mid = dh / 2;
   ScalePart parts[2] = {
     { gdk_pixbuf_read_pixels(src), gdk_pixbuf_get_pixels(dst), sw, sh, gdk_pixbuf_get_rowstride(src), n, dw, dh,
-      gdk_pixbuf_get_rowstride(dst), 0, mid, x0, x1, xf },
+      gdk_pixbuf_get_rowstride(dst), 0, mid, x0, x1, xf, cancel },
     { gdk_pixbuf_read_pixels(src), gdk_pixbuf_get_pixels(dst), sw, sh, gdk_pixbuf_get_rowstride(src), n, dw, dh,
-      gdk_pixbuf_get_rowstride(dst), mid, dh, x0, x1, xf },
+      gdk_pixbuf_get_rowstride(dst), mid, dh, x0, x1, xf, cancel },
   };
   if (dh < 64) {
     scale_rows(&parts[0]);
@@ -399,8 +444,19 @@ static GdkPixbuf *scale_for_display(GdkPixbuf *src, int dw, int dh)
     for (int i = 0; i < 2; i++)
       g_thread_join(threads[i]);
   }
-  g_free(x0); g_free(x1); g_free(xf);
-  return dst;
+  if (g_cancellable_is_cancelled(cancel))
+    return NULL;
+  return g_steal_pointer(&dst);
+}
+
+/* Some loaders (notably TIFF) learn the dimensions only when closing. Even
+ * a cancelled stream must be closed, so ask the loader to skip raster
+ * allocation if it has not already started. Like get_file_info(), this is
+ * best effort: it cannot interrupt a decoder already inside a raster. */
+static void cancel_before_pixels(GdkPixbufLoader *loader, int width, int height, GCancellable *cancel)
+{
+  if (g_cancellable_is_cancelled(cancel))
+    gdk_pixbuf_loader_set_size(loader, 0, 0);
 }
 
 /* Decode incrementally so cancelling a superseded picture stops its work and frees its buffers. */
@@ -417,6 +473,7 @@ static gboolean load_with_loader(GFile *file, const char *path, Loaded *l, GErro
   if (!in)
     return FALSE;
   g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
+  g_signal_connect(loader, "size-prepared", G_CALLBACK(cancel_before_pixels), cancel);
   guchar buf[32768];
   for (;;) {
     gssize n = g_input_stream_read(in, buf, sizeof buf, cancel, error);
@@ -456,10 +513,14 @@ static gboolean load_with_loader(GFile *file, const char *path, Loaded *l, GErro
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "This picture cannot be shown");
     return FALSE;
   }
+  if (g_cancellable_set_error_if_cancelled(cancel, error))
+    return FALSE;
   int shown_w, shown_h;
   g_autoptr(GdkPixbuf) reduced = NULL;
   if (display_size(gdk_pixbuf_get_width(oriented), gdk_pixbuf_get_height(oriented), &shown_w, &shown_h))
-    reduced = scale_for_display(oriented, shown_w, shown_h);
+    reduced = scale_for_display(oriented, shown_w, shown_h, cancel);
+  if (g_cancellable_set_error_if_cancelled(cancel, error))
+    return FALSE;
   l->texture = frame_texture(reduced ? reduced : oriented, FALSE);
   return TRUE;
 }
@@ -866,6 +927,9 @@ static Viewer *viewer_new(GtkApplication *app)
   v->canvas = g_object_new(TYPE_CANVAS, "hexpand", TRUE, "vexpand", TRUE, NULL);
   v->canvas->changed = update;
   v->canvas->data = v;
+  g_signal_connect(v->canvas, "map", G_CALLBACK(on_canvas_map), v);
+  g_signal_connect(v->canvas, "unmap", G_CALLBACK(on_canvas_unmap), v);
+  g_signal_connect(v->window, "notify::suspended", G_CALLBACK(on_suspended), v);
   v->status = adw_status_page_new();
   adw_status_page_set_icon_name(ADW_STATUS_PAGE(v->status), "image-x-generic-symbolic");
   adw_status_page_set_title(ADW_STATUS_PAGE(v->status), "No picture open");

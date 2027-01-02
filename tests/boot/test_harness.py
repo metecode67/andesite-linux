@@ -1,5 +1,7 @@
 """Boot harness checks that need neither a built distribution nor root."""
+import concurrent.futures
 import os
+import shlex
 from pathlib import Path
 import runpy
 import shutil
@@ -8,8 +10,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import vm as vm_module
 from vm import Failure, VM
@@ -59,6 +63,140 @@ class Harness(unittest.TestCase):
         self.assertFalse(vm.accent_at(650, 451))
         self.assertEqual(list(vm.dir.iterdir()), [])
 
+    def test_text_console_sparse_palette_and_rejection(self):
+        w, h = 1280, 800
+        pixels = bytearray(w * h * 3)
+        header = f"P6\n{w} {h}\n255\n".encode()
+
+        def rect(x0, y0, color):
+            for y in range(y0, y0 + 10):
+                for x in range(x0, x0 + 40):
+                    off = (y * w + x) * 3
+                    pixels[off:off + 3] = color
+
+        # Reproduce build #19's black console, sparse gray and green text,
+        # and a rare blue pixel missed by the old 97-pixel sampling stride.
+        rect(8, 20, b"\xaa\xaa\xaa")
+        rect(8, 40, b"U\xffU")
+        pixels[3:6] = b"UU\xff"
+        vm = self.probe(header + pixels)
+        self.assertEqual(vm.colors("probe"), 3)
+        self.assertTrue(vm.is_text_console())
+        # A monochrome VT is also valid.
+        rect(8, 40, b"\xaa\xaa\xaa")
+        pixels[3:6] = b"\0\0\0"
+        vm = self.probe(header + pixels)
+        self.assertEqual(vm.colors("probe"), 2)
+        self.assertTrue(vm.is_text_console())
+
+        # A splash can also have a small palette and contrasting strokes.
+        # The known logo sample must reject it on the same captured frame.
+        rect(w // 2 - 10, h * 105 // 800 - 3, bytes((244, 128, 45)))
+        vm = self.probe(header + pixels)
+        self.assertTrue(vm.is_splash())
+        vm.command = Mock(wraps=vm.command)
+        self.assertFalse(vm.is_text_console())
+        vm.command.assert_called_once()
+
+        # Blank, one stray pixel, low-contrast and high-palette splash-like
+        # images must not satisfy the visual console check.
+        small = b"P6\n32 32\n255\n"
+        cases = (b"\0" * 3072,
+                 b"\xff\xff\xff" + b"\0" * 3069,
+                 b"\x01\x01\x01" * 32 + b"\0" * (3072 - 96),
+                 b"".join(bytes((i, i * 3, 255 - i)) for i in range(32)) + b"\0" * (3072 - 96))
+        for data in cases:
+            with self.subTest(data=data[:12]):
+                self.assertFalse(self.probe(small + data).is_text_console())
+
+    def test_text_console_wait_is_bounded(self):
+        w, h = 640, 480
+        header = f"P6\n{w} {h}\n255\n".encode()
+        blank = bytes(w * h * 3)
+        def rect(x0, y0, color):
+            pixels = bytearray(blank)
+            for y in range(y0, y0 + 10):
+                for x in range(x0, x0 + 40):
+                    off = (y * w + x) * 3
+                    pixels[off:off + 3] = color
+            return header + pixels
+        splash = rect(w // 2 - 10, h * 105 // 800 - 3, bytes((244, 128, 45)))
+        text = rect(8, 20, b"\xaa\xaa\xaa")
+        blank = header + blank
+
+        vm = self.probe(b"")
+        vm.proc = SimpleNamespace(poll=lambda: None)
+        frames = iter((blank, splash, text))
+        vm.command = Mock(side_effect=lambda cmd, filename: Path(filename).write_bytes(next(frames)))
+        vm.screenshot, vm.log = Mock(), Mock()
+        with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 0.5, 1.5, 2.5]), \
+             patch("vm.time.sleep"):
+            evidence = vm.wait_text_console("console", 3)
+        self.assertEqual(vm.command.call_count, 3)
+        self.assertEqual(evidence, vm.dir / "console.ppm")
+        self.assertEqual(evidence.read_bytes(), text)
+        self.assertEqual(list(vm.dir.iterdir()), [evidence])
+        vm.screenshot.assert_not_called()  # no racing second capture
+        vm.log.assert_called_once_with(f"{vm.name}: screenshot {evidence}")
+
+        for name, invalid in (("blank", blank), ("stuck splash", splash)):
+            with self.subTest(name=name):
+                vm = self.probe(invalid)
+                vm.proc = SimpleNamespace(poll=lambda: None)
+                vm.command = Mock(wraps=vm.command)
+                vm.screenshot = Mock()
+                with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 0.5, 1.5, 3]), \
+                     patch("vm.time.sleep"):
+                    with self.assertRaisesRegex(Failure, "text console"):
+                        vm.wait_text_console("console", 3)
+                self.assertEqual(vm.command.call_count, 2)
+                vm.screenshot.assert_called_once_with("console-timeout")
+                self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_live_splash_checks_keyboard_marker_before_shutdown(self):
+        for case, problem in (
+            ("success", None), ("no console", "no visible console"),
+            ("no response", "no keyboard response"), ("shutdown fails", "shutdown failed"),
+            ("no splash", "splash did not stay"),
+        ):
+            with self.subTest(case=case):
+                vm = Mock()
+                vm.colors.return_value = 0 if case == "no splash" else 250
+                if case == "no console":
+                    vm.wait_text_console.side_effect = Failure(problem)
+                if case == "no response":
+                    vm.expect.side_effect = Failure(problem)
+                ctx = Mock()
+                ctx.vm.return_value = nullcontext(vm)
+                poweroff = Mock()
+                if case == "shutdown fails":
+                    poweroff.side_effect = Failure(problem)
+                token = "0123456789abcdef"
+                with patch.dict(boot["live_splash"].__globals__,
+                                {"SLOW": 1, "time": Mock(), "power_off_seen": poweroff,
+                                 "secrets": SimpleNamespace(token_hex=lambda n: token)}):
+                    if problem is None:
+                        boot["live_splash"](ctx, HERE)
+                    else:
+                        with self.assertRaisesRegex(Failure, problem):
+                            boot["live_splash"](ctx, HERE)
+                if case == "no splash":
+                    vm.wait_text_console.assert_not_called()
+                    vm.screenshot.assert_not_called()
+                else:
+                    vm.wait_text_console.assert_called_once_with("console", 3)
+                    self.assertEqual(vm.screenshot.call_count, 9)
+                if case in ("no console", "no splash"):
+                    vm.type.assert_not_called()
+                    vm.expect.assert_not_called()
+                else:
+                    self.assertIn("echo splash-shell-" + token, vm.type.call_args.args[0])
+                    vm.expect.assert_called_once_with("^splash-shell-" + token + "$", 30)
+                if case in ("success", "shutdown fails"):
+                    poweroff.assert_called_once_with(vm)
+                else:
+                    poweroff.assert_not_called()
+
     def test_bad_screendump(self):
         for data in (b"", b"P6\n0 0\n255\n", b"P6\n800 600\n255\nabc"):
             vm = self.probe(data)
@@ -66,22 +204,255 @@ class Harness(unittest.TestCase):
                 vm.is_splash()
             self.assertEqual(list(vm.dir.iterdir()), [])
 
-    def test_console_wait_times_out_on_a_stuck_splash(self):
+    @staticmethod
+    def picture_fixture(w, h, count, logo=None):
+        pixels = bytearray(w * h * 3)
+        # Exactly count colours including black at the sampled 97-pixel
+        # stride. Logo samples may be deliberately outside that stride.
+        for i in range(1, count):
+            offset = i * 97 * 3
+            pixels[offset:offset + 3] = i.to_bytes(3, "big")
+        if logo is not None:
+            offset = (h * logo // 800 * w + w // 2) * 3
+            pixels[offset:offset + 3] = bytes((244, 128, 45))
+        return f"P6\n{w} {h}\n255\n".encode() + pixels
+
+    def test_picture_probe_matches_existing_predicates_on_one_capture(self):
+        for w, h in ((640, 480), (1280, 800)):
+            for count, logo in ((1, None), (3, None), (199, None),
+                                (200, None), (250, None), (250, 105), (250, 268)):
+                data = self.picture_fixture(w, h, count, logo)
+                vm = self.probe(data)
+                colors, splash = vm.colors("probe"), vm.is_splash()
+                self.assertEqual(colors, count)
+                self.assertEqual(splash, logo is not None)
+                vm.command = Mock(wraps=vm.command)
+                for minimum, skip in ((3, False), (3, True), (200, False), (200, True)):
+                    with self.subTest(w=w, h=h, count=count, logo=logo, minimum=minimum, skip=skip):
+                        vm.command.reset_mock()
+                        expected = colors >= minimum and not (skip and splash)
+                        self.assertEqual(vm.picture_ready(minimum, skip), expected)
+                        vm.command.assert_called_once()
+                        self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_picture_wait_rejects_changing_splash_then_blank(self):
+        frames = iter(self.picture_fixture(640, 480, n, logo)
+                      for n, logo in ((250, 105), (1, None), (250, None)))
         vm = self.probe(b"")
         vm.proc = SimpleNamespace(poll=lambda: None)
-        vm.colors, vm.is_splash, vm.screenshot = Mock(return_value=250), Mock(return_value=True), Mock()
-        with patch("vm.time.monotonic", side_effect=[0, 1, 1000]), patch("vm.time.sleep"):
-            with self.assertRaisesRegex(Failure, "console"):
-                vm.wait_picture("console", 90, at_least=3, skip_splash=True)
-        vm.screenshot.assert_called_once_with("console-timeout")
+        vm.command = Mock(side_effect=lambda cmd, filename: Path(filename).write_bytes(next(frames)))
+        evidence = vm.dir / "console.png"
+        vm.screenshot = Mock(return_value=evidence)
+        with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 1, 2, 3]), \
+             patch("vm.time.sleep") as sleep:
+            self.assertEqual(vm.wait_picture("console", 90, at_least=3, skip_splash=True), evidence)
+        # The old two-capture check could combine the first frame's richness
+        # with the second frame's lack of logo and accept a blank screen.
+        self.assertEqual(vm.command.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(1)] * 2)
+        vm.screenshot.assert_called_once_with("console")
+
+    def test_picture_wait_allows_splash_when_requested(self):
+        vm = self.probe(self.picture_fixture(640, 480, 250, 268))
+        vm.proc = SimpleNamespace(poll=lambda: None)
+        vm.command = Mock(wraps=vm.command)
+        evidence = vm.dir / "grub.png"
+        vm.screenshot = Mock(return_value=evidence)
+        with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 1]), \
+             patch("vm.time.sleep") as sleep:
+            self.assertEqual(vm.wait_picture("grub", 90), evidence)
+        vm.command.assert_called_once()
+        sleep.assert_not_called()
+        vm.screenshot.assert_called_once_with("grub")
+
+    def test_console_wait_times_out_on_a_stuck_splash(self):
+        for data in (self.picture_fixture(640, 480, 250, 105),
+                     self.picture_fixture(640, 480, 1)):
+            with self.subTest(data=data[:24]):
+                vm = self.probe(data)
+                vm.proc = SimpleNamespace(poll=lambda: None)
+                vm.command = Mock(wraps=vm.command)
+                vm.screenshot = Mock()
+                with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 1, 90]), \
+                     patch("vm.time.sleep") as sleep:
+                    with self.assertRaisesRegex(Failure, "console"):
+                        vm.wait_picture("console", 90, at_least=3, skip_splash=True)
+                vm.command.assert_called_once()
+                sleep.assert_called_once_with(1)
+                vm.screenshot.assert_called_once_with("console-timeout")
+                self.assertEqual(list(vm.dir.iterdir()), [])
+
+    def test_picture_wait_ended_machine_has_no_probe_or_evidence(self):
+        vm = self.probe(b"")
+        vm.proc = SimpleNamespace(poll=lambda: 1)
+        vm.command, vm.screenshot = Mock(), Mock()
+        with patch("vm.SLOW", 1), patch("vm.time.monotonic", side_effect=[0, 1]), \
+             patch("vm.time.sleep") as sleep:
+            with self.assertRaisesRegex(Failure, "machine ended"):
+                vm.wait_picture("console", 90, skip_splash=True)
+        vm.command.assert_not_called()
+        vm.screenshot.assert_not_called()
+        sleep.assert_not_called()
+
+    def test_wait_desktop_keeps_settle_and_timeout_evidence(self):
+        for ready in (True, False):
+            with self.subTest(ready=ready):
+                # A changing splash and blank must not satisfy the desktop
+                # check. A rich non-splash frame can succeed after settling.
+                frames = iter(self.picture_fixture(640, 480, n, logo)
+                              for n, logo in ((250, 268), (1, None), (250, None) if ready else (1, None)))
+                vm = self.probe(b"")
+                vm.command = Mock(side_effect=lambda cmd, filename: Path(filename).write_bytes(next(frames)))
+                vm._read = Mock()
+                evidence = vm.dir / "welcome.png"
+                vm.screenshot = Mock(return_value=evidence)
+                clock = Mock()
+                clock.time.side_effect = [0, 1, 3, 5, 90]
+                with patch.dict(boot["wait_desktop"].__globals__, {"SLOW": 1, "time": clock}):
+                    if ready:
+                        self.assertEqual(boot["wait_desktop"](vm, "welcome", 90), evidence)
+                    else:
+                        with self.assertRaisesRegex(Failure, "no graphical session"):
+                            boot["wait_desktop"](vm, "welcome", 90)
+                self.assertEqual(vm.command.call_count, 3)
+                self.assertEqual(vm._read.call_args_list, [call(0.1)] * 3)
+                self.assertEqual(clock.sleep.call_args_list,
+                                 [call(2)] * 3 + ([call(4)] if ready else []))
+                vm.screenshot.assert_called_once_with("welcome" if ready else "welcome-timeout")
 
     def test_selection(self):
         def run(*args):
             return subprocess.run([sys.executable, RUNNER, *args], capture_output=True, text=True)
         self.assertEqual(run("--list", "-k", "live_bios").stdout, "live_bios\n")
-        for args in (("-k", "typo"), ("-j", "0"), ("--package", "two names")):
+        for args in (("-k", "typo"), ("-j", "0"), ("--package", "two names"), ("--vm-size", "typo")):
             self.assertEqual(run(*args).returncode, 2)
         self.assertIn("no such image", run(HERE / "missing.iso").stderr)
+
+    def test_parallel_cases_start_long_first_but_report_in_declaration_order(self):
+        # Exercise main with its real registry, selection and result handling.
+        # A deterministic executor records submission order and calls each
+        # submitted worker synchronously; no QEMU or host networking is needed.
+        names = list(boot["TESTS"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            iso = root / "test.iso"
+            iso.touch()
+            network_repo(root / "repo")
+            for desktop, prefix, workers, require_all in (
+                (True, "", 2, True), (False, "", 2, False),
+                (True, "install", 2, True), (True, "install", 1, True),
+                (False, "screen_reader", 2, True),
+            ):
+                with self.subTest(desktop=desktop, prefix=prefix, workers=workers, require_all=require_all):
+                    ran = []
+                    selected = [n for n in names if prefix in n]
+                    skipped = {n for n in selected if "desktop" in boot["TESTS"][n][1] and not desktop}
+                    def fixture(name):
+                        def case(ctx, work):
+                            ran.append(name)
+                            if name == "install_interactive":
+                                raise Failure("fixture failure")
+                        return case
+                    tests = {n: (fixture(n), boot["TESTS"][n][1]) for n in names}
+                    listing = "/iwd-1.qpk\n" + ("/andesite-shell-1.qpk\n" if desktop else "")
+                    args = [str(RUNNER), "-k", prefix, "-j", str(workers), "--expect-profile",
+                            "desktop" if desktop else "standard", str(iso)]
+                    if require_all:
+                        args.append("--require-all")
+                    with patch.object(sys, "argv", args), patch("shutil.which", return_value="/fixture"), \
+                         patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=listing)), \
+                         patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)), \
+                         patch("concurrent.futures.ThreadPoolExecutor") as executor, \
+                         patch.dict(boot["main"].__globals__, {"BUILD": root, "OUT": root / "out", "TESTS": tests}), \
+                         redirect_stdout(StringIO()) as log:
+                        pool = executor.return_value.__enter__.return_value
+                        pool.map.side_effect = lambda fn, order: list(map(fn, order))
+                        if require_all and skipped:
+                            with patch("sys.stderr", new_callable=StringIO):
+                                self.assertEqual(boot["main"](), 1)
+                            executor.assert_not_called()
+                            self.assertEqual(ran, [])
+                            continue
+                        self.assertEqual(boot["main"](), "install_interactive" in selected)
+                    executor.assert_called_once_with(workers)
+                    pool.map.assert_called_once()
+                    submitted = pool.map.call_args.args[1]
+                    self.assertCountEqual(submitted, selected)
+                    self.assertEqual(ran, [n for n in submitted if n not in skipped])
+                    if workers > 1:
+                        self.assertEqual(submitted[0], "first_start" if not prefix else "install_graphical")
+                        # Standard skips first_start and graphical install, but
+                        # its longest actual case must still run first.
+                        if not desktop:
+                            self.assertEqual(ran[0], "install_interactive")
+                    else:
+                        self.assertEqual(submitted, selected)
+                    summary = [line.rsplit("  ", 2)[:2] for line in log.getvalue().split("\n\n")[-1].splitlines()]
+                    self.assertEqual(summary, [
+                        ["skip (no desktop on the image)" if n in skipped else
+                         "FAIL" if n == "install_interactive" else "PASS", n] for n in selected
+                    ])
+
+    def test_vm_size_reaches_qemu_and_preserves_case_defaults(self):
+        # Run the actual CLI, ISO selection, case and VM constructor; stop
+        # at exec. No host network, guest, display or KVM access is needed.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            iso = root / "desktop.iso"
+            iso.touch()
+            listing = SimpleNamespace(returncode=0, stdout="/iwd-1.qpk\n/andesite-shell-1.qpk\n")
+            server = Mock(server_port=1)
+            for case, vm_name, default_ram in (
+                ("live_bios", "live-bios", 2048), ("live_desktop_std_vga", "live-std-vga", 3072)
+            ):
+                for size, cpus, mib in ((None, 2, default_ram), ("2cpu-4g", 2, 4096), ("8cpu-16g", 8, 16384)):
+                    with self.subTest(case=case, size=size):
+                        args = [str(RUNNER), "-k", case, "--expect-profile", "desktop", "--require-all", str(iso)]
+                        if size:
+                            args += ["--vm-size", size]
+                        with patch.object(sys, "argv", args), patch("shutil.which", return_value="/fixture"), \
+                             patch("subprocess.run", return_value=listing), \
+                             patch("concurrent.futures.ThreadPoolExecutor", wraps=concurrent.futures.ThreadPoolExecutor) as pool, \
+                             patch("http.server.ThreadingHTTPServer", return_value=server), \
+                             patch("subprocess.Popen", side_effect=Failure("stopped at QEMU launch")) as launch, \
+                             patch.dict(boot["main"].__globals__, {"OUT": root / "out"}), redirect_stdout(StringIO()) as log:
+                            self.assertEqual(boot["main"](), 1)
+                        pool.assert_called_once_with(1 if size else 2)
+                        launch.assert_called_once()
+                        argv = launch.call_args.args[0]
+                        self.assertEqual(argv[0], "qemu-system-x86_64")
+                        self.assertEqual(argv[argv.index("-smp") + 1], str(cpus))
+                        self.assertEqual(argv[argv.index("-m") + 1], str(mib))
+                        command = (root / "out" / case / vm_name / "command").read_text()
+                        self.assertEqual(shlex.split(command), argv)
+                        if size:
+                            self.assertIn(f"{cpus} vCPUs, {mib} MiB; at most 1 concurrent", log.getvalue())
+                        self.assertNotIn("QEMU launch to live serial prompt", log.getvalue())
+
+    def test_serial_prompt_sample_excludes_shell_setup_and_later_checks(self):
+        # Use a fake clock: reaching the first prompt and making a test-ready
+        # shell are different endpoints. Never substitute total test time.
+        vm = Mock(buf="Linux version", launch_time=100.0)
+        vm.run.return_value = "squashfs"
+        guest = Mock()
+        guest.__enter__ = Mock(return_value=vm)
+        guest.__exit__ = Mock(return_value=False)
+        ctx = SimpleNamespace(vm=Mock(return_value=guest), iso="test.iso", text="minimal", port=1)
+        for size in (None, "2cpu-4g"):
+            ctx.vm_size = size
+            clock, say = Mock(), Mock()
+            clock.monotonic.return_value = 108.375
+            clock.time.return_value = 0
+            def prepare():
+                clock.monotonic.return_value = 140.0
+            vm.prepare_shell.side_effect = prepare
+            with patch.dict(boot["live_bios"].__globals__, {"time": clock, "say": say, "check_services": Mock(),
+                            "check_network": Mock(), "check_defaults": Mock(), "power_off": Mock()}):
+                boot["live_bios"](ctx, Path("."))
+            if size:
+                say.assert_called_once_with("live_bios: QEMU launch to live serial prompt: 8.375 s")
+            else:
+                say.assert_not_called()
 
     def test_required_cases_must_run_on_the_selected_profile(self):
         # The release wrapper names the image and chooses strictness; keep the
@@ -301,6 +672,80 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
             boot["check_package"](ctx, vm)
         vm.run.assert_called_once()
 
+    def test_first_start_does_not_type_on_a_stale_page(self):
+        # Build #21 saw a pre-wizard frame, then had a page of lag all the
+        # way to Time zone. Space in "Grace Hopper" activated Next.
+        w, h = 640, 400
+        def frame(page, sliding=False):
+            # The form moves even though the footer already names its destination.
+            px = bytearray([12 if sliding else 0]) * (w * h * 3)
+            for i, x in enumerate(range(598, 683, 14), 1):
+                offset = (342 * w + x // 2) * 3
+                if page:
+                    px[offset:offset + 3] = b"\xd9\x69\x1f" if i <= page else b"\x39\x3c\x42"
+            return w, h, px
+
+        frames = {n: frame(n) for n in range(1, 6)}
+        vm = Mock(name="guest")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        vm.dir = Path(tmp.name)
+        requested, visible, settled, stable_reads = 1, 0, False, 0
+        vm.proc.poll.return_value = None
+        def screen(_name):
+            nonlocal visible, settled, stable_reads
+            if visible != requested:
+                old, visible, settled, stable_reads = visible, requested, False, 0
+                return frames[old] if old else frame(0)
+            if not settled:
+                settled = True
+                return frame(visible, sliding=True)
+            stable_reads += 1
+            return frames[visible]
+        vm._screen.side_effect = screen
+
+        def next_page(x, y, *args, **kwargs):
+            nonlocal requested
+            self.assertEqual((x, y), (973, 684))
+            self.assertEqual(visible, requested, "click before setup was ready")
+            self.assertGreaterEqual(stable_reads, 2, "form still sliding")
+            path = next(vm.dir.glob(f"{visible}-*.ppm"))
+            self.assertEqual(path.read_bytes().split(b"\n", 3)[-1], frames[visible][2],
+                             "unstable wizard frame accepted")
+            requested += 1
+
+        class ReachedAccount(Exception):
+            pass
+        def enter_name(value):
+            self.assertGreaterEqual(stable_reads, 2)
+            self.assertEqual((value, visible), ("Grace Hopper", 5))
+            raise ReachedAccount
+        vm.type.side_effect = enter_name
+        ctx = Mock()
+        ctx.vm.return_value = nullcontext(vm)
+        with patch.dict(boot["first_start"].__globals__, {
+            "install": Mock(), "wait_desktop": Mock(),
+            "clicker": lambda _: next_page, "time": Mock(monotonic=Mock(side_effect=range(1000))),
+        }), self.assertRaises(ReachedAccount):
+            boot["first_start"](ctx, HERE)
+        self.assertEqual(sorted(p.name for p in vm.dir.iterdir()),
+                         ["1-language.ppm", "2-keyboard.ppm", "3-network.ppm", "4-time-zone.ppm", "5-account.ppm"])
+        vm.screenshot.assert_not_called()  # the saved frame was the validated one
+
+    def test_first_start_wrong_page_times_out_without_clicking(self):
+        vm = Mock()
+        vm.proc.poll.return_value = None
+        # A broad accent band across the footer is not a row of progress dots.
+        vm._screen.return_value = (1, 1, b"\xd9\x69\x1f")
+        clock = Mock(monotonic=Mock(side_effect=[0, 0.5, 1.5, 3]))
+        with patch.dict(boot["first_start_page"].__globals__, {"SLOW": 1, "time": clock}), \
+             self.assertRaisesRegex(Failure, "5-account"):
+            boot["first_start_page"](vm, 5, "5-account", 3)
+        self.assertEqual(vm._screen.call_count, 2)
+        vm.screenshot.assert_called_once_with("5-account-timeout")
+        vm.click.assert_not_called()
+        vm.type.assert_not_called()
+
     def test_first_start_desktop(self):
         output = ("grace-pc\nuid=1000(grace) gid=1000(grace) groups=1000(grace),10(wheel)\n"
                   "'dock'\n/usr/share/zoneinfo/America/New_York\norca-running\nscreen-reader=true\n"
@@ -413,7 +858,8 @@ with patch("http.server.ThreadingHTTPServer", return_value=Mock(server_port=1)):
                     setattr(vm, method, Mock())
                 start = Mock(side_effect=[vm, AssertionError("continued to the disk-only boot")])
                 clock = SimpleNamespace(time=lambda: 0, sleep=lambda _: None)
-                with patch.dict(boot[action].__globals__, {"VM": start, "time": clock, "wait_desktop": Mock(),
+                ctx.vm = start
+                with patch.dict(boot[action].__globals__, {"time": clock, "wait_desktop": Mock(),
                                                           "clicker": Mock(return_value=Mock())}):
                     with self.assertRaisesRegex(Failure, "fixture: qemu.*status 17.*fixture diagnostic"):
                         boot[action](ctx, vm.dir)

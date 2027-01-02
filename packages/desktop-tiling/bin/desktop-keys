@@ -51,7 +51,9 @@ $real
 	seen="$seen$real
 "
 	printf '%s\n' "$real"
-	dir=$(dirname -- "$real")
+	# readlink -f returned an absolute file path. Its parent needs no process.
+	dir=${real%/*}
+	[ -n "$dir" ] || dir=/
 	while IFS= read -r line || [ -n "$line" ]; do
 		trimmed=${line#"${line%%[![:space:]]*}"}
 		case $trimmed in
@@ -60,6 +62,12 @@ $real
 		esac
 		rest=${trimmed#include}
 		rest=${rest#"${rest%%[![:space:]]*}"}
+		# Most include directives are one bare relative/absolute path or
+		# glob. Pass those through without spawning the word parser.
+		# Preserve the original parser for whitespace, quotes, comments,
+		# environment/tilde expansion and multiple words.
+		case $rest in
+		*[[:space:]]*|*'"'*|*"'"*|*'$'*|*'#'*|*'~'*)
 		words=$(printf '%s\n' "$rest" | awk -v home="$HOME" -v confhome="$config_home" '
 		function expand_env(s,   out, name, val) {
 			out = ""
@@ -103,6 +111,9 @@ $real
 			}
 		}
 		')
+			;;
+		*) words=$rest ;;
+		esac
 		while IFS= read -r pat; do
 			[ -n "$pat" ] || continue
 			case $pat in

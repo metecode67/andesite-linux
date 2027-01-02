@@ -17,25 +17,73 @@ about 3 ms at the start of a session ([What it costs](#what-it-costs)).
 * **A `.deb` file** opens in Software, which shows what it is and what else it needs.
 * **An AppImage** opens in Software the first time, with a warning that nobody has checked it.
   *Add to Start* unpacks it. From then on a double click on the file starts it at once.
-* **Another downloaded program** runs when its libraries are here: `quarry install debian-runtime`
-  gets those that most need, and so does the first AppImage.
+* **Another downloaded x86-64 program** may run when its required libraries are available:
+  `doas quarry install debian-runtime` installs common ones. Software offers the runtime
+  when its runtime check reports it missing; it is not a guarantee that every program will work.
 
-On the command line:
+From a normal user's terminal, install and refresh the optional catalogue. Commands that
+change system packages use `doas quarry`; the catalogue search and info commands do not:
 
 ```sh
-quarry install quarry-debian && quarry sync
+doas quarry install quarry-debian && doas quarry sync
 quarry-debian search paint          # look through Debian's packages
 quarry-debian info debian-gimp      # what it is, and what else it needs
-quarry install debian-gimp ./downloaded.deb
-quarry upgrade                      # updates Debian's packages too
+doas quarry install debian-gimp
+```
+
+For a downloaded `.deb` file from a source you trust, inspect its information first.
+This does not authenticate the local file. Install it only if you want it:
+
+```sh
+quarry-debian info ./downloaded.deb
+doas quarry install ./downloaded.deb
+```
+
+If a trusted publisher supplies an application and a separate companion `.deb`
+that it needs, give both files to Quarry in the same install transaction:
+
+```sh
+doas quarry install ./application.deb ./companion.deb
+```
+
+The importer can match a dependency to a supplied file's simple `Provides`
+declaration. An unversioned alias does not satisfy a versioned dependency;
+a declared provided version must meet the requirement. Quarry records
+the concrete package dependency, not an alias for future transactions.
+`quarry-debian info` examines one file at a time and may report a missing
+companion that was not supplied to that query. There is no `quarry --dry-run` preview of these helper
+packages. Check every file's source; neither multi-file import nor dependency
+resolution authenticates a local file or guarantees that the program runs.
+
+To add a trusted AppImage from the command line, install its common runtime first.
+Unlike Software's guided installation, `andesite-appimage add` does not install that
+runtime for you. Run the add command as your normal user, not with `doas`:
+
+```sh
+doas quarry install debian-runtime
 andesite-appimage add Joplin.AppImage
 ```
 
 Updates are downloaded and prepared when they are found, by the daily check for updates or by
-`quarry sync`, and wait on the *Updates* page like all others.
+`doas quarry sync`, and wait on the *Updates* page like all others. `doas quarry upgrade`
+updates native and catalogue packages; an imported local `.deb` does not acquire a trusted
+vendor update source just by being imported.
 
-`/etc/quarry-debian.conf` chooses the distribution: `debian-13` or `ubuntu-26.04`. Both put their
-libraries in the same directory, so there is one at a time.
+The default source is Debian 13 (`debian-13`, main); Ubuntu 26.04 (`ubuntu-26.04`,
+main and universe) is another catalogue source in `/etc/quarry-debian.conf`. The current
+catalogue and local `.deb` importer accept `amd64` and architecture-independent `all`
+packages. Other architectures are not supported by this importer, and an accepted
+package may still need dependencies that are unavailable. The downloaded-program
+launcher also checks for x86-64 ELF. Prefer packages built for the configured
+distribution and release.
+
+Both distributions put their libraries in the same directory, so do not mix them.
+Before changing the configuration, use `quarry list` to identify all installed
+`debian-` packages. Remove them, including their runtime, using the package manager;
+review the removals (see [Quarry](quarry.md#everyday-use)). Do not remove library files
+by hand. Existing AppImages may need the runtime installed again. After the change,
+run `doas quarry sync` to obtain the new catalogue before installing or importing
+more programs.
 
 ## How it works
 
@@ -95,7 +143,7 @@ Four ways were tried on the same programs, or ruled out:
 
 | | Runs | Cost | Why not |
 |---|---|---|---|
-| **Packages at their own places** (chosen) | GIMP, VLC, Inkscape, LibreOffice, Firefox, Meld, Qt and X11 programs, AppImages | none: the kernel starts the program | |
+| **Packages at their own places** (chosen) | GIMP, VLC, Inkscape, LibreOffice, Firefox, Meld, Qt and X11 programs, AppImages | No extra compatibility container or emulator for a dynamically linked Debian ELF; uses its glibc loader | |
 | A tree of its own, and a wrapper that starts the loader with a list of libraries | 1 of 6 of the same programs | 36 ms more at every start | `/proc/self/exe` is then the loader, so Electron and others do not find their files; absolute paths such as `/usr/lib/libreoffice` lead nowhere; a program that starts another one leaves the tree |
 | A container (bubblewrap) with a whole Debian | most | 3 ms at a start; a second system on disk | not wanted: programs are shut in, or see a system that is not this one |
 | `gcompat`, which pretends to be glibc on musl | small command-line programs | none | no C++ library, no versioned symbols, none of the libraries that a program with a window needs |
@@ -105,14 +153,17 @@ what was there twice was the same in both: icons, MIME types, translations.
 
 ## What it costs
 
-Measured on GitHub's machines with Debian 13 (1 January 2027):
+Historical trial on GitHub's machines using Debian 13's packages (1 January
+2027). The reported installation and compositor timings describe that test
+environment, not expected results on older or newer physical computers.
+They are not paired application startup measurements against native Debian:
 
 | | |
 |---|---|
 | Turning it on | 6 s from the click in Software, with the list of 68,922 packages and 2,045 programs |
 | GIMP, LibreOffice Writer and Calc, VLC, Inkscape, Meld, FeatherPad, Chromium, Firefox and xterm at once | 589 packages, 2.1 GiB on the disk, about a minute with the download |
 | GIMP alone, from Software | 183 MB to download, 776 MB on the disk, 18 s |
-| Starting a program | as on Debian: nothing stands between the kernel and the program |
+| Starting a Debian program | Kernel execution with the glibc loader for a dynamically linked ELF; no paired app startup-time comparison with Debian is established here |
 | A system that never turns it on | no process more; the compositor is ready 3 ms later (47 instead of 44 ms) and takes 0.5 MB more memory, because it can now talk to Xwayland; 0.4 MB more on the disk |
 
 ## What is checked
@@ -178,8 +229,22 @@ programs, as everywhere, but not those of Wayland programs.
 make test-debian                          # conversion, signatures, choice, AppImages; no network, no root
 tests/quarry/test_quarry.py Foreign       # what quarry refuses
 tests/software/test_foreign.py BUILD      # the pages in Software
-sudo tests/debian/trial.sh ROOT           # real programs from Debian on an unpacked Andesite
 ```
 
-`trial.sh` needs the network and a few minutes. Run it when `resolve.py`, `convert.py` or
-`foreign.c` changes, and before moving to another release of Debian.
+The following developer trial requires root and the network. It changes the
+supplied root and installs and starts real foreign programs without booting
+that system. Use **only a disposable test VM** with an expendable, separately
+unpacked Andesite root and its matching package repository at `ROOT/srv/repo`.
+Never use `/`, a live or personal installation, or a root containing personal
+files or shared/mounted host disks. Substitute that expendable directory for
+`ROOT`:
+
+```sh
+sudo bash tests/debian/trial.sh ROOT
+```
+
+`trial.sh` uses test-specific configuration. Its results are useful smoke-test
+evidence for changes to `resolve.py`, `convert.py` or `foreign.c`, and before
+moving to another release of Debian. They do not verify normal boot, signed
+updates, the application's full functionality, sandbox behavior or physical
+hardware. Do not alter normal system trust or sandbox settings for this test.
