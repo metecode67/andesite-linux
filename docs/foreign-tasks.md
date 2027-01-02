@@ -5,14 +5,12 @@ says how the layer works and why. In short: Debian's packages become ordinary An
 their own places, and the kernel starts their programs directly. There is no container, no
 emulator and no wrapper around a program, and none is wanted.
 
-## Where it stands (1 January 2027)
+## Where it stands (2 January 2027)
 
-* **In `main`:** packages from Debian in Software, `.deb` files, AppImages, X11 programs, and the C
-  library's loader and `ldd` beside programs for glibc (#488, #527).
-* **In #524, which is open:** 32-bit programs and Wine, Java, PHP, LaTeX, GnuCash and games, programs
-  from their projects' own sites, and `tests/debian/survey.sh`. #525 and #528 were merged into its
-  branch, not into `main`. Until #524 is in `main`, a piece that needs it starts from the branch
-  `claude/debian-32bit`, and its pull request names that branch as its base.
+* **In `main` since 2 January:** packages from Debian in Software, `.deb` files, AppImages, X11 programs, 32-bit
+  programs and Wine, Java, PHP, LaTeX, games, programs from their projects' own sites, and
+  `tests/debian/survey.sh` (#488, #527, #524). A pull request still on the branch `claude/debian-32bit` moves its
+  base to `main`.
 
 On Debian 13, 242 of 253 programs opened, all 11 `.deb` files and 4 of 5 AppImages.
 
@@ -42,7 +40,7 @@ weaken normal trust or sandbox settings.
 make test-debian                          # no network, no root
 python3 -B tests/debian/test_NAME.py      # a new test file of your piece
 tests/quarry/run.sh Foreign               # what Quarry refuses
-# As root, on an unpacked Andesite (docs/building.md), with the network. Both need #524:
+# As root, on an unpacked Andesite (docs/building.md), with the network:
 bash tests/debian/survey.sh ROOT LIST     # installs the programs of a list; does each open a window?
 bash tests/debian/trial.sh ROOT           # the whole way: install, start, verify, remove
 ```
@@ -59,7 +57,7 @@ Use free programs whose installation accepts no terms. Steam, Chrome and the lik
   entries, and the one that came first starts through `pkexec`, which Andesite does not have. GHC finds
   its packages, which it has in `/var/lib/ghc`, where no foreign file may go.
 * Files: `src/debian/convert.py`, new `tests/debian/test_places.py` (import what you need from `test_debian.py`).
-* Needs: #524. Proof: a test for each rule, and `survey.sh` with the three programs.
+* Proof: a test for each rule, and `survey.sh` with the three programs.
 * Out of bounds: `links()`, `PLACES`, `DROP`, `settle()` and the change to glibc's loader.
 
 **F2. Packages that are missing beside a program**
@@ -68,7 +66,7 @@ Use free programs whose installation accepts no terms. Steam, Chrome and the lik
   perhaps Konsole's part is not found; that is a guess to check. Double Commander and Lazarus come with
   their menu entry, which is in another package than the program.
 * Files: `src/debian/resolve.py`, new `tests/debian/test_beside.py` (import what you need from `test_debian.py`).
-* Needs: #524. Proof: a test for each rule, and `survey.sh` with the three programs.
+* Proof: a test for each rule, and `survey.sh` with the three programs.
 * Out of bounds: taking a package out of `NATIVE`, and installing everything that Debian recommends.
 
 **F3. Icons of running programs in the taskbar**
@@ -88,7 +86,7 @@ Use free programs whose installation accepts no terms. Steam, Chrome and the lik
   in its own start script (`bwrap: execvp /sys`), and Cura, an AppImage, needs OpenGL through X11. GNU
   Radio crashed once after its window was there, and the cause is not known.
 * Files: `tests/debian/boot.py`, and the section "What runs" in `docs/foreign.md`.
-* Needs: #524. Proof: for each, a picture or its last words, and the computer it ran on. If one needs a
+* Proof: for each, a picture or its last words, and the computer it ran on. If one needs a
   change elsewhere, describe it in the pull request.
 * Out of bounds: writing that something works without having started it.
 
@@ -111,7 +109,7 @@ administrator turns one on, and that it then runs as a user of its own, never as
 * Delivers: a table for Redis, PostgreSQL, MariaDB, Mosquitto and nginx: started by hand as an ordinary
   user, which directories, settings and first steps did each need?
 * Files: new `tests/debian/servers.sh` and `tests/debian/servers.md`.
-* Needs: #524. Proof: the script starts each one, asks it something and stops it.
+* Proof: the script starts each one, asks it something and stops it.
 * Out of bounds: running a server or an install script as root.
 
 ## Packages from Fedora and Arch

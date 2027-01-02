@@ -31,6 +31,7 @@ ALSO = {
     "libegl1": ("libegl-mesa0", "libgl1-mesa-dri"),
     "libgl1": ("libgl1-mesa-dri",),
     "libx11-6": ("xwayland",),  # it may be all that the program can do
+    "xwayland": ("libegl1",),  # without it the server ends at once
     "libvulkan1": ("mesa-vulkan-drivers",),
     "libgtk-3-0t64": ("librsvg2-common",),
     "libgtk-4-1": ("librsvg2-common",),
