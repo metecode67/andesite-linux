@@ -16,6 +16,12 @@
 #include <string.h>
 #include <unistd.h>
 
+/* Far above what reading the driver from a slow disk takes: too little would leave a
+ * computer with a good graphics processor without it. */
+#ifndef SECONDS
+#define SECONDS 15
+#endif
+
 static int check(const char *node)
 {
 	static const EGLint config[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
@@ -48,7 +54,7 @@ int main(void)
 	sigaddset(&alarm_set, SIGALRM);
 	sigprocmask(SIG_UNBLOCK, &alarm_set, NULL);
 	signal(SIGALRM, SIG_DFL);
-	alarm(2);
+	alarm(SECONDS);
 	glob_t g;
 	if (glob("/dev/dri/renderD*", 0, NULL, &g))
 		return 1;

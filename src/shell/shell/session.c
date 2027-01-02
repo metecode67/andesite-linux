@@ -441,8 +441,12 @@ static int greeter(char **argv)
 /* --- The outer process ----------------------------------------------------- */
 
 /* gpu-check sets its own alarm only after main() starts, so a driver that hangs
- * in the dynamic loader or before main must be bounded here as well. */
-#define GPU_CHECK_TIMEOUT_MS 2000
+ * in the dynamic loader or before main must be bounded here as well. The limit has
+ * to be far above what a slow disk or USB stick needs to read the libraries: too
+ * low a one leaves a computer with a good graphics processor without it. */
+#ifndef GPU_CHECK_TIMEOUT_MS
+#define GPU_CHECK_TIMEOUT_MS 15000
+#endif
 static gboolean gpu_check_ok(void)
 {
     const char *configured = g_getenv("ANDESITE_GPU_CHECK");
