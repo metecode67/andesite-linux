@@ -56,7 +56,7 @@ static bool read_names(AccountNames *names, const char *path)
 	}
 	size_t bytes = 0, len = 0, before = names->count;
 	char name[NAME_BYTES];
-	bool first = true, ok = true;
+	bool first = true, colon = false, started = false, ok = true;
 	int ch;
 	while ((ch = getc_unlocked(f)) != EOF) {
 		if (++bytes > DB_BYTES || ch == '\0') {
@@ -64,15 +64,27 @@ static bool read_names(AccountNames *names, const char *path)
 			break;
 		}
 		if (ch == '\n') {
-			first = true;
-			len = 0;
-		} else if (first && ch == ':') {
-			name[len] = '\0';
-			if (len && !add_name(names, name)) {
+			/* Every record, including the last one, must have its name field. */
+			if (!colon) {
 				ok = false;
 				break;
 			}
-			first = false;
+			first = true;
+			colon = started = false;
+			len = 0;
+			continue;
+		}
+		started = true;
+		if (ch == ':') {
+			colon = true;
+			if (first) {
+				name[len] = '\0';
+				if (!len || !add_name(names, name)) {
+					ok = false;
+					break;
+				}
+				first = false;
+			}
 		} else if (first) {
 			if (len + 1 < sizeof name)
 				name[len++] = (char)ch;
@@ -80,6 +92,8 @@ static bool read_names(AccountNames *names, const char *path)
 				first = false; /* too long to be a valid candidate name */
 		}
 	}
+	if (ok && started && !colon)
+		ok = false; /* the last line was truncated before its colon */
 	ok = ok && !ferror(f) && names->count > before;
 	fclose(f);
 	return ok;
